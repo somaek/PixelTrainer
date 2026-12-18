@@ -4,7 +4,21 @@
  */
 
 import React from 'react';
-import { BookOpen, Cloud, Shield } from 'lucide-react';
+import {
+  Activity,
+  Award,
+  Bike,
+  Bluetooth,
+  BookOpen,
+  Cloud,
+  Database,
+  Flag,
+  Globe,
+  Map as MapIcon,
+  Play,
+  Shield,
+  Trophy,
+} from 'lucide-react';
 import {
   CloudSyncStatusState,
   GoogleAccountProfile,
@@ -106,9 +120,11 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   const divisionLabel = tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR";
   const isTrainerConnected = bleState.trainerStatus === 'connected';
   const isHrConnected = bleState.hrStatus === 'connected';
+  const hasSavedItems =
+    savedEventsCount > 0 || hasUnsavedFitBackup || recentFitBackupsCount > 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#121824] flex flex-col items-center justify-center p-3 sm:p-5 overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-[#121824] flex flex-col items-center justify-center p-3 sm:p-5 overflow-y-auto cp-scrollbar">
       {/* Subtle 16-bit pixel grid backdrop */}
       <div className="absolute inset-0 opacity-20 bg-[radial-gradient(#00E5FF_1px,transparent_1px)] [background-size:28px_28px] pointer-events-none" />
 
@@ -116,198 +132,55 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
       <div className="max-w-5xl w-full bg-[#121824] border-3 border-[#2C3B59] shadow-[6px_6px_0px_#070B14] relative z-10 my-auto overflow-hidden">
         <div className="racing-stripe-bar" />
 
-        <div className="p-3.5 sm:p-5 relative">
-          {/* Top-left Graphics Preset selector */}
-          {onChangeGraphicsPreset && (
-            <div className="flex flex-wrap items-center gap-1.5 mb-2 sm:mb-0 sm:absolute sm:top-4 sm:left-4 z-20">
-              <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400 font-bold">
-                Graphics
-              </span>
-              <div
-                role="group"
-                aria-label="Graphics Preset"
-                data-testid="title-graphics-quality-group"
-                className="inline-flex border-2 border-[#2C3B59] bg-[#1A2234] p-0.5 shadow-[2px_2px_0px_#070B14]"
-              >
-                {GRAPHICS_PRESET_TIERS_ORDERED.map((tier) => {
-                  const cfg = GRAPHICS_PRESETS[tier];
-                  const active = graphicsPreset === tier;
-                  return (
-                    <button
-                      key={tier}
-                      type="button"
-                      data-testid={`title-graphics-quality-${tier}`}
-                      aria-pressed={active}
-                      title={`${cfg.label}: ${cfg.description}`}
-                      onClick={() => {
-                        if (graphicsPreset !== tier) {
-                          soundManager.playClick();
-                          onChangeGraphicsPreset(tier);
-                        }
-                      }}
-                      className={`px-2 py-0.5 font-mono text-[10px] font-bold cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-[#00E5FF] text-[#121824]'
-                          : 'text-slate-300 hover:text-white hover:bg-[#243049]'
-                      }`}
-                    >
-                      {cfg.shortLabel}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Top-right compact Player Guide & Privacy Policy stack */}
-          {(onOpenPlayerGuide || onOpenPrivacyPolicy) && (
-            <div className="flex flex-col items-end gap-1.5 mb-2 sm:mb-0 sm:absolute sm:top-4 sm:right-4 z-20">
-              {onOpenPlayerGuide && (
-                <button
-                  type="button"
-                  data-testid="title-open-guide-btn"
-                  title="Open the How to Play guide and keyboard shortcuts"
-                  onClick={() => {
-                    soundManager.playClick();
-                    onOpenPlayerGuide();
-                  }}
-                  className="px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
-                >
-                  <BookOpen className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" aria-hidden="true" />
-                  <span>How to Play</span>
-                </button>
-              )}
-              {onOpenPrivacyPolicy && (
-                <button
-                  type="button"
-                  data-testid="title-open-privacy-btn"
-                  title="Read the Chasse Patate Privacy Policy"
-                  onClick={() => {
-                    soundManager.playClick();
-                    onOpenPrivacyPolicy();
-                  }}
-                  className="px-2 py-0.5 text-slate-400 hover:text-[#00E5FF] font-mono text-[11px] underline underline-offset-2 flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
-                >
-                  <Shield className="w-3 h-3 shrink-0" aria-hidden="true" />
-                  <span>Privacy Policy</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Centerpiece Pixel-Art Logo Showcase */}
-          <div className="text-center mb-3 relative">
-            <h1 className="sr-only">Chasse Patate: World Tour Racing</h1>
-            <div className="relative mx-auto max-w-[440px] py-0.5 px-2 flex flex-col items-center">
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-10 inset-y-3 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,215,0,0.14)_0%,rgba(0,229,255,0.06)_45%,rgba(18,24,36,0)_75%)]"
-              />
-              <img
-                src={logoImg}
-                alt="Chasse Patate: World Tour Racing"
-                referrerPolicy="no-referrer"
-                data-testid="title-brand-logo"
-                className="pixelated relative z-10 w-full max-w-[300px] sm:max-w-[360px] md:max-w-[390px] h-auto object-contain select-none drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]"
-              />
-            </div>
-
-            <p className="text-xs sm:text-[13px] font-mono text-slate-300 mt-1 max-w-2xl mx-auto leading-snug">
-              Pick a ride mode, choose your course and squad, then pair your Bluetooth Smart Trainer at the start line — or roll out in AI Simulation Mode.
-            </p>
-
-            {/* Men's Tour / Women's Tour Division Switcher + Left Training Ride button + Right Google Sign-In / Drive Sync */}
-            <div className="mt-2.5 relative flex flex-col items-center gap-1">
-              <div
-                role="group"
-                aria-label="Tour Division Toggle"
-                className="inline-flex border-2 border-[#2C3B59] bg-[#1A2234] p-0.5 shadow-[3px_3px_0px_#070B14]"
-              >
-                <button
-                  type="button"
-                  data-testid="division-toggle-mens"
-                  aria-pressed={tourDivision === 'mens'}
-                  onClick={() => {
-                    if (tourDivision !== 'mens') {
-                      soundManager.playClick();
-                      onChangeTourDivision('mens');
-                    }
-                  }}
-                  className={`px-4 py-1.5 font-pixel text-xs md:text-[13px] transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                    tourDivision === 'mens'
-                      ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] text-[#121824] font-bold shadow-xs'
-                      : 'bg-transparent text-slate-300 hover:text-[#FFD700] hover:bg-[#121824]'
-                  }`}
-                >
-                  <span>🚴‍♂️</span>
-                  <span>MEN&apos;S TOUR</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="division-toggle-womens"
-                  aria-pressed={tourDivision === 'womens'}
-                  onClick={() => {
-                    if (tourDivision !== 'womens') {
-                      soundManager.playClick();
-                      onChangeTourDivision('womens');
-                    }
-                  }}
-                  className={`px-4 py-1.5 font-pixel text-xs md:text-[13px] transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap ${
-                    tourDivision === 'womens'
-                      ? 'bg-[#00E5FF] text-[#121824] font-bold shadow-xs'
-                      : 'bg-transparent text-slate-300 hover:text-[#00E5FF] hover:bg-[#121824]'
-                  }`}
-                >
-                  <span>🚴‍♀️</span>
-                  <span>WOMEN&apos;S TOUR</span>
-                </button>
-              </div>
-              <div className="flex items-center justify-center gap-2 font-mono text-xs text-slate-400">
-                <span>
-                  Active Division: <b className="text-[#FFD700]">{divisionLabel}</b> ·{' '}
-                  <span className="text-[#00E5FF] font-semibold tabular-nums">{divisionRosterCount}</span> Pro Riders
-                  {isCustomRosterActive ? ' (Custom CSV)' : ''}
-                </span>
-                {onOpenRiderDatabase && (
-                  <button
-                    type="button"
-                    data-testid="title-open-rider-db-btn"
-                    title="Rider Database CSV Import/Export, Team Colors & Phenotype Guide"
-                    onClick={() => {
-                      soundManager.playClick();
-                      onOpenRiderDatabase();
-                    }}
-                    className={`border px-1.5 py-0.5 font-mono text-[10px] transition-colors cursor-pointer ${
-                      isCustomRosterActive
-                        ? 'border-amber-400/70 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-                        : 'border-[#2C3B59] bg-[#1A2234]/80 text-slate-400 hover:text-slate-200 hover:border-slate-500'
-                    }`}
+        <div className="p-4 sm:p-5 relative">
+          {/* Top Utility Bar: Graphics Preset (left) + Google Sign-In / How to Play / Privacy Policy (right) */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 mb-2 border-b border-[#2C3B59]/70">
+            <div className="flex items-center gap-2">
+              {onChangeGraphicsPreset && (
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400 font-bold whitespace-nowrap">
+                    Graphics
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Graphics Preset"
+                    data-testid="title-graphics-quality-group"
+                    className="inline-flex border-2 border-[#2C3B59] bg-[#1A2234] p-0.5 shadow-[2px_2px_0px_#070B14]"
                   >
-                    🗄️ DB
-                  </button>
-                )}
-              </div>
+                    {GRAPHICS_PRESET_TIERS_ORDERED.map((tier) => {
+                      const cfg = GRAPHICS_PRESETS[tier];
+                      const active = graphicsPreset === tier;
+                      return (
+                        <button
+                          key={tier}
+                          type="button"
+                          data-testid={`title-graphics-quality-${tier}`}
+                          aria-pressed={active}
+                          title={`${cfg.label}: ${cfg.description}`}
+                          onClick={() => {
+                            if (graphicsPreset !== tier) {
+                              soundManager.playClick();
+                              onChangeGraphicsPreset(tier);
+                            }
+                          }}
+                          className={`px-2 py-0.5 font-mono text-[10px] font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-[#00E5FF] text-[#121824]'
+                              : 'text-slate-300 hover:text-white hover:bg-[#243049]'
+                          }`}
+                        >
+                          {cfg.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
 
-              {/* Left-aligned compact Training Ride button just above the checkered divider */}
-              <div className="mt-2 md:mt-0 md:absolute md:left-0 md:bottom-0 flex items-center justify-start">
-                <button
-                  type="button"
-                  data-testid="home-training-ride-btn"
-                  title="Non-competitive team paceline workout with adjustable pull rotations and effort zones"
-                  onClick={() => {
-                    soundManager.playClick();
-                    onStartTrainingRide();
-                  }}
-                  className="px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#00E5FF]/65 hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-[#00E5FF] hover:text-white font-pixel text-[10px] sm:text-[11px] flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
-                >
-                  <span>🚴</span>
-                  <span>TRAINING RIDE</span>
-                </button>
-              </div>
-
-              {/* Right-aligned Google Sign-In / Drive Sync control just above the checkered divider */}
+            <div className="flex flex-wrap items-center justify-end gap-2">
               {cloudSyncStatus !== 'offline-file' && (onGoogleSignIn || onOpenCloudSync) && (
-                <div className="mt-2 md:mt-0 md:absolute md:right-0 md:bottom-0 flex items-center justify-end">
+                <>
                   {!cloudUser && onGoogleSignIn ? (
                     <GoogleSignInButton
                       onClick={onGoogleSignIn}
@@ -352,16 +225,159 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                       </span>
                     </button>
                   ) : null}
-                </div>
+                </>
+              )}
+
+              {onOpenPlayerGuide && (
+                <button
+                  type="button"
+                  data-testid="title-open-guide-btn"
+                  title="Open the How to Play guide and keyboard shortcuts"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenPlayerGuide();
+                  }}
+                  className="px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
+                >
+                  <BookOpen className="w-3.5 h-3.5 text-[#00E5FF] shrink-0" aria-hidden="true" />
+                  <span>How to Play</span>
+                </button>
+              )}
+
+              {onOpenPrivacyPolicy && (
+                <button
+                  type="button"
+                  data-testid="title-open-privacy-btn"
+                  title="Read the Chasse Patate Privacy Policy"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenPrivacyPolicy();
+                  }}
+                  className="px-2 py-1 text-slate-400 hover:text-[#00E5FF] font-mono text-[11px] underline underline-offset-2 flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
+                >
+                  <Shield className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span>Privacy Policy</span>
+                </button>
               )}
             </div>
           </div>
 
-          <div className="checkered-divider opacity-45 mb-3.5" aria-hidden="true" />
+          {/* Centerpiece Pixel-Art Logo Showcase */}
+          <div className="text-center mb-4 pt-1 relative">
+            <h1 className="sr-only">Chasse Patate: World Tour Racing</h1>
+            <div className="relative mx-auto max-w-[440px] py-1 px-2 flex flex-col items-center">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-10 inset-y-3 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,215,0,0.14)_0%,rgba(0,229,255,0.06)_45%,rgba(18,24,36,0)_75%)]"
+              />
+              <img
+                src={logoImg}
+                alt="Chasse Patate: World Tour Racing"
+                referrerPolicy="no-referrer"
+                data-testid="title-brand-logo"
+                className="pixelated relative z-10 w-full max-w-[300px] sm:max-w-[360px] md:max-w-[390px] h-auto object-contain select-none drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]"
+              />
+            </div>
 
-          {/* Primary 4 Ride Mode Cards */}
+            {/* Men's / Women's Tour Toggle + Training Ride Secondary Action */}
+            <div className="mt-3 flex flex-col items-center gap-2">
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <div
+                  role="group"
+                  aria-label="Tour Division Toggle"
+                  className="inline-flex border-2 border-[#2C3B59] bg-[#1A2234] p-0.5 shadow-[3px_3px_0px_#070B14]"
+                >
+                  <button
+                    type="button"
+                    data-testid="division-toggle-mens"
+                    aria-pressed={tourDivision === 'mens'}
+                    onClick={() => {
+                      if (tourDivision !== 'mens') {
+                        soundManager.playClick();
+                        onChangeTourDivision('mens');
+                      }
+                    }}
+                    className={`px-4 py-1.5 font-pixel text-xs md:text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
+                      tourDivision === 'mens'
+                        ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] text-[#121824] font-bold shadow-xs'
+                        : 'bg-transparent text-slate-300 hover:text-[#FFD700] hover:bg-[#121824]'
+                    }`}
+                  >
+                    MEN&apos;S TOUR
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="division-toggle-womens"
+                    aria-pressed={tourDivision === 'womens'}
+                    onClick={() => {
+                      if (tourDivision !== 'womens') {
+                        soundManager.playClick();
+                        onChangeTourDivision('womens');
+                      }
+                    }}
+                    className={`px-4 py-1.5 font-pixel text-xs md:text-[13px] transition-colors cursor-pointer whitespace-nowrap ${
+                      tourDivision === 'womens'
+                        ? 'bg-[#00E5FF] text-[#121824] font-bold shadow-xs'
+                        : 'bg-transparent text-slate-300 hover:text-[#00E5FF] hover:bg-[#121824]'
+                    }`}
+                  >
+                    WOMEN&apos;S TOUR
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="home-training-ride-btn"
+                  title="Non-competitive team paceline workout with adjustable pull rotations and effort zones"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onStartTrainingRide();
+                  }}
+                  className="px-3.5 py-2 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#00E5FF]/60 hover:border-[#00E5FF] shadow-[3px_3px_0px_#070B14] text-[#00E5FF] hover:text-white font-pixel text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
+                >
+                  <Activity className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>TRAINING RIDE</span>
+                  <span aria-hidden="true">→</span>
+                </button>
+              </div>
+
+              <div className="flex items-center justify-center gap-2 font-mono text-xs text-slate-400">
+                <span>
+                  Active Division: <b className="text-[#FFD700]">{divisionLabel}</b> ·{' '}
+                  <span className="text-[#00E5FF] font-semibold tabular-nums">
+                    {divisionRosterCount}
+                  </span>{' '}
+                  Pro Riders
+                  {isCustomRosterActive ? ' (Custom CSV)' : ''}
+                </span>
+                {onOpenRiderDatabase && (
+                  <button
+                    type="button"
+                    data-testid="title-open-rider-db-btn"
+                    title="Rider Database CSV Import/Export, Team Colors & Phenotype Guide"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onOpenRiderDatabase();
+                    }}
+                    className={`border px-1.5 py-0.5 font-mono text-[10px] inline-flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                      isCustomRosterActive
+                        ? 'border-amber-400/70 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                        : 'border-[#2C3B59] bg-[#1A2234]/80 text-slate-400 hover:text-slate-200 hover:border-slate-500'
+                    }`}
+                  >
+                    <Database className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    <span>DB</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="checkered-divider opacity-45 mb-4" aria-hidden="true" />
+
+          {/* Primary 4 Ride Mode Cards (Unified Dark Navy Arcade Surfaces) */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3.5">
-            {/* 1. SINGLE RACE (Primary Hero CTA) */}
+            {/* 1. SINGLE RACE */}
             <button
               type="button"
               data-testid="home-single-race-btn"
@@ -369,25 +385,28 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onStartSingleRace();
               }}
-              className="p-4 bg-gradient-to-b from-[#FFD700] via-[#FF8C00] to-[#FF5500] hover:from-[#FFE44D] hover:via-[#FFA01A] hover:to-[#FF6A1A] text-left border-3 border-[#FFE97F] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
+              className="h-full p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#FF8C00]/80 hover:border-[#FFA040] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(255,140,0,0.2)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
             >
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-pixel text-[10px] bg-[#121824] text-[#FFD700] border border-[#070B14] px-1.5 py-0.5 font-bold uppercase">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="font-pixel text-[10px] bg-[#121824] text-[#FFA040] border border-[#FF8C00]/55 px-1.5 py-0.5 font-bold uppercase whitespace-nowrap">
                     ONE-DAY CLASSIC
                   </span>
-                  <span className="text-2xl group-hover:scale-110 transition-transform">🚩</span>
+                  <Flag
+                    className="w-4 h-4 text-[#FFA040]/85 group-hover:text-[#FFA040] shrink-0 transition-colors"
+                    aria-hidden="true"
+                  />
                 </div>
-                <h2 className="font-pixel text-lg text-[#121824] mb-1">
+                <h2 className="font-pixel text-lg text-[#FFA040] mb-1.5 leading-tight">
                   SINGLE RACE
                 </h2>
-                <p className="font-mono text-[13px] text-[#121824]/90 font-medium leading-snug">
+                <p className="font-mono text-[13px] text-slate-300 leading-snug">
                   Race any GPX stage or classic course — Team Race, World Champs, Nationals, or Elite field.
                 </p>
               </div>
-              <div className="mt-4 pt-2.5 border-t border-[#121824]/25 flex items-center justify-between font-pixel text-[11px] text-[#121824] font-bold">
+              <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#FFA040] font-bold">
                 <span>PICK COURSE</span>
-                <span className="text-base font-bold">→</span>
+                <span className="text-base" aria-hidden="true">→</span>
               </div>
             </button>
 
@@ -399,16 +418,19 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onStartStageRace();
               }}
-              className="p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#FFD700]/70 hover:border-[#FFD700] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
+              className="h-full p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#FFD700]/75 hover:border-[#FFD700] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(255,215,0,0.18)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
             >
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-pixel text-[10px] bg-[#121824] text-[#FFD700] border border-[#FFD700]/50 px-1.5 py-0.5 font-bold uppercase">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="font-pixel text-[10px] bg-[#121824] text-[#FFD700] border border-[#FFD700]/50 px-1.5 py-0.5 font-bold uppercase whitespace-nowrap">
                     MULTI-STAGE TOUR
                   </span>
-                  <span className="text-2xl group-hover:scale-110 transition-transform">🏆</span>
+                  <Trophy
+                    className="w-4 h-4 text-[#FFD700]/85 group-hover:text-[#FFD700] shrink-0 transition-colors"
+                    aria-hidden="true"
+                  />
                 </div>
-                <h2 className="font-pixel text-lg text-[#FFD700] mb-1">
+                <h2 className="font-pixel text-lg text-[#FFD700] mb-1.5 leading-tight">
                   STAGE RACE
                 </h2>
                 <p className="font-mono text-[13px] text-slate-300 leading-snug">
@@ -417,7 +439,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               </div>
               <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#FFD700] font-bold">
                 <span>SELECT TOUR</span>
-                <span className="text-base">→</span>
+                <span className="text-base" aria-hidden="true">→</span>
               </div>
             </button>
 
@@ -429,18 +451,21 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onStartSeason();
               }}
-              className="p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#00E5FF]/70 hover:border-[#00E5FF] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
+              className="h-full p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#00E5FF]/75 hover:border-[#00E5FF] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(0,229,255,0.18)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
             >
               <div>
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-pixel text-[10px] bg-[#121824] text-[#00E5FF] border border-[#00E5FF]/50 px-1.5 py-0.5 font-bold uppercase">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="font-pixel text-[10px] bg-[#121824] text-[#00E5FF] border border-[#00E5FF]/50 px-1.5 py-0.5 font-bold uppercase whitespace-nowrap">
                     {activeSeasonsCount > 0
-                      ? `🗓️ ${activeSeasonsCount} ACTIVE SEASON${activeSeasonsCount === 1 ? '' : 'S'}`
+                      ? `${activeSeasonsCount} ACTIVE SEASON${activeSeasonsCount === 1 ? '' : 'S'}`
                       : '9-EVENT CAMPAIGN'}
                   </span>
-                  <span className="text-2xl group-hover:scale-110 transition-transform">🌍</span>
+                  <Globe
+                    className="w-4 h-4 text-[#00E5FF]/85 group-hover:text-[#00E5FF] shrink-0 transition-colors"
+                    aria-hidden="true"
+                  />
                 </div>
-                <h2 className="font-pixel text-lg text-[#00E5FF] mb-1">
+                <h2 className="font-pixel text-lg text-[#00E5FF] mb-1.5 leading-tight">
                   SEASON
                 </h2>
                 <p className="font-mono text-[13px] text-slate-300 leading-snug">
@@ -449,7 +474,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               </div>
               <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#00E5FF] font-bold">
                 <span>{activeSeasonsCount > 0 ? 'OPEN SEASON' : 'START SEASON'}</span>
-                <span className="text-base">→</span>
+                <span className="text-base" aria-hidden="true">→</span>
               </div>
             </button>
 
@@ -461,32 +486,35 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onOpenSavedRides();
               }}
-              className={`p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group ${
-                savedEventsCount > 0 || hasUnsavedFitBackup || recentFitBackupsCount > 0
-                  ? 'border-emerald-400/75 hover:border-emerald-400'
-                  : 'border-[#3A4D73] hover:border-slate-300'
+              className={`h-full p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 shadow-[4px_4px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group ${
+                hasSavedItems
+                  ? 'border-emerald-400/75 hover:border-emerald-400 hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(52,211,153,0.18)]'
+                  : 'border-[#3A4D73] hover:border-emerald-400/70 hover:shadow-[2px_2px_0px_#070B14,0_0_16px_rgba(52,211,153,0.14)]'
               }`}
             >
               <div>
-                <div className="flex items-center justify-between mb-2">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
                   <span
-                    className={`font-pixel text-[10px] bg-[#121824] border px-1.5 py-0.5 font-bold uppercase ${
-                      savedEventsCount > 0 || hasUnsavedFitBackup || recentFitBackupsCount > 0
+                    className={`font-pixel text-[10px] bg-[#121824] border px-1.5 py-0.5 font-bold uppercase whitespace-nowrap ${
+                      hasSavedItems
                         ? 'text-emerald-300 border-emerald-400/60'
                         : 'text-slate-300 border-[#3A4D73]'
                     }`}
                   >
                     {savedEventsCount > 0
-                      ? `💾 ${savedEventsCount} SAVED`
+                      ? `${savedEventsCount} SAVED`
                       : recentFitBackupsCount > 0
-                      ? `💾 ${recentFitBackupsCount} FIT BACKUP${recentFitBackupsCount === 1 ? '' : 'S'}`
+                      ? `${recentFitBackupsCount} FIT BACKUP${recentFitBackupsCount === 1 ? '' : 'S'}`
                       : hasUnsavedFitBackup
-                      ? '💾 .FIT BACKUP'
-                      : '💾 SAVED EVENTS'}
+                      ? '.FIT BACKUP'
+                      : 'SAVED EVENTS'}
                   </span>
-                  <span className="text-2xl group-hover:scale-110 transition-transform">⏯️</span>
+                  <Play
+                    className="w-4 h-4 text-emerald-300/85 group-hover:text-emerald-300 shrink-0 transition-colors"
+                    aria-hidden="true"
+                  />
                 </div>
-                <h2 className="font-pixel text-lg text-emerald-300 mb-1 leading-tight">
+                <h2 className="font-pixel text-lg text-emerald-300 mb-1.5 leading-tight">
                   CONTINUE RIDE
                 </h2>
                 <p className="font-mono text-[13px] text-slate-300 leading-snug">
@@ -505,7 +533,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     ? 'VIEW FIT BACKUPS'
                     : 'VIEW SAVES'}
                 </span>
-                <span className="text-base">→</span>
+                <span className="text-base" aria-hidden="true">→</span>
               </div>
             </button>
           </div>
@@ -526,15 +554,15 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               className="px-3 py-2.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer"
             >
               <div className="min-w-0">
-                <div className="font-pixel text-[11px] text-[#00E5FF] flex items-center gap-1.5">
-                  <span>🗺️</span>
+                <div className="font-pixel text-[11px] text-[#00E5FF] flex items-center gap-1.5 whitespace-nowrap">
+                  <MapIcon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>ROUTES &amp; GPX STUDIO</span>
                 </div>
                 <div className="text-xs text-slate-300 truncate mt-0.5 tabular-nums">
                   {activeRoute.name} · {activeRoute.totalDistanceKm}km (+{activeRoute.totalAscentMeters}m)
                 </div>
               </div>
-              <span className="font-pixel text-xs text-[#00E5FF] shrink-0">→</span>
+              <span className="font-pixel text-xs text-[#00E5FF] shrink-0" aria-hidden="true">→</span>
             </button>
 
             {/* Pro Riders Roster */}
@@ -548,8 +576,8 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               className="px-3 py-2.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#FF8C00] shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer"
             >
               <div className="min-w-0">
-                <div className="font-pixel text-[11px] text-[#FFA040] flex items-center gap-1.5">
-                  <span>🚴</span>
+                <div className="font-pixel text-[11px] text-[#FFA040] flex items-center gap-1.5 whitespace-nowrap">
+                  <Bike className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>PRO RIDERS ({divisionRosterCount})</span>
                 </div>
                 <div className="text-xs text-slate-300 truncate mt-0.5 flex items-center gap-1.5 tabular-nums">
@@ -562,7 +590,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                   <span className="text-[#FFD700] shrink-0">★{ratingInfo.rating.toFixed(1)}</span>
                 </div>
               </div>
-              <span className="font-pixel text-xs text-[#FFA040] shrink-0">→</span>
+              <span className="font-pixel text-xs text-[#FFA040] shrink-0" aria-hidden="true">→</span>
             </button>
 
             {/* BLE & CP Curve Lab */}
@@ -580,8 +608,8 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               }`}
             >
               <div className="min-w-0">
-                <div className="font-pixel text-[11px] text-[#FFD700] flex items-center gap-1.5">
-                  <span>📡</span>
+                <div className="font-pixel text-[11px] text-[#FFD700] flex items-center gap-1.5 whitespace-nowrap">
+                  <Bluetooth className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>{isTrainerConnected ? 'TRAINER LIVE · BLE & CP' : 'BLE & CP CURVE LAB'}</span>
                 </div>
                 <div className="text-xs text-slate-300 truncate mt-0.5 tabular-nums">
@@ -590,7 +618,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     : `CP ${userPowerProfile.userCpWatts}W → ${selectedPlayerRider.criticalPower}W · Max ${userPowerProfile.userMaxSprintWatts}W → ${proSprintWatts}W`}
                 </div>
               </div>
-              <span className="font-pixel text-xs text-[#FFD700] shrink-0">→</span>
+              <span className="font-pixel text-xs text-[#FFD700] shrink-0" aria-hidden="true">→</span>
             </button>
 
             {/* Trainer Race History & Palmares */}
@@ -608,8 +636,8 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               }`}
             >
               <div className="min-w-0">
-                <div className="font-pixel text-[11px] text-[#FFD700] flex items-center gap-1.5">
-                  <span>🏆</span>
+                <div className="font-pixel text-[11px] text-[#FFD700] flex items-center gap-1.5 whitespace-nowrap">
+                  <Award className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>RACE HISTORY</span>
                 </div>
                 <div className="text-xs text-slate-300 truncate mt-0.5 tabular-nums">
@@ -618,7 +646,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     : 'Palmares, PRs & Trophy Cabinet'}
                 </div>
               </div>
-              <span className="font-pixel text-xs text-[#FFD700] shrink-0">→</span>
+              <span className="font-pixel text-xs text-[#FFD700] shrink-0" aria-hidden="true">→</span>
             </button>
           </div>
         </div>

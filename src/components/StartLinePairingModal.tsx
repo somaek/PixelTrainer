@@ -4,8 +4,10 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
+import { Bike, Bluetooth, Cpu, Heart, Lock, Play, SlidersHorizontal } from 'lucide-react';
 import {
   BluetoothTelemetryState,
+  CourseRoute,
   UserPowerProfile,
 } from '../game/types.ts';
 import { ProRiderDefinition } from '../game/rosterData.ts';
@@ -52,7 +54,69 @@ import {
   clampPlayerHeightCm,
   getRiderHeightCm,
 } from '../game/riderPhysique.ts';
+import { formatStartFinishSummary } from '../game/gpxLocation.ts';
 import { soundManager } from '../game/audio.ts';
+
+function normalizeRouteToken(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[→\-–—·:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatDeduplicatedStageRouteName(
+  route: CourseRoute,
+  stageNumber: number,
+  tourName?: string
+): string {
+  const startFinish = formatStartFinishSummary(route);
+  let cleaned = (route.name || '').trim();
+
+  const seriesName = route.raceSeriesName?.trim();
+  const tourTrim = (tourName || '').trim();
+  const tourBase = tourTrim.replace(/\b20\d{2}\b/g, '').trim();
+  const prefixes = [tourTrim, tourBase, seriesName].filter(
+    (p): p is string => Boolean(p && p.length >= 3)
+  );
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const beforeStage = cleaned;
+    cleaned = cleaned.replace(/^stage\s*\d+\s*(?:[·:\-–—]+\s*)?/i, '').trim();
+    if (cleaned !== beforeStage) changed = true;
+
+    for (const prefix of prefixes) {
+      const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`^${escaped}\\s*(?:[·:\\-–—]+\\s*)?`, 'i');
+      const next = cleaned.replace(re, '').trim();
+      if (next !== cleaned) {
+        cleaned = next;
+        changed = true;
+      }
+    }
+  }
+
+  if (!cleaned) {
+    return startFinish ? `Stage ${stageNumber}: ${startFinish}` : `Stage ${stageNumber}`;
+  }
+
+  if (startFinish) {
+    const cleanedNorm = normalizeRouteToken(cleaned);
+    const sfNorm = normalizeRouteToken(startFinish);
+    const startNorm = normalizeRouteToken(route.startLocation || '');
+    const finishNorm = normalizeRouteToken(route.finishLocation || '');
+    if (
+      cleanedNorm === sfNorm ||
+      (startNorm && finishNorm && startNorm === finishNorm && cleanedNorm === startNorm)
+    ) {
+      return `Stage ${stageNumber}: ${startFinish}`;
+    }
+  }
+
+  return `Stage ${stageNumber}: ${cleaned}`;
+}
 
 export interface StartLineFatigueContext {
   fatigue: number;
@@ -276,6 +340,26 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
     onConnectTrainer();
   };
 
+  const stageNumber =
+    pendingLaunch.kind === 'stage-race-stage' ||
+    pendingLaunch.kind === 'resume-stage-race-mid'
+      ? Math.min(
+          pendingLaunch.saveData.currentStageIndex + 1,
+          Math.max(1, pendingLaunch.saveData.tour.stages.length)
+        )
+      : null;
+
+  const summaryRouteTitle =
+    stageNumber !== null &&
+    (pendingLaunch.kind === 'stage-race-stage' ||
+      pendingLaunch.kind === 'resume-stage-race-mid')
+      ? formatDeduplicatedStageRouteName(
+          summary.route,
+          stageNumber,
+          pendingLaunch.saveData.tour.name
+        )
+      : summary.route.name;
+
   return (
     <div
       role="dialog"
@@ -287,7 +371,7 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
       <div className="pixel-box-navy w-full max-w-3xl max-h-[94vh] flex flex-col overflow-hidden text-slate-100 shadow-2xl my-auto">
         <div className="racing-stripe-bar flex-shrink-0" />
 
-        <div className="p-4 sm:p-5 flex-1 min-h-0 flex flex-col overflow-y-auto gap-3.5">
+        <div className="p-4 sm:p-5 flex-1 min-h-0 flex flex-col overflow-y-auto cp-scrollbar gap-3.5">
           {/* Header */}
           <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b-2 border-[#2C3B59]">
             <div className="min-w-0">
@@ -409,7 +493,7 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                 {summary.stageLabel ? ` · ${summary.stageLabel}` : ''}
               </div>
               <div className="font-bold text-white text-[13px] truncate mt-0.5">
-                {summary.route.name}
+                {summaryRouteTitle}
               </div>
               <div className="text-slate-300 tabular-nums mt-0.5">
                 {summary.route.totalDistanceKm} km · +{summary.route.totalAscentMeters}m D+ ·{' '}
@@ -441,7 +525,8 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="font-pixel text-xs text-[#00E5FF] flex items-center gap-2 flex-wrap">
-                    <span>🚴 SMART TRAINER / POWER METER</span>
+                    <Bike className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>SMART TRAINER / POWER METER</span>
                     <span
                       className={`text-[10px] font-bold px-1.5 py-0.5 ${
                         isTrainerConnected
@@ -486,9 +571,10 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                     data-testid="start-line-pair-trainer-inline-btn"
                     disabled={isTrainerConnecting || !bleState.supported}
                     onClick={handleTriggerPairTrainer}
-                    className="pixel-btn bg-[#00E5FF] hover:bg-[#33ECFF] disabled:opacity-45 text-[#121824] font-pixel text-[11px] font-bold px-3 py-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                    className="pixel-btn bg-[#00E5FF] hover:bg-[#33ECFF] disabled:opacity-45 text-[#121824] font-pixel text-[11px] font-bold px-3 py-1.5 cursor-pointer shrink-0 whitespace-nowrap inline-flex items-center gap-1.5"
                   >
-                    {isTrainerConnecting ? 'PAIRING...' : '📡 PAIR TRAINER'}
+                    <Bluetooth className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>{isTrainerConnecting ? 'PAIRING...' : 'PAIR TRAINER'}</span>
                   </button>
                 )}
               </div>
@@ -526,7 +612,8 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
             <div className="p-3 bg-[#0B0F1A] border-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="font-pixel text-xs text-rose-400 flex items-center gap-2 flex-wrap">
-                  <span>❤️ HEART RATE MONITOR</span>
+                  <Heart className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>HEART RATE MONITOR</span>
                   {bleState.hrStatus === 'connected' && (
                     <span className="bg-emerald-600 text-white px-1.5 py-0.5 text-[10px] font-bold">
                       CONNECTED
@@ -562,9 +649,10 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                     soundManager.playClick();
                     onConnectHr();
                   }}
-                  className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] disabled:opacity-45 text-rose-200 border-[#E52521]/70 font-pixel text-[11px] px-3 py-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                  className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] disabled:opacity-45 text-rose-200 border-[#E52521]/70 font-pixel text-[11px] px-3 py-1.5 cursor-pointer shrink-0 whitespace-nowrap inline-flex items-center gap-1.5"
                 >
-                  {bleState.hrStatus === 'connecting' ? 'PAIRING...' : '❤️ PAIR HRM'}
+                  <Heart className="w-3.5 h-3.5 shrink-0 text-rose-400" aria-hidden="true" />
+                  <span>{bleState.hrStatus === 'connecting' ? 'PAIRING...' : 'PAIR HRM'}</span>
                 </button>
               )}
 
@@ -589,8 +677,9 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
               className="w-full px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-left hover:bg-[#1A2234] transition-colors cursor-pointer"
             >
               <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                <span className="font-pixel text-[11px] text-[#FFD700]">
-                  ⚙️ CP CURVE &amp; BIKE SETTINGS
+                <span className="font-pixel text-[11px] text-[#FFD700] inline-flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>CP CURVE &amp; BIKE SETTINGS</span>
                 </span>
                 <span className="text-xs text-slate-300 tabular-nums">
                   CP {profile.userCpWatts}W · Max {profile.userMaxSprintWatts}W · Slope{' '}
@@ -1140,11 +1229,15 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                   }}
                   className="pixel-btn text-sm sm:text-base py-2.5 px-6 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-pixel font-bold flex items-center gap-2 cursor-pointer shadow-lg whitespace-nowrap"
                 >
-                  <span>🚩</span>
+                  <Play className="w-4 h-4 shrink-0 fill-current" aria-hidden="true" />
                   <span>
                     {summary.isResume
-                      ? 'RESUME RIDE (TRAINER LIVE)'
-                      : 'START RIDE (TRAINER LIVE)'}
+                      ? stageNumber !== null
+                        ? `RESUME STAGE ${stageNumber}`
+                        : 'RESUME RIDE'
+                      : stageNumber !== null
+                      ? `ROLL OUT STAGE ${stageNumber}!`
+                      : 'START RIDE'}
                   </span>
                 </button>
               ) : (
@@ -1157,9 +1250,9 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                       commitDraftNumbers(cpDraft, sprintDraft);
                       onStartRide();
                     }}
-                    className="pixel-btn text-xs sm:text-sm py-2.5 px-4 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] font-pixel font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                    className="pixel-btn text-xs sm:text-sm py-2.5 px-4 bg-[#1A2234] hover:bg-[#243049] text-[#00E5FF] hover:text-white border-[#00E5FF]/65 hover:border-[#00E5FF] font-pixel font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                   >
-                    <span>🤖</span>
+                    <Cpu className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>
                       {summary.isResume
                         ? 'RESUME IN AI SIM MODE'
@@ -1170,13 +1263,15 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                   <button
                     type="button"
                     data-testid="start-line-pair-primary-btn"
-                    disabled={isTrainerConnecting || !bleState.supported}
-                    onClick={handleTriggerPairTrainer}
-                    className="pixel-btn text-xs sm:text-sm py-2.5 px-5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 text-[#121824] font-pixel font-bold flex items-center gap-2 cursor-pointer shadow-lg whitespace-nowrap"
+                    disabled
+                    title="Pair your Smart Trainer in the card above to ride with live watts, or launch in AI Sim Mode"
+                    className="pixel-btn text-xs sm:text-sm py-2.5 px-5 bg-[#121824] text-slate-400 border-[#2C3B59] font-pixel font-bold flex items-center gap-2 whitespace-nowrap"
                   >
-                    <span>📡</span>
+                    <Lock className="w-3.5 h-3.5 shrink-0 text-slate-500" aria-hidden="true" />
                     <span>
-                      {isTrainerConnecting ? 'PAIRING TRAINER...' : 'PAIR SMART TRAINER'}
+                      {isTrainerConnecting
+                        ? 'PAIRING TRAINER...'
+                        : 'CONNECT TRAINER TO RIDE'}
                     </span>
                   </button>
                 </>

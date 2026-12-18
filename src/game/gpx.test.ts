@@ -449,4 +449,114 @@ test('buildMultiLapRoute repeats sectors, gpxProfile, gpxTrackPoints, and banner
   assert.deepEqual(getActiveLapNumber(fourLaps.totalDistanceKm * 1000 + 50, fourLaps), { currentLap: 4, totalLaps: 4 });
 });
 
+test('loadSavedRoutes caches parsed routes per storage instance without re-reading storage on hot reads', async () => {
+  const {
+    buildCustomizedRoute,
+    upsertSavedRoute,
+    deleteSavedRoute,
+    clearSavedRoutes,
+    invalidateSavedRoutesCache,
+    loadSavedRoutes,
+    SAVED_ROUTES_STORAGE_KEY,
+  } = await import('./savedRoutes.ts');
+
+  const createCountingStorage = () => {
+    const store = new Map<string, string>();
+    const counts = { getItem: 0, setItem: 0, removeItem: 0 };
+    return {
+      counts,
+      storage: {
+        getItem: (key: string) => {
+          counts.getItem += 1;
+          return store.get(key) ?? null;
+        },
+        setItem: (key: string, val: string) => {
+          counts.setItem += 1;
+          store.set(key, val);
+        },
+        removeItem: (key: string) => {
+          counts.removeItem += 1;
+          store.delete(key);
+        },
+      },
+      rawStore: store,
+    };
+  };
+
+  const parsed = parseGpx(SAMPLE_GPX_FLANDERS);
+  const smoothed = smoothElevationProfile(parsed.points, 250, 30);
+  const sectors = segmentProfileIntoSectors(smoothed, { granularity: 'balanced' });
+  const baseRoute = buildCustomizedRoute(
+    {
+      id: 'cache-test-base',
+      name: 'Cache Test Route',
+      description: 'Test route',
+      totalDistanceKm: parsed.totalDistanceKm,
+      totalAscentMeters: parsed.rawAscentMeters,
+      maxGradient: 0.12,
+      sectors,
+      isCustom: true,
+    },
+    { id: 'cached-1', name: 'Cached Course A', sectors }
+  );
+
+  const mockA = createCountingStorage();
+  const mockB = createCountingStorage();
+
+  // Seed mockA before first read so first loadSavedRoutes parses from storage once
+  const seededJson = JSON.stringify([baseRoute]);
+  mockA.rawStore.set(SAVED_ROUTES_STORAGE_KEY, seededJson);
+
+  const firstReadA = loadSavedRoutes(mockA.storage);
+  assert.equal(firstReadA.length, 1);
+  assert.equal(mockA.counts.getItem, 1, 'First read should query storage once');
+
+  // Repeated hot reads must hit the in-memory cache and never call storage.getItem again
+  for (let i = 0; i < 20; i++) {
+    const hot = loadSavedRoutes(mockA.storage);
+    assert.equal(hot.length, 1);
+    assert.equal(hot[0].name, 'Cached Course A');
+  }
+  assert.equal(mockA.counts.getItem, 1, 'Hot reads must not invoke storage.getItem or JSON.parse');
+
+  // Mutating returned array must not corrupt the module cache
+  firstReadA.push({ ...baseRoute, id: 'mutated-local-copy' });
+  assert.equal(loadSavedRoutes(mockA.storage).length, 1);
+
+  // Separate mock storage instance B stays isolated
+  assert.equal(loadSavedRoutes(mockB.storage).length, 0);
+  assert.equal(mockB.counts.getItem, 2); // checked SAVED_ROUTES_STORAGE_KEY + legacy ACTIVE_ROUTE_STORAGE_KEY once
+  assert.equal(loadSavedRoutes(mockB.storage).length, 0);
+  assert.equal(mockB.counts.getItem, 2, 'Empty cache should also avoid repeated getItem calls');
+
+  // upsertSavedRoute keeps cache fresh without extra storage.getItem reads
+  const routeB = buildCustomizedRoute(baseRoute, { id: 'cached-2', name: 'Cached Course B', sectors });
+  upsertSavedRoute(routeB, mockA.storage);
+  assert.equal(mockA.counts.getItem, 1);
+  assert.deepEqual(
+    loadSavedRoutes(mockA.storage).map((r) => r.id),
+    ['cached-2', 'cached-1']
+  );
+  assert.equal(mockA.counts.getItem, 1);
+  assert.equal(loadSavedRoutes(mockB.storage).length, 0, 'mockB must remain unaffected by mockA writes');
+
+  // deleteSavedRoute updates cache immediately
+  deleteSavedRoute('cached-1', mockA.storage);
+  assert.deepEqual(
+    loadSavedRoutes(mockA.storage).map((r) => r.id),
+    ['cached-2']
+  );
+  assert.equal(mockA.counts.getItem, 1);
+
+  // Explicit cache invalidation forces next read to inspect storage again
+  invalidateSavedRoutesCache(mockA.storage);
+  assert.equal(loadSavedRoutes(mockA.storage).length, 1);
+  assert.equal(mockA.counts.getItem, 2);
+
+  // clearSavedRoutes removes key and invalidates cache
+  clearSavedRoutes(mockA.storage);
+  assert.equal(loadSavedRoutes(mockA.storage).length, 0);
+  assert.equal(mockA.counts.removeItem, 1);
+});
+
 

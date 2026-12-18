@@ -393,6 +393,7 @@ import {
   loadSavedRoutes,
   upsertSavedRoute,
   deleteSavedRoute,
+  invalidateSavedRoutesCache,
   compactRouteForStorage,
   ACTIVE_ROUTE_STORAGE_KEY,
 } from './game/savedRoutes.ts';
@@ -1123,6 +1124,7 @@ export default function App() {
       setSeasonSlots(nextSeasonSlots);
       setSavedSingleRides(loadSavedSingleRides());
       setTrainerRaceHistory(loadTrainerRaceHistory());
+      invalidateSavedRoutesCache();
       setSavedRoutes(loadSavedRoutes());
       setSavedCustomTours(loadSavedStageRaces());
 
@@ -7899,25 +7901,27 @@ export default function App() {
       />
 
       {/* Google Drive Cloud Save & Conflict Resolution Modal */}
-      <CloudSyncModal
-        isOpen={isCloudSyncModalOpen}
-        onClose={() => setIsCloudSyncModalOpen(false)}
-        user={cloudUser}
-        syncStatus={cloudSyncStatus}
-        statusMessage={cloudStatusMessage}
-        localBundle={collectLocalCloudSaveBundle()}
-        remoteBundle={remoteCloudBundle}
-        remoteFileId={remoteCloudFileId}
-        lastSyncedAt={lastCloudSyncedAt}
-        isBusy={isCloudBusy}
-        onSignIn={handleGoogleSignIn}
-        onSignOut={handleGoogleSignOut}
-        onRefreshFromDrive={handleRefreshCloudFromDrive}
-        onUploadLocalToDrive={handleUploadLocalToDrive}
-        onRestoreFromDrive={handleRestoreFromDrive}
-        onMergeLocalAndDrive={handleMergeLocalAndDrive}
-        onDeleteDriveSave={handleDeleteDriveSave}
-      />
+      {isCloudSyncModalOpen && (
+        <CloudSyncModal
+          isOpen={true}
+          onClose={() => setIsCloudSyncModalOpen(false)}
+          user={cloudUser}
+          syncStatus={cloudSyncStatus}
+          statusMessage={cloudStatusMessage}
+          localBundle={collectLocalCloudSaveBundle()}
+          remoteBundle={remoteCloudBundle}
+          remoteFileId={remoteCloudFileId}
+          lastSyncedAt={lastCloudSyncedAt}
+          isBusy={isCloudBusy}
+          onSignIn={handleGoogleSignIn}
+          onSignOut={handleGoogleSignOut}
+          onRefreshFromDrive={handleRefreshCloudFromDrive}
+          onUploadLocalToDrive={handleUploadLocalToDrive}
+          onRestoreFromDrive={handleRestoreFromDrive}
+          onMergeLocalAndDrive={handleMergeLocalAndDrive}
+          onDeleteDriveSave={handleDeleteDriveSave}
+        />
+      )}
 
       {/* Trainer Race History & Career Palmares Modal */}
       <TrainerRaceHistoryModal
@@ -7946,67 +7950,69 @@ export default function App() {
       />
 
       {/* Continue Saved Ride & Events Modal */}
-      <SavedRidesModal
-        isOpen={isSavedRidesModalOpen}
-        savedTourSlots={savedTourSlots}
-        savedSingleRides={savedSingleRides}
-        onResumeStageRace={handleResumeSavedTourSlot}
-        onDiscardStageRace={handleDiscardSavedTourSlot}
-        onResumeSingleRide={handleResumeSingleRide}
-        onDeleteSingleRide={handleDeleteSingleRide}
-        savedSeasonSlots={seasonSlots}
-        onResumeSeasonSlot={handleSelectSeasonSlot}
-        onDiscardSeasonSlot={handleDeleteSeasonSlot}
-        recoverableFitRide={
-          savedFitBackup && savedFitBackup.records.length >= 2
-            ? (() => {
-                try {
-                  const stats = computeSummaryFromRecords(savedFitBackup.records, {
-                    startDistanceMeters: 0,
-                    ftpWatts: savedFitBackup.ftpWatts,
-                    totalElapsedSecondsOverride: savedFitBackup.totalElapsedSeconds,
-                  });
-                  return {
-                    routeName: savedFitBackup.routeName,
-                    durationSeconds: stats.durationSeconds,
-                    distanceMeters: stats.distanceMeters,
-                    sampleCount: stats.sampleCount,
-                  };
-                } catch {
-                  return null;
-                }
-              })()
-            : null
-        }
-        onDownloadRecoverableFit={handleDownloadBackupFit}
-        onDismissRecoverableFit={handleDismissBackupFit}
-        fitBackups={fitBackups}
-        intervalsStatus={intervalsStatus}
-        uploadingBackupId={uploadingBackupId}
-        onDownloadFitBackup={handleDownloadFitBackupById}
-        onUploadFitBackup={(id) => {
-          void handleUploadFitBackupById(id);
-        }}
-        onConnectIntervals={() => {
-          void handleConnectIntervals();
-        }}
-        onDeleteFitBackup={handleDeleteFitBackupById}
-        cloudUser={cloudUser}
-        cloudSyncStatus={cloudSyncStatus}
-        onGoogleSignIn={() => {
-          void handleGoogleSignIn();
-        }}
-        onOpenCloudSync={() => setIsCloudSyncModalOpen(true)}
-        onStartNewRide={() => {
-          setIsSavedRidesModalOpen(false);
-          setWizardFlow('single-race');
-          if (competitorMakeup === 'group-ride') {
-            setCompetitorMakeup('team');
+      {isSavedRidesModalOpen && (
+        <SavedRidesModal
+          isOpen={true}
+          savedTourSlots={savedTourSlots}
+          savedSingleRides={savedSingleRides}
+          onResumeStageRace={handleResumeSavedTourSlot}
+          onDiscardStageRace={handleDiscardSavedTourSlot}
+          onResumeSingleRide={handleResumeSingleRide}
+          onDeleteSingleRide={handleDeleteSingleRide}
+          savedSeasonSlots={seasonSlots}
+          onResumeSeasonSlot={handleSelectSeasonSlot}
+          onDiscardSeasonSlot={handleDeleteSeasonSlot}
+          recoverableFitRide={
+            savedFitBackup && savedFitBackup.records.length >= 2
+              ? (() => {
+                  try {
+                    const stats = computeSummaryFromRecords(savedFitBackup.records, {
+                      startDistanceMeters: 0,
+                      ftpWatts: savedFitBackup.ftpWatts,
+                      totalElapsedSecondsOverride: savedFitBackup.totalElapsedSeconds,
+                    });
+                    return {
+                      routeName: savedFitBackup.routeName,
+                      durationSeconds: stats.durationSeconds,
+                      distanceMeters: stats.distanceMeters,
+                      sampleCount: stats.sampleCount,
+                    };
+                  } catch {
+                    return null;
+                  }
+                })()
+              : null
           }
-          setWizardStep('route');
-        }}
-        onClose={() => setIsSavedRidesModalOpen(false)}
-      />
+          onDownloadRecoverableFit={handleDownloadBackupFit}
+          onDismissRecoverableFit={handleDismissBackupFit}
+          fitBackups={fitBackups}
+          intervalsStatus={intervalsStatus}
+          uploadingBackupId={uploadingBackupId}
+          onDownloadFitBackup={handleDownloadFitBackupById}
+          onUploadFitBackup={(id) => {
+            void handleUploadFitBackupById(id);
+          }}
+          onConnectIntervals={() => {
+            void handleConnectIntervals();
+          }}
+          onDeleteFitBackup={handleDeleteFitBackupById}
+          cloudUser={cloudUser}
+          cloudSyncStatus={cloudSyncStatus}
+          onGoogleSignIn={() => {
+            void handleGoogleSignIn();
+          }}
+          onOpenCloudSync={() => setIsCloudSyncModalOpen(true)}
+          onStartNewRide={() => {
+            setIsSavedRidesModalOpen(false);
+            setWizardFlow('single-race');
+            if (competitorMakeup === 'group-ride') {
+              setCompetitorMakeup('team');
+            }
+            setWizardStep('route');
+          }}
+          onClose={() => setIsSavedRidesModalOpen(false)}
+        />
+      )}
 
       {/* Full 3-Slot Stage Race Replacement Picker Modal */}
       <StageRaceSlotPickerModal

@@ -139,4 +139,27 @@
   .hud-layer-hidden * {
     pointer-events: none !important;
   }
+
+  .cp-scrollbar {
+    scrollbar-width: thin;
+    scrollbar-color: #2c3b59 #0b0f1a;
+  }
+
+  .cp-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .cp-scrollbar::-webkit-scrollbar-track {
+    background: #0b0f1a;
+  }
+
+  .cp-scrollbar::-webkit-scrollbar-thumb {
+    background: #2c3b59;
+    border-radius: 3px;
+  }
+
+  .cp-scrollbar::-webkit-scrollbar-thumb:hover {
+    background: #3a4d73;
+  }
 }

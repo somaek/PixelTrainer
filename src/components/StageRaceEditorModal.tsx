@@ -73,6 +73,62 @@ interface StageRaceEditorModalProps {
 
 type ProfileClickMode = 'kom' | 'sprint' | 'feed';
 
+function normalizeRouteToken(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[→\-–—·:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getStageDisplayTitle(stage: StageRaceStage, tourName: string): string {
+  const startFinish = formatStartFinishSummary(stage.route || stage);
+  let cleaned = (stage.name || '').trim();
+
+  const seriesName = stage.route?.raceSeriesName?.trim();
+  const tourBase = tourName.replace(/\b20\d{2}\b/g, '').trim();
+  const prefixes = [tourName.trim(), tourBase, seriesName].filter(
+    (p): p is string => Boolean(p && p.length >= 3)
+  );
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const beforeStage = cleaned;
+    cleaned = cleaned.replace(/^stage\s*\d+\s*(?:[·:\-–—]+\s*)?/i, '').trim();
+    if (cleaned !== beforeStage) changed = true;
+
+    for (const prefix of prefixes) {
+      const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`^${escaped}\\s*(?:[·:\\-–—]+\\s*)?`, 'i');
+      const next = cleaned.replace(re, '').trim();
+      if (next !== cleaned) {
+        cleaned = next;
+        changed = true;
+      }
+    }
+  }
+
+  if (!cleaned) {
+    return startFinish || `Stage ${stage.stageNumber}`;
+  }
+
+  if (startFinish) {
+    const cleanedNorm = normalizeRouteToken(cleaned);
+    const sfNorm = normalizeRouteToken(startFinish);
+    const startNorm = normalizeRouteToken((stage.route || stage).startLocation || '');
+    const finishNorm = normalizeRouteToken((stage.route || stage).finishLocation || '');
+    if (
+      cleanedNorm === sfNorm ||
+      (startNorm && finishNorm && startNorm === finishNorm && cleanedNorm === startNorm)
+    ) {
+      return startFinish;
+    }
+  }
+
+  return cleaned;
+}
+
 export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
   isOpen,
   tourDivision = 'mens',
@@ -91,6 +147,10 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
   const [selectedStageId, setSelectedStageId] = useState<string>(
     initialTour.stages[0]?.id || ''
   );
+  const [isEditMode, setIsEditMode] = useState<boolean>(
+    initialTour.stages.length === 0
+  );
+  const [isBannerPanelOpen, setIsBannerPanelOpen] = useState<boolean>(true);
   const [clickMode, setClickMode] = useState<ProfileClickMode>('kom');
   const [komCategory, setKomCategory] = useState<KomCategory>('cat2');
   const [bannerNameInput, setBannerNameInput] = useState<string>('');
@@ -421,6 +481,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     setStageErrors({});
     setSelectedStageId('');
     setStageRouteFilter('');
+    setIsEditMode(true);
     setShowAddStagePicker(true);
     setJsonNotice({
       type: 'success',
@@ -730,172 +791,44 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     >
       <div className="max-w-6xl w-full pixel-box-navy overflow-hidden relative z-10 shadow-2xl my-auto max-h-[95vh] flex flex-col text-slate-100">
         <div className="racing-stripe-bar flex-shrink-0" />
-        <div className="p-4 sm:p-5 flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Header Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#2C3B59] mb-2.5 flex-shrink-0">
-            <div className="min-w-0">
-              <div className="font-pixel text-[11px] text-[#00E5FF] uppercase tracking-widest">
-                ★ STAGE RACE · STEP 1 OF 3: SELECT STAGE RACE &amp; BANNERS ·{' '}
-                {tourDivision === 'womens' ? "WOMEN'S WORLDTOUR" : "MEN'S WORLDTOUR"} ★
-              </div>
-              <div className="flex items-center gap-2 flex-wrap mt-0.5">
-                {/* Flag / Badge Emoji Picker */}
-                <div className="relative" ref={flagPickerRef}>
-                  <button
-                    type="button"
-                    data-testid="stage-race-flag-picker-btn"
-                    onClick={() => {
-                      soundManager.playClick();
-                      setFlagSearch('');
-                      setCustomEmojiInput('');
-                      setShowFlagPicker((prev) => !prev);
-                    }}
-                    title="Choose a country flag or icon badge for this Stage Race"
-                    aria-label="Choose Stage Race Flag"
-                    aria-expanded={showFlagPicker}
-                    className="h-[34px] px-2 bg-[#0B0F1A] hover:bg-[#161E2E] border-2 border-[#2C3B59] hover:border-[#00E5FF] text-base flex items-center gap-1 cursor-pointer focus:outline-none focus:border-[#00E5FF]"
-                  >
-                    <span className="leading-none">{getTourBadgeEmoji(tour)}</span>
-                    <span className="text-[10px] font-mono text-slate-400">▾</span>
-                  </button>
+        <div className="p-4 flex-1 min-h-0 flex flex-col overflow-hidden">
+          <input
+            type="file"
+            ref={tourJsonInputRef}
+            onChange={handleImportTourJsonFile}
+            accept=".json,application/json"
+            className="hidden"
+          />
+          <input
+            type="file"
+            ref={gpxStageInputRef}
+            onChange={(e) => void handleUploadGpxStageFiles(e)}
+            accept=".gpx,application/gpx+xml,text/xml"
+            multiple
+            className="hidden"
+          />
 
-                  {showFlagPicker && (
-                    <div
-                      data-testid="stage-race-flag-picker-popover"
-                      className="absolute left-0 top-full mt-1.5 z-50 w-[300px] sm:w-[340px] bg-[#121824] border-2 border-[#00E5FF] shadow-[5px_5px_0px_#070B14] p-2.5 flex flex-col gap-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-pixel text-[10px] text-[#00E5FF] uppercase tracking-wider">
-                          TOUR FLAG / BADGE
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowFlagPicker(false)}
-                          className="text-xs font-mono text-slate-400 hover:text-white px-1 cursor-pointer"
-                          aria-label="Close flag picker"
-                        >
-                          ✕
-                        </button>
-                      </div>
+          {/* Compact Single-Row Top Bar */}
+          {(() => {
+            const activePresetEntry = STAGE_RACE_PRESETS.find((item) => item.id === tour.id);
+            const activeCustomEntry = !activePresetEntry
+              ? savedCustomTours.find((item) => item.id === tour.id)
+              : undefined;
+            const selectValue = activePresetEntry
+              ? activePresetEntry.id
+              : activeCustomEntry
+              ? activeCustomEntry.id
+              : '__custom__';
 
-                      <input
-                        type="text"
-                        data-testid="stage-race-flag-search-input"
-                        value={flagSearch}
-                        onChange={(e) => setFlagSearch(e.target.value)}
-                        placeholder="Search country (e.g. France, AUS, USA)..."
-                        autoFocus
-                        className="w-full px-2 py-1 bg-[#0B0F1A] border border-[#2C3B59] focus:border-[#00E5FF] focus:outline-none font-mono text-xs text-slate-100"
-                      />
-
-                      <div className="grid grid-cols-4 gap-1 max-h-48 overflow-y-auto pr-0.5">
-                        {filteredBadgeOptions.map((opt) => {
-                          const isSelected = getTourBadgeEmoji(tour) === opt.emoji;
-                          return (
-                            <button
-                              key={`${opt.code}-${opt.emoji}`}
-                              type="button"
-                              data-testid={`stage-race-flag-opt-${opt.code.toLowerCase()}`}
-                              title={opt.label}
-                              onClick={() => {
-                                soundManager.playClick();
-                                commitTour({ ...tour, badgeEmoji: opt.emoji });
-                                setShowFlagPicker(false);
-                              }}
-                              className={`px-1.5 py-1 border font-mono text-xs flex items-center justify-center gap-1 transition-colors cursor-pointer ${
-                                isSelected
-                                  ? 'bg-[#00E5FF]/20 border-[#00E5FF] text-white font-bold'
-                                  : 'bg-[#1A2234] hover:bg-[#243049] border-[#2C3B59] text-slate-200'
-                              }`}
-                            >
-                              <span className="text-sm leading-none">{opt.emoji}</span>
-                              <span className="text-[10px] text-slate-300">{opt.code}</span>
-                            </button>
-                          );
-                        })}
-                        {filteredBadgeOptions.length === 0 && (
-                          <div className="col-span-4 py-3 text-center font-mono text-xs text-slate-400">
-                            No matching country — paste any flag below.
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="pt-1.5 border-t border-[#2C3B59] flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          data-testid="stage-race-custom-emoji-input"
-                          value={customEmojiInput}
-                          onChange={(e) => setCustomEmojiInput(e.target.value)}
-                          placeholder="Or paste any flag/emoji..."
-                          maxLength={8}
-                          className="flex-1 min-w-0 px-2 py-1 bg-[#0B0F1A] border border-[#2C3B59] focus:border-[#00E5FF] focus:outline-none font-mono text-xs text-slate-100"
-                        />
-                        <button
-                          type="button"
-                          disabled={!customEmojiInput.trim()}
-                          onClick={() => {
-                            const val = customEmojiInput.trim();
-                            if (!val) return;
-                            soundManager.playClick();
-                            commitTour({ ...tour, badgeEmoji: val });
-                            setShowFlagPicker(false);
-                          }}
-                          className="px-2 py-1 bg-[#00E5FF] hover:bg-[#33ECFF] disabled:opacity-40 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer whitespace-nowrap"
-                        >
-                          SET
-                        </button>
-                        {tour.badgeEmoji && tour.badgeEmoji !== DEFAULT_TOUR_BADGE && (
-                          <button
-                            type="button"
-                            title="Reset to Trophy"
-                            onClick={() => {
-                              soundManager.playClick();
-                              commitTour({ ...tour, badgeEmoji: DEFAULT_TOUR_BADGE });
-                              setShowFlagPicker(false);
-                            }}
-                            className="px-1.5 py-1 bg-[#243049] hover:bg-[#2F3E5E] text-slate-200 border border-[#3A4D73] font-mono text-xs cursor-pointer"
-                          >
-                            🏆
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <input
-                  ref={tourNameInputRef}
-                  type="text"
-                  data-testid="stage-race-tour-name-input"
-                  value={tour.name}
-                  placeholder="Enter Stage Race Name..."
-                  onChange={(e) => commitTour({ ...tour, name: e.target.value })}
-                  className="font-pixel text-[17px] sm:text-[19px] text-[#FFD700] bg-[#0B0F1A] border-2 border-[#2C3B59] px-2 py-0.5 min-w-[240px] sm:min-w-[320px] focus:outline-none focus:border-[#00E5FF]"
-                />
-                <span className="font-mono text-[13px] text-slate-300 tabular-nums">
-                  {tour.stages.length} {tour.stages.length === 1 ? 'Stage' : 'Stages'} · {totalTourKm} km · +{totalTourAscent}m D+
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
-              {(() => {
-                const activePresetEntry = STAGE_RACE_PRESETS.find((item) => item.id === tour.id);
-                const activeCustomEntry = !activePresetEntry
-                  ? savedCustomTours.find((item) => item.id === tour.id)
-                  : undefined;
-                const selectValue = activePresetEntry
-                  ? activePresetEntry.id
-                  : activeCustomEntry
-                  ? activeCustomEntry.id
-                  : '__custom__';
-                return (
-                  <div className="flex items-center gap-1.5 flex-wrap">
+            return (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2.5 border-b-2 border-[#2C3B59] mb-2.5 flex-shrink-0">
+                  <div className="flex items-center gap-2.5 flex-wrap min-w-0">
                     <label
                       htmlFor="stage-race-preset-select"
-                      className="font-pixel text-[10px] text-[#00E5FF] uppercase tracking-wider whitespace-nowrap"
+                      className="font-pixel text-[11px] text-[#00E5FF] uppercase tracking-wider whitespace-nowrap"
                     >
-                      TOUR:
+                      STAGE RACE:
                     </label>
                     <select
                       id="stage-race-preset-select"
@@ -921,9 +854,9 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         activeCustomEntry?.description ||
                         'Select a saved custom tour, official preset, or create a new stage race'
                       }
-                      className="pixel-btn text-xs py-1.5 pl-2.5 pr-7 font-bold bg-[#0B0F1A] hover:bg-[#161E2E] text-[#FFD700] border-2 border-[#FFD700]/70 cursor-pointer focus:outline-none focus:border-[#00E5FF] max-w-[270px] sm:max-w-[310px]"
+                      className="pixel-btn text-xs sm:text-[13px] py-1.5 pl-2.5 pr-7 font-bold bg-[#0B0F1A] hover:bg-[#161E2E] text-[#FFD700] border-2 border-[#FFD700]/70 cursor-pointer focus:outline-none focus:border-[#00E5FF] max-w-[270px] sm:max-w-[340px]"
                     >
-                      <option value="__new__">＋ Create New Stage Race...</option>
+                      <option value="__new__">+ Create New Stage Race...</option>
                       {!activePresetEntry && !activeCustomEntry && (
                         <option value="__custom__" disabled>
                           {getTourBadgeEmoji(tour)} {tour.name || 'Custom Tour'} ({tour.stages.length}{' '}
@@ -949,113 +882,258 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         ))}
                       </optgroup>
                     </select>
-                    <button
-                      type="button"
-                      data-testid="stage-race-new-tour-btn"
-                      onClick={handleCreateNewTour}
-                      title="Create a brand-new empty custom stage race from scratch"
-                      className="pixel-btn text-xs py-1.5 px-2.5 bg-[#00E5FF] hover:bg-[#33ECFF] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      + New Tour
-                    </button>
-                    {activePresetEntry && (
-                      <button
-                        type="button"
-                        data-testid="stage-race-reload-preset-btn"
-                        onClick={() => handleSelectPreset(activePresetEntry.preset)}
-                        title={`Reload default GPX stages for ${activePresetEntry.shortLabel}`}
-                        className="pixel-btn text-xs py-1.5 px-2.5 bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        ↻ Reload
-                      </button>
-                    )}
-                    {activeCustomEntry && (
-                      confirmDeleteTourId === tour.id ? (
-                        <span className="inline-flex items-center gap-1 bg-[#E52521]/20 border border-[#E52521] px-2 py-1 text-xs font-mono">
-                          <span className="text-rose-200 whitespace-nowrap">Delete tour?</span>
-                          <button
-                            type="button"
-                            data-testid="stage-race-confirm-delete-tour-btn"
-                            onClick={() => handleConfirmDeleteCustomTour(tour.id)}
-                            className="px-1.5 py-0.5 bg-[#E52521] hover:bg-[#F43F3B] text-white font-bold cursor-pointer whitespace-nowrap"
-                          >
-                            Yes
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              soundManager.playClick();
-                              setConfirmDeleteTourId(null);
-                            }}
-                            className="px-1.5 py-0.5 bg-[#243049] hover:bg-[#2F3E5E] text-slate-200 border border-[#3A4D73] cursor-pointer whitespace-nowrap"
-                          >
-                            Cancel
-                          </button>
-                        </span>
-                      ) : (
+
+                    {/* Clean Tour Summary Badge */}
+                    <span className="bg-[#121824] border border-[#2C3B59] px-2.5 py-1 font-mono text-xs text-slate-200 tabular-nums whitespace-nowrap">
+                      {tour.stages.length} {tour.stages.length === 1 ? 'Stage' : 'Stages'} · {totalTourKm} km · +{totalTourAscent}m D+
+                    </span>
+                  </div>
+
+                  {/* Subtle Edit Tour & Banners Toggle */}
+                  <button
+                    type="button"
+                    data-testid="stage-race-edit-mode-toggle"
+                    aria-pressed={isEditMode}
+                    onClick={() => {
+                      soundManager.playClick();
+                      setIsEditMode((prev) => !prev);
+                    }}
+                    className={`border px-2.5 py-1 font-mono text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      isEditMode
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF] hover:bg-[#00E5FF]/25'
+                        : 'border-[#2C3B59] bg-[#121824] text-slate-300 hover:text-white hover:border-slate-400'
+                    }`}
+                  >
+                    {isEditMode ? 'Edit Tour & Banners · ON' : 'Edit Tour & Banners'}
+                  </button>
+                </div>
+
+                {/* Dedicated Edit Mode Toolbar */}
+                {isEditMode && (
+                  <div
+                    data-testid="stage-race-edit-toolbar"
+                    className="mb-2.5 p-2 bg-[#121824] border-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-2 flex-shrink-0"
+                  >
+                    <div className="flex items-center gap-2 flex-wrap min-w-0">
+                      {/* Flag / Badge Picker */}
+                      <div className="relative" ref={flagPickerRef}>
                         <button
                           type="button"
-                          data-testid="stage-race-delete-tour-btn"
+                          data-testid="stage-race-flag-picker-btn"
                           onClick={() => {
                             soundManager.playClick();
-                            setConfirmDeleteTourId(tour.id);
+                            setFlagSearch('');
+                            setCustomEmojiInput('');
+                            setShowFlagPicker((prev) => !prev);
                           }}
-                          title={`Delete saved custom tour "${activeCustomEntry.name}"`}
-                          className="pixel-btn text-xs py-1.5 px-2.5 bg-[#E52521]/20 hover:bg-[#E52521]/35 text-rose-300 border border-[#E52521]/70 font-bold cursor-pointer whitespace-nowrap"
+                          title="Choose a country flag or icon badge for this Stage Race"
+                          aria-label="Choose Stage Race Flag"
+                          aria-expanded={showFlagPicker}
+                          className="h-[30px] px-2 bg-[#0B0F1A] hover:bg-[#161E2E] border border-[#2C3B59] hover:border-[#00E5FF] text-sm flex items-center gap-1 cursor-pointer focus:outline-none focus:border-[#00E5FF]"
                         >
-                          🗑 Delete
+                          <span className="leading-none">{getTourBadgeEmoji(tour)}</span>
+                          <span className="text-[10px] font-mono text-slate-400">▾</span>
                         </button>
-                      )
-                    )}
+
+                        {showFlagPicker && (
+                          <div
+                            data-testid="stage-race-flag-picker-popover"
+                            className="absolute left-0 top-full mt-1.5 z-50 w-[300px] sm:w-[340px] bg-[#121824] border-2 border-[#00E5FF] shadow-[5px_5px_0px_#070B14] p-2.5 flex flex-col gap-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-pixel text-[10px] text-[#00E5FF] uppercase tracking-wider">
+                                TOUR FLAG / BADGE
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setShowFlagPicker(false)}
+                                className="text-xs font-mono text-slate-400 hover:text-white px-1 cursor-pointer"
+                                aria-label="Close flag picker"
+                              >
+                                ×
+                              </button>
+                            </div>
+
+                            <input
+                              type="text"
+                              data-testid="stage-race-flag-search-input"
+                              value={flagSearch}
+                              onChange={(e) => setFlagSearch(e.target.value)}
+                              placeholder="Search country (e.g. France, AUS, USA)..."
+                              autoFocus
+                              className="w-full px-2 py-1 bg-[#0B0F1A] border border-[#2C3B59] focus:border-[#00E5FF] focus:outline-none font-mono text-xs text-slate-100"
+                            />
+
+                            <div className="grid grid-cols-4 gap-1 max-h-48 overflow-y-auto cp-scrollbar pr-0.5">
+                              {filteredBadgeOptions.map((opt) => {
+                                const isSelected = getTourBadgeEmoji(tour) === opt.emoji;
+                                return (
+                                  <button
+                                    key={`${opt.code}-${opt.emoji}`}
+                                    type="button"
+                                    data-testid={`stage-race-flag-opt-${opt.code.toLowerCase()}`}
+                                    title={opt.label}
+                                    onClick={() => {
+                                      soundManager.playClick();
+                                      commitTour({ ...tour, badgeEmoji: opt.emoji });
+                                      setShowFlagPicker(false);
+                                    }}
+                                    className={`px-1.5 py-1 border font-mono text-xs flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                                      isSelected
+                                        ? 'bg-[#00E5FF]/20 border-[#00E5FF] text-white font-bold'
+                                        : 'bg-[#1A2234] hover:bg-[#243049] border-[#2C3B59] text-slate-200'
+                                    }`}
+                                  >
+                                    <span className="text-sm leading-none">{opt.emoji}</span>
+                                    <span className="text-[10px] text-slate-300">{opt.code}</span>
+                                  </button>
+                                );
+                              })}
+                              {filteredBadgeOptions.length === 0 && (
+                                <div className="col-span-4 py-3 text-center font-mono text-xs text-slate-400">
+                                  No matching country — paste any flag below.
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="pt-1.5 border-t border-[#2C3B59] flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                data-testid="stage-race-custom-emoji-input"
+                                value={customEmojiInput}
+                                onChange={(e) => setCustomEmojiInput(e.target.value)}
+                                placeholder="Or paste any flag/emoji..."
+                                maxLength={8}
+                                className="flex-1 min-w-0 px-2 py-1 bg-[#0B0F1A] border border-[#2C3B59] focus:border-[#00E5FF] focus:outline-none font-mono text-xs text-slate-100"
+                              />
+                              <button
+                                type="button"
+                                disabled={!customEmojiInput.trim()}
+                                onClick={() => {
+                                  const val = customEmojiInput.trim();
+                                  if (!val) return;
+                                  soundManager.playClick();
+                                  commitTour({ ...tour, badgeEmoji: val });
+                                  setShowFlagPicker(false);
+                                }}
+                                className="px-2 py-1 bg-[#00E5FF] hover:bg-[#33ECFF] disabled:opacity-40 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                              >
+                                SET
+                              </button>
+                              {tour.badgeEmoji && tour.badgeEmoji !== DEFAULT_TOUR_BADGE && (
+                                <button
+                                  type="button"
+                                  title="Reset to default badge"
+                                  onClick={() => {
+                                    soundManager.playClick();
+                                    commitTour({ ...tour, badgeEmoji: DEFAULT_TOUR_BADGE });
+                                    setShowFlagPicker(false);
+                                  }}
+                                  className="px-1.5 py-1 bg-[#243049] hover:bg-[#2F3E5E] text-slate-200 border border-[#3A4D73] font-mono text-xs cursor-pointer"
+                                >
+                                  Reset
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <input
+                        ref={tourNameInputRef}
+                        type="text"
+                        data-testid="stage-race-tour-name-input"
+                        value={tour.name}
+                        placeholder="Enter Stage Race Name..."
+                        onChange={(e) => commitTour({ ...tour, name: e.target.value })}
+                        className="font-pixel text-[13px] text-[#FFD700] bg-[#0B0F1A] border border-[#2C3B59] px-2 py-1 min-w-[200px] sm:min-w-[260px] focus:outline-none focus:border-[#00E5FF]"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        data-testid="stage-race-new-tour-btn"
+                        onClick={handleCreateNewTour}
+                        title="Create a brand-new empty custom stage race from scratch"
+                        className="pixel-btn text-xs py-1 px-2.5 bg-[#00E5FF] hover:bg-[#33ECFF] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        + New Tour
+                      </button>
+                      {activePresetEntry && (
+                        <button
+                          type="button"
+                          data-testid="stage-race-reload-preset-btn"
+                          onClick={() => handleSelectPreset(activePresetEntry.preset)}
+                          title={`Reload default GPX stages for ${activePresetEntry.shortLabel}`}
+                          className="pixel-btn text-xs py-1 px-2.5 bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          Reload
+                        </button>
+                      )}
+                      {activeCustomEntry && (
+                        confirmDeleteTourId === tour.id ? (
+                          <span className="inline-flex items-center gap-1 bg-[#E52521]/20 border border-[#E52521] px-2 py-0.5 text-xs font-mono">
+                            <span className="text-rose-200 whitespace-nowrap">Delete tour?</span>
+                            <button
+                              type="button"
+                              data-testid="stage-race-confirm-delete-tour-btn"
+                              onClick={() => handleConfirmDeleteCustomTour(tour.id)}
+                              className="px-1.5 py-0.5 bg-[#E52521] hover:bg-[#F43F3B] text-white font-bold cursor-pointer whitespace-nowrap"
+                            >
+                              Yes
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundManager.playClick();
+                                setConfirmDeleteTourId(null);
+                              }}
+                              className="px-1.5 py-0.5 bg-[#243049] hover:bg-[#2F3E5E] text-slate-200 border border-[#3A4D73] cursor-pointer whitespace-nowrap"
+                            >
+                              Cancel
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            data-testid="stage-race-delete-tour-btn"
+                            onClick={() => {
+                              soundManager.playClick();
+                              setConfirmDeleteTourId(tour.id);
+                            }}
+                            title={`Delete saved custom tour "${activeCustomEntry.name}"`}
+                            className="pixel-btn text-xs py-1 px-2.5 bg-[#E52521]/20 hover:bg-[#E52521]/35 text-rose-300 border border-[#E52521]/70 font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            Delete
+                          </button>
+                        )
+                      )}
+                      <button
+                        type="button"
+                        data-testid="stage-race-import-json-btn"
+                        onClick={() => tourJsonInputRef.current?.click()}
+                        title="Import a previously exported Stage Race or Course Route (.json)"
+                        className="pixel-btn text-xs py-1 px-2.5 bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/60 font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Import .JSON
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="stage-race-export-json-btn"
+                        disabled={!allStagesReady || anyStageLoading}
+                        onClick={handleExportTourJson}
+                        title="Download this entire Stage Race (all stages, surfaces, laps, KOM/Sprint banners, feed zones, and full GPS coordinates) as a single .json file"
+                        className="pixel-btn text-xs py-1 px-2.5 bg-[#243049] hover:bg-[#2F3E5E] disabled:opacity-45 text-emerald-300 border border-emerald-500/70 font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Export Tour .JSON
+                      </button>
+                    </div>
                   </div>
-                );
-              })()}
-              <input
-                type="file"
-                ref={tourJsonInputRef}
-                onChange={handleImportTourJsonFile}
-                accept=".json,application/json"
-                className="hidden"
-              />
-              <input
-                type="file"
-                ref={gpxStageInputRef}
-                onChange={(e) => void handleUploadGpxStageFiles(e)}
-                accept=".gpx,application/gpx+xml,text/xml"
-                multiple
-                className="hidden"
-              />
-              <button
-                type="button"
-                data-testid="stage-race-import-json-btn"
-                onClick={() => tourJsonInputRef.current?.click()}
-                title="Import a previously exported Stage Race or Course Route (.json)"
-                className="pixel-btn text-xs py-1.5 px-2.5 bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/60 font-bold cursor-pointer whitespace-nowrap"
-              >
-                ↑ Import .JSON
-              </button>
-              <button
-                type="button"
-                data-testid="stage-race-export-json-btn"
-                disabled={!allStagesReady || anyStageLoading}
-                onClick={handleExportTourJson}
-                title="Download this entire Stage Race (all stages, surfaces, laps, KOM/Sprint banners, feed zones, and full GPS coordinates) as a single .json file"
-                className="pixel-btn text-xs py-1.5 px-2.5 bg-[#243049] hover:bg-[#2F3E5E] disabled:opacity-45 text-emerald-300 border border-emerald-500/70 font-bold cursor-pointer whitespace-nowrap"
-              >
-                ↓ Export Tour .JSON
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  soundManager.playClick();
-                  onClose();
-                }}
-                className="pixel-btn text-xs py-1.5 px-3 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
-              >
-                {backLabel}
-              </button>
-            </div>
-          </div>
+                )}
+              </>
+            );
+          })()}
 
           {jsonNotice && (
             <div
@@ -1071,17 +1149,17 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 onClick={() => setJsonNotice(null)}
                 className="text-slate-300 hover:text-white px-1 cursor-pointer"
               >
-                ✕
+                ×
               </button>
             </div>
           )}
 
-          {/* Main 2-Pane Editor Body */}
+          {/* Main 2-Pane Body */}
           <div className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-hidden">
             {tour.id === 'tour-de-france-femmes-2026' && (
               <div
                 data-testid="tdff-2026-banner"
-                className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-[#1e4e8c] via-[#4a90c8] to-[#2f6707] h-24 sm:h-28"
+                className="relative border-2 border-[#2C3B59] overflow-hidden shadow-sm flex-shrink-0 bg-gradient-to-b from-[#1e4e8c] via-[#4a90c8] to-[#2f6707] h-20 sm:h-24"
               >
                 <div
                   aria-hidden="true"
@@ -1096,38 +1174,40 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 <div className="absolute inset-0 bg-gradient-to-t from-[#070B14]/90 via-black/25 to-transparent flex flex-col justify-end p-2 text-white">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-pixel text-[10px] bg-[#FFD700] text-[#121824] border border-[#070B14] px-1.5 py-0.5 font-bold">
-                      🇫🇷 TDFF 2026
+                      TDFF 2026
                     </span>
                     <span className="font-pixel text-[10px] text-[#FFD700]">
                       9 STAGES · LAUSANNE, BURGUNDY, MONT VENTOUX HC &amp; NICE
                     </span>
                   </div>
-                  <div className="font-mono text-[13px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
+                  <div className="font-mono text-[12px] font-bold truncate drop-shadow mt-0.5 text-slate-100">
                     Lausanne · Genève · Poligny · Dijon · Beaujolais · Tournon · Mont Ventoux · Nice
                   </div>
                 </div>
               </div>
             )}
-            <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-y-auto lg:overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3 overflow-y-auto cp-scrollbar lg:overflow-hidden">
             {/* Left Rail: Stages Roster */}
-            <div className="w-full lg:w-72 flex-shrink-0 flex flex-col gap-2 overflow-y-auto pr-1">
+            <div className="w-full lg:w-72 flex-shrink-0 flex flex-col gap-2 overflow-y-auto cp-scrollbar pr-1">
               <div className="flex items-center justify-between">
                 <span className="font-pixel text-[11px] text-[#00E5FF] uppercase">
-                  TOUR STAGES ({tour.stages.length})
+                  STAGES ({tour.stages.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundManager.playClick();
-                    setShowAddStagePicker((p) => !p);
-                  }}
-                  className="pixel-btn text-[11px] py-1 px-2 bg-[#00E5FF] hover:bg-[#33ECFF] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
-                >
-                  + ADD STAGE
-                </button>
+                {isEditMode && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playClick();
+                      setShowAddStagePicker((p) => !p);
+                    }}
+                    className="pixel-btn text-[11px] py-1 px-2 bg-[#00E5FF] hover:bg-[#33ECFF] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    + ADD STAGE
+                  </button>
+                )}
               </div>
 
-              {showAddStagePicker && (
+              {isEditMode && showAddStagePicker && (
                 <div
                   data-testid="stage-race-add-stage-picker"
                   className="p-2 bg-[#0B0F1A] border-2 border-[#00E5FF]/70 flex flex-col gap-1.5"
@@ -1155,7 +1235,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       className="w-full bg-[#121824] border border-[#2C3B59] px-2 py-1 text-xs font-mono text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-[#00E5FF]"
                     />
                   )}
-                  <div className="max-h-52 overflow-y-auto space-y-1 pr-0.5">
+                  <div className="max-h-52 overflow-y-auto cp-scrollbar space-y-1 pr-0.5">
                     {filteredAddRoutes.length === 0 ? (
                       <div className="text-xs font-mono text-slate-400 py-2 text-center">
                         No matching courses found.
@@ -1204,6 +1284,13 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                   const sprCnt = banners.filter((b) => b.type === 'sprint').length;
                   const fzCnt = st.route ? resolveCourseFeedStations(st.route).length : 0;
                   const finInfo = st.route ? resolveStageFinishPoints(st.route) : null;
+                  const displayTitle = getStageDisplayTitle(st, tour.name);
+                  const startFinish = formatStartFinishSummary(st.route || st);
+                  const showSeparateStartFinish = Boolean(
+                    startFinish &&
+                    normalizeRouteToken(startFinish) !== normalizeRouteToken(displayTitle)
+                  );
+                  const summitHighlight = formatSummitFinishHighlight(st.route || st);
 
                   return (
                     <div
@@ -1218,68 +1305,71 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           : 'bg-[#121824] hover:bg-[#1C263B] border-2 border-[#2C3B59] hover:border-[#00E5FF]/60'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-1">
-                        <div className="min-w-0">
-                          <div className="font-pixel text-[11px] text-[#00E5FF]">
-                            STAGE {st.stageNumber}
-                          </div>
+                      <div className="flex items-start justify-between gap-1.5">
+                        <div className="min-w-0 flex-1">
                           <div className="font-mono text-[13px] font-bold text-slate-100 truncate">
-                            {st.name}
+                            <span className="text-[#00E5FF]">Stage {st.stageNumber}</span>
+                            <span className="text-slate-500 mx-1">·</span>
+                            <span className={isSelected ? 'text-[#FFD700]' : 'text-slate-100'}>
+                              {displayTitle}
+                            </span>
                           </div>
-                          {(formatStartFinishSummary(st.route || st) || formatSummitFinishHighlight(st.route || st)) && (
+                          {(showSeparateStartFinish || summitHighlight) && (
                             <div className="font-mono text-[11px] mt-0.5 flex flex-wrap items-center gap-x-1.5 leading-snug">
-                              {formatStartFinishSummary(st.route || st) && (
+                              {showSeparateStartFinish && (
                                 <span className="font-semibold text-[#FFD700]">
-                                  {formatStartFinishSummary(st.route || st)}
+                                  {startFinish}
                                 </span>
                               )}
-                              {formatSummitFinishHighlight(st.route || st) && (
+                              {summitHighlight && (
                                 <span className="font-bold text-rose-400">
-                                  ▲ {formatSummitFinishHighlight(st.route || st)}
+                                  {summitHighlight}
                                 </span>
                               )}
                             </div>
                           )}
                         </div>
-                        <div className="flex items-center gap-0.5 shrink-0">
-                          <button
-                            type="button"
-                            disabled={idx === 0}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleMoveStage(idx, -1);
-                            }}
-                            className="px-1.5 py-0.5 text-[11px] bg-[#1A2234] hover:bg-[#2F3E5E] text-slate-200 disabled:opacity-30 border border-[#3A4D73] cursor-pointer"
-                            title="Move stage earlier"
-                          >
-                            ↑
-                          </button>
-                          <button
-                            type="button"
-                            disabled={idx === tour.stages.length - 1}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleMoveStage(idx, 1);
-                            }}
-                            className="px-1.5 py-0.5 text-[11px] bg-[#1A2234] hover:bg-[#2F3E5E] text-slate-200 disabled:opacity-30 border border-[#3A4D73] cursor-pointer"
-                            title="Move stage later"
-                          >
-                            ↓
-                          </button>
-                          {(tour.stages.length > 1 || isCurrentTourCustom) && (
+                        {isEditMode && (
+                          <div className="flex items-center gap-0.5 shrink-0">
                             <button
                               type="button"
+                              disabled={idx === 0}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleRemoveStage(st.id);
+                                handleMoveStage(idx, -1);
                               }}
-                              className="px-1.5 py-0.5 text-[11px] bg-[#E52521]/20 hover:bg-[#E52521]/40 text-rose-300 border border-[#E52521]/70 cursor-pointer"
-                              title="Remove stage"
+                              className="px-1.5 py-0.5 text-[11px] bg-[#1A2234] hover:bg-[#2F3E5E] text-slate-200 disabled:opacity-30 border border-[#3A4D73] cursor-pointer"
+                              title="Move stage earlier"
                             >
-                              ✕
+                              ↑
                             </button>
-                          )}
-                        </div>
+                            <button
+                              type="button"
+                              disabled={idx === tour.stages.length - 1}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleMoveStage(idx, 1);
+                              }}
+                              className="px-1.5 py-0.5 text-[11px] bg-[#1A2234] hover:bg-[#2F3E5E] text-slate-200 disabled:opacity-30 border border-[#3A4D73] cursor-pointer"
+                              title="Move stage later"
+                            >
+                              ↓
+                            </button>
+                            {(tour.stages.length > 1 || isCurrentTourCustom) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleRemoveStage(st.id);
+                                }}
+                                className="px-1.5 py-0.5 text-[11px] bg-[#E52521]/20 hover:bg-[#E52521]/40 text-rose-300 border border-[#E52521]/70 cursor-pointer"
+                                title="Remove stage"
+                              >
+                                ×
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {isLoading && (
@@ -1311,9 +1401,9 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                           </span>{' '}
                           · +{st.route.totalAscentMeters}m D+
                           <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                            <span>🔴 {komCnt} KOM</span>
-                            <span>· 🟢 {sprCnt} Spr</span>
-                            <span>· 🍌 {fzCnt} Feed</span>
+                            <span>{komCnt} KOM</span>
+                            <span>· {sprCnt} Spr</span>
+                            {fzCnt > 0 && <span>· {fzCnt} Feed</span>}
                             {finInfo && (
                               <span
                                 className={`font-bold px-1 border whitespace-nowrap ${
@@ -1324,12 +1414,11 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                                     : 'bg-[#1A2234] text-slate-300 border-[#2C3B59]'
                                 }`}
                               >
-                                🏁{' '}
                                 {finInfo.finishPointsType === 'kom'
                                   ? `KOM ${KOM_CATEGORY_LABELS[finInfo.finishKomCategory || 'cat3']}`
                                   : finInfo.finishPointsType === 'sprint'
                                   ? 'Sprint Pts'
-                                  : 'No Pts'}
+                                  : 'GC Only'}
                               </span>
                             )}
                           </div>
@@ -1341,15 +1430,15 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               </div>
             </div>
 
-            {/* Right Workspace: Selected Stage Profile + Banner Placer */}
-            <div className="flex-1 min-w-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
+            {/* Right Workspace: Stage Preview (Play Mode) or Stage Profile + Banner Editor (Edit Mode) */}
+            <div className="flex-1 min-w-0 flex flex-col gap-2.5 overflow-y-auto cp-scrollbar pr-1">
               {!selectedStage ? (
                 <div
                   data-testid="stage-race-empty-workspace"
                   className="p-6 sm:p-8 bg-[#121824] border-2 border-[#2C3B59] flex flex-col items-center justify-center text-center gap-4 my-auto"
                 >
                   <div className="font-pixel text-sm sm:text-base text-[#FFD700] tracking-wider">
-                    ★ NEW CUSTOM STAGE RACE READY ★
+                    NEW CUSTOM STAGE RACE READY
                   </div>
                   <p className="font-mono text-[13px] text-slate-300 max-w-lg leading-relaxed">
                     Name your tour in the top bar, then build your stage lineup. Every edit is saved
@@ -1370,11 +1459,12 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                    {!showAddStagePicker && (
+                    {(!isEditMode || !showAddStagePicker) && (
                       <button
                         type="button"
                         onClick={() => {
                           soundManager.playClick();
+                          setIsEditMode(true);
                           setShowAddStagePicker(true);
                         }}
                         className="pixel-btn text-xs py-2 px-3.5 bg-[#00E5FF] hover:bg-[#33ECFF] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
@@ -1427,289 +1517,268 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                 </div>
               ) : (
                 <>
-                  {/* Stage Title + Quick Action Toolbar */}
-                  <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-pixel text-[13px] text-[#00E5FF] whitespace-nowrap">
-                          STAGE {selectedStage.stageNumber}:
-                        </span>
+                  {(() => {
+                    const selectedDisplayTitle = getStageDisplayTitle(selectedStage, tour.name);
+                    const selectedStartFinish = formatStartFinishSummary(
+                      stageRoute.startLocation ? stageRoute : selectedStage
+                    );
+                    const showSeparateSelectedSF = Boolean(
+                      selectedStartFinish &&
+                        normalizeRouteToken(selectedStartFinish) !==
+                          normalizeRouteToken(selectedDisplayTitle)
+                    );
+                    const selectedSummitHighlight = formatSummitFinishHighlight(
+                      stageRoute.isSummitFinish ? stageRoute : selectedStage
+                    );
+                    const komCount = stageBanners.filter((b) => b.type === 'kom').length;
+                    const sprintCount = stageBanners.filter((b) => b.type === 'sprint').length;
+
+                    return isEditMode ? (
+                      /* Edit Mode: Editable Stage Header + Quick Actions */
+                      <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-pixel text-[13px] text-[#00E5FF] whitespace-nowrap">
+                              STAGE {selectedStage.stageNumber}:
+                            </span>
+                            <input
+                              type="text"
+                              aria-label="Stage Name"
+                              value={selectedStage.name}
+                              onChange={(e) => {
+                                const nextName = e.target.value;
+                                commitTour({
+                                  ...tour,
+                                  stages: tour.stages.map((s) =>
+                                    s.id === selectedStage.id ? { ...s, name: nextName } : s
+                                  ),
+                                });
+                              }}
+                              className="font-pixel text-[13px] text-[#FFD700] bg-[#0B0F1A] border border-[#2C3B59] px-1.5 py-0.5 min-w-[200px] flex-1 max-w-md focus:outline-none focus:border-[#00E5FF]"
+                            />
+                          </div>
+                          {(showSeparateSelectedSF || selectedSummitHighlight) && (
+                            <div className="font-mono text-xs font-bold flex flex-wrap items-center gap-x-2 mt-0.5 tabular-nums">
+                              {showSeparateSelectedSF && (
+                                <span className="text-[#00E5FF]">{selectedStartFinish}</span>
+                              )}
+                              {selectedSummitHighlight && (
+                                <span className="text-rose-400">{selectedSummitHighlight}</span>
+                              )}
+                            </div>
+                          )}
+                          <div className="font-mono text-xs text-slate-400 tabular-nums mt-0.5">
+                            {stageRoute.totalDistanceKm} km · +{stageRoute.totalAscentMeters}m D+ · Est.{' '}
+                            {nutritionAnalysis
+                              ? formatDurationMinutes(nutritionAnalysis.expectedMinutes)
+                              : '—'}{' '}
+                            · {komCount} KOM · {sprintCount} Sprint · {stageFeedStations.length} Feed Zone
+                            {stageFeedStations.length === 1 ? '' : 's'}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={handleAutoDetectBanners}
+                            className="pixel-btn text-[11px] py-1 px-2 bg-[#E52521] hover:bg-[#F43F3B] text-white font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            Auto-Detect KOM &amp; Sprints
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleAutoFeedStations}
+                            className="pixel-btn text-[11px] py-1 px-2 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            Auto Feed Zones
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundManager.playClick();
+                              onOpenStageRouteEditor(selectedStage.id, stageRoute);
+                            }}
+                            className="pixel-btn text-[11px] py-1 px-2 bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            Edit Surfaces &amp; Scenery
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="stage-race-export-stage-json-btn"
+                            onClick={handleExportSelectedStageJson}
+                            title="Export this individual stage route (including surfaces, banners, feed zones, and GPS coordinates) as a standalone .route.json file"
+                            className="pixel-btn text-[11px] py-1 px-2 bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/70 font-bold cursor-pointer whitespace-nowrap"
+                          >
+                            Stage .JSON
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      /* Play Mode: Clean Stage Preview Header */
+                      <div
+                        data-testid="stage-race-play-preview-header"
+                        className="p-3 bg-[#121824] border-2 border-[#2C3B59] flex flex-col gap-1.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <h2 className="font-pixel text-[15px] sm:text-[17px] text-[#FFD700] truncate">
+                              Stage {selectedStage.stageNumber}: {selectedDisplayTitle}
+                            </h2>
+                            {showSeparateSelectedSF && (
+                              <div className="font-mono text-xs font-semibold text-[#00E5FF] mt-0.5">
+                                {selectedStartFinish}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                            {selectedSummitHighlight && (
+                              <span className="px-2 py-0.5 border border-rose-500/60 bg-rose-950/50 text-rose-300 font-mono text-[11px] font-bold whitespace-nowrap">
+                                {selectedSummitHighlight}
+                              </span>
+                            )}
+                            {resolvedStageFinish && (
+                              <span
+                                className={`px-2 py-0.5 border font-mono text-[11px] font-bold whitespace-nowrap ${
+                                  resolvedStageFinish.finishPointsType === 'kom'
+                                    ? 'bg-[#E52521]/20 text-rose-300 border-[#E52521]/60'
+                                    : resolvedStageFinish.finishPointsType === 'sprint'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/60'
+                                    : 'bg-[#1A2234] text-slate-300 border-[#2C3B59]'
+                                }`}
+                              >
+                                {resolvedStageFinish.finishPointsType === 'kom'
+                                  ? `Finish: KOM ${KOM_CATEGORY_LABELS[resolvedStageFinish.finishKomCategory || 'cat3']}`
+                                  : resolvedStageFinish.finishPointsType === 'sprint'
+                                  ? 'Finish: Sprint Pts'
+                                  : 'Finish: GC Only'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="font-mono text-xs sm:text-[13px] text-slate-300 tabular-nums">
+                          {stageRoute.totalDistanceKm} km · +{stageRoute.totalAscentMeters}m D+ · Est.{' '}
+                          {nutritionAnalysis
+                            ? formatDurationMinutes(nutritionAnalysis.expectedMinutes)
+                            : '—'}{' '}
+                          · {komCount} KOM · {sprintCount} Sprint
+                          {stageFeedStations.length > 0 ? ` · ${stageFeedStations.length} Feed` : ''}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Edit Mode: Placement Mode Controls */}
+                  {isEditMode && (
+                    <div className="p-2.5 bg-[#0B0F1A] border-2 border-[#2C3B59] flex flex-wrap items-center gap-2 text-[13px] font-mono">
+                      <span className="font-pixel text-[11px] text-[#FFD700]">
+                        CLICK PROFILE TO PLACE:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setClickMode('kom')}
+                        className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                          clickMode === 'kom'
+                            ? 'bg-[#E52521] text-white border-[#070B14] shadow-xs'
+                            : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
+                        }`}
+                      >
+                        <span className="w-2 h-2 rounded-full bg-rose-400 inline-block" />
+                        <span>KOM Banner</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setClickMode('sprint')}
+                        className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                          clickMode === 'sprint'
+                            ? 'bg-emerald-600 text-white border-[#070B14] shadow-xs'
+                            : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
+                        }`}
+                      >
+                        <span className="w-2 h-2 rounded-full bg-emerald-400 inline-block" />
+                        <span>Sprint Banner</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setClickMode('feed')}
+                        className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                          clickMode === 'feed'
+                            ? 'bg-[#FFD700] text-[#121824] border-[#070B14] shadow-xs'
+                            : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
+                        }`}
+                      >
+                        <span className="w-2 h-2 rounded-full bg-amber-400 inline-block" />
+                        <span>Feed Station</span>
+                      </button>
+
+                      {clickMode === 'kom' && (
+                        <select
+                          value={komCategory}
+                          onChange={(e) => setKomCategory(e.target.value as KomCategory)}
+                          className="bg-[#121824] border border-[#E52521] px-2 py-1 text-xs font-bold text-rose-300"
+                        >
+                          {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
+                            <option key={cat} value={cat}>
+                              {KOM_CATEGORY_LABELS[cat]} (Top{' '}
+                              {KOM_POINTS_BY_CATEGORY[cat].length}:{' '}
+                              {KOM_POINTS_BY_CATEGORY[cat].join('-')} pts)
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      {clickMode !== 'feed' && (
                         <input
                           type="text"
-                          aria-label="Stage Name"
-                          value={selectedStage.name}
-                          onChange={(e) => {
-                            const nextName = e.target.value;
-                            commitTour({
-                              ...tour,
-                              stages: tour.stages.map((s) =>
-                                s.id === selectedStage.id ? { ...s, name: nextName } : s
-                              ),
-                            });
-                          }}
-                          className="font-pixel text-[13px] text-[#FFD700] bg-[#0B0F1A] border border-[#2C3B59] px-1.5 py-0.5 min-w-[200px] flex-1 max-w-md focus:outline-none focus:border-[#00E5FF]"
+                          value={bannerNameInput}
+                          onChange={(e) => setBannerNameInput(e.target.value)}
+                          placeholder={
+                            clickMode === 'kom'
+                              ? 'Optional KOM summit name...'
+                              : 'Optional Sprint name...'
+                          }
+                          className="flex-1 min-w-[160px] bg-[#121824] border border-[#2C3B59] text-slate-100 placeholder:text-slate-500 px-2 py-1 text-xs focus:outline-none focus:border-[#00E5FF]"
                         />
-                      </div>
-                      {(formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage) ||
-                        formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage)) && (
-                        <div className="font-mono text-xs font-bold flex flex-wrap items-center gap-x-2 mt-0.5 tabular-nums">
-                          {formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage) && (
-                            <span className="text-[#00E5FF]">
-                              {formatStartFinishSummary(stageRoute.startLocation ? stageRoute : selectedStage)}
-                            </span>
-                          )}
-                          {formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage) && (
-                            <span className="text-rose-400">
-                              ▲ {formatSummitFinishHighlight(stageRoute.isSummitFinish ? stageRoute : selectedStage)}
-                            </span>
-                          )}
-                        </div>
                       )}
-                      <div className="font-mono text-xs text-slate-400 tabular-nums">
-                        {stageRoute.totalDistanceKm} km · +{stageRoute.totalAscentMeters}m D+ · Est.{' '}
-                        {nutritionAnalysis
-                          ? formatDurationMinutes(nutritionAnalysis.expectedMinutes)
-                          : '—'}{' '}
-                        · {stageBanners.filter((b) => b.type === 'kom').length} KOM ·{' '}
-                        {stageBanners.filter((b) => b.type === 'sprint').length} Sprint ·{' '}
-                        {stageFeedStations.length} Feed Zone
-                        {stageFeedStations.length === 1 ? '' : 's'}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleAutoDetectBanners}
-                        className="pixel-btn text-[11px] py-1 px-2 bg-[#E52521] hover:bg-[#F43F3B] text-white font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        ✨ Auto-Detect KOM &amp; Sprints
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleAutoFeedStations}
-                        className="pixel-btn text-[11px] py-1 px-2 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        🍌 Auto Feed Zones
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          soundManager.playClick();
-                          onOpenStageRouteEditor(selectedStage.id, stageRoute);
-                        }}
-                        className="pixel-btn text-[11px] py-1 px-2 bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        🎨 Edit Surfaces &amp; Scenery
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="stage-race-export-stage-json-btn"
-                        onClick={handleExportSelectedStageJson}
-                        title="Export this individual stage route (including surfaces, banners, feed zones, and GPS coordinates) as a standalone .route.json file"
-                        className="pixel-btn text-[11px] py-1 px-2 bg-[#243049] hover:bg-[#2F3E5E] text-emerald-300 border border-emerald-500/70 font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        ↓ Stage .JSON
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Finish Line Classification Selector */}
-                  {resolvedStageFinish && inferredStageFinish && (
-                    <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-2 text-[13px] font-mono">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-pixel text-[11px] text-[#00E5FF] mr-1">
-                          🏁 FINISH LINE POINTS:
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            soundManager.playClick();
-                            updateSelectedStageRoute((r) => ({
-                              ...r,
-                              finishPointsType: undefined,
-                              finishKomCategory: undefined,
-                            }));
-                          }}
-                          className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                            !stageRoute.finishPointsType
-                              ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
-                              : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
-                          }`}
-                          title="Use terrain-inferred default"
-                        >
-                          Auto (
-                          {inferredStageFinish.finishPointsType === 'kom'
-                            ? `KOM ${KOM_CATEGORY_LABELS[inferredStageFinish.finishKomCategory || 'cat3']}`
-                            : 'Sprint'}
-                          )
-                        </button>
-                        {(
-                          [
-                            { id: 'sprint' as FinishPointsType, label: '🟢 Sprint Pts' },
-                            { id: 'kom' as FinishPointsType, label: '🔴 KOM Pts' },
-                            { id: 'neither' as FinishPointsType, label: '⚪ Neither (GC Only)' },
-                          ]
-                        ).map((opt) => {
-                          const isExplicit = stageRoute.finishPointsType === opt.id;
-                          return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => {
-                                soundManager.playClick();
-                                updateSelectedStageRoute((r) => ({
-                                  ...r,
-                                  finishPointsType: opt.id,
-                                  finishKomCategory:
-                                    opt.id === 'kom'
-                                      ? r.finishKomCategory ||
-                                        inferredStageFinish.finishKomCategory ||
-                                        'cat2'
-                                      : undefined,
-                                }));
-                              }}
-                              className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                                isExplicit
-                                  ? opt.id === 'kom'
-                                    ? 'bg-[#E52521] text-white border-[#070B14]'
-                                    : opt.id === 'sprint'
-                                    ? 'bg-emerald-600 text-white border-[#070B14]'
-                                    : 'bg-slate-600 text-white border-[#070B14]'
-                                  : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
-                              }`}
-                            >
-                              {opt.label}
-                            </button>
-                          );
-                        })}
-
-                        {resolvedStageFinish.finishPointsType === 'kom' && (
-                          <select
-                            value={
-                              stageRoute.finishKomCategory ||
-                              resolvedStageFinish.finishKomCategory ||
-                              'cat2'
-                            }
-                            onChange={(e) => {
-                              const cat = e.target.value as KomCategory;
-                              soundManager.playClick();
-                              updateSelectedStageRoute((r) => ({
-                                ...r,
-                                finishPointsType: 'kom',
-                                finishKomCategory: cat,
-                              }));
-                            }}
-                            className="bg-[#0B0F1A] border border-[#E52521] px-1.5 py-1 text-xs font-bold text-rose-300"
-                          >
-                            {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
-                              <option key={cat} value={cat}>
-                                {KOM_CATEGORY_LABELS[cat]} ({KOM_POINTS_BY_CATEGORY[cat].join('-')} pts)
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-
-                      <span className="text-xs text-slate-400 tabular-nums">
-                        {resolvedStageFinish.finishPointsType === 'sprint'
-                          ? `Awards ${FINISH_SPRINT_POINTS.slice(0, 3).join('/')}..1 Sprint pts + 10/6/4s`
-                          : resolvedStageFinish.finishPointsType === 'kom'
-                          ? `Awards ${KOM_POINTS_BY_CATEGORY[resolvedStageFinish.finishKomCategory || 'cat3'].join('/')} KOM pts + 10/6/4s`
-                          : 'Awards 0 Sprint/KOM pts · 10/6/4s finish bonus only'}
-                      </span>
                     </div>
                   )}
 
-                  {/* Placement Mode Controls */}
-                  <div className="p-2.5 bg-[#0B0F1A] border-2 border-[#2C3B59] flex flex-wrap items-center gap-2 text-[13px] font-mono">
-                    <span className="font-pixel text-[11px] text-[#FFD700]">
-                      CLICK PROFILE TO PLACE:
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setClickMode('kom')}
-                      className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                        clickMode === 'kom'
-                          ? 'bg-[#E52521] text-white border-[#070B14] shadow-xs'
-                          : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
-                      }`}
-                    >
-                      🔴 KOM Banner
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setClickMode('sprint')}
-                      className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                        clickMode === 'sprint'
-                          ? 'bg-emerald-600 text-white border-[#070B14] shadow-xs'
-                          : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
-                      }`}
-                    >
-                      🟢 Sprint Banner
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setClickMode('feed')}
-                      className={`px-2.5 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
-                        clickMode === 'feed'
-                          ? 'bg-[#FFD700] text-[#121824] border-[#070B14] shadow-xs'
-                          : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
-                      }`}
-                    >
-                      🍌 Feed Station
-                    </button>
-
-                    {clickMode === 'kom' && (
-                      <select
-                        value={komCategory}
-                        onChange={(e) => setKomCategory(e.target.value as KomCategory)}
-                        className="bg-[#121824] border border-[#E52521] px-2 py-1 text-xs font-bold text-rose-300"
-                      >
-                        {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
-                          <option key={cat} value={cat}>
-                            {KOM_CATEGORY_LABELS[cat]} (Top{' '}
-                            {KOM_POINTS_BY_CATEGORY[cat].length}:{' '}
-                            {KOM_POINTS_BY_CATEGORY[cat].join('-')} pts)
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    {clickMode !== 'feed' && (
-                      <input
-                        type="text"
-                        value={bannerNameInput}
-                        onChange={(e) => setBannerNameInput(e.target.value)}
-                        placeholder={
-                          clickMode === 'kom'
-                            ? 'Optional KOM summit name...'
-                            : 'Optional Sprint name...'
-                        }
-                        className="flex-1 min-w-[160px] bg-[#121824] border border-[#2C3B59] text-slate-100 placeholder:text-slate-500 px-2 py-1 text-xs focus:outline-none focus:border-[#00E5FF]"
-                      />
-                    )}
-                  </div>
-
-                  {/* Interactive SVG Elevation Canvas */}
-                  <div className="relative bg-[#0B0F1A] border-2 border-[#2C3B59] p-1">
+                  {/* SVG Elevation Profile (Unobstructed Preview in Play Mode; Interactive Placer in Edit Mode) */}
+                  <div
+                    className={`relative bg-[#0B0F1A] border-2 border-[#2C3B59] p-1.5 ${
+                      !isEditMode ? 'flex-1 min-h-[240px] flex flex-col justify-center' : ''
+                    }`}
+                  >
                     <svg
                       viewBox={`0 0 ${svgW} ${svgH}`}
-                      className="w-full h-44 sm:h-48 select-none cursor-crosshair"
-                      onMouseMove={(e) => {
-                        const rect = e.currentTarget.getBoundingClientRect();
-                        const clickX = e.clientX - rect.left;
-                        const startPx = (padX / svgW) * rect.width;
-                        const spanPx = ((svgW - padX * 2) / svgW) * rect.width;
-                        const frac = Math.max(0, Math.min(1, (clickX - startPx) / spanPx));
-                        setHoveredKm(Math.round(frac * totalKm * 10) / 10);
-                      }}
-                      onMouseLeave={() => setHoveredKm(null)}
-                      onClick={() => {
-                        if (hoveredKm !== null) {
-                          handlePlaceAtKm(hoveredKm);
-                        }
-                      }}
+                      className={`w-full select-none ${
+                        isEditMode
+                          ? 'h-44 sm:h-48 cursor-crosshair'
+                          : 'h-60 sm:h-72 lg:h-full max-h-[360px] cursor-default'
+                      }`}
+                      onMouseMove={
+                        isEditMode
+                          ? (e) => {
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const clickX = e.clientX - rect.left;
+                              const startPx = (padX / svgW) * rect.width;
+                              const spanPx = ((svgW - padX * 2) / svgW) * rect.width;
+                              const frac = Math.max(0, Math.min(1, (clickX - startPx) / spanPx));
+                              setHoveredKm(Math.round(frac * totalKm * 10) / 10);
+                            }
+                          : undefined
+                      }
+                      onMouseLeave={isEditMode ? () => setHoveredKm(null) : undefined}
+                      onClick={
+                        isEditMode
+                          ? () => {
+                              if (hoveredKm !== null) {
+                                handlePlaceAtKm(hoveredKm);
+                              }
+                            }
+                          : undefined
+                      }
                     >
                       <defs>
                         <linearGradient
@@ -1863,7 +1932,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       })}
 
                       {/* Hover crosshair */}
-                      {hoveredKm !== null && (
+                      {isEditMode && hoveredKm !== null && (
                         <line
                           x1={getSvgX(hoveredKm)}
                           y1={padTop}
@@ -1897,11 +1966,11 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         textAnchor="end"
                         fontFamily="monospace"
                       >
-                        {totalKm.toFixed(1)} km 🏁
+                        {totalKm.toFixed(1)} km FINISH
                       </text>
                     </svg>
 
-                    {hoveredKm !== null && (
+                    {isEditMode && hoveredKm !== null && (
                       <div className="absolute top-1.5 right-2 bg-[#070B14]/95 text-[#00E5FF] font-mono text-xs px-2 py-0.5 border border-[#00E5FF]/60 pointer-events-none tabular-nums">
                         Click to place{' '}
                         <b className="text-[#FFD700]">
@@ -1918,114 +1987,247 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     )}
                   </div>
 
-                  {/* Placed Banners List & Editor */}
-                  <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] space-y-2">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <span className="font-pixel text-[11px] text-[#FFD700]">
-                        PLACED KOM &amp; SPRINT BANNERS ({stageBanners.length})
-                      </span>
-                      <span className="font-mono text-xs text-slate-400">
-                        {resolvedStageFinish?.finishPointsType === 'kom'
-                          ? `Finish: ${KOM_CATEGORY_LABELS[resolvedStageFinish.finishKomCategory || 'cat3']} KOM (${KOM_POINTS_BY_CATEGORY[resolvedStageFinish.finishKomCategory || 'cat3'].join('-')} pts) + 10/6/4s bonus`
-                          : resolvedStageFinish?.finishPointsType === 'neither'
-                          ? 'Finish: GC Only (0 pts, 10/6/4s bonus)'
-                          : `Finish: ${FINISH_SPRINT_POINTS[0]}..1 Sprint pts + 10/6/4s bonus`}{' '}
-                        · Inter. Sprints award 10..1 pts + 3/2/1s
-                      </span>
-                    </div>
+                  {/* Edit Mode: Collapsible Banner & Finish Classification Panel */}
+                  {isEditMode && (
+                    <div
+                      data-testid="stage-race-collapsible-banner-panel"
+                      className="bg-[#121824] border-2 border-[#2C3B59]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setIsBannerPanelOpen((prev) => !prev);
+                        }}
+                        aria-expanded={isBannerPanelOpen}
+                        className="w-full px-2.5 py-2 flex items-center justify-between gap-2 text-left bg-[#0B0F1A]/60 hover:bg-[#161E2E] cursor-pointer"
+                      >
+                        <span className="font-pixel text-[11px] text-[#FFD700]">
+                          FINISH POINTS &amp; PLACED BANNERS ({stageBanners.length})
+                        </span>
+                        <span className="font-mono text-xs text-slate-400">
+                          {isBannerPanelOpen ? 'Collapse ▴' : 'Expand ▾'}
+                        </span>
+                      </button>
 
-                    {stageBanners.length === 0 ? (
-                      <div className="text-[13px] font-mono text-slate-400 py-2 text-center">
-                        No KOM or Sprint banners placed yet. Click on the elevation chart above or use Auto-Detect.
-                      </div>
-                    ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto pr-1">
-                        {stageBanners.map((b) => (
-                          <div
-                            key={b.id}
-                            className={`p-1.5 border flex items-center gap-1.5 text-xs font-mono ${
-                              b.type === 'kom'
-                                ? 'bg-[#E52521]/15 border-[#E52521]/60'
-                                : 'bg-emerald-500/15 border-emerald-500/60'
-                            }`}
-                          >
-                            <span className="text-[13px] shrink-0">
-                              {b.type === 'kom' ? '🔴' : '🟢'}
-                            </span>
-                            <input
-                              type="text"
-                              value={b.name}
-                              onChange={(e) =>
-                                handleUpdateBanner(b.id, { name: e.target.value })
-                              }
-                              className="flex-1 min-w-0 bg-[#0B0F1A] border border-[#2C3B59] text-slate-100 px-1.5 py-0.5 text-xs font-bold focus:outline-none focus:border-[#00E5FF]"
-                            />
-                            {b.type === 'kom' && (
-                              <select
-                                value={b.category || 'cat3'}
-                                onChange={(e) =>
-                                  handleUpdateBanner(b.id, {
-                                    category: e.target.value as KomCategory,
-                                  })
-                                }
-                                className="bg-[#0B0F1A] border border-[#E52521]/70 px-1 py-0.5 text-xs font-bold text-rose-300 shrink-0"
-                              >
-                                {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map(
-                                  (cat) => (
-                                    <option key={cat} value={cat}>
-                                      {KOM_CATEGORY_LABELS[cat]}
-                                    </option>
+                      {isBannerPanelOpen && (
+                        <div className="p-2.5 border-t border-[#2C3B59] space-y-2.5">
+                          {/* Finish Line Classification Selector */}
+                          {resolvedStageFinish && inferredStageFinish && (
+                            <div className="p-2 bg-[#0B0F1A] border border-[#2C3B59] flex flex-wrap items-center justify-between gap-2 text-[13px] font-mono">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-pixel text-[10.5px] text-[#00E5FF] mr-1">
+                                  FINISH LINE POINTS:
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    soundManager.playClick();
+                                    updateSelectedStageRoute((r) => ({
+                                      ...r,
+                                      finishPointsType: undefined,
+                                      finishKomCategory: undefined,
+                                    }));
+                                  }}
+                                  className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
+                                    !stageRoute.finishPointsType
+                                      ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
+                                      : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
+                                  }`}
+                                  title="Use terrain-inferred default"
+                                >
+                                  Auto (
+                                  {inferredStageFinish.finishPointsType === 'kom'
+                                    ? `KOM ${KOM_CATEGORY_LABELS[inferredStageFinish.finishKomCategory || 'cat3']}`
+                                    : 'Sprint'}
                                   )
+                                </button>
+                                {(
+                                  [
+                                    { id: 'sprint' as FinishPointsType, label: 'Sprint Pts' },
+                                    { id: 'kom' as FinishPointsType, label: 'KOM Pts' },
+                                    { id: 'neither' as FinishPointsType, label: 'Neither (GC Only)' },
+                                  ]
+                                ).map((opt) => {
+                                  const isExplicit = stageRoute.finishPointsType === opt.id;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      onClick={() => {
+                                        soundManager.playClick();
+                                        updateSelectedStageRoute((r) => ({
+                                          ...r,
+                                          finishPointsType: opt.id,
+                                          finishKomCategory:
+                                            opt.id === 'kom'
+                                              ? r.finishKomCategory ||
+                                                inferredStageFinish.finishKomCategory ||
+                                                'cat2'
+                                              : undefined,
+                                        }));
+                                      }}
+                                      className={`px-2 py-1 text-xs font-bold border cursor-pointer whitespace-nowrap ${
+                                        isExplicit
+                                          ? opt.id === 'kom'
+                                            ? 'bg-[#E52521] text-white border-[#070B14]'
+                                            : opt.id === 'sprint'
+                                            ? 'bg-emerald-600 text-white border-[#070B14]'
+                                            : 'bg-slate-600 text-white border-[#070B14]'
+                                          : 'bg-[#1A2234] text-slate-200 border-[#2C3B59] hover:border-[#00E5FF]'
+                                      }`}
+                                    >
+                                      {opt.label}
+                                    </button>
+                                  );
+                                })}
+
+                                {resolvedStageFinish.finishPointsType === 'kom' && (
+                                  <select
+                                    value={
+                                      stageRoute.finishKomCategory ||
+                                      resolvedStageFinish.finishKomCategory ||
+                                      'cat2'
+                                    }
+                                    onChange={(e) => {
+                                      const cat = e.target.value as KomCategory;
+                                      soundManager.playClick();
+                                      updateSelectedStageRoute((r) => ({
+                                        ...r,
+                                        finishPointsType: 'kom',
+                                        finishKomCategory: cat,
+                                      }));
+                                    }}
+                                    className="bg-[#121824] border border-[#E52521] px-1.5 py-1 text-xs font-bold text-rose-300"
+                                  >
+                                    {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map((cat) => (
+                                      <option key={cat} value={cat}>
+                                        {KOM_CATEGORY_LABELS[cat]} ({KOM_POINTS_BY_CATEGORY[cat].join('-')} pts)
+                                      </option>
+                                    ))}
+                                  </select>
                                 )}
-                              </select>
-                            )}
-                            <div className="flex items-center gap-0.5 shrink-0 tabular-nums">
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateBanner(b.id, {
-                                    distanceKm: Math.round((b.distanceKm - 0.5) * 10) / 10,
-                                  })
-                                }
-                                className="px-1.5 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] text-[11px] cursor-pointer"
-                              >
-                                -
-                              </button>
-                              <span className="w-12 text-center font-bold text-slate-100">
-                                {b.distanceKm.toFixed(1)}k
+                              </div>
+
+                              <span className="text-xs text-slate-400 tabular-nums">
+                                {resolvedStageFinish.finishPointsType === 'sprint'
+                                  ? `Awards ${FINISH_SPRINT_POINTS.slice(0, 3).join('/')}..1 Sprint pts + 10/6/4s`
+                                  : resolvedStageFinish.finishPointsType === 'kom'
+                                  ? `Awards ${KOM_POINTS_BY_CATEGORY[resolvedStageFinish.finishKomCategory || 'cat3'].join('/')} KOM pts + 10/6/4s`
+                                  : 'Awards 0 Sprint/KOM pts · 10/6/4s finish bonus only'}
                               </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  handleUpdateBanner(b.id, {
-                                    distanceKm: Math.round((b.distanceKm + 0.5) * 10) / 10,
-                                  })
-                                }
-                                className="px-1.5 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] text-[11px] cursor-pointer"
-                              >
-                                +
-                              </button>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteBanner(b.id)}
-                              className="px-1.5 py-0.5 bg-[#E52521]/20 hover:bg-[#E52521]/40 text-rose-300 border border-[#E52521]/70 text-[11px] cursor-pointer shrink-0"
-                              title="Delete banner"
-                            >
-                              ✕
-                            </button>
+                          )}
+
+                          {/* Placed Banners List & Editor */}
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="font-pixel text-[10.5px] text-[#FFD700]">
+                                PLACED KOM &amp; SPRINT BANNERS ({stageBanners.length})
+                              </span>
+                              <span className="font-mono text-xs text-slate-400">
+                                Inter. Sprints award 10..1 pts + 3/2/1s
+                              </span>
+                            </div>
+
+                            {stageBanners.length === 0 ? (
+                              <div className="text-[13px] font-mono text-slate-400 py-2 text-center">
+                                No KOM or Sprint banners placed yet. Click on the elevation chart above or use Auto-Detect.
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5 max-h-40 overflow-y-auto cp-scrollbar pr-1">
+                                {stageBanners.map((b) => (
+                                  <div
+                                    key={b.id}
+                                    className={`p-1.5 border flex items-center gap-1.5 text-xs font-mono ${
+                                      b.type === 'kom'
+                                        ? 'bg-[#E52521]/15 border-[#E52521]/60'
+                                        : 'bg-emerald-500/15 border-emerald-500/60'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-2 h-2 rounded-full shrink-0 ${
+                                        b.type === 'kom' ? 'bg-[#E52521]' : 'bg-emerald-400'
+                                      }`}
+                                    />
+                                    <input
+                                      type="text"
+                                      value={b.name}
+                                      onChange={(e) =>
+                                        handleUpdateBanner(b.id, { name: e.target.value })
+                                      }
+                                      className="flex-1 min-w-0 bg-[#0B0F1A] border border-[#2C3B59] text-slate-100 px-1.5 py-0.5 text-xs font-bold focus:outline-none focus:border-[#00E5FF]"
+                                    />
+                                    {b.type === 'kom' && (
+                                      <select
+                                        value={b.category || 'cat3'}
+                                        onChange={(e) =>
+                                          handleUpdateBanner(b.id, {
+                                            category: e.target.value as KomCategory,
+                                          })
+                                        }
+                                        className="bg-[#0B0F1A] border border-[#E52521]/70 px-1 py-0.5 text-xs font-bold text-rose-300 shrink-0"
+                                      >
+                                        {(['hc', 'cat1', 'cat2', 'cat3', 'cat4'] as KomCategory[]).map(
+                                          (cat) => (
+                                            <option key={cat} value={cat}>
+                                              {KOM_CATEGORY_LABELS[cat]}
+                                            </option>
+                                          )
+                                        )}
+                                      </select>
+                                    )}
+                                    <div className="flex items-center gap-0.5 shrink-0 tabular-nums">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateBanner(b.id, {
+                                            distanceKm: Math.round((b.distanceKm - 0.5) * 10) / 10,
+                                          })
+                                        }
+                                        className="px-1.5 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] text-[11px] cursor-pointer"
+                                      >
+                                        -
+                                      </button>
+                                      <span className="w-12 text-center font-bold text-slate-100">
+                                        {b.distanceKm.toFixed(1)}k
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleUpdateBanner(b.id, {
+                                            distanceKm: Math.round((b.distanceKm + 0.5) * 10) / 10,
+                                          })
+                                        }
+                                        className="px-1.5 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border border-[#3A4D73] text-[11px] cursor-pointer"
+                                      >
+                                        +
+                                      </button>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteBanner(b.id)}
+                                      className="px-1.5 py-0.5 bg-[#E52521]/20 hover:bg-[#E52521]/40 text-rose-300 border border-[#E52521]/70 text-[11px] cursor-pointer shrink-0"
+                                      title="Delete banner"
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
                           </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </>
               )}
             </div>
           </div>
           </div>
 
-          {/* Footer: Back to Rider & Next: Select Team */}
+          {/* Footer: Back & Next: Select Team */}
           <div className="mt-3 pt-3 border-t-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
             <button
               type="button"
@@ -2038,32 +2240,26 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
               {backLabel}
             </button>
 
-            <div className="flex items-center gap-3">
-              <span className="font-mono text-xs sm:text-[13px] text-slate-300 tabular-nums hidden sm:inline">
-                {tour.stages.length} Stages · {totalTourKm} km · +{totalTourAscent}m D+
+            <button
+              type="button"
+              data-testid="stage-race-to-team-btn"
+              disabled={!allStagesReady || anyStageLoading}
+              onClick={() => {
+                soundManager.playClick();
+                onNextToTeamSelect(tour);
+              }}
+              className="pixel-btn text-[13px] sm:text-[15px] py-2.5 px-5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 disabled:cursor-not-allowed text-[#121824] font-bold flex items-center gap-2 cursor-pointer shadow-lg whitespace-nowrap"
+            >
+              <span>
+                {anyStageLoading
+                  ? 'LOADING STAGES...'
+                  : tour.stages.length === 0
+                  ? 'ADD AT LEAST 1 STAGE'
+                  : !allStagesReady
+                  ? 'FIX MISSING STAGES FIRST'
+                  : 'NEXT: SELECT TEAM →'}
               </span>
-              <button
-                type="button"
-                data-testid="stage-race-to-team-btn"
-                disabled={!allStagesReady || anyStageLoading}
-                onClick={() => {
-                  soundManager.playClick();
-                  onNextToTeamSelect(tour);
-                }}
-                className="pixel-btn text-[13px] sm:text-[15px] py-2.5 px-5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 disabled:cursor-not-allowed text-[#121824] font-bold flex items-center gap-2 cursor-pointer shadow-lg whitespace-nowrap"
-              >
-                <span>🛡️</span>
-                <span>
-                  {anyStageLoading
-                    ? 'LOADING STAGES...'
-                    : tour.stages.length === 0
-                    ? 'ADD AT LEAST 1 STAGE'
-                    : !allStagesReady
-                    ? 'FIX MISSING STAGES FIRST'
-                    : 'NEXT: SELECT TEAM →'}
-                </span>
-              </button>
-            </div>
+            </button>
           </div>
         </div>
       </div>

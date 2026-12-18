@@ -5,13 +5,52 @@
 
 import { CourseBanner, CourseRoute, CourseSector, FinishPointsType, KomCategory, RouteTheme } from './types.ts';
 import { normalizeFeedStationsKm } from './nutrition.ts';
-import { appHeavyStorage, type StorageLike } from './appStorage.ts';
+import { appHeavyStorage, appHybridStorage, type StorageLike } from './appStorage.ts';
 import { extractGeoPointsSpine } from './gpxParser.ts';
 
 export const SAVED_ROUTES_STORAGE_KEY = 'velopixel_saved_routes_v1';
 export const ACTIVE_ROUTE_STORAGE_KEY = 'velopixel_custom_route';
 
 export type { StorageLike };
+
+const savedRoutesCache = new WeakMap<StorageLike, CourseRoute[]>();
+
+function getCacheTargets(storage: StorageLike): StorageLike[] {
+  if (storage === appHeavyStorage || storage === appHybridStorage) {
+    return [appHeavyStorage, appHybridStorage];
+  }
+  return [storage];
+}
+
+function setCachedSavedRoutes(storage: StorageLike, routes: CourseRoute[]): void {
+  const snapshot = [...routes];
+  for (const target of getCacheTargets(storage)) {
+    savedRoutesCache.set(target, snapshot);
+  }
+}
+
+export function invalidateSavedRoutesCache(storageArg?: StorageLike | null): void {
+  const targets = storageArg
+    ? getCacheTargets(storageArg)
+    : [appHeavyStorage, appHybridStorage];
+  for (const target of targets) {
+    if (target) {
+      savedRoutesCache.delete(target);
+    }
+  }
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (
+      event.key === null ||
+      event.key === SAVED_ROUTES_STORAGE_KEY ||
+      event.key === ACTIVE_ROUTE_STORAGE_KEY
+    ) {
+      invalidateSavedRoutesCache();
+    }
+  });
+}
 
 
 function sanitizeBannersForStorage(
@@ -303,12 +342,17 @@ export function loadSavedRoutes(storageArg?: StorageLike | null): CourseRoute[] 
   const storage = storageArg ?? appHeavyStorage;
   if (!storage) return [];
 
+  const cached = savedRoutesCache.get(storage);
+  if (cached !== undefined) {
+    return [...cached];
+  }
+
   try {
     const raw = storage.getItem(SAVED_ROUTES_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
-        return parsed.filter(
+        const routes = parsed.filter(
           (r): r is CourseRoute =>
             Boolean(
               r &&
@@ -322,6 +366,8 @@ export function loadSavedRoutes(storageArg?: StorageLike | null): CourseRoute[] 
                 r.sectors.length > 0
             )
         );
+        setCachedSavedRoutes(storage, routes);
+        return [...routes];
       }
     }
 
@@ -338,13 +384,16 @@ export function loadSavedRoutes(storageArg?: StorageLike | null): CourseRoute[] 
         Array.isArray(legacy.sectors) &&
         legacy.sectors.length > 0
       ) {
-        return [compactRouteForStorage(legacy)];
+        const migrated = [compactRouteForStorage(legacy)];
+        setCachedSavedRoutes(storage, migrated);
+        return [...migrated];
       }
     }
   } catch {
     return [];
   }
 
+  setCachedSavedRoutes(storage, []);
   return [];
 }
 
@@ -378,9 +427,10 @@ export function upsertSavedRoute(
           'Browser storage quota reached. Delete older saved routes before adding more.',
       };
     }
+    setCachedSavedRoutes(storage, nextRoutes);
   }
 
-  return { routes: nextRoutes, savedRoute: prepared };
+  return { routes: [...nextRoutes], savedRoute: prepared };
 }
 
 export function deleteSavedRoute(
@@ -394,10 +444,28 @@ export function deleteSavedRoute(
   if (storage) {
     try {
       storage.setItem(SAVED_ROUTES_STORAGE_KEY, JSON.stringify(nextRoutes));
+      setCachedSavedRoutes(storage, nextRoutes);
     } catch {
-      // Ignore write failure on deletion
+      invalidateSavedRoutesCache(storage);
     }
   }
 
-  return nextRoutes;
+  return [...nextRoutes];
+}
+
+export function clearSavedRoutes(storageArg?: StorageLike | null): void {
+  const storage = storageArg ?? appHeavyStorage;
+  if (!storage) return;
+
+  try {
+    if (typeof storage.removeItem === 'function') {
+      storage.removeItem(SAVED_ROUTES_STORAGE_KEY);
+    } else {
+      storage.setItem(SAVED_ROUTES_STORAGE_KEY, '[]');
+    }
+  } catch {
+    // Ignore storage clear errors
+  }
+
+  invalidateSavedRoutesCache(storage);
 }

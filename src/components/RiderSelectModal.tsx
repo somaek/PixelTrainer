@@ -4,6 +4,7 @@
  */
 
 import React, { useState, useMemo, useEffect } from 'react';
+import { Search } from 'lucide-react';
 import { BluetoothTelemetryState, TourDivision, UserPowerProfile } from '../game/types.ts';
 import {
   calculatePhenotypeBonuses,
@@ -52,7 +53,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
   tourDivision = 'mens',
   isWizard = false,
   wizardStepLabel,
-  wizardSubtitle,
+  wizardSubtitle: _wizardSubtitle,
   backLabel,
   confirmLabel,
   requireMinCountryRiders,
@@ -76,6 +77,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
   const [activeTab, setActiveTab] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortBy, setSortBy] = useState<'rating' | 'cp' | 'wkg' | 'sprint' | 'name'>('rating');
+  const [showFormula, setShowFormula] = useState<boolean>(false);
   const [currentSelectedId, setCurrentSelectedId] = useState<string>(
     selectedRiderId || defaultDivisionRiderId
   );
@@ -108,7 +110,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
     );
   }, [currentSelectedId, divisionRoster, defaultDivisionRiderId]);
 
-  // Calculated tendencies & base physiology specs for inspected rider (zero phenotype stat bonuses)
+  // Calculated tactical profile for inspected rider
   const inspectedBonuses = useMemo(() => {
     return calculatePhenotypeBonuses(inspectedRider.phenotype);
   }, [inspectedRider]);
@@ -131,6 +133,7 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
   const inspectedWattsPerKg = (
     inspectedRider.criticalPower / inspectedRider.weightKg
   ).toFixed(2);
+  const hasCustomGlycogen = Math.abs(inspectedBonuses.glycogenMultiplier - 1) > 0.001;
 
   const inspectedCountryCode = (inspectedRider.nationality || '').toUpperCase().trim();
   const inspectedCountryCount = getCountryRiderCount(inspectedCountryCode, tourDivision);
@@ -156,39 +159,32 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isBleConnected = bleState?.trainerStatus === 'connected';
+  const riderLastName = getRiderLastName(inspectedRider.name);
+
   return (
     <div className="fixed inset-0 z-50 bg-[#070B14]/85 backdrop-blur-xs flex items-center justify-center p-3 select-none">
-      <div className="pixel-box-navy w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden text-slate-100 shadow-2xl">
+      <div className="pixel-box-navy w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden text-slate-100 shadow-2xl">
         <div className="racing-stripe-bar flex-shrink-0" />
-        <div className="p-4 flex flex-col flex-1 min-h-0 overflow-hidden">
-          {/* Header Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-[#2C3B59] pb-2.5 mb-2.5">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="font-pixel text-[14px] md:text-[16px] text-[#FFD700] flex items-center gap-1.5">
-                  <span>🚴</span>
-                  <span>
-                    {wizardStepLabel ||
-                      (isWizard
-                        ? 'SELECT YOUR RIDER'
-                        : tourDivision === 'womens'
-                        ? "WOMEN'S WORLDTOUR ROSTER & PHENOTYPE LAB"
-                        : "MEN'S WORLDTOUR PRO ROSTER & PHENOTYPE LAB")}
-                  </span>
-                </span>
-                <span className="bg-[#121824] border border-[#00E5FF]/50 text-xs font-mono px-2 py-0.5 font-bold text-[#00E5FF] whitespace-nowrap">
-                  {divisionRoster.length} {tourDivision === 'womens' ? "Women's Pro" : 'WorldTour'} Riders
-                  {isCustomRosterActive ? ' (Custom CSV)' : ''}
-                </span>
-              </div>
-              <p className="text-[13px] font-mono text-slate-300 mt-0.5">
-                {wizardSubtitle ||
+        <div className="p-3.5 flex flex-col flex-1 min-h-0 overflow-hidden">
+          {/* Compact Single-Row Header Bar */}
+          <div className="flex items-center justify-between gap-2 border-b-2 border-[#2C3B59] pb-2 mb-2.5 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="font-pixel text-[14px] md:text-[15px] text-[#FFD700] truncate">
+                {wizardStepLabel ||
                   (isWizard
-                    ? `Pick your ${tourDivision === 'womens' ? "Women's WorldTour" : "Men's WorldTour"} pro cyclist. Smart Trainer pairing follows at the start line.`
-                    : `Browse ${divisionRoster.length} ${tourDivision === 'womens' ? "Women's" : "Men's"} WorldTour riders, compare 5-minute compound + aero ratings, and inspect base physiology.`)}
-              </p>
+                    ? 'SELECT YOUR RIDER'
+                    : tourDivision === 'womens'
+                    ? "WOMEN'S WORLDTOUR ROSTER"
+                    : 'WORLDTOUR ROSTER')}
+              </span>
+              <span className="bg-[#121824] border border-[#00E5FF]/45 text-[11px] font-mono px-2 py-0.5 font-bold text-[#00E5FF] whitespace-nowrap tabular-nums shrink-0">
+                {divisionRoster.length}
+                {isCustomRosterActive ? ' CSV' : ''}
+              </span>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+
+            <div className="flex items-center gap-1.5 shrink-0">
               {onOpenRiderDatabase && (
                 <button
                   type="button"
@@ -198,32 +194,42 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                     soundManager.playClick();
                     onOpenRiderDatabase();
                   }}
-                  className={`border px-2 py-1 font-mono text-[11px] transition-colors cursor-pointer whitespace-nowrap ${
+                  className={`border px-2 py-1 font-mono text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap ${
                     isCustomRosterActive
                       ? 'border-amber-400/70 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
-                      : 'border-[#2C3B59] bg-[#121824] text-slate-400 hover:text-slate-200 hover:border-slate-500'
+                      : 'border-[#2C3B59] bg-[#121824] text-slate-300 hover:text-white hover:border-slate-400'
                   }`}
                 >
-                  🗄️ DB{isCustomRosterActive ? ' ★' : ''}
+                  DB{isCustomRosterActive ? ' ★' : ''}
                 </button>
               )}
               {onOpenTrainerSetup && (
                 <button
                   type="button"
                   data-testid="rider-modal-ble-btn"
+                  title={
+                    isBleConnected
+                      ? `Bluetooth Connected: ${bleState?.trainerName || 'Smart Trainer'}`
+                      : 'Pair Bluetooth Smart Trainer'
+                  }
                   onClick={() => {
                     soundManager.playClick();
                     onOpenTrainerSetup();
                   }}
-                  className={`pixel-btn text-xs font-pixel px-2.5 py-1 cursor-pointer whitespace-nowrap ${
-                    bleState?.trainerStatus === 'connected'
-                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400'
-                      : 'bg-[#00E5FF] hover:bg-[#33ECFF] text-[#121824] font-bold'
+                  className={`border px-2 py-1 font-mono text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap flex items-center gap-1.5 ${
+                    isBleConnected
+                      ? 'border-emerald-500/60 bg-emerald-950/50 text-emerald-300 hover:border-emerald-400'
+                      : 'border-[#2C3B59] bg-[#121824] text-slate-300 hover:border-[#00E5FF]/60 hover:text-white'
                   }`}
                 >
-                  {bleState?.trainerStatus === 'connected'
-                    ? `📡 BLE: ${bleState.trainerName || 'Trainer Connected'}`
-                    : '📡 PAIR BLUETOOTH'}
+                  <span
+                    className={`w-2 h-2 rounded-full shrink-0 ${
+                      isBleConnected
+                        ? 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]'
+                        : 'bg-slate-500'
+                    }`}
+                  />
+                  <span>BT</span>
                 </button>
               )}
               <button
@@ -236,287 +242,315 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                     onClose();
                   }
                 }}
-                className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] font-pixel text-[13px] px-2.5 py-1 text-slate-100 border-[#3A4D73] cursor-pointer whitespace-nowrap"
+                className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] font-pixel text-[11px] px-2.5 py-1 text-slate-100 border-[#3A4D73] cursor-pointer whitespace-nowrap"
               >
-                {backLabel || (isWizard ? '← BACK' : '✕ CLOSE')}
+                {backLabel || (isWizard ? '← BACK' : '× CLOSE')}
               </button>
             </div>
           </div>
 
           {/* National Championships minimum-country-size warning */}
           {isCountryInsufficient && (
-            <div className="mb-2.5 p-2.5 bg-[#E52521]/20 border-2 border-[#E52521] font-mono text-xs text-rose-200 leading-snug">
-              ⚠ {getNationalTeamDisplayName(inspectedCountryCode)} only has {inspectedCountryCount} rider in the{' '}
+            <div className="mb-2.5 p-2 bg-[#E52521]/20 border-2 border-[#E52521] font-mono text-xs text-rose-200 leading-snug shrink-0">
+              {getNationalTeamDisplayName(inspectedCountryCode)} only has {inspectedCountryCount} rider in the{' '}
               {tourDivision === 'womens' ? "Women's" : "Men's"} database. Pick a rider from a nation with at least {requireMinCountryRiders} pros for National Championships.
             </div>
           )}
 
-          {/* Compact Action Bar: Random Pro Rider + Primary Select CTA */}
-          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-            <button
-              type="button"
-              data-testid="rider-random-btn"
-              onClick={handlePickRandom}
-              className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border-[#3A4D73] font-pixel text-[11px] px-3 py-2 whitespace-nowrap cursor-pointer"
-            >
-              🎲 RANDOM PRO RIDER
-            </button>
-            <button
-              type="button"
-              data-testid="rider-select-confirm-btn"
-              disabled={isCountryInsufficient}
-              onClick={() => {
-                soundManager.playAttackChime();
-                onConfirmRider(inspectedRider.id);
-                if (!isWizard) {
-                  onClose();
-                }
-              }}
-              className="pixel-btn py-2 px-4 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 disabled:cursor-not-allowed text-[#121824] font-pixel font-bold text-[12px] tracking-wide cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
-            >
-              <span>
-                {confirmLabel
-                  ? `${confirmLabel} (${getRiderLastName(inspectedRider.name)})`
-                  : `Select ${getRiderLastName(inspectedRider.name)}`}
-              </span>
-              {isWizard && <span className="text-[#121824] font-black">→</span>}
-            </button>
-          </div>
-
-          {/* Split Container: Left is Selected Rider Spotlight; Right is Search & Roster Grid */}
+          {/* Split Container: Left is Rider Inspector + Sticky Footer; Right is Search & Roster Table */}
           <div className="flex-1 grid grid-cols-1 md:grid-cols-12 gap-3 min-h-0 overflow-hidden">
-            {/* LEFT COLUMN: Rider Detail & Phenotype Bonus Breakdown (5 cols) */}
-            <div className="md:col-span-5 flex flex-col gap-2 bg-[#121824] text-slate-100 p-3 border-2 border-[#2C3B59] overflow-y-auto">
-              {/* Rider Header Card */}
-              <div className="flex items-start gap-2.5 border-b border-[#2C3B59] pb-2">
-                {/* Jersey Swatch */}
-                <div className="relative flex-shrink-0 w-12 h-14 bg-[#1A2234] border-2 border-[#3A4D73] flex flex-col items-center justify-center p-1 shadow-inner">
-                  <div
-                    className="w-8 h-7 border border-black shadow-xs flex items-center justify-center"
-                    style={{ backgroundColor: inspectedPalette.jersey }}
-                  >
+            {/* LEFT COLUMN: Rider Inspector (5 cols) */}
+            <div className="md:col-span-5 flex flex-col bg-[#121824] text-slate-100 border-2 border-[#2C3B59] min-h-0 overflow-hidden">
+              {/* Scrollable Inspector Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto cp-scrollbar p-2.5 flex flex-col gap-2">
+                {/* 1. Rider Header */}
+                <div className="flex items-start gap-2.5 border-b border-[#2C3B59] pb-2">
+                  {/* Kit Swatch */}
+                  <div className="relative flex-shrink-0 w-11 h-13 bg-[#1A2234] border-2 border-[#3A4D73] flex flex-col items-center justify-center p-1 shadow-inner">
                     <div
-                      className="w-3 h-3 rounded-none"
-                      style={{ backgroundColor: inspectedPalette.accent }}
+                      className="w-7 h-6 border border-black shadow-xs flex items-center justify-center"
+                      style={{ backgroundColor: inspectedPalette.jersey }}
+                    >
+                      <div
+                        className="w-2.5 h-2.5 rounded-none"
+                        style={{ backgroundColor: inspectedPalette.accent }}
+                      />
+                    </div>
+                    <div
+                      className="w-5 h-2 mt-0.5 border border-black"
+                      style={{ backgroundColor: inspectedPalette.helmet }}
+                      title="Helmet"
                     />
                   </div>
-                  <div
-                    className="w-5 h-2.5 mt-0.5 border border-black"
-                    style={{ backgroundColor: inspectedPalette.helmet }}
-                    title="Helmet"
-                  />
-                </div>
 
-                {/* Rider Identity */}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-base">{getCountryFlag(inspectedRider.nationality)}</span>
-                    <span className="font-pixel text-[13px] text-[#FFD700] truncate">
-                      {inspectedRider.name}
-                    </span>
-                  </div>
-                  <div className="text-xs font-mono text-slate-300 truncate">
-                    {inspectedRider.team}
-                  </div>
-                  <div className="text-[11px] font-mono text-slate-400">
-                    Age {inspectedRider.age} · Born {inspectedRider.dob}
-                  </div>
-                  <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                    <span className="inline-block bg-[#243049] text-[#00E5FF] border border-[#00E5FF]/50 text-[11px] font-pixel px-1.5 py-0.5">
-                      🏷️ {inspectedRider.phenotype}
-                    </span>
-                    <span className="inline-block bg-[#FFD700] text-[#121824] border border-[#070B14] text-[11px] font-pixel px-1.5 py-0.5 font-bold shadow-xs tabular-nums">
-                      ⭐ RATING {inspectedRating.ratingDisplay}
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              {/* Compound Score Physiological Rating Card */}
-              <div className="bg-[#1A2234] p-2 border border-[#2C3B59] font-mono text-[11px]">
-                <div className="font-pixel text-[10.5px] text-[#FFD700] mb-1 flex justify-between items-center">
-                  <span>📊 5-MIN COMPOUND SCORE RATING:</span>
-                  <span className="bg-[#FFD700] text-[#121824] px-1 py-0.2 font-pixel text-[10px] font-bold tabular-nums">
-                    ★ {inspectedRating.ratingDisplay} / 100
-                  </span>
-                </div>
-                <div className="text-slate-300 space-y-0.5 text-[10.5px] leading-tight tabular-nums">
-                  <div>• 5-Min Power: {inspectedRider.criticalPower}W + ({inspectedWPrimeJoules}J / 300) = <b className="text-[#FFD700]">{inspectedRating.fiveMinutePower}W</b></div>
-                  <div>• Compound Score: {inspectedRating.fiveMinutePower}² / {inspectedRider.weightKg}kg = <b className="text-[#FFD700]">{inspectedRating.compoundScore}</b></div>
-                  <div>
-                    • Rating: ({inspectedRating.compoundScore} / {inspectedRating.compoundDivisor}){' '}
-                    <b className={inspectedRating.aeroBonus >= 0 ? 'text-[#00E5FF]' : 'text-rose-300'}>
-                      {inspectedRating.aeroBonus >= 0 ? `+${inspectedRating.aeroBonus.toFixed(1)}` : inspectedRating.aeroBonus.toFixed(1)} Aero
-                    </b>{' '}
-                    ({inspectedCda.toFixed(3)} CdA) = <b className="text-[#FFD700] font-bold">{inspectedRating.ratingDisplay}</b>
-                  </div>
-                </div>
-              </div>
-
-              {/* Core Physiological Specs */}
-              <div className="grid grid-cols-3 gap-1.5 text-center font-mono text-[13px] tabular-nums">
-                <div className="bg-[#1A2234] p-1.5 border border-[#2C3B59]">
-                  <div className="text-[10px] font-pixel text-[#FFD700]">CRITICAL POWER</div>
-                  <div className="text-[17px] font-black text-white leading-none mt-0.5">
-                    {inspectedRider.criticalPower}W
-                  </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">{inspectedWattsPerKg} W/kg</div>
-                </div>
-
-                <div className="bg-[#1A2234] p-1.5 border border-[#2C3B59]">
-                  <div className="text-[10px] font-pixel text-[#00E5FF]">WEIGHT / HEIGHT</div>
-                  <div className="text-[17px] font-black text-white leading-none mt-0.5">
-                    {inspectedRider.weightKg}
-                    <span className="text-[11px] font-normal text-slate-300">kg</span>
-                    <span className="text-slate-500 mx-0.5">·</span>
-                    {getRiderHeightCm(inspectedRider)}
-                    <span className="text-[11px] font-normal text-slate-300">cm</span>
-                  </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">CdA {inspectedCda.toFixed(3)} m²</div>
-                </div>
-
-                <div className="bg-[#1A2234] p-1.5 border border-[#2C3B59]">
-                  <div className="text-[10px] font-pixel text-[#FF8C00]">SPRINT PEAK</div>
-                  <div className="text-[17px] font-black text-white leading-none mt-0.5">
-                    {inspectedSprintWatts}W
-                  </div>
-                  <div className="text-[10px] text-emerald-400 font-bold mt-0.5">
-                    {inspectedSprintRatio}× CP
-                  </div>
-                </div>
-              </div>
-
-              {/* Smart Trainer "Become This Pro" Power Curve Scaling Box */}
-              {userPowerProfile && (
-                <div
-                  data-testid="rider-modal-scaling-box"
-                  className={`p-2 border font-mono text-[11px] ${
-                    userPowerProfile.enabled
-                      ? 'bg-[#0F2430] border-[#00E5FF]/70 text-slate-100'
-                      : 'bg-[#1A2234] border-[#FFD700]/50 text-slate-100'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1 mb-1">
-                    <span className="font-pixel text-[10.5px] text-[#FFD700]">
-                      📡 BECOME {inspectedRider.name.split(' ').pop()?.toUpperCase()} (POWER SCALING)
-                    </span>
-                    {onOpenTrainerSetup && (
+                  {/* Rider Identity */}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-base leading-none">{getCountryFlag(inspectedRider.nationality)}</span>
+                      <span className="font-pixel text-[13px] text-[#FFD700] truncate">
+                        {inspectedRider.name}
+                      </span>
+                    </div>
+                    <div className="text-xs font-mono text-slate-200 truncate mt-0.5">
+                      {inspectedRider.team}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400">
+                      Age {inspectedRider.age} · Born {inspectedRider.dob}
+                    </div>
+                    <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                      <span className="inline-block bg-[#243049] text-[#00E5FF] border border-[#00E5FF]/50 text-[10.5px] font-pixel px-1.5 py-0.5">
+                        {inspectedRider.phenotype}
+                      </span>
+                      <span className="inline-block bg-[#FFD700] text-[#121824] border border-[#070B14] text-[10.5px] font-pixel px-1.5 py-0.5 font-bold shadow-xs tabular-nums">
+                        ★ {inspectedRating.ratingDisplay}
+                      </span>
                       <button
                         type="button"
                         onClick={() => {
                           soundManager.playClick();
-                          onOpenTrainerSetup();
+                          setShowFormula((prev) => !prev);
                         }}
-                        className="px-1.5 py-0.5 bg-[#FFD700] hover:bg-[#FFE44D] text-[#121824] font-pixel text-[9.5px] font-bold border border-[#070B14] cursor-pointer whitespace-nowrap"
+                        aria-expanded={showFormula}
+                        title="Toggle 5-Min Compound Score Rating breakdown"
+                        className={`px-1.5 py-0.5 border text-[10px] font-mono cursor-pointer transition-colors whitespace-nowrap ${
+                          showFormula
+                            ? 'bg-[#243049] text-[#FFD700] border-[#FFD700]/60'
+                            : 'bg-[#1A2234] text-slate-400 hover:text-slate-200 border-[#2C3B59]'
+                        }`}
                       >
-                        {userPowerProfile.enabled ? 'EDIT CP' : 'SETUP BLE'}
+                        ? Formula {showFormula ? '▴' : '▾'}
                       </button>
-                    )}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 tabular-nums text-[11px]">
-                    <div className="bg-[#0B0F1A] px-1.5 py-1 border border-[#2C3B59]">
-                      <div className="text-[10px] text-slate-400">YOUR CP → PRO CP</div>
-                      <div className="font-bold text-[#00E5FF]">
-                        {userPowerProfile.userCpWatts}W → <span className="text-[#FFD700]">{inspectedRider.criticalPower}W</span>
-                      </div>
-                    </div>
-                    <div className="bg-[#0B0F1A] px-1.5 py-1 border border-[#2C3B59]">
-                      <div className="text-[10px] text-slate-400">YOUR MAX → PRO MAX</div>
-                      <div className="font-bold text-[#00E5FF]">
-                        {userPowerProfile.userMaxSprintWatts}W → <span className="text-[#FF8C00]">{inspectedSprintWatts}W</span>
-                      </div>
                     </div>
                   </div>
-                  <div className="text-[10.5px] text-slate-300 mt-1 leading-tight">
-                    {userPowerProfile.enabled
-                      ? "Trainer Mode ON · W' is governed by your real legs while AI pros use normal W'."
-                      : 'Enable Smart Trainer Mode to scale your real watts onto this pro curve.'}
+                </div>
+
+                {/* 2. Collapsible Formula Drawer */}
+                {showFormula && (
+                  <div className="bg-[#1A2234] p-2 border border-[#2C3B59] font-mono text-[10.5px]">
+                    <div className="font-pixel text-[10px] text-[#FFD700] mb-1 flex justify-between items-center">
+                      <span>5-MIN COMPOUND SCORE RATING</span>
+                      <span className="text-slate-400 font-mono tabular-nums">
+                        {inspectedRating.ratingDisplay} / 100
+                      </span>
+                    </div>
+                    <div className="text-slate-300 space-y-0.5 leading-tight tabular-nums">
+                      <div>
+                        • 5-Min Power: {inspectedRider.criticalPower}W + ({inspectedWPrimeJoules}J / 300) ={' '}
+                        <b className="text-[#FFD700]">{inspectedRating.fiveMinutePower}W</b>
+                      </div>
+                      <div>
+                        • Compound Score: {inspectedRating.fiveMinutePower}² / {inspectedRider.weightKg}kg ={' '}
+                        <b className="text-[#FFD700]">{inspectedRating.compoundScore}</b>
+                      </div>
+                      <div>
+                        • Rating: ({inspectedRating.compoundScore} / {inspectedRating.compoundDivisor}){' '}
+                        <b className={inspectedRating.aeroBonus >= 0 ? 'text-[#00E5FF]' : 'text-rose-300'}>
+                          {inspectedRating.aeroBonus >= 0
+                            ? `+${inspectedRating.aeroBonus.toFixed(1)}`
+                            : inspectedRating.aeroBonus.toFixed(1)}{' '}
+                          Aero
+                        </b>{' '}
+                        ({inspectedCda.toFixed(3)} CdA) ={' '}
+                        <b className="text-[#FFD700] font-bold">{inspectedRating.ratingDisplay}</b>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 3. 2x2 Core Specs Grid */}
+                <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums">
+                  <div className="bg-[#1A2234] px-2.5 py-1.5 border border-[#2C3B59]">
+                    <div className="text-[9.5px] font-pixel text-[#FFD700] tracking-tight">
+                      CRITICAL POWER
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
+                      <span className="text-[15px] font-black text-white leading-none">
+                        {inspectedRider.criticalPower}W
+                      </span>
+                      <span className="text-slate-500 text-[11px]">·</span>
+                      <span className="text-[11.5px] font-semibold text-[#00E5FF]">
+                        {inspectedWattsPerKg} W/kg
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#1A2234] px-2.5 py-1.5 border border-[#2C3B59]">
+                    <div className="text-[9.5px] font-pixel text-[#FF8C00] tracking-tight">
+                      SPRINT PEAK
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
+                      <span className="text-[15px] font-black text-white leading-none">
+                        {inspectedSprintWatts}W
+                      </span>
+                      <span className="text-slate-500 text-[11px]">·</span>
+                      <span className="text-[11.5px] font-semibold text-emerald-400">
+                        {inspectedSprintRatio}× CP
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#1A2234] px-2.5 py-1.5 border border-[#2C3B59]">
+                    <div className="text-[9.5px] font-pixel text-[#00E5FF] tracking-tight">
+                      W&apos; TANK
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap">
+                      <span className="text-[15px] font-black text-white leading-none">
+                        {(inspectedWPrimeJoules / 1000).toFixed(1)} kJ
+                      </span>
+                      {hasCustomGlycogen && (
+                        <>
+                          <span className="text-slate-500 text-[11px]">·</span>
+                          <span className="text-[11px] font-semibold text-amber-300">
+                            {inspectedBonuses.glycogenMultiplier.toFixed(2)}× Glycogen
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="bg-[#1A2234] px-2.5 py-1.5 border border-[#2C3B59]">
+                    <div className="text-[9.5px] font-pixel text-slate-300 tracking-tight">
+                      SIZE &amp; AERO
+                    </div>
+                    <div className="mt-0.5 flex items-baseline gap-1 whitespace-nowrap text-[12px]">
+                      <span className="font-bold text-white">{inspectedRider.weightKg} kg</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="font-bold text-slate-200">{getRiderHeightCm(inspectedRider)} cm</span>
+                      <span className="text-slate-500">·</span>
+                      <span className="font-semibold text-[#00E5FF]">{inspectedCda.toFixed(3)} CdA</span>
+                    </div>
                   </div>
                 </div>
-              )}
 
-              {/* Hardcoded Base Physiology & Aero Specs Matrix */}
-              <div className="bg-[#1A2234] p-2 border border-[#2C3B59] font-mono space-y-1.5 tabular-nums">
-                <div className="text-[11px] font-pixel text-[#FFD700] border-b border-[#2C3B59] pb-1 flex justify-between">
-                  <span>⚡ BASE PHYSIOLOGY &amp; AERO SPECS:</span>
-                  <span className="text-[10px] text-slate-400">Zero Phenotype Bonuses</span>
-                </div>
+                {/* 4. BECOME <RIDER> Power Scaling Card */}
+                {userPowerProfile && (
+                  <div
+                    data-testid="rider-modal-scaling-box"
+                    className={`p-2 border font-mono text-[11px] ${
+                      userPowerProfile.enabled
+                        ? 'bg-[#0F2430] border-[#00E5FF]/60 text-slate-100'
+                        : 'bg-[#1A2234] border-[#FFD700]/45 text-slate-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1.5 mb-1.5">
+                      <span className="font-pixel text-[10px] text-[#FFD700] truncate">
+                        BECOME {riderLastName.toUpperCase()} · POWER SCALING
+                      </span>
+                      {onOpenTrainerSetup && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundManager.playClick();
+                            onOpenTrainerSetup();
+                          }}
+                          className="px-1.5 py-0.5 bg-[#FFD700] hover:bg-[#FFE44D] text-[#121824] font-pixel text-[9.5px] font-bold border border-[#070B14] cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {userPowerProfile.enabled ? 'EDIT CP' : 'SETUP BLE'}
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 tabular-nums text-[11px]">
+                      <div className="bg-[#0B0F1A] px-2 py-1 border border-[#2C3B59]">
+                        <div className="text-[9.5px] text-slate-400">YOUR CP → PRO CP</div>
+                        <div className="font-bold text-[#00E5FF]">
+                          {userPowerProfile.userCpWatts}W →{' '}
+                          <span className="text-[#FFD700]">{inspectedRider.criticalPower}W</span>
+                        </div>
+                      </div>
+                      <div className="bg-[#0B0F1A] px-2 py-1 border border-[#2C3B59]">
+                        <div className="text-[9.5px] text-slate-400">YOUR MAX → PRO MAX</div>
+                        <div className="font-bold text-[#00E5FF]">
+                          {userPowerProfile.userMaxSprintWatts}W →{' '}
+                          <span className="text-[#FF8C00]">{inspectedSprintWatts}W</span>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-[10px] text-slate-300 mt-1 truncate">
+                      {userPowerProfile.enabled
+                        ? "Trainer Mode ON · Your real legs govern W' while AI pros use normal W'."
+                        : 'Enable Smart Trainer Mode to scale your real watts onto this pro curve.'}
+                    </div>
+                  </div>
+                )}
 
-                {/* Aerodynamics CdA */}
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-300">Aero Drag (CdA):</span>
-                  <span className={inspectedRating.aeroBonus >= 0 ? 'font-bold text-[#00E5FF]' : 'font-bold text-rose-300'}>
-                    {inspectedCda.toFixed(3)} m² ({inspectedRating.aeroBonus >= 0 ? `+${inspectedRating.aeroBonus.toFixed(1)}` : inspectedRating.aeroBonus.toFixed(1)} ★ vs 0.285)
-                  </span>
-                </div>
-
-                {/* Sprint Power */}
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-300">Max Sprint Power:</span>
-                  <span className="font-bold text-emerald-400">
-                    {inspectedSprintWatts}W ({inspectedSprintRatio}× CP)
-                  </span>
-                </div>
-
-                {/* W' Balance Tank */}
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-300">W&apos; Balance Tank:</span>
-                  <span className="font-bold text-[#FFD700]">
-                    {inspectedWPrimeJoules.toLocaleString()} J ({(inspectedWPrimeJoules / 1000).toFixed(1)} kJ)
-                  </span>
-                </div>
-
-                {/* Glycogen Capacity */}
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-300">Glycogen Carb Capacity:</span>
-                  <span className="font-bold text-slate-300">Standard Tank (1.00×)</span>
+                {/* 5. TACTICAL PROFILE */}
+                <div className="bg-[#1A2234]/80 p-2 border border-[#2C3B59] font-mono text-[11px]">
+                  <div className="text-[10px] font-pixel text-slate-400 mb-1">
+                    TACTICAL PROFILE
+                  </div>
+                  {inspectedBonuses.tendencies.length > 0 ? (
+                    <ul className="list-disc list-inside space-y-0.5 text-slate-200 leading-snug">
+                      {inspectedBonuses.tendencies.map((t, idx) => (
+                        <li key={idx}>{t}</li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-slate-400 italic">
+                      Balanced tactical decisions across climbs and flats.
+                    </p>
+                  )}
                 </div>
               </div>
 
-              {/* Tactical Tendencies Box */}
-              <div className="bg-[#1A2234]/80 p-2 border border-[#2C3B59] font-mono text-[11px]">
-                <div className="text-[10.5px] font-pixel text-slate-400 mb-1">
-                  🧠 TACTICAL TENDENCY &amp; RACING PROFILE:
-                </div>
-                {inspectedBonuses.tendencies.length > 0 ? (
-                  <ul className="list-disc list-inside space-y-0.5 text-slate-200 leading-tight">
-                    {inspectedBonuses.tendencies.map((t, idx) => (
-                      <li key={idx}>{t}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-slate-400 italic">
-                    Balanced tactical decisions across climbs and flats.
-                  </p>
-                )}
+              {/* Sticky Footer inside Left Inspector Panel */}
+              <div className="shrink-0 border-t-2 border-[#2C3B59] bg-[#0B0F1A] p-2.5 flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="rider-random-btn"
+                  onClick={handlePickRandom}
+                  className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border-[#3A4D73] font-pixel text-[11px] px-3 py-2 whitespace-nowrap cursor-pointer"
+                >
+                  RANDOM
+                </button>
+                <button
+                  type="button"
+                  data-testid="rider-select-confirm-btn"
+                  disabled={isCountryInsufficient}
+                  onClick={() => {
+                    soundManager.playAttackChime();
+                    onConfirmRider(inspectedRider.id);
+                    if (!isWizard) {
+                      onClose();
+                    }
+                  }}
+                  className="pixel-btn flex-1 py-2 px-3 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 disabled:cursor-not-allowed text-[#121824] font-pixel font-bold text-[12px] tracking-wide cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap min-w-0"
+                >
+                  <span className="truncate">
+                    {confirmLabel
+                      ? `${confirmLabel} (${riderLastName})`
+                      : `Select ${riderLastName}`}
+                  </span>
+                  {isWizard && <span className="text-[#121824] font-black shrink-0">→</span>}
+                </button>
               </div>
             </div>
 
-            {/* RIGHT COLUMN: Search Filter + Full Roster Grid (7 cols) */}
+            {/* RIGHT COLUMN: Search Filter + Full Roster Table (7 cols) */}
             <div className="md:col-span-7 flex flex-col gap-2 min-h-0 overflow-hidden">
               {/* Search Input & Category Filters */}
-              <div className="flex flex-col gap-1.5 bg-[#121824] p-2.5 border-2 border-[#2C3B59]">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[13px]">🔍</span>
+              <div className="flex flex-col gap-1.5 bg-[#121824] p-2 border-2 border-[#2C3B59] shrink-0">
+                <div className="flex items-center gap-1.5 bg-[#0B0F1A] border-2 border-[#2C3B59] px-2.5 py-1 focus-within:border-[#00E5FF]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                   <input
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     placeholder="Search by rider name, team, country, or phenotype..."
-                    className="flex-1 bg-[#0B0F1A] border-2 border-[#2C3B59] px-2.5 py-1 text-[13px] font-mono text-slate-100 placeholder:text-slate-500 focus:outline-hidden focus:border-[#00E5FF]"
+                    className="flex-1 bg-transparent text-[12.5px] font-mono text-slate-100 placeholder:text-slate-500 focus:outline-hidden min-w-0"
                   />
                   {searchQuery && (
                     <button
+                      type="button"
                       onClick={() => setSearchQuery('')}
-                      className="text-xs text-slate-300 hover:text-[#FFD700] px-1.5 font-mono cursor-pointer"
+                      className="text-xs text-slate-300 hover:text-[#FFD700] px-1 font-mono cursor-pointer shrink-0"
                     >
                       Clear
                     </button>
                   )}
                 </div>
 
-                {/* Phenotype Filter Pills */}
-                <div className="flex flex-wrap gap-1 font-mono text-[11px]">
+                {/* Phenotype Filter Pills - Single Row */}
+                <div className="flex flex-nowrap items-center gap-1 font-mono text-[10.5px] overflow-x-auto cp-scrollbar">
                   {[
                     { id: 'all', label: 'All' },
                     { id: 'all-rounder', label: 'All-Rounder' },
@@ -530,11 +564,12 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                     return (
                       <button
                         key={cat.id}
+                        type="button"
                         onClick={() => {
                           soundManager.playClick();
                           setActiveTab(cat.id);
                         }}
-                        className={`px-2 py-0.5 border cursor-pointer font-bold transition-all whitespace-nowrap ${
+                        className={`px-1.5 py-0.5 border cursor-pointer font-bold transition-all whitespace-nowrap shrink-0 ${
                           isActive
                             ? 'bg-[#FFD700] text-[#121824] border-[#070B14] shadow-xs'
                             : 'bg-[#1A2234] hover:bg-[#243049] text-slate-300 hover:text-white border-[#2C3B59]'
@@ -547,24 +582,25 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                 </div>
 
                 {/* Sort Controls */}
-                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#2C3B59] font-mono text-[11px]">
+                <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-[#2C3B59] font-mono text-[10.5px]">
                   <span className="font-pixel text-[10px] text-[#00E5FF]">SORT:</span>
                   {[
                     { id: 'rating', label: '★ Rating' },
-                    { id: 'cp', label: '⚡ CP' },
-                    { id: 'wkg', label: '⛰️ W/kg' },
-                    { id: 'sprint', label: '🚀 Sprint' },
-                    { id: 'name', label: 'Aa Name' },
+                    { id: 'cp', label: 'CP' },
+                    { id: 'wkg', label: 'W/kg' },
+                    { id: 'sprint', label: 'Sprint' },
+                    { id: 'name', label: 'Name' },
                   ].map((s) => {
                     const isActive = sortBy === s.id;
                     return (
                       <button
                         key={s.id}
+                        type="button"
                         onClick={() => {
                           soundManager.playClick();
-                          setSortBy(s.id as any);
+                          setSortBy(s.id as 'rating' | 'cp' | 'wkg' | 'sprint' | 'name');
                         }}
-                        className={`px-1.5 py-0.5 border cursor-pointer font-bold transition-all whitespace-nowrap ${
+                        className={`px-2 py-0.5 border cursor-pointer font-bold transition-all whitespace-nowrap ${
                           isActive
                             ? 'bg-[#00E5FF] text-[#121824] border-[#070B14] shadow-xs'
                             : 'bg-[#1A2234] hover:bg-[#243049] text-slate-300 hover:text-white border-[#2C3B59]'
@@ -577,117 +613,120 @@ export const RiderSelectModal: React.FC<RiderSelectModalProps> = ({
                 </div>
               </div>
 
-              {/* Scrollable Roster Table / List */}
-              <div className="flex-1 overflow-y-auto border-2 border-[#2C3B59] bg-[#121824] font-mono text-[13px]">
-                <div className="sticky top-0 bg-[#0B0F1A] text-[#FFD700] font-pixel text-[11px] grid grid-cols-12 p-1.5 border-b-2 border-[#2C3B59] z-10">
-                  <span className="col-span-4">RIDER &amp; TEAM</span>
-                  <span className="col-span-2 text-center">RATING</span>
-                  <span className="col-span-2">PHENOTYPE</span>
-                  <span className="col-span-2 text-right">CP · W/KG</span>
-                  <span className="col-span-2 text-right">SPRINT</span>
-                </div>
+              {/* Scrollable Roster Table */}
+              <div className="flex-1 min-h-0 overflow-auto cp-scrollbar border-2 border-[#2C3B59] bg-[#121824] font-mono text-[12.5px]">
+                <div className="min-w-[490px]">
+                  <div className="sticky top-0 bg-[#0B0F1A] text-[#FFD700] font-pixel text-[10.5px] grid grid-cols-[minmax(0,1fr)_68px_92px_74px_66px] items-center gap-1.5 px-2 py-1.5 border-b-2 border-[#2C3B59] z-10">
+                    <span>RIDER &amp; TEAM</span>
+                    <span className="text-center">RATING</span>
+                    <span>PHENOTYPE</span>
+                    <span className="text-right">CP · W/KG</span>
+                    <span className="text-right">SPRINT</span>
+                  </div>
 
-                <div className="divide-y divide-[#1E293E]">
-                  {displayedRiders.length === 0 ? (
-                    <div className="p-8 text-center text-slate-400 font-mono text-[13px]">
-                      No professional riders match your search. Try adjusting the query or category filter.
-                    </div>
-                  ) : (
-                    displayedRiders.map((rider, idx) => {
-                      const isSelected = rider.id === currentSelectedId;
-                      const palette = getTeamPalette(rider.team, tourDivision);
-                      const sprint = getProRiderSprintPower(rider);
-                      const sprintRatio = (sprint / Math.max(1, rider.criticalPower)).toFixed(2);
-                      const wkg = (rider.criticalPower / rider.weightKg).toFixed(1);
-                      const rRating = rider.rating ?? calculateRiderRating(rider, tourDivision).rating;
+                  <div className="divide-y divide-[#1E293E]">
+                    {displayedRiders.length === 0 ? (
+                      <div className="p-8 text-center text-slate-400 font-mono text-[13px]">
+                        No professional riders match your search. Try adjusting the query or category filter.
+                      </div>
+                    ) : (
+                      displayedRiders.map((rider, idx) => {
+                        const isSelected = rider.id === currentSelectedId;
+                        const palette = getTeamPalette(rider.team, tourDivision);
+                        const sprint = getProRiderSprintPower(rider);
+                        const sprintRatio = (sprint / Math.max(1, rider.criticalPower)).toFixed(2);
+                        const wkg = (rider.criticalPower / rider.weightKg).toFixed(1);
+                        const rRating = rider.rating ?? calculateRiderRating(rider, tourDivision).rating;
 
-                      return (
-                        <div
-                          key={rider.id}
-                          onClick={() => {
-                            soundManager.playClick();
-                            setCurrentSelectedId(rider.id);
-                          }}
-                          className={`grid grid-cols-12 items-center p-1.5 cursor-pointer transition-colors ${
-                            isSelected
-                              ? 'bg-[#243049] font-bold border-l-4 border-[#FFD700]'
-                              : idx % 2 === 0
-                              ? 'bg-[#121824] hover:bg-[#1E2940]'
-                              : 'bg-[#161E2E] hover:bg-[#1E2940]'
-                          }`}
-                        >
-                          {/* Name & Team (col 4) */}
-                          <div className="col-span-4 flex items-center gap-1.5 min-w-0 pr-1">
-                            <span className="text-[13px]">{getCountryFlag(rider.nationality)}</span>
-                            <span
-                              className="w-2.5 h-2.5 border border-black flex-shrink-0"
-                              style={{ backgroundColor: palette?.jersey || '#2563eb' }}
-                            />
-                            <div className="truncate">
-                              <div className={`text-xs truncate font-bold ${isSelected ? 'text-[#FFD700]' : 'text-white'}`}>
-                                {rider.name}
+                        return (
+                          <div
+                            key={rider.id}
+                            onClick={() => {
+                              soundManager.playClick();
+                              setCurrentSelectedId(rider.id);
+                            }}
+                            className={`grid grid-cols-[minmax(0,1fr)_68px_92px_74px_66px] items-center gap-1.5 px-2 py-1.5 cursor-pointer transition-colors ${
+                              isSelected
+                                ? 'bg-[#243049] font-bold border-l-4 border-[#FFD700] pl-1.5'
+                                : idx % 2 === 0
+                                ? 'bg-[#121824] hover:bg-[#1E2940]'
+                                : 'bg-[#161E2E] hover:bg-[#1E2940]'
+                            }`}
+                          >
+                            {/* Name & Team */}
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[13px] shrink-0 leading-none">
+                                {getCountryFlag(rider.nationality)}
+                              </span>
+                              <span
+                                className="w-2.5 h-2.5 border border-black shrink-0"
+                                style={{ backgroundColor: palette?.jersey || '#2563eb' }}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className={`text-xs truncate font-bold ${isSelected ? 'text-[#FFD700]' : 'text-white'}`}>
+                                  {rider.name}
+                                </div>
+                                <div className="text-[10px] text-slate-400 truncate">
+                                  {rider.team}
+                                </div>
                               </div>
-                              <div className="text-[10px] text-slate-400 truncate">
-                                {rider.team}
+                            </div>
+
+                            {/* Rating */}
+                            <div className="flex items-center justify-center">
+                              <span
+                                className={`text-[10.5px] px-1.5 py-0.2 font-pixel border shadow-xs tabular-nums whitespace-nowrap ${
+                                  rRating >= 80
+                                    ? 'bg-[#FFD700] text-[#121824] border-[#070B14] font-bold'
+                                    : rRating >= 60
+                                    ? 'bg-[#00E5FF] text-[#121824] border-[#070B14] font-bold'
+                                    : rRating >= 40
+                                    ? 'bg-[#243049] text-slate-100 border-[#3A4D73] font-bold'
+                                    : 'bg-[#1A2234] text-slate-400 border-[#2C3B59]'
+                                }`}
+                              >
+                                ★ {rRating.toFixed(1)}
+                              </span>
+                            </div>
+
+                            {/* Phenotype */}
+                            <div>
+                              <span className="text-[10px] bg-[#1A2234] border border-[#2C3B59] px-1.5 py-0.5 text-slate-200 font-semibold whitespace-nowrap inline-block">
+                                {rider.phenotype}
+                              </span>
+                            </div>
+
+                            {/* CP / W/kg */}
+                            <div className="text-right font-bold tabular-nums">
+                              <div className={`text-[11px] ${sortBy === 'wkg' ? 'text-slate-300 font-semibold' : 'text-[#00E5FF]'}`}>
+                                {rider.criticalPower}W
+                              </div>
+                              <div className={`text-[10px] ${sortBy === 'wkg' ? 'text-[#00E5FF] font-bold' : 'text-slate-400 font-normal'}`}>
+                                {wkg} w/kg
+                              </div>
+                            </div>
+
+                            {/* Sprint */}
+                            <div className="text-right tabular-nums">
+                              <div className="text-[11px] font-bold text-emerald-400">{sprint}W</div>
+                              <div className="text-[10px] text-slate-400 font-normal">
+                                {sprintRatio}× CP
                               </div>
                             </div>
                           </div>
-
-                          {/* Rating (col 2) */}
-                          <div className="col-span-2 flex items-center justify-center">
-                            <span
-                              className={`text-[11px] px-1.5 py-0.2 font-pixel border shadow-xs tabular-nums ${
-                                rRating >= 80
-                                  ? 'bg-[#FFD700] text-[#121824] border-[#070B14] font-bold'
-                                  : rRating >= 60
-                                  ? 'bg-[#00E5FF] text-[#121824] border-[#070B14] font-bold'
-                                  : rRating >= 40
-                                  ? 'bg-[#243049] text-slate-100 border-[#3A4D73] font-bold'
-                                  : 'bg-[#1A2234] text-slate-400 border-[#2C3B59]'
-                              }`}
-                            >
-                              ★ {rRating.toFixed(1)}
-                            </span>
-                          </div>
-
-                          {/* Phenotype (col 2) */}
-                          <div className="col-span-2 pr-1 truncate">
-                            <span className="text-[10.5px] bg-[#1A2234] border border-[#2C3B59] px-1 py-0.2 text-slate-200 font-semibold truncate block">
-                              {rider.phenotype}
-                            </span>
-                          </div>
-
-                          {/* CP / W/kg (col 2) */}
-                          <div className="col-span-2 text-right font-bold pr-1 tabular-nums">
-                            <div className={`text-[11px] ${sortBy === 'wkg' ? 'text-slate-300 font-semibold' : 'text-[#00E5FF]'}`}>
-                              {rider.criticalPower}W
-                            </div>
-                            <div className={`text-[10px] ${sortBy === 'wkg' ? 'text-[#00E5FF] font-bold' : 'text-slate-400 font-normal'}`}>
-                              {wkg} w/kg
-                            </div>
-                          </div>
-
-                          {/* Sprint (col 2) */}
-                          <div className="col-span-2 text-right tabular-nums">
-                            <div className="text-[11px] font-bold text-emerald-400">{sprint}W</div>
-                            <div className="text-[10px] text-slate-400 font-normal">
-                              {sprintRatio}× CP
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })
-                  )}
+                        );
+                      })
+                    )}
+                  </div>
                 </div>
               </div>
 
-              {/* Footer Summary Count */}
-              <div className="text-[11px] font-mono text-slate-400 flex justify-between items-center px-1">
+              {/* Crisp Footer Summary Count */}
+              <div className="text-[11px] font-mono text-slate-400 flex justify-between items-center px-0.5 shrink-0 tabular-nums">
                 <span>
-                  Showing {displayedRiders.length} of {filteredRiders.length} matches ({divisionRoster.length} total pro riders)
-                  {filteredRiders.length > displayedRiders.length ? ' · type to narrow' : ''}
+                  Showing {displayedRiders.length} / {filteredRiders.length}
+                  {filteredRiders.length !== divisionRoster.length ? ` (${divisionRoster.length} total)` : ''}
                 </span>
-                <span>Click any rider to inspect physiology &amp; confirm</span>
               </div>
             </div>
           </div>

@@ -77,6 +77,7 @@ import {
   getSortedKomStandings,
   getSortedSprintStandings,
   resolveRouteBanners,
+  resolveStageFinishPoints,
 } from '../game/stageRace.ts';
 import {
   analyzeRouteNutrition,
@@ -151,6 +152,67 @@ const TARGET_OPTIONS: { id: CompetitionTarget; label: string }[] = [
   { id: 'kom', label: 'KOM' },
   { id: 'sprint', label: 'SPR' },
 ];
+
+function normalizeRouteToken(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[→\-–—·:]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatBriefingStageTitle(
+  route: CourseRoute,
+  stageNumber?: number,
+  tourName?: string
+): string {
+  const startFinish = formatStartFinishSummary(route);
+  let cleaned = (route.name || '').trim();
+
+  const seriesName = route.raceSeriesName?.trim();
+  const tourTrim = (tourName || '').trim();
+  const tourBase = tourTrim.replace(/\b20\d{2}\b/g, '').trim();
+  const prefixes = [tourTrim, tourBase, seriesName].filter(
+    (p): p is string => Boolean(p && p.length >= 3)
+  );
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const beforeStage = cleaned;
+    cleaned = cleaned.replace(/^stage\s*\d+\s*(?:[·:\-–—]+\s*)?/i, '').trim();
+    if (cleaned !== beforeStage) changed = true;
+
+    for (const prefix of prefixes) {
+      const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = new RegExp(`^${escaped}\\s*(?:[·:\\-–—]+\\s*)?`, 'i');
+      const next = cleaned.replace(re, '').trim();
+      if (next !== cleaned) {
+        cleaned = next;
+        changed = true;
+      }
+    }
+  }
+
+  if (!cleaned) {
+    return startFinish || (stageNumber ? `Stage ${stageNumber}` : route.name);
+  }
+
+  if (startFinish) {
+    const cleanedNorm = normalizeRouteToken(cleaned);
+    const sfNorm = normalizeRouteToken(startFinish);
+    const startNorm = normalizeRouteToken(route.startLocation || '');
+    const finishNorm = normalizeRouteToken(route.finishLocation || '');
+    if (
+      cleanedNorm === sfNorm ||
+      (startNorm && finishNorm && startNorm === finishNorm && cleanedNorm === startNorm)
+    ) {
+      return startFinish;
+    }
+  }
+
+  return cleaned;
+}
 
 function toPreviewRiderState(slot: BriefingSlotRider): RiderState {
   return {
@@ -251,6 +313,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   const [teamQuery, setTeamQuery] = useState<string>('');
   const [jobsByRiderId, setJobsByRiderId] = useState<Record<string, StageJob>>({});
   const [highlightedBannerId, setHighlightedBannerId] = useState<string | null>(null);
+  const [showRoleControls, setShowRoleControls] = useState<boolean>(false);
 
   useEffect(() => {
     setHighlightedBannerId(null);
@@ -579,6 +642,11 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
 
   const tacticalProfile = useMemo(() => analyzeStageProfile(route), [route]);
   const routeBanners = useMemo(() => resolveRouteBanners(route), [route]);
+  const resolvedFinishPoints = useMemo(() => resolveStageFinishPoints(route), [route]);
+  const isFlatOrRollingStage =
+    !tacticalProfile.isMountainStage &&
+    !route.isSummitFinish &&
+    resolvedFinishPoints.finishPointsType !== 'kom';
   const feedStations = useMemo(() => resolveCourseFeedStations(route), [route]);
   const nutritionAnalysis = useMemo(() => analyzeRouteNutrition(route), [route]);
 
@@ -632,12 +700,16 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     return undefined;
   }, [teamSelection.protectedSprinterId, squadCanonicalIds]);
 
-  const handleToggleProtectedSprinter = (canonicalId: string, slotId: string) => {
+  const handleSelectProtectedSprinter = (nextCanonicalId: string) => {
     soundManager.playClick();
-    const isAlready = effectiveProtectedSprinterId === canonicalId;
-    const nextProtected = isAlready ? undefined : canonicalId;
-    if (!isAlready && jobsByRiderId[slotId] === 'lead-out') {
-      setJobsByRiderId((prev) => ({ ...prev, [slotId]: 'protect-leader' }));
+    const nextProtected = nextCanonicalId || undefined;
+    if (nextProtected) {
+      const matchedSlot = squadSlots.find(
+        (s) => resolveCanonicalRiderId(s.proId || s.id) === nextProtected
+      );
+      if (matchedSlot && jobsByRiderId[matchedSlot.id] === 'lead-out') {
+        setJobsByRiderId((prev) => ({ ...prev, [matchedSlot.id]: 'protect-leader' }));
+      }
     }
     onChangeTeamSelection({
       ...teamSelection,
@@ -816,6 +888,172 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     : squadSlots.length === maxSquadSize;
   const twoColumnPickerLayout = mode === 'single-team' || isGroupRide || isWorldChamp;
 
+  const stageDisplayTitle = formatBriefingStageTitle(route, stageNumber, tourName);
+  const stageHeaderLabel =
+    stageDisplayTitle === `Stage ${stageNumber || 1}`
+      ? `Stage ${stageNumber || 1}`
+      : `Stage ${stageNumber || 1}: ${stageDisplayTitle}`;
+  const summitFinishText = formatSummitFinishHighlight(route);
+  const finishClassificationLabel = summitFinishText
+    ? `▲ ${summitFinishText}`
+    : resolvedFinishPoints.finishPointsType === 'kom'
+    ? `Summit Finish (${resolvedFinishPoints.finishKomCategory ? KOM_CATEGORY_LABELS[resolvedFinishPoints.finishKomCategory] : 'KOM'})`
+    : resolvedFinishPoints.finishPointsType === 'sprint'
+    ? 'Sprint Finish'
+    : 'Flat / Unclassified Finish';
+  const finishBadgeTone =
+    summitFinishText || resolvedFinishPoints.finishPointsType === 'kom'
+      ? 'bg-[#E52521]/20 text-rose-300 border-[#E52521]/70'
+      : resolvedFinishPoints.finishPointsType === 'sprint'
+      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/60'
+      : 'bg-[#1A2234] text-slate-300 border-[#2C3B59]';
+
+  const stageBriefCard = (
+    <div className="p-2.5 bg-[#0B0F1A] border-2 border-[#2C3B59] font-mono text-[13px] flex-shrink-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-[#2C3B59]">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="font-bold text-[#FFD700] truncate">
+            {formatStartFinishSummary(route) || stageDisplayTitle}
+          </span>
+          <span
+            className={`text-[11px] font-bold border px-1.5 py-0.5 whitespace-nowrap ${finishBadgeTone}`}
+          >
+            {finishClassificationLabel}
+          </span>
+        </div>
+        {onChangeRoute && (
+          <button
+            type="button"
+            data-testid="briefing-change-route-btn"
+            onClick={() => {
+              soundManager.playClick();
+              onChangeRoute();
+            }}
+            className="pixel-btn text-[11px] py-0.5 px-2 bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
+          >
+            Change Course
+          </button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs tabular-nums mb-1.5">
+        <span className="font-bold text-slate-100">{route.totalDistanceKm} km</span>
+        <span className="text-slate-500">·</span>
+        <span className="text-slate-300">+{route.totalAscentMeters}m D+</span>
+        <span className="text-slate-500">·</span>
+        <span className="text-slate-300">
+          Est. {formatDurationMinutes(nutritionAnalysis.expectedMinutes)}
+        </span>
+        {!isGroupRide && (
+          <>
+            <span className="text-slate-500">·</span>
+            <span className="text-rose-400 font-bold">{tacticalProfile.komCount} KOM</span>
+            <span className="text-slate-500">·</span>
+            <span className="text-emerald-400 font-bold">
+              {tacticalProfile.sprintCount} {tacticalProfile.sprintCount === 1 ? 'Sprint' : 'Sprints'}
+            </span>
+          </>
+        )}
+        <span className="text-slate-500">·</span>
+        <span className="text-[#FFD700] font-bold">{feedStations.length} Feed</span>
+      </div>
+
+      <div className="mb-1.5">
+        {tacticalProfile.biggestClimbName ? (
+          <span className="inline-block text-xs font-bold bg-[#E52521]/15 text-rose-300 border border-[#E52521]/60 px-2 py-0.5">
+            Key Climb: {tacticalProfile.biggestClimbName} (
+            {tacticalProfile.biggestClimbStartKm.toFixed(1)}–
+            {tacticalProfile.biggestClimbEndKm.toFixed(1)}km)
+          </span>
+        ) : (
+          <span className="inline-block text-xs font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/50 px-2 py-0.5">
+            Flat / Sprinter-Favored Profile
+          </span>
+        )}
+      </div>
+
+      <BriefingCourseProfile
+        route={route}
+        banners={routeBanners}
+        feedStationsKm={feedStations}
+        tacticalProfile={tacticalProfile}
+        showRaceBanners={!isGroupRide}
+        highlightedBannerId={highlightedBannerId}
+        onHoverBanner={setHighlightedBannerId}
+      />
+
+      {!isGroupRide && routeBanners.length > 0 && (
+        <div className="mt-1.5 pt-1.5 border-t border-[#2C3B59] flex flex-wrap gap-1.5 text-[11px]">
+          {routeBanners.map((b) => {
+            const isHighlighted = highlightedBannerId === b.id;
+            return (
+              <span
+                key={b.id}
+                onMouseEnter={() => setHighlightedBannerId(b.id)}
+                onMouseLeave={() => setHighlightedBannerId(null)}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 border tabular-nums cursor-pointer transition-colors ${
+                  b.type === 'kom'
+                    ? isHighlighted
+                      ? 'bg-[#E52521] text-white border-white font-bold'
+                      : 'bg-[#E52521]/15 text-rose-300 border-[#E52521]/50 hover:border-rose-300'
+                    : isHighlighted
+                    ? 'bg-emerald-500 text-[#070B14] border-white font-bold'
+                    : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/50 hover:border-emerald-300'
+                }`}
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    b.type === 'kom' ? 'bg-rose-400' : 'bg-emerald-400'
+                  }`}
+                />
+                {b.name}
+                {b.type === 'kom' && b.category
+                  ? ` (${KOM_CATEGORY_LABELS[b.category]})`
+                  : ''}{' '}
+                @ {b.distanceKm.toFixed(1)}km
+              </span>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  const standingsSection = tourStandingsContext ? (
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-xs flex-shrink-0">
+      <div className="p-2 bg-[#FFD700]/12 border border-[#FFD700]/65">
+        <div className="font-pixel text-[9px] text-[#FFD700]">YELLOW JERSEY</div>
+        <div className="font-bold text-slate-100 truncate mt-0.5">
+          {tourStandingsContext.gcLeader
+            ? `${getCountryFlag(tourStandingsContext.gcLeader.nationality)} ${getRiderLastName(
+                tourStandingsContext.gcLeader.riderName
+              )}`
+            : '—'}
+        </div>
+      </div>
+      <div className="p-2 bg-[#E52521]/12 border border-[#E52521]/65">
+        <div className="font-pixel text-[9px] text-rose-300">POLKA DOT (KOM)</div>
+        <div className="font-bold text-slate-100 truncate mt-0.5">
+          {tourStandingsContext.komLeader
+            ? `${getCountryFlag(tourStandingsContext.komLeader.nationality)} ${getRiderLastName(
+                tourStandingsContext.komLeader.riderName
+              )} (${tourStandingsContext.komLeader.komPoints} pts)`
+            : '—'}
+        </div>
+      </div>
+      <div className="p-2 bg-emerald-500/12 border border-emerald-500/65">
+        <div className="font-pixel text-[9px] text-emerald-300">GREEN JERSEY (SPR)</div>
+        <div className="font-bold text-slate-100 truncate mt-0.5">
+          {tourStandingsContext.sprintLeader
+            ? `${getCountryFlag(tourStandingsContext.sprintLeader.nationality)} ${getRiderLastName(
+                tourStandingsContext.sprintLeader.riderName
+              )} (${tourStandingsContext.sprintLeader.sprintPoints} pts)`
+            : '—'}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div
       data-testid={
@@ -825,13 +1063,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
           ? 'world-championships-briefing-modal'
           : 'team-briefing-modal'
       }
-      className="fixed inset-0 z-50 bg-[#070B14]/85 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-[#070B14]/85 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto cp-scrollbar"
     >
-      <div
-        className={`${
-          twoColumnPickerLayout ? 'max-w-6xl' : 'max-w-4xl'
-        } w-full pixel-box-navy overflow-hidden relative z-10 shadow-2xl my-auto max-h-[95vh] flex flex-col text-slate-100`}
-      >
+      <div className="max-w-6xl w-full pixel-box-navy overflow-hidden relative z-10 shadow-2xl my-auto max-h-[95vh] flex flex-col text-slate-100">
         <div
           className={
             isWorldChamp
@@ -839,23 +1073,25 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
               : 'racing-stripe-bar flex-shrink-0'
           }
         />
-        <div className="p-4 sm:p-5 flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div className="p-3.5 sm:p-4 flex-1 min-h-0 flex flex-col overflow-hidden">
           {/* Modal Header */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b-2 border-[#2C3B59] mb-3 flex-shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b-2 border-[#2C3B59] mb-2.5 flex-shrink-0">
             <div className="min-w-0">
-              <div className="font-pixel text-[11px] text-[#00E5FF] uppercase tracking-widest">
+              <div className="font-pixel text-[10px] text-[#00E5FF] uppercase tracking-widest">
                 {stepBadgeLabel ||
                   (mode === 'stage-race'
-                    ? `★ PRE-STAGE TEAM BRIEFING · STAGE ${stageNumber || 1}/${totalStages || 1} ★`
+                    ? `STAGE RACE · STAGE ${stageNumber || 1}/${totalStages || 1}`
                     : isGroupRide
-                    ? '★ TEAM GROUP RIDE · TEAM & TEAMMATE SELECTION ★'
+                    ? 'TEAM GROUP RIDE · TEAM & TEAMMATE SELECTION'
                     : isWorldChamp
-                    ? '★ WORLD CHAMPIONSHIPS · NATIONAL SQUAD & TACTICS ★'
-                    : '★ TEAMS RACE · SQUAD SELECTION & PRE-RACE BRIEFING ★')}
+                    ? 'WORLD CHAMPIONSHIPS · NATIONAL SQUAD & TACTICS'
+                    : 'TEAMS RACE · SQUAD SELECTION & PRE-RACE BRIEFING')}
               </div>
-              <h2 className="font-pixel text-[17px] sm:text-[22px] text-[#FFD700] truncate">
-                {mode === 'stage-race' && tourName
-                  ? `${tourName} · ${route.name}`
+              <h2 className="font-pixel text-[16px] sm:text-[20px] text-[#FFD700] truncate">
+                {mode === 'stage-race'
+                  ? tourName
+                    ? `${tourName} · ${stageHeaderLabel}`
+                    : stageHeaderLabel
                   : isGroupRide
                   ? `GROUP RIDE · ${route.name}`
                   : isWorldChamp
@@ -863,28 +1099,19 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   : `TEAM BRIEFING · ${route.name}`}
               </h2>
             </div>
-
-            {!isGroupRide && (
-              <button
-                type="button"
-                onClick={handleAutoAssignBestTactics}
-                className="pixel-btn text-xs py-1.5 px-3 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
-                title="Automatically recommend stage jobs based on route profile & standings"
-              >
-                ✨ AUTO-ASSIGN TACTICS
-              </button>
-            )}
           </div>
 
           {/* Main Content Grid */}
           <div
-            className={`flex-1 min-h-0 flex flex-col ${
-              twoColumnPickerLayout ? 'lg:flex-row' : ''
-            } gap-3 overflow-y-auto lg:overflow-hidden`}
+            className={`flex-1 min-h-0 ${
+              twoColumnPickerLayout
+                ? 'flex flex-col lg:flex-row gap-3 overflow-y-auto lg:overflow-hidden cp-scrollbar'
+                : 'grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-y-auto lg:overflow-hidden cp-scrollbar'
+            }`}
           >
             {/* Left Column (Single Teams Race & Group Ride): Pick WorldTour Team & Riders */}
             {twoColumnPickerLayout && (
-              <div className="w-full lg:w-[440px] flex-shrink-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
+              <div className="w-full lg:w-[440px] flex-shrink-0 flex flex-col gap-2.5 overflow-y-auto pr-1 cp-scrollbar">
                 {/* Step 1: Team Picker (WorldTour Team OR National Team) + Search */}
                 <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -910,7 +1137,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     className="w-full bg-[#0B0F1A] border-2 border-[#2C3B59] text-slate-100 placeholder:text-slate-500 px-2 py-1 text-[13px] font-mono focus:outline-none focus:border-[#00E5FF]"
                   />
 
-                  <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                  <div className="max-h-36 overflow-y-auto space-y-1 pr-1 cp-scrollbar">
                     {isWorldChamp
                       ? filteredNationalSummaries.map((nation) => {
                           const isSelected = nation.countryCode === activeCountryCode;
@@ -1119,7 +1346,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     )}
                   </div>
 
-                  <div className="max-h-48 overflow-y-auto divide-y divide-[#2C3B59]/70 border border-[#2C3B59] pr-1">
+                  <div className="max-h-48 overflow-y-auto divide-y divide-[#2C3B59]/70 border border-[#2C3B59] pr-1 cp-scrollbar">
                     {activeTeamRoster.map((item) => {
                       const selectedIds = isGroupRide
                         ? groupRideSelection?.riderIds || []
@@ -1322,7 +1549,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                       ))}
                     </div>
 
-                    <div className="max-h-36 overflow-y-auto divide-y divide-[#2C3B59]/70 border border-[#2C3B59] bg-[#0B0F1A] pr-1 font-mono text-xs">
+                    <div className="max-h-36 overflow-y-auto divide-y divide-[#2C3B59]/70 border border-[#2C3B59] bg-[#0B0F1A] pr-1 font-mono text-xs cp-scrollbar">
                       {worldChampFieldPreview.rivalNations.map((nation) => (
                         <div
                           key={nation.countryCode}
@@ -1451,12 +1678,12 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         [
                           {
                             id: 'rival-match' as StageRaceOpponentMode,
-                            title: '⚔️ Compete Directly',
+                            title: 'Compete Directly',
                             desc: `Mirror your 1–3 leaders vs ${effectiveTeamCount - 1} rival squads.`,
                           },
                           {
                             id: 'grand-tour-top5' as StageRaceOpponentMode,
-                            title: `🏆 Grand Tour Top ${maxSquadSize}`,
+                            title: `Grand Tour Top ${maxSquadSize}`,
                             desc: `Top ${effectiveTeamCount - 1} rival teams with roster-fit leaders.`,
                           },
                         ]
@@ -1491,153 +1718,26 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
               </div>
             )}
 
-            {/* Right / Main Column: Course Tactical Overview, Tour Standings & 5-Rider Stage Job Assignments */}
-            <div className="flex-1 min-w-0 flex flex-col gap-2.5 overflow-y-auto pr-1">
-              {/* Course / Stage Tactical Overview Strip */}
-              <div className="p-2.5 bg-[#0B0F1A] border-2 border-[#2C3B59] font-mono text-[13px] flex-shrink-0">
-                {(formatStartFinishSummary(route) || formatSummitFinishHighlight(route)) && (
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[13px] font-bold mb-1 pb-1 border-b border-[#2C3B59] tabular-nums">
-                    {formatStartFinishSummary(route) && (
-                      <span className="text-[#FFD700]">{formatStartFinishSummary(route)}</span>
-                    )}
-                    {formatSummitFinishHighlight(route) && (
-                      <span className="text-rose-400">▲ {formatSummitFinishHighlight(route)}</span>
-                    )}
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2 text-[13px] tabular-nums">
-                    <span className="font-bold text-slate-100">
-                      📏 {route.totalDistanceKm} km
-                    </span>
-                    <span className="text-slate-300">
-                      ⛰️ +{route.totalAscentMeters}m D+
-                    </span>
-                    <span className="text-slate-300">
-                      ⏱️ Est. {formatDurationMinutes(nutritionAnalysis.expectedMinutes)}
-                    </span>
-                    {!isGroupRide && (
-                      <>
-                        <span className="text-rose-400 font-bold">
-                          🔴 {tacticalProfile.komCount} KOM
-                        </span>
-                        <span className="text-emerald-400 font-bold">
-                          🟢 {tacticalProfile.sprintCount} Sprint
-                        </span>
-                      </>
-                    )}
-                    <span className="text-[#FFD700] font-bold">
-                      🍌 {feedStations.length} Feed
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {tacticalProfile.biggestClimbName ? (
-                      <span className="text-xs font-bold bg-[#E52521]/20 text-rose-300 border border-[#E52521]/70 px-2 py-0.5 whitespace-nowrap">
-                        🏔️ Key Climb: {tacticalProfile.biggestClimbName} (
-                        {tacticalProfile.biggestClimbStartKm.toFixed(1)}–
-                        {tacticalProfile.biggestClimbEndKm.toFixed(1)}km)
-                      </span>
-                    ) : (
-                      <span className="text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/60 px-2 py-0.5 whitespace-nowrap">
-                        🏁 Flat / Sprinter-Favored Profile
-                      </span>
-                    )}
-                    {onChangeRoute && (
-                      <button
-                        type="button"
-                        data-testid="briefing-change-route-btn"
-                        onClick={() => {
-                          soundManager.playClick();
-                          onChangeRoute();
-                        }}
-                        className="pixel-btn text-[11px] py-0.5 px-2 bg-[#243049] hover:bg-[#2F3E5E] text-[#00E5FF] border border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
-                      >
-                        🗺️ Change Course
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Interactive Course Elevation Profile (Compact by default + Expand toggle + Hover scrub) */}
-                <BriefingCourseProfile
-                  route={route}
-                  banners={routeBanners}
-                  feedStationsKm={feedStations}
-                  tacticalProfile={tacticalProfile}
-                  showRaceBanners={!isGroupRide}
-                  highlightedBannerId={highlightedBannerId}
-                  onHoverBanner={setHighlightedBannerId}
-                />
-
-                {!isGroupRide && routeBanners.length > 0 && (
-                  <div className="mt-1.5 pt-1.5 border-t border-[#2C3B59] flex flex-wrap gap-1.5 text-xs">
-                    {routeBanners.map((b) => {
-                      const isHighlighted = highlightedBannerId === b.id;
-                      return (
-                        <span
-                          key={b.id}
-                          onMouseEnter={() => setHighlightedBannerId(b.id)}
-                          onMouseLeave={() => setHighlightedBannerId(null)}
-                          className={`px-1.5 py-0.5 border tabular-nums cursor-pointer transition-colors ${
-                            b.type === 'kom'
-                              ? isHighlighted
-                                ? 'bg-[#E52521] text-white border-white font-bold'
-                                : 'bg-[#E52521]/15 text-rose-300 border-[#E52521]/50 hover:border-rose-300'
-                              : isHighlighted
-                              ? 'bg-emerald-500 text-[#070B14] border-white font-bold'
-                              : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/50 hover:border-emerald-300'
-                          }`}
-                        >
-                          {b.type === 'kom' ? '🔴' : '🟢'} {b.name}
-                          {b.type === 'kom' && b.category
-                            ? ` (${KOM_CATEGORY_LABELS[b.category]})`
-                            : ''}{' '}
-                          @ {b.distanceKm.toFixed(1)}km
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
+            {/* Stage-Race Mode: Left Column (Stage Brief & Profile + Tour Standings) */}
+            {!twoColumnPickerLayout && (
+              <div className="lg:col-span-5 min-h-0 flex flex-col gap-2.5 lg:overflow-y-auto pr-0.5 cp-scrollbar">
+                {stageBriefCard}
+                {standingsSection}
               </div>
+            )}
 
-              {/* Stage 2+ Tour Classification Leaders Strip (No AI Stage Jobs Exposed) */}
-              {tourStandingsContext && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono text-xs flex-shrink-0">
-                  <div className="p-2 bg-[#FFD700]/15 border border-[#FFD700]/70">
-                    <div className="font-pixel text-[10px] text-[#FFD700]">🟡 YELLOW JERSEY</div>
-                    <div className="font-bold text-slate-100 truncate mt-0.5">
-                      {tourStandingsContext.gcLeader
-                        ? `${getCountryFlag(tourStandingsContext.gcLeader.nationality)} ${getRiderLastName(
-                            tourStandingsContext.gcLeader.riderName
-                          )}`
-                        : '—'}
-                    </div>
-                  </div>
-                  <div className="p-2 bg-[#E52521]/15 border border-[#E52521]/70">
-                    <div className="font-pixel text-[10px] text-rose-300">🔴 POLKA DOT (KOM)</div>
-                    <div className="font-bold text-slate-100 truncate mt-0.5">
-                      {tourStandingsContext.komLeader
-                        ? `${getCountryFlag(tourStandingsContext.komLeader.nationality)} ${getRiderLastName(
-                            tourStandingsContext.komLeader.riderName
-                          )} (${tourStandingsContext.komLeader.komPoints} pts)`
-                        : '—'}
-                    </div>
-                  </div>
-                  <div className="p-2 bg-emerald-500/15 border border-emerald-500/70">
-                    <div className="font-pixel text-[10px] text-emerald-300">🟢 GREEN JERSEY (SPR)</div>
-                    <div className="font-bold text-slate-100 truncate mt-0.5">
-                      {tourStandingsContext.sprintLeader
-                        ? `${getCountryFlag(tourStandingsContext.sprintLeader.nationality)} ${getRiderLastName(
-                            tourStandingsContext.sprintLeader.riderName
-                          )} (${tourStandingsContext.sprintLeader.sprintPoints} pts)`
-                        : '—'}
-                    </div>
-                  </div>
-                </div>
-              )}
+            {/* Right / Main Column: In Two-Column Picker modes stacks Brief+Standings+Squad; in Stage-Race is dedicated Squad Jobs panel */}
+            <div
+              className={
+                twoColumnPickerLayout
+                  ? 'flex-1 min-w-0 flex flex-col gap-2.5 lg:overflow-y-auto pr-1 cp-scrollbar'
+                  : 'lg:col-span-7 min-h-0 flex flex-col cp-scrollbar'
+              }
+            >
+              {twoColumnPickerLayout && stageBriefCard}
+              {twoColumnPickerLayout && standingsSection}
 
-              {/* Right Roster List: Chosen Training Squad (Group Ride) OR 5-Rider Stage Jobs */}
+              {/* Right Roster List: Chosen Training Squad (Group Ride) OR Compact Stage Jobs */}
               {isGroupRide ? (
                 <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] space-y-2 flex-1 flex flex-col min-h-0">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -1659,7 +1759,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                       Select at least 1 rider from {activeTeamName} on the left to start your ride.
                     </div>
                   ) : (
-                    <div className="space-y-1.5 overflow-y-auto pr-1">
+                    <div className="space-y-1.5 overflow-y-auto pr-1 cp-scrollbar">
                       {chosenGroupRiders.map((item) => {
                         const isPlayer = groupRideSelection?.playerRiderId === item.pro.id;
                         const sprintWatts = getProRiderSprintPower(item.pro);
@@ -1685,7 +1785,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                       : 'bg-[#00E5FF]/20 text-[#00E5FF] border-[#00E5FF]/60'
                                   }`}
                                 >
-                                  {isPlayer ? '👑 YOU' : '🤝 TEAMMATE'}
+                                  {isPlayer ? 'YOU' : 'TEAMMATE'}
                                 </span>
                                 <span className="shrink-0">
                                   {getCountryFlag(item.pro.nationality)}
@@ -1724,7 +1824,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                 onClick={() => handleToggleRosterRider(item.pro.id)}
                                 className="px-2 py-1 bg-[#243049] hover:bg-[#E52521]/40 border border-[#3A4D73] hover:border-[#E52521] text-slate-200 text-[11px] font-bold cursor-pointer"
                               >
-                                ✕
+                                ×
                               </button>
                             </div>
                           </div>
@@ -1734,77 +1834,116 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   )}
                 </div>
               ) : (
-                <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] space-y-2 flex-1">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 flex-wrap">
+                <div className="p-2.5 bg-[#121824] border-2 border-[#2C3B59] flex flex-col gap-2 flex-1 min-h-0">
+                  {/* Right-Panel Header */}
+                  <div className="flex items-center justify-between gap-2 flex-wrap flex-shrink-0">
+                    <div className="flex items-center gap-2 min-w-0">
                       <span className="font-pixel text-[11px] text-[#FFD700] uppercase">
                         {isWorldChamp
-                          ? `ASSIGN RACE JOBS TO ${activeTeamName.toUpperCase()} (${squadSlots.length}/${maxSquadSize} · ${squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/${Math.min(3, squadSlots.length)} LEADERS)`
-                          : `ASSIGN STAGE JOBS TO YOUR ${maxSquadSize} RIDERS (${squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}/3 LEADERS)`}
+                          ? `RACE JOBS (${squadSlots.length}/${maxSquadSize} RIDERS)`
+                          : `STAGE JOBS (${squadSlots.length} RIDERS)`}
                       </span>
+                      <span className="font-mono text-[11px] text-slate-400 hidden sm:inline">
+                        {isWorldChamp
+                          ? `${activeTeamName}`
+                          : `${squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}L · ${Math.max(
+                              0,
+                              squadSlots.length -
+                                squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length
+                            )} DOM`}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={handleAutoAssignBestTactics}
+                        className="pixel-btn text-[11px] py-0.5 px-2.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                        title="Automatically recommend stage jobs based on route profile & standings"
+                      >
+                        AUTO-ASSIGN
+                      </button>
+
                       {squadSlots.length >= 2 && (
                         <button
                           type="button"
                           data-testid="briefing-domestique-mode-btn"
                           onClick={handleToggleDomestiqueMode}
-                          className={`px-2 py-0.5 border text-[11px] font-mono font-bold cursor-pointer transition-colors ${
+                          className={`px-2 py-0.5 border text-[11px] font-mono font-bold cursor-pointer transition-colors whitespace-nowrap ${
                             isDomestiqueMode
                               ? 'bg-[#00E5FF] text-[#121824] border-[#070B14] shadow-sm'
                               : 'bg-[#1A2234] hover:bg-[#243049] text-slate-200 border-[#2C3B59]'
                           }`}
                           title="Toggle riding as a Domestique (receive live Team DS radio orders right above your Squad HUD while still choosing stage tactics for your squad)"
                         >
-                          {isDomestiqueMode ? '🛡️ Domestique Mode: ON' : '🛡️ Domestique Mode'}
+                          {isDomestiqueMode ? 'Domestique Mode: ON' : 'Domestique Mode'}
+                        </button>
+                      )}
+
+                      {squadSlots.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundManager.playClick();
+                            setShowRoleControls((prev) => !prev);
+                          }}
+                          className={`px-2 py-0.5 border text-[11px] font-mono font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                            showRoleControls
+                              ? 'bg-[#243049] text-[#FFD700] border-[#FFD700]/70'
+                              : 'bg-[#1A2234] hover:bg-[#243049] text-slate-300 border-[#2C3B59]'
+                          }`}
+                          title="Show or hide leader promotion/demotion and target controls"
+                        >
+                          {showRoleControls ? 'Hide Roles' : 'Edit Roles'}
                         </button>
                       )}
                     </div>
-                    <span className="font-mono text-xs text-slate-400">
-                      {isWorldChamp
-                        ? 'Rival nations secretly assign their own race tactics'
-                        : 'AI teams secretly assign their own stage tactics'}
-                    </span>
                   </div>
 
-                  {isDomestiqueMode && (
+                  {/* Context-Gated Flat/Rolling Protected Sprinter Inline Selector */}
+                  {isFlatOrRollingStage && squadSlots.length >= 2 && (
                     <div
-                      data-testid="briefing-domestique-mode-banner"
-                      className="px-2.5 py-1.5 bg-[#00E5FF]/15 border border-[#00E5FF]/70 text-cyan-200 font-mono text-xs flex items-center justify-between gap-2 flex-wrap"
+                      data-testid="briefing-protected-sprinter-bar"
+                      className="flex items-center justify-between gap-2 flex-wrap px-2 py-1 bg-[#172136] border border-[#2C3B59] font-mono text-xs flex-shrink-0"
                     >
-                      <span>
-                        📻 <strong className="text-[#00E5FF]">DOMESTIQUE MODE ACTIVE:</strong> You are riding as a Domestique (
-                        <strong>YOU</strong>). You still assign every teammate&apos;s stage job here, and in-race the Team DS will send live orders right above your Squad HUD matching AI domestique duties.
+                      <div className="flex items-center gap-2 min-w-0">
+                        <label
+                          htmlFor="briefing-protected-sprinter-select"
+                          className="text-emerald-300 font-bold whitespace-nowrap"
+                        >
+                          Protected Sprinter:
+                        </label>
+                        <select
+                          id="briefing-protected-sprinter-select"
+                          data-testid="briefing-protected-sprinter-select"
+                          value={effectiveProtectedSprinterId || ''}
+                          onChange={(e) => handleSelectProtectedSprinter(e.target.value)}
+                          className="bg-[#0B0F1A] border border-[#3A4D73] px-2 py-0.5 text-xs font-bold text-slate-100 focus:outline-none focus:border-[#00E5FF] cursor-pointer"
+                        >
+                          <option value="">Auto (Top Sprint)</option>
+                          {squadSlots.map((slot) => {
+                            const cid = resolveCanonicalRiderId(slot.proId || slot.id);
+                            return (
+                              <option key={slot.id} value={cid}>
+                                {getRiderLastName(slot.name)} (SP {slot.maxSprintPower}W)
+                              </option>
+                            );
+                          })}
+                        </select>
+                      </div>
+                      <span className="text-[11px] text-slate-400">
+                        Final 10km Sprint Train [5]
                       </span>
                     </div>
                   )}
 
-                  {squadSlots.length >= 2 && (
+                  {isDomestiqueMode && (
                     <div
-                      data-testid="briefing-sprint-train-summary"
-                      className="px-2.5 py-2 bg-[#172136] border border-[#3A4D73] font-mono text-xs flex flex-wrap items-center justify-between gap-2"
+                      data-testid="briefing-domestique-mode-banner"
+                      className="px-2 py-1 bg-[#00E5FF]/15 border border-[#00E5FF]/60 text-cyan-200 font-mono text-[11px] flex-shrink-0"
                     >
-                      <div className="flex flex-wrap items-center gap-2 min-w-0">
-                        <span className="font-pixel text-[10px] text-emerald-300 uppercase shrink-0">
-                          🚂 SPRINT TRAIN (FINAL 10KM)
-                        </span>
-                        <span className="text-slate-300">
-                          Protected Sprinter:{' '}
-                          <strong className="text-[#FFD700]">
-                            {(() => {
-                              const sprSlot = squadSlots.find(
-                                (s) => resolveCanonicalRiderId(s.proId || s.id) === effectiveProtectedSprinterId
-                              );
-                              return sprSlot ? getRiderLastName(sprSlot.name) : 'Auto (Top Sprint)';
-                            })()}
-                          </strong>
-                        </span>
-                        <span className="text-slate-400">·</span>
-                        <span className="text-slate-300" data-testid="briefing-sprint-train-roster">
-                          <strong className="text-emerald-300">Dynamic 3-Rider Train</strong>{' '}
-                          <span className="text-slate-400">
-                            (sprinter + up to 2 groupmates auto-order when you hit Form Train [5])
-                          </span>
-                        </span>
-                      </div>
+                      <strong className="text-[#00E5FF]">DOMESTIQUE MODE:</strong> Riding as a Domestique (
+                      <strong>YOU</strong>). Team DS sends live orders above your Squad HUD.
                     </div>
                   )}
 
@@ -1815,7 +1954,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         : `Select ${maxSquadSize} riders from your chosen team to assign stage jobs.`}
                     </div>
                   ) : (
-                    <div className="space-y-2">
+                    <div className="space-y-1.5 flex-1 min-h-0 overflow-y-auto pr-0.5 cp-scrollbar">
                       {squadSlots.map((slot, idx) => {
                         const activeLeaderCount = squadSlots.filter((s) =>
                           isLeaderTeamRole(s.teamRole)
@@ -1850,13 +1989,16 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                           startingGlycogenPct: slot.startingGlycogenPct,
                         });
                         const slotBand = getFatigueVisualBand(slotPhysiology.fatigue);
+                        const fatigueRounded = Math.round(slotPhysiology.fatigue);
+                        const glycogenRounded = Math.round(slotPhysiology.startingGlycogenPercent);
+                        const showGlycogenTag = fatigueRounded > 0 || glycogenRounded < 100;
                         const slotTooltip = slot.hasFatigueContext
                           ? [
-                              `${slot.name} — Fatigue: ${Math.round(slotPhysiology.fatigue)}/100 (${slotBand.label})`,
+                              `${slot.name} — Fatigue: ${fatigueRounded}/100 (${slotBand.label})`,
                               `• Effective CP: ${slotPhysiology.effectiveCP}W / ${slotPhysiology.baseCP}W (${slotPhysiology.cpPenaltyPercent > 0 ? `-${slotPhysiology.cpPenaltyPercent}%` : 'No penalty'})`,
                               `• Effective W': ${(slotPhysiology.effectiveWPrimeMax / 1000).toFixed(1)}kJ / ${(slotPhysiology.baseWPrimeMax / 1000).toFixed(1)}kJ (${slotPhysiology.wPrimePenaltyPercent > 0 ? `-${slotPhysiology.wPrimePenaltyPercent}%` : 'No penalty'})`,
                               `• Effective Sprint: ${slotPhysiology.effectiveSprintPower}W / ${slotPhysiology.baseSprintPower}W (${slotPhysiology.sprintPenaltyPercent > 0 ? `-${slotPhysiology.sprintPenaltyPercent}%` : 'No penalty'})`,
-                              `• Starting Glycogen: ${Math.round(slotPhysiology.startingGlycogenPercent)}%`,
+                              `• Starting Glycogen: ${glycogenRounded}%`,
                             ].join('\n')
                           : undefined;
 
@@ -1865,7 +2007,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                             key={slot.id}
                             data-testid={`briefing-rider-card-slot-${idx}`}
                             title={slotTooltip}
-                            className={`p-2.5 border font-mono ${
+                            className={`px-2.5 py-1.5 border font-mono ${
                               isYou
                                 ? 'bg-[#1B2B3A] border-2 border-[#00E5FF] shadow-[2px_2px_0px_#070B14]'
                                 : isL1
@@ -1877,281 +2019,226 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                 : 'bg-[#161E2E] border-[#2C3B59]'
                             }`}
                           >
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                              {/* Rider Identity & Role/Target/Standings */}
-                              <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-1.5 flex-wrap">
+                            {/* Line 1: Identity, Role, YOU/Ride pill, Fatigue, & Right-aligned Job Dropdown */}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                                <span
+                                  className="w-2.5 h-3.5 border border-[#070B14] shrink-0"
+                                  style={{ backgroundColor: slot.jerseyColor }}
+                                />
+                                <span className="font-pixel text-[10px] px-1.5 py-0.5 border border-[#3A4D73] bg-[#0B0F1A] text-[#FFD700] shrink-0 whitespace-nowrap">
+                                  {isL1
+                                    ? `L1·${(slot.teamTarget || 'gc').toUpperCase()}`
+                                    : isL2
+                                    ? `L2·${(slot.teamTarget || 'gc').toUpperCase()}`
+                                    : isL3
+                                    ? `L3·${(slot.teamTarget || 'kom').toUpperCase()}`
+                                    : `DOM ${domNumber}`}
+                                </span>
+                                {isYou ? (
                                   <span
-                                    className="w-3 h-3 border border-[#070B14] shrink-0"
-                                    style={{ backgroundColor: slot.jerseyColor }}
-                                  />
-                                  <span className="font-pixel text-[10.5px] px-1.5 py-0.5 border border-[#3A4D73] bg-[#0B0F1A] text-[#FFD700] shrink-0 whitespace-nowrap">
-                                    {isL1
-                                      ? `👑 L1·${(slot.teamTarget || 'gc').toUpperCase()}`
-                                      : isL2
-                                      ? `⭐ L2·${(slot.teamTarget || 'gc').toUpperCase()}`
-                                      : isL3
-                                      ? `🎖️ L3·${(slot.teamTarget || 'kom').toUpperCase()}`
-                                      : `🛡️ DOM ${domNumber}`}
+                                    data-testid={`briefing-you-badge-slot-${idx}`}
+                                    className="px-1.5 py-0.5 bg-[#00E5FF] text-[#121824] border border-[#070B14] text-[10px] font-bold uppercase shrink-0"
+                                  >
+                                    YOU
                                   </span>
-                                  {isYou ? (
-                                    <span
-                                      data-testid={`briefing-you-badge-slot-${idx}`}
-                                      className="px-1.5 py-0.5 bg-[#00E5FF] text-[#121824] border border-[#070B14] text-[10px] font-bold uppercase shrink-0"
-                                    >
-                                      YOU ({isLeader ? 'LEADER' : 'DOMESTIQUE'})
-                                    </span>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      data-testid={`briefing-ride-as-you-slot-${idx}`}
-                                      onClick={() => handleSetPlayerRider(slotCanonicalId)}
-                                      className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#00E5FF]/20 text-[#00E5FF] border border-[#00E5FF]/60 text-[10px] font-bold cursor-pointer shrink-0"
-                                      title="Control this rider as YOU during the race"
-                                    >
-                                      Ride as YOU
-                                    </button>
-                                  )}
-                                  <span className="shrink-0">{getCountryFlag(slot.nationality)}</span>
-                                  <span className="font-bold text-[13px] text-slate-100 truncate">
-                                    {slot.name}
-                                  </span>
-                                  <span className="text-xs text-[#FFD700] font-bold tabular-nums shrink-0">
-                                    ★{slot.rating.toFixed(1)}
-                                  </span>
-                                  {slot.hasFatigueContext && (
-                                    <span
-                                      data-testid={`briefing-fatigue-badge-slot-${idx}`}
-                                      className={`px-1.5 py-0.5 border text-[10px] font-bold tabular-nums shrink-0 ${slotBand.badgeBgClass} ${slotBand.badgeBorderClass} ${slotBand.textClass}`}
-                                    >
-                                      FATIGUE {Math.round(slotPhysiology.fatigue)}/100 ({slotBand.label})
-                                    </span>
-                                  )}
-                                </div>
-
+                                ) : (
+                                  <button
+                                    type="button"
+                                    data-testid={`briefing-ride-as-you-slot-${idx}`}
+                                    onClick={() => handleSetPlayerRider(slotCanonicalId)}
+                                    className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#00E5FF]/20 text-[#00E5FF] border border-[#00E5FF]/60 text-[10px] font-bold cursor-pointer shrink-0"
+                                    title="Control this rider as YOU during the race"
+                                  >
+                                    Ride
+                                  </button>
+                                )}
+                                <span className="shrink-0">{getCountryFlag(slot.nationality)}</span>
+                                <span className="font-bold text-[13px] text-slate-100 truncate">
+                                  {slot.name}
+                                </span>
+                                <span className="text-xs text-[#FFD700] font-bold tabular-nums shrink-0">
+                                  ★{slot.rating.toFixed(1)}
+                                </span>
                                 {slot.hasFatigueContext && (
-                                  <div className="mt-1 flex items-center gap-2">
-                                    <div className="w-28 h-1.5 bg-[#070B14] border border-[#2C3B59] overflow-hidden shrink-0">
-                                      <div
-                                        className={`h-full ${slotBand.barColorClass}`}
-                                        style={{
-                                          width: `${Math.max(slotPhysiology.fatigue > 0 ? 4 : 0, Math.min(100, Math.round(slotPhysiology.fatigue)))}%`,
-                                        }}
-                                      />
-                                    </div>
-                                    <span className="text-[11px] text-slate-300 tabular-nums">
-                                      Start Glycogen:{' '}
-                                      <b
-                                        className={
-                                          slotPhysiology.startingGlycogenPercent < 100
-                                            ? 'text-amber-300'
-                                            : 'text-emerald-300'
-                                        }
-                                      >
-                                        {Math.round(slotPhysiology.startingGlycogenPercent)}%
-                                      </b>
+                                  <span
+                                    data-testid={`briefing-fatigue-badge-slot-${idx}`}
+                                    className={`px-1.5 py-0.5 border text-[10px] font-bold tabular-nums shrink-0 whitespace-nowrap ${slotBand.badgeBgClass} ${slotBand.badgeBorderClass} ${slotBand.textClass}`}
+                                  >
+                                    {fatigueRounded === 0 ? 'Fresh' : `Fatigue ${fatigueRounded}`}
+                                  </span>
+                                )}
+                                {slot.hasFatigueContext && showGlycogenTag && (
+                                  <span className="px-1 py-0.5 border border-amber-500/50 bg-amber-500/10 text-amber-300 text-[10px] font-bold tabular-nums shrink-0 whitespace-nowrap">
+                                    {glycogenRounded}%
+                                  </span>
+                                )}
+                              </div>
+
+                              <select
+                                id={`job-select-${slot.id}`}
+                                aria-label={`Stage job for ${slot.name}`}
+                                value={selectedJob}
+                                onChange={(e) => {
+                                  soundManager.playClick();
+                                  const nextJob = e.target.value as LeaderStageJob | DomestiqueStageJob;
+                                  setJobsByRiderId((prev) => ({
+                                    ...prev,
+                                    [slot.id]: nextJob,
+                                  }));
+                                }}
+                                className="w-40 sm:w-44 shrink-0 bg-[#0B0F1A] border border-[#3A4D73] px-2 py-0.5 text-xs font-bold text-slate-100 focus:outline-none focus:border-[#00E5FF] cursor-pointer"
+                              >
+                                {jobOptions.map((opt) => (
+                                  <option key={opt.id} value={opt.id}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            {/* Line 2: Compact Inline Stats + Standings Pill + 1-Line Job Description */}
+                            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-tight">
+                              <div className="flex items-center gap-1.5 text-slate-400 tabular-nums shrink-0">
+                                <span>{slot.phenotype}</span>
+                                <span
+                                  className={
+                                    slotPhysiology.cpPenaltyPercent > 0
+                                      ? 'text-amber-300 font-semibold'
+                                      : ''
+                                  }
+                                >
+                                  · CP {slotPhysiology.effectiveCP}W
+                                </span>
+                                <span
+                                  className={
+                                    slotPhysiology.wPrimePenaltyPercent > 0
+                                      ? 'text-amber-300 font-semibold'
+                                      : ''
+                                  }
+                                >
+                                  · W&apos; {(slotPhysiology.effectiveWPrimeMax / 1000).toFixed(1)}kJ
+                                </span>
+                                <span
+                                  className={
+                                    slotPhysiology.sprintPenaltyPercent > 0
+                                      ? 'text-amber-300 font-semibold'
+                                      : ''
+                                  }
+                                >
+                                  · SP {slotPhysiology.effectiveSprintPower}W
+                                </span>
+                                {tourRiderStats && gcPos && (
+                                  <span
+                                    className="text-[#FFD700] font-bold bg-[#FFD700]/15 px-1 border border-[#FFD700]/50"
+                                    title={`GC #${gcPos} (${gcPos === 1 ? 'Leader' : formatTimeGap(gcGapSec)}) · KOM #${komPos} (${tourRiderStats.komPoints}p) · SPR #${sprPos} (${tourRiderStats.sprintPoints}p)`}
+                                  >
+                                    GC #{gcPos}
+                                  </span>
+                                )}
+                              </div>
+                              <span
+                                className="text-slate-400 truncate min-w-0 text-right"
+                                title={getStageJobDescription(selectedJob)}
+                              >
+                                {getStageJobDescription(selectedJob)}
+                              </span>
+                            </div>
+
+                            {/* Collapsed-by-default Role & Target Controls (Stages 2–5 / Single-Team tweaks) */}
+                            {showRoleControls && (
+                              <div className="mt-1.5 pt-1.5 border-t border-[#2C3B59]/70 flex flex-wrap items-center gap-1.5">
+                                {isLeader && (
+                                  <div className="flex items-center gap-1">
+                                    <span className="text-[11px] text-slate-300 font-bold">
+                                      Target:
                                     </span>
+                                    {TARGET_OPTIONS.map((opt) => {
+                                      const active = slot.teamTarget === opt.id;
+                                      return (
+                                        <button
+                                          key={opt.id}
+                                          type="button"
+                                          onClick={() => {
+                                            soundManager.playClick();
+                                            if (isL1) {
+                                              onChangeTeamSelection({
+                                                ...teamSelection,
+                                                leaderTarget: opt.id,
+                                              });
+                                            } else if (isL2) {
+                                              onChangeTeamSelection({
+                                                ...teamSelection,
+                                                secondaryLeaderTarget: opt.id,
+                                              });
+                                            } else {
+                                              onChangeTeamSelection({
+                                                ...teamSelection,
+                                                thirdLeaderTarget: opt.id,
+                                              });
+                                            }
+                                          }}
+                                          className={`px-1.5 py-0.5 text-[10px] font-bold border cursor-pointer ${
+                                            active
+                                              ? opt.id === 'gc'
+                                                ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
+                                                : opt.id === 'kom'
+                                                ? 'bg-[#E52521] text-white border-[#070B14]'
+                                                : 'bg-emerald-600 text-white border-[#070B14]'
+                                              : 'bg-[#0B0F1A] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
+                                          }`}
+                                        >
+                                          {opt.label}
+                                        </button>
+                                      );
+                                    })}
                                   </div>
                                 )}
 
-                                <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-400 tabular-nums">
-                                  <span>{slot.phenotype}</span>
-                                  <span
-                                    className={
-                                      slotPhysiology.cpPenaltyPercent > 0
-                                        ? 'text-amber-300 font-semibold'
-                                        : ''
-                                    }
-                                  >
-                                    · CP {slotPhysiology.effectiveCP}W
-                                    {slotPhysiology.cpPenaltyPercent > 0
-                                      ? ` (-${slotPhysiology.cpPenaltyPercent}%)`
-                                      : ''}
-                                  </span>
-                                  <span
-                                    className={
-                                      slotPhysiology.wPrimePenaltyPercent > 0
-                                        ? 'text-amber-300 font-semibold'
-                                        : ''
-                                    }
-                                  >
-                                    · W&apos; {(slotPhysiology.effectiveWPrimeMax / 1000).toFixed(1)}kJ
-                                    {slotPhysiology.wPrimePenaltyPercent > 0
-                                      ? ` (-${slotPhysiology.wPrimePenaltyPercent}%)`
-                                      : ''}
-                                  </span>
-                                  <span
-                                    className={
-                                      slotPhysiology.sprintPenaltyPercent > 0
-                                        ? 'text-amber-300 font-semibold'
-                                        : ''
-                                    }
-                                  >
-                                    · SP {slotPhysiology.effectiveSprintPower}W
-                                    {slotPhysiology.sprintPenaltyPercent > 0
-                                      ? ` (-${slotPhysiology.sprintPenaltyPercent}%)`
-                                      : ''}
-                                  </span>
-                                  {tourRiderStats && gcPos && (
-                                    <span className="text-[#FFD700] font-bold bg-[#FFD700]/15 px-1.5 py-0.2 border border-[#FFD700]/50">
-                                      GC #{gcPos} ({gcPos === 1 ? 'Leader' : formatTimeGap(gcGapSec)}) ·
-                                      KOM #{komPos} ({tourRiderStats.komPoints}p) · SPR #{sprPos} (
-                                      {tourRiderStats.sprintPoints}p)
-                                    </span>
-                                  )}
-                                </div>
-
-                                {/* Inline role promote/demote & L1/L2/L3 target pills (available in both Single-Team and Stage-Race briefing) */}
-                                <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                  {isLeader && (
-                                    <div className="flex items-center gap-1">
-                                      <span className="text-[11px] text-slate-300 font-bold">
-                                        Target:
-                                      </span>
-                                      {TARGET_OPTIONS.map((opt) => {
-                                        const active = slot.teamTarget === opt.id;
-                                        return (
-                                          <button
-                                            key={opt.id}
-                                            type="button"
-                                            onClick={() => {
-                                              soundManager.playClick();
-                                              if (isL1) {
-                                                onChangeTeamSelection({
-                                                  ...teamSelection,
-                                                  leaderTarget: opt.id,
-                                                });
-                                              } else if (isL2) {
-                                                onChangeTeamSelection({
-                                                  ...teamSelection,
-                                                  secondaryLeaderTarget: opt.id,
-                                                });
-                                              } else {
-                                                onChangeTeamSelection({
-                                                  ...teamSelection,
-                                                  thirdLeaderTarget: opt.id,
-                                                });
-                                              }
-                                            }}
-                                            className={`px-1.5 py-0.5 text-[11px] font-bold border cursor-pointer ${
-                                              active
-                                                ? opt.id === 'gc'
-                                                  ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
-                                                  : opt.id === 'kom'
-                                                  ? 'bg-[#E52521] text-white border-[#070B14]'
-                                                  : 'bg-emerald-600 text-white border-[#070B14]'
-                                                : 'bg-[#0B0F1A] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
-                                            }`}
-                                          >
-                                            {opt.label}
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  )}
-
-                                  {squadSlots.length >= 2 && (
-                                    <div className="flex items-center gap-1 flex-wrap">
-                                      {!isL1 && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handlePromoteSlot(idx, 0)}
-                                          className="px-1.5 py-0.5 bg-[#FFD700]/20 hover:bg-[#FFD700]/35 border border-[#FFD700]/70 text-[#FFD700] text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                        >
-                                          ↑ Make L1
-                                        </button>
-                                      )}
-                                      {!isL2 && squadSlots.length >= 2 && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handlePromoteSlot(idx, 1)}
-                                          className="px-1.5 py-0.5 bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border border-[#00E5FF]/60 text-[#00E5FF] text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                        >
-                                          ↑ Make L2
-                                        </button>
-                                      )}
-                                      {effectiveLeaderCount >= 2 && !isL3 && squadSlots.length >= 3 && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handlePromoteSlot(idx, 2)}
-                                          className="px-1.5 py-0.5 bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/60 text-violet-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                        >
-                                          ↑ Make L3
-                                        </button>
-                                      )}
-                                      {(isL1 || isL2 || isL3) && (
-                                        <button
-                                          type="button"
-                                          data-testid={`briefing-demote-slot-${idx}-btn`}
-                                          onClick={() => handleDemoteSlot(isL1 ? 0 : isL2 ? 1 : 2)}
-                                          className="px-1.5 py-0.5 bg-[#243049] hover:bg-[#2F3E5E] border border-[#3A4D73] text-slate-200 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                                          title="Demote Leader to Domestique"
-                                        >
-                                          ↓ DOM
-                                        </button>
-                                      )}
-
-                                      {/* Sprint Train Designation: Protected Sprinter only (dynamic group auto-ordering) */}
-                                      {(() => {
-                                        const isProtectedSprinter =
-                                          effectiveProtectedSprinterId === slotCanonicalId;
-                                        return (
-                                          <button
-                                            type="button"
-                                            data-testid={`briefing-protected-sprinter-slot-${idx}`}
-                                            onClick={() =>
-                                              handleToggleProtectedSprinter(slotCanonicalId, slot.id)
-                                            }
-                                            className={`px-1.5 py-0.5 border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
-                                              isProtectedSprinter
-                                                ? 'bg-emerald-500 text-[#0B0F1A] border-[#070B14]'
-                                                : 'bg-[#0B0F1A] hover:bg-emerald-950/60 text-emerald-300 border-emerald-500/50'
-                                            }`}
-                                            title="Designate as team Protected Sprinter (teammates in their group auto-order ahead when you hit Form Train)"
-                                          >
-                                            {isProtectedSprinter ? '⚡ SPRINTER ★' : '⚡ Protected Sprinter'}
-                                          </button>
-                                        );
-                                      })()}
-                                    </div>
-                                  )}
-                                </div>
+                                {squadSlots.length >= 2 && (
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    {!isL1 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePromoteSlot(idx, 0)}
+                                        className="px-1.5 py-0.5 bg-[#FFD700]/20 hover:bg-[#FFD700]/35 border border-[#FFD700]/70 text-[#FFD700] text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                      >
+                                        ↑ Make L1
+                                      </button>
+                                    )}
+                                    {!isL2 && squadSlots.length >= 2 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePromoteSlot(idx, 1)}
+                                        className="px-1.5 py-0.5 bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border border-[#00E5FF]/60 text-[#00E5FF] text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                      >
+                                        ↑ Make L2
+                                      </button>
+                                    )}
+                                    {effectiveLeaderCount >= 2 && !isL3 && squadSlots.length >= 3 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handlePromoteSlot(idx, 2)}
+                                        className="px-1.5 py-0.5 bg-violet-500/20 hover:bg-violet-500/35 border border-violet-400/60 text-violet-200 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                      >
+                                        ↑ Make L3
+                                      </button>
+                                    )}
+                                    {(isL1 || isL2 || isL3) && (
+                                      <button
+                                        type="button"
+                                        data-testid={`briefing-demote-slot-${idx}-btn`}
+                                        onClick={() => handleDemoteSlot(isL1 ? 0 : isL2 ? 1 : 2)}
+                                        className="px-1.5 py-0.5 bg-[#243049] hover:bg-[#2F3E5E] border border-[#3A4D73] text-slate-200 text-[10px] font-bold cursor-pointer whitespace-nowrap"
+                                        title="Demote Leader to Domestique"
+                                      >
+                                        ↓ DOM
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
                               </div>
-
-                              {/* Stage Job Selector Dropdown */}
-                              <div className="w-full sm:w-56 shrink-0 flex flex-col gap-1">
-                                <label
-                                  htmlFor={`job-select-${slot.id}`}
-                                  className="font-pixel text-[10px] text-[#00E5FF] uppercase"
-                                >
-                                  STAGE JOB
-                                </label>
-                                <select
-                                  id={`job-select-${slot.id}`}
-                                  value={selectedJob}
-                                  onChange={(e) => {
-                                    soundManager.playClick();
-                                    const nextJob = e.target.value as LeaderStageJob | DomestiqueStageJob;
-                                    setJobsByRiderId((prev) => ({
-                                      ...prev,
-                                      [slot.id]: nextJob,
-                                    }));
-                                  }}
-                                  className="w-full bg-[#0B0F1A] border-2 border-[#2C3B59] px-2 py-1 text-[13px] font-bold text-slate-100 focus:outline-none focus:border-[#00E5FF] cursor-pointer"
-                                >
-                                  {jobOptions.map((opt) => (
-                                    <option key={opt.id} value={opt.id}>
-                                      {opt.label}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            </div>
-
-                            {/* Concise Job Tactical Explanation */}
-                            <div className="mt-1.5 text-xs text-slate-300 bg-[#0B0F1A]/80 border border-[#2C3B59] px-2 py-1">
-                              ▸ {getStageJobDescription(selectedJob)}
-                            </div>
+                            )}
                           </div>
                         );
                       })}
@@ -2163,7 +2250,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
           </div>
 
           {/* Bottom Footer Controls */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-3 border-t-2 border-[#2C3B59] flex-shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 mt-2.5 border-t-2 border-[#2C3B59] flex-shrink-0">
             <button
               type="button"
               onClick={() => {
@@ -2217,16 +2304,16 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     );
                   }
                 }}
-                className="pixel-btn text-[13px] sm:text-[15px] py-2.5 px-6 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 text-[#121824] font-bold cursor-pointer shadow-lg whitespace-nowrap"
+                className="pixel-btn text-[13px] sm:text-[15px] py-2 px-6 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 text-[#121824] font-bold cursor-pointer shadow-lg whitespace-nowrap"
               >
                 {launchLabel ||
                   (mode === 'stage-race'
-                    ? `🚩 ROLL OUT STAGE ${stageNumber || 1}!`
+                    ? 'NEXT: START LINE →'
                     : isGroupRide
-                    ? '🚴 START GROUP RIDE!'
+                    ? 'START GROUP RIDE →'
                     : isWorldChamp
-                    ? '🌈 LAUNCH WORLD CHAMPIONSHIPS!'
-                    : '🚩 LAUNCH TEAMS RACE!')}
+                    ? 'LAUNCH WORLD CHAMPIONSHIPS →'
+                    : 'LAUNCH TEAMS RACE →')}
               </button>
             </div>
           </div>

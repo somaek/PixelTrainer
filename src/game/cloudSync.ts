@@ -58,6 +58,7 @@ import {
 import {
   ACTIVE_ROUTE_STORAGE_KEY,
   compactRouteForStorage,
+  invalidateSavedRoutesCache,
   loadSavedRoutes,
   SAVED_ROUTES_STORAGE_KEY,
   StorageLike,
@@ -644,6 +645,7 @@ export function applyCloudSaveBundleToLocalStorage(
       ? bundle.customRoutes.map(compactRouteForStorage)
       : [];
     storage.setItem(SAVED_ROUTES_STORAGE_KEY, JSON.stringify(routes));
+    invalidateSavedRoutesCache(storage);
   } catch {}
 
   // 5. Custom Stage Races
