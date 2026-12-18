@@ -71,6 +71,8 @@ function buildFlatSprint5KmRoute(): CourseRoute {
         description: 'Fast flat approach',
         avgGradient: 0.002,
         maxGradient: 0.008,
+        terrainStyle: 'steady',
+        seed: 101,
         roadType: 'tarmac',
       },
       {
@@ -81,6 +83,8 @@ function buildFlatSprint5KmRoute(): CourseRoute {
         description: 'Slight downhill drag into 1.5 km',
         avgGradient: -0.002,
         maxGradient: 0.006,
+        terrainStyle: 'steady',
+        seed: 102,
         roadType: 'tarmac',
       },
       {
@@ -91,13 +95,27 @@ function buildFlatSprint5KmRoute(): CourseRoute {
         description: 'Flat sprint finish avenue',
         avgGradient: 0.001,
         maxGradient: 0.005,
+        terrainStyle: 'steady',
+        seed: 103,
         roadType: 'tarmac',
       },
     ],
   );
 }
 
+function createSeededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player mid-pack at 25th wheel)', () => {
+  const originalRandom = Math.random;
+  Math.random = createSeededRandom(20260401);
   const route = buildFlatSprint5KmRoute();
   setActiveRoute(route);
 
@@ -207,9 +225,44 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
     let final3kTryingTicks = 0;
     let final3kZeroWattAllTicks = 0;
     let final3kZeroWattTryingTicks = 0;
+    let final3kZeroByBrakingTicks = 0;
+    let final3kZeroByGovernedTicks = 0;
+    let final3kZeroByBoxedInTicks = 0;
+    let final3kZeroByAiCoastTicks = 0;
+    let final3kZeroByRampResidualTicks = 0;
+    let final3kBrakingAllTicks = 0;
+    let final3kGovernedAllTicks = 0;
+    let final3kBoxedInAllTicks = 0;
+    let final3kSurgeSlipTicks = 0;
+    const final3kZeroRoleCounts: Record<string, number> = {};
     let final3kWattsSum = 0;
     let final3kMinWatts = Infinity;
     let final3kMaxWatts = 0;
+
+    // Mid-pack AI (init #15..38) final-3km blocking/braking telemetry
+    let midPackFinal3kTicks = 0;
+    let midPackGovernedTicks = 0;
+    let midPackBrakingTicks = 0;
+    let midPackBoxedInTicks = 0;
+    let midPackZeroWattTicks = 0;
+    let hardCoreOverlapSamples = 0;
+    let totalPairCheckTicks = 0;
+
+    // Visual frame-to-frame smoothness telemetry (zero allocations inside tick loop)
+    const prevRenderLaneByIdx = new Float64Array(peloton.length);
+    const prevRenderDistOffsetByIdx = new Float64Array(peloton.length);
+    let hasPrevRenderSample = false;
+    let maxFrameRenderLatJumpM = 0;
+    let maxFrameRenderDistOffsetJumpM = 0;
+    let maxFrameRenderLatJumpNote = 'none';
+    let maxFrameRenderDistOffsetJumpNote = 'none';
+
+    const isMidPackById = new Set<string>();
+    for (const r of peloton) {
+      if (r.isPlayer) continue;
+      const initRank = initialRankById.get(r.id) ?? 99;
+      if (initRank >= 15 && initRank <= 38) isMidPackById.add(r.id);
+    }
 
     // Track W' & finish time snapshot for every rider
     const finishTimeById = new Map<string, number>();
@@ -310,6 +363,7 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
       });
       updatePelotonAccordionTax(peloton, dt);
 
+      let playerAiRawTargetPower = 0;
       for (let i = 0; i < peloton.length; i++) {
         const rider = peloton[i];
         if (rider.hasFinished) {
@@ -345,6 +399,9 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
             sprintTrainState,
             teamTacticsState,
           );
+          if (rider.isPlayer) {
+            playerAiRawTargetPower = aiDecision.targetPower;
+          }
           rider.targetPower = aiDecision.targetPower;
           rider.posture = aiDecision.posture;
           rider.targetRole = aiDecision.role;
@@ -363,14 +420,16 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
           });
         }
 
+        rider.desiredPowerWatts = rider.targetPower;
         if (rider.isCornerCoasting && !rider.hasFinished) {
           rider.targetPower = 0;
           rider.power = 0;
+          rider.desiredPowerWatts = 0;
         } else if (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15 && !rider.hasFinished) {
           rider.targetPower = 0;
           rider.power = 0;
+          rider.desiredPowerWatts = 0;
         }
-        rider.desiredPowerWatts = rider.targetPower;
       }
 
       applyBlockedPowerGovernor(peloton, {
@@ -386,7 +445,29 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
         final3kWattsSum += player.power;
         if (player.power < final3kMinWatts) final3kMinWatts = player.power;
         if (player.power > final3kMaxWatts) final3kMaxWatts = player.power;
-        if (player.power <= 10) final3kZeroWattAllTicks++;
+
+        const isHardBraking = Boolean(player.isBraking && (player.brakeIntensity ?? 0) > 0.15);
+        const isGoverned = player.isBlockedPowerGoverned === true;
+        const isBoxed = player.isBoxedIn === true;
+        const isAiCoast = playerAiRawTargetPower <= 10;
+
+        if (isHardBraking) final3kBrakingAllTicks++;
+        if (isGoverned) final3kGovernedAllTicks++;
+        if (isBoxed) final3kBoxedInAllTicks++;
+        if ((player.surgeSlipTimerSec ?? 0) > 0) final3kSurgeSlipTicks++;
+
+        if (player.power <= 10) {
+          final3kZeroWattAllTicks++;
+          if (isHardBraking) final3kZeroByBrakingTicks++;
+          if (isGoverned) final3kZeroByGovernedTicks++;
+          if (isBoxed) final3kZeroByBoxedInTicks++;
+          if (isAiCoast) final3kZeroByAiCoastTicks++;
+          if (!isHardBraking && !isGoverned && !isAiCoast) {
+            final3kZeroByRampResidualTicks++;
+          }
+          const roleKey = `${player.targetRole}:${player.sprintTrainStatus ?? 'IDLE'}`;
+          final3kZeroRoleCounts[roleKey] = (final3kZeroRoleCounts[roleKey] ?? 0) + 1;
+        }
 
         const desiredW = player.desiredPowerWatts ?? player.targetPower ?? 0;
         const isTryingSprintOrMoveUp =
@@ -405,6 +486,18 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
             final3kZeroWattTryingTicks++;
           }
         }
+      }
+
+      // Record mid-pack AI final 3 km governed/braking telemetry
+      for (let i = 0; i < peloton.length; i++) {
+        const r = peloton[i];
+        if (r.hasFinished || !isMidPackById.has(r.id)) continue;
+        if (finishMeters - r.distance > 3000) continue;
+        midPackFinal3kTicks++;
+        if (r.isBlockedPowerGoverned) midPackGovernedTicks++;
+        if (r.isBraking && (r.brakeIntensity ?? 0) > 0.15) midPackBrakingTicks++;
+        if (r.isBoxedIn) midPackBoxedInTicks++;
+        if (r.power <= 10) midPackZeroWattTicks++;
       }
 
       // Step physiology & mechanical physics
@@ -513,6 +606,50 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
         route,
       );
 
+      // Measure per-frame rendered lateral & longitudinal-offset jumps across all active riders
+      for (let i = 0; i < peloton.length; i++) {
+        const r = peloton[i];
+        const curLane = r.lane3dM ?? 0;
+        const curDistOffset = (r.dist3dM ?? r.distance) - r.distance;
+        if (hasPrevRenderSample && !r.hasFinished) {
+          const latJump = Math.abs(curLane - prevRenderLaneByIdx[i]);
+          const distOffJump = Math.abs(curDistOffset - prevRenderDistOffsetByIdx[i]);
+          if (latJump > maxFrameRenderLatJumpM) {
+            maxFrameRenderLatJumpM = latJump;
+            maxFrameRenderLatJumpNote = `${r.name}@t=${tickEndTime.toFixed(2)}s`;
+          }
+          if (distOffJump > maxFrameRenderDistOffsetJumpM) {
+            maxFrameRenderDistOffsetJumpM = distOffJump;
+            maxFrameRenderDistOffsetJumpNote = `${r.name}@t=${tickEndTime.toFixed(2)}s`;
+          }
+        }
+        prevRenderLaneByIdx[i] = curLane;
+        prevRenderDistOffsetByIdx[i] = curDistOffset;
+      }
+      hasPrevRenderSample = true;
+
+      // Sample Hard Core overlap violations every 10th tick inside final 3 km (post-separation visual positions)
+      if (tick % 10 === 0 && !player.hasFinished && finishMeters - player.distance <= 3000) {
+        totalPairCheckTicks++;
+        for (let i = 0; i < peloton.length; i++) {
+          const a = peloton[i];
+          if (a.hasFinished) continue;
+          const aDist = a.dist3dM ?? a.distance;
+          const aLane = a.lane3dM ?? 0;
+          for (let j = i + 1; j < peloton.length; j++) {
+            const b = peloton[j];
+            if (b.hasFinished) continue;
+            const dLong = Math.abs((b.dist3dM ?? b.distance) - aDist);
+            if (dLong < 1.25) {
+              const dLat = Math.abs((b.lane3dM ?? 0) - aLane);
+              if (dLat < 0.34) {
+                hardCoreOverlapSamples++;
+              }
+            }
+          }
+        }
+      }
+
       let currLeadDistance = prevLeadDistance;
       for (let i = 0; i < peloton.length; i++) {
         if (peloton[i].distance > currLeadDistance) currLeadDistance = peloton[i].distance;
@@ -604,6 +741,15 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
 
     const finishedCount = peloton.filter((r) => r.hasFinished).length;
 
+    const midPackGovernedRatio =
+      midPackFinal3kTicks > 0 ? midPackGovernedTicks / midPackFinal3kTicks : 0;
+    const midPackBrakingRatio =
+      midPackFinal3kTicks > 0 ? midPackBrakingTicks / midPackFinal3kTicks : 0;
+    const midPackBoxedInRatio =
+      midPackFinal3kTicks > 0 ? midPackBoxedInTicks / midPackFinal3kTicks : 0;
+    const midPackZeroWattRatio =
+      midPackFinal3kTicks > 0 ? midPackZeroWattTicks / midPackFinal3kTicks : 0;
+
     console.log('\n=== SPRINT GRIDLOCK 5KM SOAK METRICS ===');
     console.log(
       `Field: ${peloton.length} riders | Finished: ${finishedCount}/${peloton.length} | Active sprint trains: ${activeTrainsObserved.size} (${Array.from(activeTrainsObserved).join(', ')})`,
@@ -615,7 +761,25 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
       `2. AI-Sim Player (start #25 -> finish #${playerFinishRank}, +${playerGapSec.toFixed(2)}s): final-3km trying <=10W ticks=${final3kZeroWattTryingTicks}/${final3kTryingTicks} (${(playerZeroWattTryingRatio * 100).toFixed(2)}%) [target < 5.00%: ${playerZeroWattTryingRatio < 0.05 ? 'PASS' : 'BASELINE_GAP'}] | all final-3km <=10W ticks=${final3kZeroWattAllTicks}/${final3kTotalTicks} (${(playerZeroWattAllRatio * 100).toFixed(2)}%) | power min=${Math.round(final3kMinWatts === Infinity ? 0 : final3kMinWatts)}W avg=${Math.round(playerAvgWatts)}W max=${Math.round(final3kMaxWatts)}W`,
     );
     console.log(
+      `   2b. Player <=10W breakdown (of ${final3kZeroWattAllTicks} low-watt ticks): braking(>0.15)=${final3kZeroByBrakingTicks} | governed=${final3kZeroByGovernedTicks} | boxedIn=${final3kZeroByBoxedInTicks} | aiCoast(<=10W)=${final3kZeroByAiCoastTicks} | rampResidual=${final3kZeroByRampResidualTicks} | allTicks: braking=${final3kBrakingAllTicks} governed=${final3kGovernedAllTicks} boxedIn=${final3kBoxedInAllTicks} surgeSlip=${final3kSurgeSlipTicks}`,
+    );
+    console.log(
+      `   2c. Player <=10W by role: ${Object.entries(final3kZeroRoleCounts)
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `${k}=${v}`)
+        .join(', ') || 'none'}`,
+    );
+    console.log(
       `3. Mid-Pack AI W' Health (init #15..38): all mid-pack (n=${midPackAi.length}) avgW'=${midPackAvgWPrimePct.toFixed(1)}% bonked=${midPackBonkedCount} | non-sprinter mid-pack (n=${nonSprinterMidPackAi.length}) avgW'=${nonSprinterMidAvgWPrimePct.toFixed(1)}% bonked=${nonSprinterMidBonkedCount}`,
+    );
+    const dt60Scale = (1 / 60) / dt;
+    const maxFrameRenderLatJump60HzM = maxFrameRenderLatJumpM * dt60Scale;
+    const maxFrameRenderDistOffsetJump60HzM = maxFrameRenderDistOffsetJumpM * dt60Scale;
+    console.log(
+      `   3b. Mid-Pack Final-3km Blocking: governed=${(midPackGovernedRatio * 100).toFixed(2)}% | braking=${(midPackBrakingRatio * 100).toFixed(2)}% | boxedIn=${(midPackBoxedInRatio * 100).toFixed(2)}% | <=10W=${(midPackZeroWattRatio * 100).toFixed(2)}% | hardCoreOverlaps=${hardCoreOverlapSamples} (over ${totalPairCheckTicks} sampled frames)`,
+    );
+    console.log(
+      `   3c. Visual Smoothness (50 riders): maxFrameRenderLatJumpM=${maxFrameRenderLatJumpM.toFixed(4)}m (60Hz=${maxFrameRenderLatJump60HzM.toFixed(4)}m, ${maxFrameRenderLatJumpNote}) | maxFrameRenderDistOffsetJumpM=${maxFrameRenderDistOffsetJumpM.toFixed(4)}m (60Hz=${maxFrameRenderDistOffsetJump60HzM.toFixed(4)}m, ${maxFrameRenderDistOffsetJumpNote})`,
     );
     console.log(
       `Top 10 Finishers: ${finishers
@@ -624,7 +788,7 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
         .join(', ')}`,
     );
 
-    // Core soak integrity assertions
+    // Core soak integrity & Pass-First benchmark assertions
     assert.equal(finishedCount, peloton.length, 'All riders must cross the 5 km finish line');
     assert.ok(
       activeTrainsObserved.size >= 3,
@@ -639,10 +803,46 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
       `Expected realistic 5 km sprint finish time (220s..420s), got ${t1.toFixed(2)}s`,
     );
     assert.ok(
+      gapTo20th <= 4.0,
+      `Expected cohesive bunch sprint finish spread gapTo20th <= 4.00s, got +${gapTo20th.toFixed(2)}s`,
+    );
+    assert.equal(
+      final3kZeroByBrakingTicks,
+      0,
+      `Expected zero straight-road phantom braking 0W ticks for AI-sim player, got ${final3kZeroByBrakingTicks}`,
+    );
+    assert.ok(
+      playerZeroWattAllRatio < 0.03,
+      `Expected total AI-sim final-3km <=10W ratio < 3.0%, got ${(playerZeroWattAllRatio * 100).toFixed(2)}%`,
+    );
+    assert.ok(
       playerAvgWatts >= 200,
       `Expected AI-sim player to put out meaningful power in final 3 km, got ${playerAvgWatts.toFixed(1)}W`,
     );
+    assert.ok(
+      nonSprinterMidBonkedCount <= 1 && nonSprinterMidAvgWPrimePct >= 15.0,
+      `Expected healthy non-sprinter mid-pack W' (bonked=${nonSprinterMidBonkedCount}, avgW'=${nonSprinterMidAvgWPrimePct.toFixed(1)}%)`,
+    );
+    const dtScaleFrom60Hz = Math.max(1, dt / (1 / 60));
+    assert.ok(
+      maxFrameRenderLatJump60HzM <= 0.15 && maxFrameRenderLatJumpM <= 0.15 * dtScaleFrom60Hz,
+      `Expected zero single-frame lateral teleporting (<=0.15m/60Hz), got ${maxFrameRenderLatJumpM.toFixed(4)}m (60Hz=${maxFrameRenderLatJump60HzM.toFixed(4)}m, ${maxFrameRenderLatJumpNote})`,
+    );
+    assert.ok(
+      maxFrameRenderDistOffsetJump60HzM <= 0.15 &&
+        maxFrameRenderDistOffsetJumpM <= 0.15 * dtScaleFrom60Hz,
+      `Expected zero single-frame longitudinal offset teleporting (<=0.15m/60Hz), got ${maxFrameRenderDistOffsetJumpM.toFixed(4)}m (60Hz=${maxFrameRenderDistOffsetJump60HzM.toFixed(4)}m, ${maxFrameRenderDistOffsetJumpNote})`,
+    );
+    const totalPairChecks =
+      totalPairCheckTicks * ((peloton.length * (peloton.length - 1)) / 2);
+    const hardCoreOverlapPairRate =
+      totalPairChecks > 0 ? hardCoreOverlapSamples / totalPairChecks : 0;
+    assert.ok(
+      hardCoreOverlapPairRate < 0.0005,
+      `Expected ultra-low severe Hard Core overlap pair rate (<0.05%) without single-frame snaps, got ${hardCoreOverlapSamples} (${(hardCoreOverlapPairRate * 100).toFixed(4)}%)`,
+    );
   } finally {
+    Math.random = originalRandom;
     setActiveRoute(CLASSIC_ROUTE);
   }
 });

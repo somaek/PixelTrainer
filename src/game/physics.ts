@@ -457,7 +457,12 @@ export function calculateDraftFollowWattage(params: {
   let targetWatts = Math.round(rawWatts);
   let status: 'freewheeling' | 'matching' | 'surging' | 'braking' = 'matching';
 
-  if (tireClearance <= 0.30 && speedDelta < -0.50) {
+  const isSharpPackClose =
+    !isPackDraftMode ||
+    gradient < -0.015 ||
+    (tireClearance <= 0.12 && speedDelta < -1.25);
+
+  if (tireClearance <= 0.30 && speedDelta < -0.50 && isSharpPackClose) {
     // Closing sharply in tight clearance: feather brakes smoothly without triggering tail whiplash
     targetWatts = 0;
     status = 'braking';

@@ -552,9 +552,9 @@ export class CorneringPhysicsSolver {
           if (!isAheadPeelingOrBonked && !isAheadFading) {
             if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
               anyStraightAheadBrakingInCorridor = true;
-            }
-            if (candidateFollowLimit < vStraightFollowLimit) {
-              vStraightFollowLimit = candidateFollowLimit;
+              if (candidateFollowLimit < vStraightFollowLimit) {
+                vStraightFollowLimit = candidateFollowLimit;
+              }
             }
           }
         }
@@ -683,9 +683,9 @@ export class CorneringPhysicsSolver {
       }
 
       // Combine corner limit + longitudinal corridor follow limit.
-      // Allow an attacking rider on a straight road to initiate a lateral overtake past a
-      // steady (non-braking) wheel ahead without false braking, while strictly enforcing
-      // accordion braking whenever approaching a corner or behind any braking rider.
+      // Straight-road traffic overtaking and speed-matching are owned by Pass-First lateral steering
+      // and the blocked power governor rather than hard brake cascades. Enforce longitudinal corridor
+      // braking strictly when approaching a real corner or behind an actively braking rider.
       const approachingCorner = vCornerLimit < speed + 3.5 || Math.abs(lineNow.roadCurvature) > 0.006;
       const corridorFollowLimit = approachingCorner
         ? vCornerCorridorFollowLimit
@@ -693,10 +693,7 @@ export class CorneringPhysicsSolver {
       const corridorAheadBraking = approachingCorner
         ? anyCornerAheadBrakingInCorridor
         : anyStraightAheadBrakingInCorridor;
-      const enforceFollowLimit =
-        corridorAheadBraking ||
-        approachingCorner ||
-        rider.targetRole !== 'attack';
+      const enforceFollowLimit = corridorAheadBraking || approachingCorner;
       const activeFollowLimit = enforceFollowLimit ? corridorFollowLimit : 99.0;
       const vSafeLimit = vCornerLimit < activeFollowLimit ? vCornerLimit : activeFollowLimit;
 

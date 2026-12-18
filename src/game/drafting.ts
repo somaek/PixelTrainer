@@ -1244,6 +1244,8 @@ export function updatePlayerTeammateTether(
     isRiderRotatingOff(player) ||
     player.targetRole === 'attack' ||
     player.targetRole === 'bridge' ||
+    player.targetRole === 'follow-attack' ||
+    (player.targetRole === 'pull' && player.pacelinePhase !== 'following') ||
     (player.sprintElapsedSeconds ?? 0) > 0 ||
     inActiveSprintTrain ||
     activeManualSide !== null;
@@ -1574,11 +1576,15 @@ export function applyBlockedPowerGovernor(
 
     let directMinMatchWatts = Infinity;
     let directBlockerId: string | null = null;
+    let directBlockerLane = selfLane;
+    let directBlockerIsOwnTrainAhead = false;
     let seamMinMatchWatts = Infinity;
     let seamBlockerId: string | null = null;
+    let seamBlockerLane = selfLane;
     let seamTightestLatM = Infinity;
     let avoidMinMatchWatts = Infinity;
     let avoidBlockerId: string | null = null;
+    let avoidBlockerLane = selfLane;
 
     let seamBlockerIsOwnTrainAhead = false;
 
@@ -1596,6 +1602,7 @@ export function applyBlockedPowerGovernor(
         other.sprintTrainStatus === 'PEELING_OFF' ||
         other.chaseStatus === 'PEELING_OFF';
       const isFadingOther =
+        Boolean(other.isBonked) ||
         (other.speed || 0) < selfGroupFrontSpeed - blockedCfg.fadingBlockerSpeedDeltaMps;
       const isExemptFromPowerClamp = isPeelingOrRotatingOther || isFadingOther;
 
@@ -1613,9 +1620,10 @@ export function applyBlockedPowerGovernor(
       }
 
       const gapCushionMps = wheelGap < 0.35 ? Math.min(0.45, (0.35 - wheelGap) * 0.8) : 0;
-      const targetSpeedMps = Math.max(1.4, (other.speed || 0) - gapCushionMps);
+      const otherSpeedMps = Math.max(1.4, other.speed || 0);
+      const targetSpeedMps = Math.max(1.4, otherSpeedMps - gapCushionMps);
 
-      const matchWatts = calculateRequiredPowerForSpeed({
+      let matchWatts = calculateRequiredPowerForSpeed({
         currentSpeedMps: self.speed,
         targetSpeedMps,
         totalMassKg,
@@ -1626,6 +1634,28 @@ export function applyBlockedPowerGovernor(
         crr,
         accelTimeConstantSec: 1.2,
       });
+      // Never cliff straight-road pack riding down to 0W behind a moving non-braking wheel:
+      // maintain a realistic pedaling-in-the-wheels floor anchored to steady-state holding wattage.
+      if (otherSpeedMps >= 4.0 && !other.isBraking && !self.isBraking) {
+        const steadyHoldWatts = calculateRequiredPowerForSpeed({
+          currentSpeedMps: otherSpeedMps,
+          targetSpeedMps: otherSpeedMps,
+          totalMassKg,
+          gradient: self.currentGradient ?? 0,
+          cdaBase: self.cdaBase,
+          draftReduction: self.draftBenefit,
+          posture: self.posture,
+          crr,
+          accelTimeConstantSec: 1.2,
+        });
+        const straightFloorWatts = Math.min(
+          desiredWatts,
+          Math.min(self.criticalPower * 0.72, steadyHoldWatts * 0.65)
+        );
+        if (matchWatts < straightFloorWatts) {
+          matchWatts = straightFloorWatts;
+        }
+      }
 
       const isSameActiveTrainHigherSlot =
         isActiveSprintTrainMember &&
@@ -1732,16 +1762,20 @@ export function applyBlockedPowerGovernor(
         if (!isExemptFromPowerClamp && matchWatts < directMinMatchWatts) {
           directMinMatchWatts = matchWatts;
           directBlockerId = other.id;
+          directBlockerLane = draft3DLaneScratch[otherIdx];
+          directBlockerIsOwnTrainAhead = isOwnTrainAhead;
         }
         if (matchWatts < avoidMinMatchWatts) {
           avoidMinMatchWatts = matchWatts;
           avoidBlockerId = other.id;
+          avoidBlockerLane = draft3DLaneScratch[otherIdx];
         }
-      } else if (latDiff <= seamScanLatM) {
+      } else if (latDiff <= seamScanLatM && centerGap >= 1.15) {
         if (!isExemptFromPowerClamp) {
           if (matchWatts < seamMinMatchWatts) {
             seamMinMatchWatts = matchWatts;
             seamBlockerId = other.id;
+            seamBlockerLane = draft3DLaneScratch[otherIdx];
             seamTightestLatM = Math.max(latDiff, effectiveDirectLatM + 0.04);
             seamBlockerIsOwnTrainAhead = isOwnTrainAhead;
           } else if (latDiff < seamTightestLatM && matchWatts < desiredWatts) {
@@ -1756,123 +1790,203 @@ export function applyBlockedPowerGovernor(
         ) {
           avoidMinMatchWatts = matchWatts;
           avoidBlockerId = other.id;
+          avoidBlockerLane = draft3DLaneScratch[otherIdx];
         }
       }
     }
 
-    // --- Pillar 1: Human Lateral Escape Probe & Surge-to-Slip (with Tether Priority & 0.40s Sustain Gate) ---
-    let playerLeftOpen = true;
-    let playerRightOpen = true;
-    let playerHasOpenEscape = true;
+    // --- Pillar 1 (Universal Pass-First): Zero-GC Lateral Escape Probe & Pass-Around Steering ---
+    // Applies to ALL riders (AI, AI-sim player, manual/trainer player): whenever desiredWatts > matchWatts
+    // behind a slower wheel and a passable lateral seam (>= surgeSlipBoxedLatGapM = 0.62m) exists on either
+    // side, keep drive power unclamped and immediately steer laterally around the blocker instead of
+    // preemptively clamping power to matchWatts. Govern/ease off ONLY when truly walled in on both sides.
+    let leftOpen = true;
+    let rightOpen = true;
+    let hasOpenEscape = true;
+    let leftNearCongestion = 0;
+    let rightNearCongestion = 0;
     let playerBlockedByTetheredMate = false;
+    let blockedByOwnFollowTarget = false;
     const hasForwardBlock =
       (directBlockerId !== null && directMinMatchWatts < desiredWatts) ||
       (seamBlockerId !== null && seamMinMatchWatts < desiredWatts);
     const hasAvoidBlock =
       hasForwardBlock || (avoidBlockerId !== null && avoidMinMatchWatts < desiredWatts);
 
-    if (self.isPlayer) {
-      const nextSlipTimer = Math.max(0, (self.surgeSlipTimerSec ?? 0) - dt);
-      self.surgeSlipTimerSec = nextSlipTimer;
-      if (nextSlipTimer <= 0) {
-        self.surgeSlipSide = 0;
-        self.surgeSlipBlockerId = null;
+    const primaryBlockerId = directBlockerId ?? seamBlockerId ?? avoidBlockerId;
+    const primaryBlockerLane =
+      directBlockerId !== null
+        ? directBlockerLane
+        : seamBlockerId !== null
+        ? seamBlockerLane
+        : avoidBlockerLane;
+    const primaryMatchWatts =
+      directBlockerId !== null
+        ? directMinMatchWatts
+        : seamBlockerId !== null
+        ? seamMinMatchWatts
+        : avoidMinMatchWatts;
+    const primaryIsOwnTrainAhead =
+      directBlockerId !== null
+        ? directBlockerIsOwnTrainAhead
+        : seamBlockerId !== null
+        ? seamBlockerIsOwnTrainAhead
+        : false;
+
+    // Tick universal Pass-First lateral slip timer for every rider
+    const nextSlipTimer = Math.max(0, (self.surgeSlipTimerSec ?? 0) - dt);
+    self.surgeSlipTimerSec = nextSlipTimer;
+    if (nextSlipTimer <= 0) {
+      self.surgeSlipSide = 0;
+      self.surgeSlipBlockerId = null;
+    }
+
+    const manualSideActive = self.isPlayer && getEffectivePlayerLaneSide(self) !== null;
+    const isTrainAnchorAligning =
+      self.sprintTrainStatus === 'FORMING_TRAIN' &&
+      Boolean(self.sprintTrainAnchorId && self.sprintTrainAnchorId === self.id);
+    const isLockedTrainOrChaseFollower =
+      !isTrainAnchorAligning &&
+      ((isActiveSprintTrainMember && (self.sprintTrainSlotIndex ?? -1) > 0) ||
+        (isActiveChaseMember && (self.chaseSlotIndex ?? -1) > 0));
+    const isTrainSlot0Pilot =
+      isActiveSprintTrainMember && (self.sprintTrainSlotIndex ?? -1) === 0;
+
+    if (hasAvoidBlock && primaryBlockerId !== null) {
+      playerBlockedByTetheredMate = Boolean(
+        self.isPlayer && self.tetheredTeammateId && primaryBlockerId === self.tetheredTeammateId
+      );
+      const isSprintingOrLaunching =
+        (self.sprintElapsedSeconds ?? 0) > 0 ||
+        self.sprintTrainStatus === 'LAUNCHING' ||
+        self.targetRole === 'attack';
+      const isHighSurplusEscape = desiredWatts - primaryMatchWatts >= 180;
+      const isPassiveFollowRole = !isActivePushIntent && !isSprintingOrLaunching && !isHighSurplusEscape;
+      blockedByOwnFollowTarget = Boolean(
+        (primaryIsOwnTrainAhead && !isTrainAnchorAligning && !isSprintingOrLaunching && !isHighSurplusEscape) ||
+          playerBlockedByTetheredMate ||
+          (isPassiveFollowRole && self.followTargetId && primaryBlockerId === self.followTargetId)
+      );
+
+      const maxEscapeLane = Math.max(0.5, roadHalfW - blockedCfg.escapeEdgeMarginM);
+      const minLatClearM = blockedCfg.surgeSlipBoxedLatGapM;
+
+      // Exact zero-GC nearest-wall scan of genuinely alongside peers ([-1.55m .. +1.65m]):
+      // only bikes longitudinally overlapping our frame (excluding primaryBlockerId itself)
+      // and positioned outside primaryBlockerLane form a side-by-side boxing wall.
+      let nearestLeftWall = -Infinity;
+      let nearestRightWall = Infinity;
+      for (let j = rank - 1; j >= 0; j--) {
+        const pIdx = draft3DSortedIndices[j];
+        if (selfDist - draft3DDistScratch[pIdx] > 1.55) break;
+        const peer = riders[pIdx];
+        if (
+          peer.id === primaryBlockerId ||
+          peer.hasFinished ||
+          isRiderRotatingOff(peer) ||
+          peer.sprintTrainStatus === 'PEELING_OFF' ||
+          peer.chaseStatus === 'PEELING_OFF'
+        ) {
+          continue;
+        }
+        const pLane = draft3DLaneScratch[pIdx];
+        if (pLane < primaryBlockerLane - 0.10) {
+          if (pLane > nearestLeftWall) nearestLeftWall = pLane;
+          if (pLane > selfLane - 2.4) leftNearCongestion++;
+        } else if (pLane > primaryBlockerLane + 0.10) {
+          if (pLane < nearestRightWall) nearestRightWall = pLane;
+          if (pLane < selfLane + 2.4) rightNearCongestion++;
+        }
       }
-
-      if (hasAvoidBlock) {
-        const primaryBlockerId = directBlockerId ?? seamBlockerId ?? avoidBlockerId;
-        const primaryMatchWatts =
-          directBlockerId !== null
-            ? directMinMatchWatts
-            : seamBlockerId !== null
-            ? seamMinMatchWatts
-            : avoidMinMatchWatts;
-        playerBlockedByTetheredMate = Boolean(
-          self.tetheredTeammateId && primaryBlockerId === self.tetheredTeammateId
-        );
-
-        const maxEscapeLane = Math.max(0.5, roadHalfW - blockedCfg.escapeEdgeMarginM);
-        const probeLeftLane = selfLane - 0.95;
-        const probeRightLane = selfLane + 0.95;
-        playerLeftOpen = probeLeftLane >= -maxEscapeLane;
-        playerRightOpen = probeRightLane <= maxEscapeLane;
-
-        if (playerLeftOpen || playerRightOpen) {
-          // Scan nearby peers [-2.0m .. +2.4m] for lateral boxing walls
-          for (let j = rank - 1; j >= 0; j--) {
-            const pIdx = draft3DSortedIndices[j];
-            if (selfDist - draft3DDistScratch[pIdx] > 2.0) break;
-            const peer = riders[pIdx];
-            if (peer.hasFinished || isRiderRotatingOff(peer)) continue;
-            const pLane = draft3DLaneScratch[pIdx];
-            if (playerLeftOpen && Math.abs(pLane - probeLeftLane) < blockedCfg.surgeSlipBoxedLatGapM) {
-              playerLeftOpen = false;
-            }
-            if (playerRightOpen && Math.abs(pLane - probeRightLane) < blockedCfg.surgeSlipBoxedLatGapM) {
-              playerRightOpen = false;
-            }
-            if (!playerLeftOpen && !playerRightOpen) break;
-          }
-          if (playerLeftOpen || playerRightOpen) {
-            for (let j = rank + 1; j < n; j++) {
-              const pIdx = draft3DSortedIndices[j];
-              if (draft3DDistScratch[pIdx] - selfDist > 2.4) break;
-              const peer = riders[pIdx];
-              if (peer.hasFinished || isRiderRotatingOff(peer)) continue;
-              const pLane = draft3DLaneScratch[pIdx];
-              if (playerLeftOpen && Math.abs(pLane - probeLeftLane) < blockedCfg.surgeSlipBoxedLatGapM) {
-                playerLeftOpen = false;
-              }
-              if (playerRightOpen && Math.abs(pLane - probeRightLane) < blockedCfg.surgeSlipBoxedLatGapM) {
-                playerRightOpen = false;
-              }
-              if (!playerLeftOpen && !playerRightOpen) break;
-            }
+      for (let j = rank + 1; j < n; j++) {
+        const pIdx = draft3DSortedIndices[j];
+        const dzAhead = draft3DDistScratch[pIdx] - selfDist;
+        if (dzAhead > 2.2) break;
+        const peer = riders[pIdx];
+        if (
+          peer.id === primaryBlockerId ||
+          peer.hasFinished ||
+          isRiderRotatingOff(peer) ||
+          peer.sprintTrainStatus === 'PEELING_OFF' ||
+          peer.chaseStatus === 'PEELING_OFF'
+        ) {
+          continue;
+        }
+        const pLane = draft3DLaneScratch[pIdx];
+        if (pLane < selfLane - 0.25 && pLane > selfLane - 2.4) leftNearCongestion++;
+        else if (pLane > selfLane + 0.25 && pLane < selfLane + 2.4) rightNearCongestion++;
+        if (dzAhead <= 1.65) {
+          if (pLane < primaryBlockerLane - 0.10 && pLane > nearestLeftWall) {
+            nearestLeftWall = pLane;
+          } else if (pLane > primaryBlockerLane + 0.10 && pLane < nearestRightWall) {
+            nearestRightWall = pLane;
           }
         }
-        playerHasOpenEscape = playerLeftOpen || playerRightOpen;
+      }
 
-        const surplusW = desiredWatts - primaryMatchWatts;
-        const minSurplusW = self.isTrainerControlled
+      // Compute exact passable lane to clear primaryBlocker on left vs right while maintaining
+      // >= 0.54m clearance from primaryBlocker and >= 0.48m (HARD_CORE_LAT_M) from any alongside wall
+      // (total >= 1.02m opening so genuine <=0.95m boxes stay boxed-in without clamping normal sprint seams).
+      const blockerPassOffsetM = Math.min(minLatClearM, 0.54);
+      const passLeftTarget = primaryBlockerLane - blockerPassOffsetM;
+      const passRightTarget = primaryBlockerLane + blockerPassOffsetM;
+      const wallClearM = 0.48;
+      const leftClearOfRoad = passLeftTarget >= -maxEscapeLane;
+      const rightClearOfRoad = passRightTarget <= maxEscapeLane;
+      const leftClearOfWall =
+        nearestLeftWall === -Infinity ||
+        (nearestLeftWall <= passLeftTarget - wallClearM);
+      const rightClearOfWall =
+        nearestRightWall === Infinity ||
+        (nearestRightWall >= passRightTarget + wallClearM);
+
+      leftOpen = leftClearOfRoad && leftClearOfWall;
+      rightOpen = rightClearOfRoad && rightClearOfWall;
+      hasOpenEscape = leftOpen || rightOpen;
+
+      const surplusW = desiredWatts - primaryMatchWatts;
+      const minSurplusW = self.isPlayer
+        ? self.isTrainerControlled
           ? blockedCfg.surgeSlipMinSurplusTrainerW
-          : blockedCfg.surgeSlipMinSurplusManualW;
-        const manualSideActive = getEffectivePlayerLaneSide(self) !== null;
-        const inManagedFormation = isActiveSprintTrainMember || isActiveChaseMember;
+          : blockedCfg.surgeSlipMinSurplusManualW
+        : isActivePushIntent
+        ? 12
+        : 28;
+      const canTriggerPassSteer =
+        !blockedByOwnFollowTarget &&
+        !manualSideActive &&
+        !isLockedTrainOrChaseFollower &&
+        !isTrainSlot0Pilot &&
+        hasOpenEscape &&
+        surplusW >= minSurplusW;
 
-        if (
-          !playerBlockedByTetheredMate &&
-          !manualSideActive &&
-          !inManagedFormation &&
-          playerHasOpenEscape &&
-          surplusW >= minSurplusW
-        ) {
+      if (canTriggerPassSteer) {
+        const useSustainGate = Boolean(self.isPlayer && self.isTrainerControlled);
+        if (useSustainGate) {
           self.surgeSlipSurplusSec = (self.surgeSlipSurplusSec ?? 0) + dt;
-          if (self.surgeSlipSurplusSec >= blockedCfg.surgeSlipSustainSec) {
-            if ((self.surgeSlipTimerSec ?? 0) <= 0 || (self.surgeSlipSide ?? 0) === 0) {
-              let chosenSide: -1 | 1;
-              if (playerLeftOpen && !playerRightOpen) {
-                chosenSide = -1;
-              } else if (playerRightOpen && !playerLeftOpen) {
-                chosenSide = 1;
-              } else {
-                const spaceLeft = selfLane + maxEscapeLane;
-                const spaceRight = maxEscapeLane - selfLane;
-                chosenSide = spaceRight >= spaceLeft ? 1 : -1;
-              }
-              self.surgeSlipSide = chosenSide;
-              self.surgeSlipTimerSec = blockedCfg.surgeSlipCommitSec;
-              self.surgeSlipBlockerId = primaryBlockerId;
+        }
+        if (!useSustainGate || (self.surgeSlipSurplusSec ?? 0) >= blockedCfg.surgeSlipSustainSec) {
+          const existingSide = self.surgeSlipSide ?? 0;
+          const existingStillOpen =
+            (existingSide === -1 && leftOpen) || (existingSide === 1 && rightOpen);
+          if ((self.surgeSlipTimerSec ?? 0) <= 0 || existingSide === 0 || !existingStillOpen) {
+            let chosenSide: -1 | 1;
+            if (leftOpen && !rightOpen) {
+              chosenSide = -1;
+            } else if (rightOpen && !leftOpen) {
+              chosenSide = 1;
+            } else if (leftNearCongestion !== rightNearCongestion) {
+              chosenSide = leftNearCongestion < rightNearCongestion ? -1 : 1;
+            } else {
+              const spaceLeft = selfLane + maxEscapeLane;
+              const spaceRight = maxEscapeLane - selfLane;
+              chosenSide = spaceRight >= spaceLeft ? 1 : -1;
             }
-          }
-        } else {
-          self.surgeSlipSurplusSec = Math.max(
-            0,
-            (self.surgeSlipSurplusSec ?? 0) - dt * blockedCfg.surgeSlipDecayRate
-          );
-          if (playerBlockedByTetheredMate || manualSideActive || inManagedFormation) {
-            self.surgeSlipSide = 0;
-            self.surgeSlipTimerSec = 0;
-            self.surgeSlipBlockerId = null;
+            self.surgeSlipSide = chosenSide;
+            self.surgeSlipTimerSec = self.isPlayer
+              ? blockedCfg.surgeSlipCommitSec
+              : Math.min(0.95, blockedCfg.surgeSlipCommitSec);
+            self.surgeSlipBlockerId = primaryBlockerId;
           }
         }
       } else {
@@ -1880,20 +1994,30 @@ export function applyBlockedPowerGovernor(
           0,
           (self.surgeSlipSurplusSec ?? 0) - dt * blockedCfg.surgeSlipDecayRate
         );
+        if (blockedByOwnFollowTarget || manualSideActive || isLockedTrainOrChaseFollower) {
+          self.surgeSlipSide = 0;
+          self.surgeSlipTimerSec = 0;
+          self.surgeSlipBlockerId = null;
+        }
       }
+    } else {
+      self.surgeSlipSurplusSec = Math.max(
+        0,
+        (self.surgeSlipSurplusSec ?? 0) - dt * blockedCfg.surgeSlipDecayRate
+      );
     }
 
     // --- Pillar 2: Active-Duty Domestique Blocked Urgency & Anti-Jam Side Selection ---
     if (isActiveDuty) {
       const activeAvoidBlockerId = directBlockerId ?? seamBlockerId ?? avoidBlockerId;
-      const blockedByOwnFollowTarget = Boolean(
+      const activeDutyBlockedByOwnFollow = Boolean(
         self.followTargetId &&
           (directBlockerId === self.followTargetId ||
             seamBlockerId === self.followTargetId ||
             activeAvoidBlockerId === self.followTargetId)
       );
       const activeDutyBlocked =
-        !blockedByOwnFollowTarget &&
+        !activeDutyBlockedByOwnFollow &&
         ((directBlockerId !== null && directMinMatchWatts < desiredWatts) ||
           (seamBlockerId !== null && seamMinMatchWatts + 20 < desiredWatts) ||
           (avoidBlockerId !== null && avoidMinMatchWatts < desiredWatts));
@@ -1983,41 +2107,74 @@ export function applyBlockedPowerGovernor(
       );
     }
 
-    // --- Apply Power Governor & Blocked Fatigue Parity ---
-    if (self.isPlayer && hasForwardBlock && !playerHasOpenEscape) {
-      // Truly boxed in with no lateral escape on either side: cap power & physiological burn to blocked speed
-      const primaryBlockerId = directBlockerId ?? seamBlockerId;
-      const primaryMatchWatts =
-        directBlockerId !== null ? directMinMatchWatts : seamMinMatchWatts;
-      const clampedWatts = Math.min(desiredWatts, primaryMatchWatts);
+    // --- Apply Pass-First Power Governor & Blocked Fatigue Parity ---
+    const forwardBlockerId = directBlockerId ?? seamBlockerId;
+    const forwardMatchWatts =
+      directBlockerId !== null ? directMinMatchWatts : seamMinMatchWatts;
+    const forwardExcessWatts = forwardBlockerId !== null ? desiredWatts - forwardMatchWatts : 0;
+
+    if (hasForwardBlock && !hasOpenEscape) {
+      // Truly walled in on BOTH sides: govern power & physiological burn to blocked speed,
+      // while keeping desiredPowerWatts intact so the rider surges the instant a gap opens.
+      const clampedWatts = Math.min(desiredWatts, forwardMatchWatts);
       self.power = Math.min(self.power, clampedWatts);
       self.physioPowerWatts = self.power;
       self.isBlockedPowerGoverned = true;
-      self.isBoxedIn = !playerBlockedByTetheredMate;
-      self.blockedByRiderId = primaryBlockerId;
+      self.isBoxedIn = !blockedByOwnFollowTarget;
+      self.blockedByRiderId = forwardBlockerId;
+      self.trafficPushTaxWatts = 0;
+    } else if (hasForwardBlock && blockedByOwnFollowTarget) {
+      // Behind own tethered teammate, follow target, or ahead train/chase wheel: match smoothly, zero W' waste
+      const clampedWatts = Math.min(desiredWatts, forwardMatchWatts);
+      self.power = Math.min(self.power, clampedWatts);
+      self.physioPowerWatts = self.power;
+      self.isBlockedPowerGoverned = true;
+      self.isBoxedIn = false;
+      self.blockedByRiderId = forwardBlockerId;
       self.trafficPushTaxWatts = 0;
     } else if (directBlockerId !== null && directMinMatchWatts < desiredWatts) {
-      // Directly nose-to-wheel inside direct cone: hold off rear wheel until PackPositioning3D clears laterally
-      const clampedWatts = Math.min(desiredWatts, directMinMatchWatts);
-      self.power = Math.min(self.power, clampedWatts);
-      self.physioPowerWatts = self.power;
-      self.isBlockedPowerGoverned = true;
-      self.isBoxedIn = Boolean(
-        self.isPlayer &&
-          !playerBlockedByTetheredMate &&
-          (self.surgeSlipTimerSec ?? 0) <= 0 &&
-          desiredWatts - self.power >= 25
-      );
-      self.blockedByRiderId = directBlockerId;
-      self.trafficPushTaxWatts = 0;
+      // Pass-First: an open lateral seam (>= 0.62m) exists!
+      // Riders with genuine pass intent keep drive power UNCLAMPED while PackPositioning3D steers around;
+      // only casual low-surplus drafters gently match the wheel ahead.
+      const casualDraftThresholdW = self.isPlayer
+        ? self.isTrainerControlled
+          ? blockedCfg.surgeSlipMinSurplusTrainerW
+          : blockedCfg.surgeSlipMinSurplusManualW
+        : isActivePushIntent
+        ? 12
+        : 28;
+      const shouldPassFirst =
+        forwardExcessWatts >= casualDraftThresholdW ||
+        (self.surgeSlipTimerSec ?? 0) > 0 ||
+        isTrainSlot0Pilot ||
+        manualSideActive;
+      if (shouldPassFirst) {
+        self.physioPowerWatts = self.power;
+        self.isBlockedPowerGoverned = false;
+        self.isBoxedIn = false;
+        self.blockedByRiderId = null;
+        // Light aerodynamic jostling tax while sliding laterally around a close rear wheel (never clamps power)
+        const liveExcessW = Math.max(0, self.power - directMinMatchWatts);
+        const passTax = Math.min(18, liveExcessW * 0.08);
+        self.trafficPushTaxWatts = Math.round(passTax);
+      } else {
+        const clampedWatts = Math.min(desiredWatts, directMinMatchWatts);
+        self.power = Math.min(self.power, clampedWatts);
+        self.physioPowerWatts = self.power;
+        self.isBlockedPowerGoverned = true;
+        self.isBoxedIn = false;
+        self.blockedByRiderId = directBlockerId;
+        self.trafficPushTaxWatts = 0;
+      }
     } else if (seamBlockerId !== null && seamMinMatchWatts < desiredWatts) {
       const excessDesiredWatts = desiredWatts - seamMinMatchWatts;
       const canPushThroughSeam =
         ((isActiveSprintTrainMember || isActiveChaseMember) &&
           !seamBlockerIsOwnTrainAhead &&
           excessDesiredWatts >= 8) ||
-        (isActivePushIntent && !seamBlockerIsOwnTrainAhead && excessDesiredWatts >= 18) ||
-        excessDesiredWatts >= 40;
+        (isActivePushIntent && !seamBlockerIsOwnTrainAhead && excessDesiredWatts >= 12) ||
+        (self.surgeSlipTimerSec ?? 0) > 0 ||
+        excessDesiredWatts >= 28;
       if (canPushThroughSeam) {
         // Universal Wattage-Sacrifice Push-Through: rider pays full metabolic power and sacrifices
         // an aerodynamic/jostling wattage tax to slice smoothly through the tight peloton seam.
@@ -2031,7 +2188,7 @@ export function applyBlockedPowerGovernor(
         const rawTax = baseTax * tightness + liveExcessWatts * (isFormingTrain ? 0.12 : 0.18) * tightness;
         const maxTaxCap = isFormingTrain ? 30 : 60;
         const maxTax = Math.min(maxTaxCap, liveExcessWatts * (isFormingTrain ? 0.24 : 0.36));
-        const surgeSlipDiscount = self.isPlayer && (self.surgeSlipTimerSec ?? 0) > 0 ? 0.5 : 1.0;
+        const surgeSlipDiscount = (self.surgeSlipTimerSec ?? 0) > 0 ? 0.5 : 1.0;
         self.trafficPushTaxWatts = Math.round(
           Math.max(0, Math.min(rawTax, maxTax)) * surgeSlipDiscount
         );
@@ -2045,9 +2202,7 @@ export function applyBlockedPowerGovernor(
         self.power = Math.min(self.power, clampedWatts);
         self.physioPowerWatts = self.power;
         self.isBlockedPowerGoverned = true;
-        self.isBoxedIn = Boolean(
-          self.isPlayer && !playerBlockedByTetheredMate && desiredWatts - self.power >= 25
-        );
+        self.isBoxedIn = false;
         self.blockedByRiderId = seamBlockerId;
         self.trafficPushTaxWatts = 0;
       } else {
@@ -2163,7 +2318,7 @@ export function apply3DSoftWheelLockAndBlocking(
       activePlayerSide !== null ||
       isPushingThroughSeam ||
       Boolean(self.activeDutyFilterActive) ||
-      (self.isPlayer && (self.surgeSlipTimerSec ?? 0) > 0) ||
+      (self.surgeSlipTimerSec ?? 0) > 0 ||
       isTrainLeaderOrFormingMoveUp ||
       self.chaseStatus === 'FILTERING' ||
       self.chaseStatus === 'PACELINE_PULLING' ||

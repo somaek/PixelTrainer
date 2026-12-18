@@ -5996,6 +5996,9 @@ export default function App() {
               });
             }
 
+            // Preserve pre-governed desired power before any braking cutoff or blocked-power governance.
+            rider.desiredPowerWatts = rider.targetPower;
+
             // Tight-cornering animation power cutoff & feathered corner braking drive cutoff:
             // - While cranks are parked in corner tuck, cut both AI and human power to 0W.
             // - While actively braking (brakeIntensity > 0.15), AI riders coast at 0W; for player/trainer
@@ -6003,6 +6006,7 @@ export default function App() {
             if (rider.isCornerCoasting && !rider.hasFinished) {
               rider.targetPower = 0;
               rider.power = 0;
+              rider.desiredPowerWatts = 0;
               if (rider.isPlayer && isTrainerRiderNow) {
                 simRef.current.tacticalStatusText = 'Smart Trainer: CORNERING · 0W (Coasting)';
               } else if (rider.isPlayer && simPowerModeRef.current === 'manual') {
@@ -6012,6 +6016,7 @@ export default function App() {
               if (!rider.isPlayer || (!isTrainerRiderNow && simPowerModeRef.current !== 'manual')) {
                 rider.targetPower = 0;
                 rider.power = 0;
+                rider.desiredPowerWatts = 0;
               } else if (isTrainerRiderNow) {
                 simRef.current.tacticalStatusText = `Smart Trainer: BRAKING · ${rider.realTrainerWatts ?? 0}W Scrubbed`;
               } else if (simPowerModeRef.current === 'manual') {
@@ -6020,11 +6025,8 @@ export default function App() {
             }
           }
 
-          // Blocked Power Governor (Zero W' in the Wheels) + Phase 1 Positioning:
-          // Preserve pre-governed input power in desiredPowerWatts before clamping applied/physiological wattage.
-          for (let rIdx = 0; rIdx < riders.length; rIdx++) {
-            riders[rIdx].desiredPowerWatts = riders[rIdx].targetPower;
-          }
+          // Blocked Power Governor (Zero W' in the Wheels) + Pass-First Positioning:
+          // Pre-governed desiredPowerWatts is already preserved above before clamping applied/physiological wattage.
           applyBlockedPowerGovernor(riders, {
             dtSeconds: simDt,
             teamOrder: playerTeamOrderRef.current,
