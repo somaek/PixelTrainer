@@ -1060,6 +1060,12 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!isTrainerSetupOpen) return;
+    void refreshIntervalsStatus();
+    void refreshStravaStatus();
+  }, [isTrainerSetupOpen, refreshIntervalsStatus, refreshStravaStatus]);
+
+  useEffect(() => {
     void refreshIntervalsStatus();
     void (async () => {
       if (typeof window !== 'undefined' && window.location.search) {
