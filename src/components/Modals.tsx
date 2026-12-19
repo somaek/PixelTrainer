@@ -16,6 +16,7 @@ import { getChaingangIntensityMeta } from '../game/chaingang.ts';
 import { soundManager } from '../game/audio.ts';
 import { getCountryFlag } from '../game/roster.ts';
 import { getRiderLastName } from '../game/riderNames.ts';
+import { formatOrdinalRank } from '../game/trainerRaceHistory.ts';
 import type { FitSummaryStats } from '../game/fitRecorder.ts';
 import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
@@ -859,7 +860,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               ? 'TRAINING RIDE FINISHED'
               : playerRank === 1
               ? '🥇 STAGE VICTORY!'
-              : `FINISHED ${playerRank}TH PLACE`}
+              : `FINISHED ${formatOrdinalRank(playerRank).toUpperCase()} PLACE`}
           </h2>
           <p className="font-mono text-sm text-slate-300 mb-3">
             {activeRouteName} ({stageDistanceKm.toFixed(1)} km)

@@ -171,20 +171,20 @@ export function computeSurfaceRattle3D(
   let bikeRollRad = 0;
 
   if (cw > 0.001) {
-    const sFront = Math.sin(distM * 16.5 + p1) * 0.55 + Math.sin(distM * 29.2 + p2) * 0.45;
+    const sFront = Math.sin(distM * 12.375 + p1) * 0.55 + Math.sin(distM * 21.9 + p2) * 0.45;
     const rearD = distM - 1.0;
-    const sRear = Math.sin(rearD * 16.5 + p1) * 0.55 + Math.sin(rearD * 29.2 + p2) * 0.45;
-    const undulation = Math.sin(distM * 4.3 + p3) * 0.5 + 0.5;
+    const sRear = Math.sin(rearD * 12.375 + p1) * 0.55 + Math.sin(rearD * 21.9 + p2) * 0.45;
+    const undulation = Math.sin(distM * 3.225 + p3) * 0.5 + 0.5;
     const env = 0.55 + 0.45 * undulation;
 
     const frontHop = Math.max(0, sFront) * env;
     const rearHop = Math.max(0, sRear) * env;
-    const cScale = cw * speedScale;
+    const cScale = cw * speedScale * 0.75;
 
     bikeLiftM += (0.5 * (frontHop + rearHop) * 0.052 + 0.010 * undulation) * cScale;
     riderLiftM += (0.38 * (frontHop + rearHop) * 0.044 + 0.008 * undulation) * cScale;
     bikePitchRad += (frontHop - rearHop) * 0.036 * cScale;
-    bikeRollRad += Math.sin(distM * 19.7 + p3) * 0.034 * cScale;
+    bikeRollRad += Math.sin(distM * 14.775 + p3) * 0.034 * cScale;
   }
 
   if (dw > 0.001) {

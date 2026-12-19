@@ -117,6 +117,25 @@ export function createSprintTrainCoordinatorState(narrowRoad = false): SprintTra
   };
 }
 
+export function isSoloRaceMode(
+  raceMode?: RiderState['raceMode'] | null
+): boolean {
+  return (
+    raceMode === 'grand-tour' ||
+    raceMode === 'rivals' ||
+    raceMode === 'random' ||
+    raceMode === 'national-championships'
+  );
+}
+
+export function isSoloRaceField(allRiders: readonly RiderState[]): boolean {
+  const player = allRiders.find((r) => r.isPlayer);
+  if (player) {
+    return isSoloRaceMode(player.raceMode);
+  }
+  return allRiders.length > 0 && allRiders.every((r) => isSoloRaceMode(r.raceMode));
+}
+
 export function getSprintTrainCorridors(laneCount: number): readonly VirtualLaneCorridor[] {
   return laneCount <= 3 ? SPRINT_TRAIN_CORRIDORS_3 : SPRINT_TRAIN_CORRIDORS_4;
 }
@@ -1518,6 +1537,12 @@ export function commandPlayerFormSprintTrain(
   if (!player || !player.team || player.hasFinished) {
     return { ok: false, reason: 'No active rider.' };
   }
+  if (isSoloRaceMode(player.raceMode)) {
+    return {
+      ok: false,
+      reason: 'Sprint and mountain trains are disabled in solo race modes.',
+    };
+  }
 
   // Toggle behavior: hitting Form Train again while a train is active disbands it immediately
   if (coordinator.activeTrains[player.team]) {
@@ -1762,6 +1787,12 @@ export function commandPlayerFullGasSprintTrain(
   if (!player || !player.team) {
     return { ok: false, reason: 'No active player team.' };
   }
+  if (isSoloRaceMode(player.raceMode)) {
+    return {
+      ok: false,
+      reason: 'Sprint and mountain trains are disabled in solo race modes.',
+    };
+  }
 
   const train = coordinator.activeTrains[player.team];
   if (!train || train.riderIds.length === 0) {
@@ -1899,6 +1930,26 @@ export function updateSprintTrains(
 ): void {
   const dt = Math.max(0.01, Math.min(0.5, dtSeconds));
   coordinator.lastUpdateElapsedSec = elapsedSec;
+
+  if (isSoloRaceField(allRiders)) {
+    if (Object.keys(coordinator.activeTrains).length > 0) {
+      coordinator.activeTrains = {};
+    }
+    if (coordinator.laneOwners.some((owner) => owner !== null)) {
+      coordinator.laneOwners = coordinator.laneOwners.map(() => null);
+    }
+    coordinator.pullingTrainTeam = null;
+    coordinator.pullingTrainFrontZ = 0;
+    coordinator.pullingTrainTailZ = 0;
+    coordinator.pullingTrainSpeedMps = 0;
+    coordinator.pullingTrainGroupId = null;
+    for (const r of allRiders) {
+      if (r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE') {
+        clearRiderSprintTrainFields(r);
+      }
+    }
+    return;
+  }
 
   const desiredLaneCount = narrowRoad ? 3 : 4;
   if (coordinator.laneOwners.length !== desiredLaneCount) {
@@ -3996,7 +4047,7 @@ export function getPlayerSprintTrainHudStatus(
   banners?: readonly CourseBanner[]
 ): PlayerSprintTrainHudStatus {
   const player = allRiders.find((r) => r.isPlayer);
-  if (!player || !player.team || player.hasFinished) {
+  if (!player || !player.team || player.hasFinished || isSoloRaceMode(player.raceMode)) {
     return {
       unlocked: false,
       trainMode: trainContextMode,

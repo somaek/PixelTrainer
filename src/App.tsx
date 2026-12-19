@@ -59,6 +59,7 @@ import {
   commandPlayerFullGasSprintTrain,
   createSprintTrainCoordinatorState,
   getPlayerSprintTrainHudStatus,
+  isSoloRaceMode,
   updateSprintTrains,
 } from './game/sprintTrain.ts';
 import { alignRouteElevationWithDem } from './game/routeDemElevation.ts';
@@ -4766,6 +4767,10 @@ export default function App() {
   }, []);
 
   const handleFormSprintTrain = useCallback(() => {
+    const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
+    if (isSoloRaceMode(activeRideMakeupRef.current) || isSoloRaceMode(activePlayer?.raceMode)) {
+      return;
+    }
     const liveRoute = getActiveRoute();
     const totalMeters = Math.max(1000, (liveRoute?.totalDistanceKm || 48.5) * 1000);
     const requestedMode = teamTacticsContextRef.current.trainContextMode;
@@ -4822,6 +4827,10 @@ export default function App() {
   }, [showHudActionToast]);
 
   const handleFullGasSprintTrain = useCallback(() => {
+    const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
+    if (isSoloRaceMode(activeRideMakeupRef.current) || isSoloRaceMode(activePlayer?.raceMode)) {
+      return;
+    }
     const liveRoute = getActiveRoute();
     const totalMeters = Math.max(1000, (liveRoute?.totalDistanceKm || 48.5) * 1000);
     const res = commandPlayerFullGasSprintTrain(
@@ -5090,10 +5099,13 @@ export default function App() {
         } else {
           const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
           if (canIssueTeamOrders(activePlayer)) {
+            const isSoloShortcuts =
+              isSoloRaceMode(activeRideMakeupRef.current) ||
+              isSoloRaceMode(activePlayer?.raceMode);
             if (digit === '5') {
-              handleFormSprintTrain();
+              if (!isSoloShortcuts) handleFormSprintTrain();
             } else if (digit === '6') {
-              handleFullGasSprintTrain();
+              if (!isSoloShortcuts) handleFullGasSprintTrain();
             } else {
               const raceOrderMap: Record<string, TeamOrder | undefined> = {
                 '1': 'sit-in',
@@ -5396,6 +5408,10 @@ export default function App() {
             if (riders[i].distance > prevLeadDistance) prevLeadDistance = riders[i].distance;
           }
           const isGroupRideNow = isGroupRideField(riders);
+          const isSoloRaceNow =
+            !isGroupRideNow &&
+            (isSoloRaceMode(activeRideMakeupRef.current) ||
+              isSoloRaceMode(riders.find((r) => r.isPlayer)?.raceMode));
           setRaceCommentTime(riders, simRef.current.elapsedSeconds);
 
           // 0. Neutralized Start Pace Car Physics & KM 0 Flag Drop Transition (skipped on training group rides)
@@ -5598,7 +5614,7 @@ export default function App() {
                 return peak;
               }
             : null;
-          if (!isNeutralizedNow && !isGroupRideNow) {
+          if (!isNeutralizedNow && !isGroupRideNow && !isSoloRaceNow) {
             const leadSector = getSectorAtDistance(
               groups[0]?.leadDistance ?? riders[0]?.distance ?? 0,
               liveRoute
@@ -5640,9 +5656,10 @@ export default function App() {
             }
           }
           if (!isGroupRideNow && simPlayerForCoop && !simPlayerForCoop.hasFinished) {
-            const activePlayerTrain = simPlayerForCoop.team
-              ? simRef.current.sprintTrainState.activeTrains[simPlayerForCoop.team]
-              : undefined;
+            const activePlayerTrain =
+              !isSoloRaceNow && simPlayerForCoop.team
+                ? simRef.current.sprintTrainState.activeTrains[simPlayerForCoop.team]
+                : undefined;
             const isMountainTrainPullingNow = Boolean(
               activePlayerTrain &&
                 activePlayerTrain.trainMode === 'mountain' &&
@@ -5669,7 +5686,9 @@ export default function App() {
             !isGroupRideNow && isNeutralizedNow,
             hasExplicitPlayerTeamOrderRef.current,
             activeCrosswindSkew,
-            !isNeutralizedNow && !isGroupRideNow ? simRef.current.sprintTrainState : null,
+            !isNeutralizedNow && !isGroupRideNow && !isSoloRaceNow
+              ? simRef.current.sprintTrainState
+              : null,
             sampleTrainLookaheadCurvature,
             !isGroupRideNow ? teamTacticsContextRef.current : undefined
           );
@@ -6219,7 +6238,7 @@ export default function App() {
                 simRef.current.paceCar,
                 aiDrainMultiplier,
                 hasExplicitPlayerTeamOrderRef.current,
-                simRef.current.sprintTrainState,
+                isSoloRaceNow ? undefined : simRef.current.sprintTrainState,
                 !isGroupRideNow ? teamTacticsContextRef.current : undefined
               );
               rider.targetPower = aiDecision.targetPower;
@@ -9270,26 +9289,29 @@ export default function App() {
             if (activeTourSave) {
               openTourStageBriefing(activeTourSave, 'restart-stage');
             } else {
+              const restartMakeup: PelotonMakeup = isGroupRideRider(playerState)
+                ? 'group-ride'
+                : activeRideMakeupRef.current || competitorMakeup;
               startGame({
                 playerRiderId: selectedPlayerRiderId,
                 route: activeRoute,
                 pelotonSize,
-                makeup: competitorMakeup,
+                makeup: restartMakeup,
                 difficulty,
                 customTeamSelection:
-                  competitorMakeup === 'team'
+                  restartMakeup === 'team'
                     ? singleTeamSelectionRef.current || stageRaceTeamSelection
-                    : competitorMakeup === 'world-championships'
+                    : restartMakeup === 'world-championships'
                     ? worldChampSelectionRef.current || worldChampTeamSelection
                     : undefined,
                 groupRideSelection:
-                  competitorMakeup === 'group-ride'
+                  restartMakeup === 'group-ride'
                     ? groupRideSelectionRef.current || groupRideSelection
                     : undefined,
                 stageJobs:
-                  competitorMakeup === 'team'
+                  restartMakeup === 'team'
                     ? singleTeamJobsRef.current
-                    : competitorMakeup === 'world-championships'
+                    : restartMakeup === 'world-championships'
                     ? worldChampJobsRef.current
                     : undefined,
               });
@@ -9439,31 +9461,34 @@ export default function App() {
           onReturnToSeasonHub={
             activeSeasonSlotIndex !== null ? handleReturnToSeasonHub : undefined
           }
-          onRestartRace={() =>
+          onRestartRace={() => {
+            const restartMakeup: PelotonMakeup = isGroupRideRider(playerState)
+              ? 'group-ride'
+              : activeRideMakeupRef.current || competitorMakeup;
             startGame({
               playerRiderId: selectedPlayerRiderId,
               route: activeRoute,
               pelotonSize,
-              makeup: competitorMakeup,
+              makeup: restartMakeup,
               difficulty,
               customTeamSelection:
-                competitorMakeup === 'team'
+                restartMakeup === 'team'
                   ? singleTeamSelectionRef.current || stageRaceTeamSelection
-                  : competitorMakeup === 'world-championships'
+                  : restartMakeup === 'world-championships'
                   ? worldChampSelectionRef.current || worldChampTeamSelection
                   : undefined,
               groupRideSelection:
-                competitorMakeup === 'group-ride'
+                restartMakeup === 'group-ride'
                   ? groupRideSelectionRef.current || groupRideSelection
                   : undefined,
               stageJobs:
-                competitorMakeup === 'team'
+                restartMakeup === 'team'
                   ? singleTeamJobsRef.current
-                  : competitorMakeup === 'world-championships'
+                  : restartMakeup === 'world-championships'
                   ? worldChampJobsRef.current
                   : undefined,
-            })
-          }
+            });
+          }}
           activeRouteName={activeRoute.name}
           stageDistanceKm={activeRoute.totalDistanceKm}
           finishers={finishersState}
