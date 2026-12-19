@@ -3,10 +3,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export const STRAVA_CONFIG_STORAGE_KEY = 'chasse_patate_strava_config_v1';
-const STRAVA_API_BASE = 'https://www.strava.com/api/v3';
-const STRAVA_AUTHORIZE_URL = 'https://www.strava.com/oauth/authorize';
-const DEFAULT_REFRESH_WINDOW_SEC = 300;
 const DEFAULT_POLL_INTERVAL_MS = 1500;
 const DEFAULT_MAX_POLL_ATTEMPTS = 20;
 
@@ -20,7 +16,6 @@ export interface StravaStatus {
   configured: boolean;
   connected: boolean;
   athlete: StravaAthlete | null;
-  callbackUrl: string | null;
   offlineReason?: string;
 }
 
@@ -35,39 +30,35 @@ export interface StravaUploadResult {
   message?: string;
 }
 
-export interface StravaStoredConfig {
-  clientId: string;
-  clientSecret: string;
-  redirectUri?: string;
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: number;
-  athleteName: string;
-}
+export type StravaConnectResult =
+  | { status: 'connected'; athlete: StravaAthlete }
+  | { status: 'redirecting' };
 
-export interface StravaStorageLike {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem?(key: string): void;
+export interface StravaRedirectFeedback {
+  handled: boolean;
+  connected?: boolean;
+  error?: string;
 }
-
-// Keep opaque sealed Strava server session handle strictly in memory
-let inMemoryStravaSessionToken: string | null = null;
 
 function isOfflineDesktopRuntime(): boolean {
   if (typeof window === 'undefined') return true;
   return window.location.protocol === 'file:';
 }
 
-function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = {
+function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
+function buildRequestHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
     'X-Requested-With': 'ChassePatate',
     ...(extra || {}),
   };
-  if (inMemoryStravaSessionToken) {
-    headers.Authorization = `Bearer ${inMemoryStravaSessionToken}`;
-  }
-  return headers;
 }
 
 async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | null> {
@@ -85,15 +76,6 @@ async function parseJsonSafe(res: Response): Promise<Record<string, unknown> | n
 function sleep(ms: number): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function getDefaultStorage(storageArg?: StravaStorageLike | null): StravaStorageLike | null {
-  if (storageArg !== undefined) return storageArg;
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage : null;
-  } catch {
-    return null;
-  }
 }
 
 function formatDuplicateOrStravaError(rawError: string): string {
@@ -115,386 +97,52 @@ export function sanitizeStravaActivityUrl(rawUrl: unknown, activityId?: string |
   return 'https://www.strava.com/athlete/training';
 }
 
-/**
- * Builds the Strava OAuth 2.0 authorization URL requesting `activity:write` scope.
- */
-export function getStravaAuthUrl(
-  clientId: string,
-  redirectUri: string,
-  state?: string
-): string {
-  const url = new URL(STRAVA_AUTHORIZE_URL);
-  url.searchParams.set('client_id', clientId.trim());
-  url.searchParams.set('response_type', 'code');
-  url.searchParams.set('redirect_uri', redirectUri.trim());
-  url.searchParams.set('approval_prompt', 'force');
-  url.searchParams.set('scope', 'activity:write');
-  if (state && state.trim()) {
-    url.searchParams.set('state', state.trim());
-  }
-  return url.toString();
+export function isTrustedOAuthOrigin(origin: string): boolean {
+  return typeof window !== 'undefined' && origin === window.location.origin;
 }
 
-/**
- * Extracts a Strava OAuth authorization code from either a full pasted redirect URL
- * or a bare authorization code string.
- */
-export function extractStravaAuthCode(input: string): string | null {
-  if (typeof input !== 'string') return null;
-  const trimmed = input.trim();
-  if (!trimmed) return null;
-
-  if (/^https?:\/\//i.test(trimmed) || trimmed.includes('?')) {
-    try {
-      const normalized = /^https?:\/\//i.test(trimmed)
-        ? trimmed
-        : `https://callback.local/${trimmed.startsWith('?') ? trimmed : `?${trimmed}`}`;
-      const parsed = new URL(normalized);
-      if (parsed.searchParams.get('error')) {
-        return null;
-      }
-      const code = parsed.searchParams.get('code')?.trim();
-      return code ? code : null;
-    } catch {
-      return null;
-    }
-  }
-
-  if (/\s/.test(trimmed) || trimmed.includes('=')) {
-    return null;
-  }
-  return trimmed;
-}
-
-export function loadStravaConfig(storageArg?: StravaStorageLike | null): StravaStoredConfig {
-  const storage = getDefaultStorage(storageArg);
-  const empty: StravaStoredConfig = {
-    clientId: '',
-    clientSecret: '',
-    redirectUri: '',
-    accessToken: '',
-    refreshToken: '',
-    expiresAt: 0,
-    athleteName: '',
-  };
-  if (!storage) return empty;
+function isValidStravaAuthorizeUrl(rawUrl: string): boolean {
   try {
-    const raw = storage.getItem(STRAVA_CONFIG_STORAGE_KEY);
-    if (!raw) return empty;
-    const parsed = JSON.parse(raw) as Partial<StravaStoredConfig>;
-    return {
-      clientId: typeof parsed.clientId === 'string' ? parsed.clientId : '',
-      clientSecret: typeof parsed.clientSecret === 'string' ? parsed.clientSecret : '',
-      redirectUri: typeof parsed.redirectUri === 'string' ? parsed.redirectUri : '',
-      accessToken: typeof parsed.accessToken === 'string' ? parsed.accessToken : '',
-      refreshToken: typeof parsed.refreshToken === 'string' ? parsed.refreshToken : '',
-      expiresAt:
-        typeof parsed.expiresAt === 'number' && Number.isFinite(parsed.expiresAt)
-          ? parsed.expiresAt
-          : 0,
-      athleteName: typeof parsed.athleteName === 'string' ? parsed.athleteName : '',
-    };
+    const parsed = new URL(rawUrl);
+    return parsed.origin === 'https://www.strava.com' && parsed.pathname === '/oauth/authorize';
   } catch {
-    return empty;
+    return false;
   }
 }
 
-export function saveStravaConfig(
-  patch: Partial<StravaStoredConfig>,
-  storageArg?: StravaStorageLike | null
-): StravaStoredConfig {
-  const storage = getDefaultStorage(storageArg);
-  const current = loadStravaConfig(storage);
-  const next: StravaStoredConfig = {
-    ...current,
-    ...patch,
-  };
-  if (storage) {
-    storage.setItem(STRAVA_CONFIG_STORAGE_KEY, JSON.stringify(next));
-  }
-  return next;
-}
-
-export function clearStravaTokens(storageArg?: StravaStorageLike | null): StravaStoredConfig {
-  return saveStravaConfig(
-    {
-      accessToken: '',
-      refreshToken: '',
-      expiresAt: 0,
-      athleteName: '',
-    },
-    storageArg
-  );
-}
-
-export function isStravaConnected(storageArg?: StravaStorageLike | null): boolean {
-  const cfg = loadStravaConfig(storageArg);
-  return Boolean(cfg.accessToken && cfg.refreshToken);
-}
-
-function resolveAthleteDisplayName(rawAthlete: unknown): string {
-  if (!rawAthlete || typeof rawAthlete !== 'object') return 'Strava Athlete';
-  const a = rawAthlete as {
-    firstname?: unknown;
-    lastname?: unknown;
-    username?: unknown;
-    id?: unknown;
-  };
-  const fullName = [a.firstname, a.lastname]
-    .filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
-    .join(' ')
-    .trim();
-  if (fullName) return fullName;
-  if (typeof a.username === 'string' && a.username.trim()) return a.username.trim();
-  if (a.id != null) return `Athlete ${String(a.id)}`;
-  return 'Strava Athlete';
-}
-
-export async function exchangeStravaCode(
-  code: string,
-  options?: {
-    storage?: StravaStorageLike | null;
-    fetchImpl?: typeof fetch;
-    clientId?: string;
-    clientSecret?: string;
-  }
-): Promise<StravaStoredConfig> {
-  const storage = getDefaultStorage(options?.storage);
-  const fetchFn = options?.fetchImpl ?? fetch;
-  const cfg = loadStravaConfig(storage);
-  const clientId = (options?.clientId ?? cfg.clientId).trim();
-  const clientSecret = (options?.clientSecret ?? cfg.clientSecret).trim();
-
-  if (!clientId || !clientSecret) {
-    throw new Error('Strava client credentials are missing.');
+/**
+ * Reads and clears query parameters left by a same-tab Strava OAuth redirect fallback.
+ */
+export function consumeStravaRedirectStatus(): StravaRedirectFeedback {
+  if (typeof window === 'undefined' || !window.location.search) {
+    return { handled: false };
   }
 
-  const res = await fetchFn(`${STRAVA_API_BASE}/oauth/token`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      client_id: clientId,
-      client_secret: clientSecret,
-      code: code.trim(),
-      grant_type: 'authorization_code',
-    }),
-  });
-
-  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!res.ok || !data || typeof data.access_token !== 'string') {
-    const msg =
-      (data && typeof data.message === 'string' && data.message) ||
-      `Strava token exchange failed (HTTP ${res.status}).`;
-    throw new Error(msg);
+  const params = new URLSearchParams(window.location.search);
+  const authStatus = params.get('strava_auth');
+  if (authStatus !== 'connected' && authStatus !== 'error') {
+    return { handled: false };
   }
 
-  return saveStravaConfig(
-    {
-      clientId,
-      clientSecret,
-      accessToken: data.access_token,
-      refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : cfg.refreshToken,
-      expiresAt:
-        typeof data.expires_at === 'number' && Number.isFinite(data.expires_at)
-          ? data.expires_at
-          : Math.floor(Date.now() / 1000) + Number(data.expires_in || 21600),
-      athleteName: resolveAthleteDisplayName(data.athlete),
-    },
-    storage
-  );
-}
+  const errorText = params.get('strava_error')?.trim() || undefined;
+  params.delete('strava_auth');
+  params.delete('strava_error');
 
-export async function getValidStravaAccessToken(options?: {
-  storage?: StravaStorageLike | null;
-  fetchImpl?: typeof fetch;
-  nowEpochSec?: number;
-}): Promise<string> {
-  const storage = getDefaultStorage(options?.storage);
-  const fetchFn = options?.fetchImpl ?? fetch;
-  const cfg = loadStravaConfig(storage);
-  const nowSec = options?.nowEpochSec ?? Math.floor(Date.now() / 1000);
-
-  if (!cfg.accessToken) {
-    throw new Error('Strava is not connected.');
+  const remaining = params.toString();
+  const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
+  try {
+    window.history.replaceState(null, '', cleanUrl);
+  } catch {
+    // Ignore history replace errors
   }
 
-  const needsRefresh = cfg.expiresAt > 0 && cfg.expiresAt - nowSec <= DEFAULT_REFRESH_WINDOW_SEC;
-  if (!needsRefresh) {
-    return cfg.accessToken;
+  if (authStatus === 'connected') {
+    return { handled: true, connected: true };
   }
-
-  if (!cfg.refreshToken || !cfg.clientId || !cfg.clientSecret) {
-    throw new Error('Strava session expired and cannot be refreshed.');
-  }
-
-  const res = await fetchFn(`${STRAVA_API_BASE}/oauth/token`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    body: JSON.stringify({
-      client_id: cfg.clientId,
-      client_secret: cfg.clientSecret,
-      grant_type: 'refresh_token',
-      refresh_token: cfg.refreshToken,
-    }),
-  });
-
-  const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!res.ok || !data || typeof data.access_token !== 'string') {
-    const msg =
-      (data && typeof data.message === 'string' && data.message) ||
-      `Strava token refresh failed (HTTP ${res.status}).`;
-    throw new Error(msg);
-  }
-
-  const updated = saveStravaConfig(
-    {
-      accessToken: data.access_token,
-      refreshToken:
-        typeof data.refresh_token === 'string' && data.refresh_token
-          ? data.refresh_token
-          : cfg.refreshToken,
-      expiresAt:
-        typeof data.expires_at === 'number' && Number.isFinite(data.expires_at)
-          ? data.expires_at
-          : nowSec + Number(data.expires_in || 21600),
-    },
-    storage
-  );
-
-  return updated.accessToken;
-}
-
-export async function uploadFitDirectToStrava(
-  params: {
-    fitBlob: Blob;
-    filename: string;
-    name: string;
-    description?: string;
-    externalId?: string;
-    onStageChange?: (stage: StravaUploadStage) => void;
-    pollIntervalMs?: number;
-    maxPollAttempts?: number;
-  },
-  options?: {
-    storage?: StravaStorageLike | null;
-    fetchImpl?: typeof fetch;
-    nowEpochSec?: number;
-  }
-): Promise<StravaUploadResult> {
-  const fetchFn = options?.fetchImpl ?? fetch;
-  const pollIntervalMs = params.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  const maxPollAttempts = params.maxPollAttempts ?? DEFAULT_MAX_POLL_ATTEMPTS;
-
-  params.onStageChange?.('uploading');
-  const token = await getValidStravaAccessToken(options);
-
-  const formData = new FormData();
-  formData.append('file', params.fitBlob, params.filename);
-  formData.append('data_type', 'fit');
-  formData.append('sport_type', 'VirtualRide');
-  formData.append('name', params.name);
-  if (params.description) {
-    formData.append('description', params.description);
-  }
-  formData.append('external_id', params.externalId || `chasse-patate-${Date.now()}.fit`);
-
-  const uploadRes = await fetchFn(`${STRAVA_API_BASE}/uploads`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
-    },
-    body: formData,
-  });
-
-  const uploadData = (await uploadRes.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!uploadRes.ok || !uploadData) {
-    const rawErr =
-      (uploadData && typeof uploadData.error === 'string' && uploadData.error) ||
-      (uploadData && typeof uploadData.message === 'string' && uploadData.message) ||
-      `Strava upload failed (HTTP ${uploadRes.status}).`;
-    throw new Error(formatDuplicateOrStravaError(rawErr));
-  }
-
-  if (typeof uploadData.error === 'string' && uploadData.error.trim()) {
-    throw new Error(formatDuplicateOrStravaError(uploadData.error));
-  }
-
-  const immediateActivityId =
-    uploadData.activity_id != null ? String(uploadData.activity_id) : null;
-  const idStr =
-    typeof uploadData.id_str === 'string' && uploadData.id_str
-      ? uploadData.id_str
-      : uploadData.id != null
-      ? String(uploadData.id)
-      : null;
-
-  if (immediateActivityId) {
-    return {
-      status: 'ready',
-      activityId: immediateActivityId,
-      activityUrl: sanitizeStravaActivityUrl(null, immediateActivityId),
-      idStr,
-      name: params.name,
-    };
-  }
-
-  if (!idStr) {
-    throw new Error('Strava did not return an upload tracking ID.');
-  }
-
-  params.onStageChange?.('processing');
-
-  for (let attempt = 0; attempt < maxPollAttempts; attempt++) {
-    if (attempt > 0 || pollIntervalMs > 0) {
-      await sleep(pollIntervalMs);
-    }
-
-    const pollRes = await fetchFn(`${STRAVA_API_BASE}/uploads/${encodeURIComponent(idStr)}`, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
-      },
-    });
-
-    const pollData = (await pollRes.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!pollRes.ok || !pollData) {
-      throw new Error(
-        (pollData && typeof pollData.message === 'string' && pollData.message) ||
-          `Failed to check Strava upload status (HTTP ${pollRes.status}).`
-      );
-    }
-
-    if (typeof pollData.error === 'string' && pollData.error.trim()) {
-      throw new Error(formatDuplicateOrStravaError(pollData.error));
-    }
-
-    if (pollData.activity_id != null) {
-      const activityId = String(pollData.activity_id);
-      return {
-        status: 'ready',
-        activityId,
-        activityUrl: sanitizeStravaActivityUrl(null, activityId),
-        idStr,
-        name: params.name,
-      };
-    }
-  }
-
   return {
-    status: 'processing_timeout',
-    activityId: null,
-    activityUrl: 'https://www.strava.com/athlete/training',
-    idStr,
-    name: params.name,
-    message: 'Still processing on Strava — check your Strava feed in a moment.',
+    handled: true,
+    connected: false,
+    error: errorText || 'Could not complete Strava sign-in. Please try again.',
   };
 }
 
@@ -508,9 +156,8 @@ export async function fetchStravaStatus(): Promise<StravaStatus> {
       configured: false,
       connected: false,
       athlete: null,
-      callbackUrl: null,
       offlineReason:
-        'Strava OAuth requires the Chasse Patate web server. Your 5 local FIT backups remain available offline.',
+        'Strava sync requires the web version of Chasse Patate. Your 5 local FIT backups remain available offline.',
     };
   }
 
@@ -518,7 +165,7 @@ export async function fetchStravaStatus(): Promise<StravaStatus> {
     const res = await fetch('/api/strava/status', {
       method: 'GET',
       credentials: 'include',
-      headers: buildAuthHeaders({ Accept: 'application/json' }),
+      headers: buildRequestHeaders({ Accept: 'application/json' }),
     });
     const data = await parseJsonSafe(res);
     if (!res.ok || !data) {
@@ -527,16 +174,11 @@ export async function fetchStravaStatus(): Promise<StravaStatus> {
         configured: false,
         connected: false,
         athlete: null,
-        callbackUrl: null,
-        offlineReason: 'Strava sync server is currently unavailable.',
+        offlineReason: 'Strava sync is temporarily unavailable.',
       };
     }
 
     const connected = Boolean(data.connected);
-    if (!connected) {
-      inMemoryStravaSessionToken = null;
-    }
-
     const athleteObj =
       data.athlete && typeof data.athlete === 'object'
         ? (data.athlete as { id?: unknown; name?: unknown })
@@ -553,7 +195,6 @@ export async function fetchStravaStatus(): Promise<StravaStatus> {
               name: String(athleteObj.name || athleteObj.id),
             }
           : null,
-      callbackUrl: typeof data.callbackUrl === 'string' ? data.callbackUrl : null,
     };
   } catch {
     return {
@@ -561,32 +202,37 @@ export async function fetchStravaStatus(): Promise<StravaStatus> {
       configured: false,
       connected: false,
       athlete: null,
-      callbackUrl: null,
-      offlineReason: 'Could not reach the Chasse Patate sync server.',
+      offlineReason: 'Could not reach the sync server right now.',
     };
   }
 }
 
 /**
- * Initiates the Strava OAuth 2.0 sign-in popup (mirroring connectIntervalsOAuth).
+ * Initiates the Strava OAuth 2.0 sign-in popup directly to strava.com/oauth/authorize.
+ * When running top-level (e.g., Vercel) and a browser blocks the popup, automatically
+ * falls back to a same-tab redirect to Strava and returns back to the app after approval.
  */
-export async function connectStravaOAuth(): Promise<StravaAthlete> {
+export async function connectStravaOAuth(): Promise<StravaConnectResult> {
   if (isOfflineDesktopRuntime()) {
-    throw new Error('Strava OAuth is only available when running via the web server.');
+    throw new Error('Strava sign-in is only available when running via the web app.');
   }
 
   const urlRes = await fetch('/api/strava/auth/url', {
     method: 'GET',
     credentials: 'include',
-    headers: buildAuthHeaders({ Accept: 'application/json' }),
+    headers: buildRequestHeaders({ Accept: 'application/json' }),
   });
 
   const urlData = await parseJsonSafe(urlRes);
   if (!urlRes.ok || !urlData || typeof urlData.url !== 'string') {
     const msg =
       (urlData && typeof urlData.error === 'string' && urlData.error) ||
-      'Strava OAuth is not configured on this server.';
+      'Strava sync is currently unavailable.';
     throw new Error(msg);
+  }
+
+  if (!isValidStravaAuthorizeUrl(urlData.url)) {
+    throw new Error('Received an invalid Strava authorization URL.');
   }
 
   const width = 560;
@@ -594,19 +240,24 @@ export async function connectStravaOAuth(): Promise<StravaAthlete> {
   const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
   const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
 
+  // Do NOT pass noopener/noreferrer here: modern browsers treat their presence as truthy and sever window.opener.
   const popup = window.open(
     urlData.url,
     'strava_oauth',
-    `width=${width},height=${height},left=${left},top=${top},noopener=no,noreferrer=no`
+    `width=${width},height=${height},left=${left},top=${top}`
   );
 
   if (!popup) {
+    if (!isEmbeddedIframe()) {
+      window.location.assign(urlData.url);
+      return { status: 'redirecting' };
+    }
     throw new Error(
       'Sign-in popup was blocked by your browser. Please allow popups for this site and click Connect Strava again.'
     );
   }
 
-  return await new Promise<StravaAthlete>((resolve, reject) => {
+  const athlete = await new Promise<StravaAthlete>((resolve, reject) => {
     let settled = false;
     const timeoutId = window.setTimeout(() => {
       cleanup();
@@ -632,14 +283,14 @@ export async function connectStravaOAuth(): Promise<StravaAthlete> {
       } catch {
         // Ignore cross-origin window inspection errors
       }
-    }, 600);
+    }, 500);
 
     const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (event.source !== popup) return;
       const payload = event.data as
         | {
             type?: string;
-            sessionToken?: string;
             athlete?: StravaAthlete;
             error?: string;
           }
@@ -647,9 +298,6 @@ export async function connectStravaOAuth(): Promise<StravaAthlete> {
       if (!payload || typeof payload !== 'object') return;
 
       if (payload.type === 'STRAVA_OAUTH_SUCCESS' && payload.athlete?.id) {
-        if (typeof payload.sessionToken === 'string' && payload.sessionToken) {
-          inMemoryStravaSessionToken = payload.sessionToken;
-        }
         cleanup();
         resolve({
           id: String(payload.athlete.id),
@@ -670,50 +318,17 @@ export async function connectStravaOAuth(): Promise<StravaAthlete> {
 
     window.addEventListener('message', handleMessage);
   });
-}
 
-export async function exchangeStravaRedirectCode(code: string): Promise<StravaAthlete> {
-  const res = await fetch('/api/strava/auth/exchange', {
-    method: 'POST',
-    credentials: 'include',
-    headers: buildAuthHeaders({
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    }),
-    body: JSON.stringify({ code }),
-  });
-
-  const data = await parseJsonSafe(res);
-  const athleteObj =
-    data?.athlete && typeof data.athlete === 'object'
-      ? (data.athlete as { id?: unknown; name?: unknown })
-      : null;
-
-  if (!res.ok || !data || !athleteObj?.id) {
-    const msg =
-      (data && typeof data.error === 'string' && data.error) ||
-      'Could not complete Strava sign-in.';
-    throw new Error(msg);
-  }
-
-  if (typeof data.sessionToken === 'string' && data.sessionToken) {
-    inMemoryStravaSessionToken = data.sessionToken;
-  }
-
-  return {
-    id: String(athleteObj.id),
-    name: String(athleteObj.name || athleteObj.id),
-  };
+  return { status: 'connected', athlete };
 }
 
 export async function disconnectStrava(): Promise<void> {
-  inMemoryStravaSessionToken = null;
   if (isOfflineDesktopRuntime()) return;
   try {
     await fetch('/api/strava/disconnect', {
       method: 'POST',
       credentials: 'include',
-      headers: buildAuthHeaders({ Accept: 'application/json' }),
+      headers: buildRequestHeaders({ Accept: 'application/json' }),
     });
   } catch {
     // Local disconnect still succeeds
@@ -758,7 +373,7 @@ export async function uploadFitToStrava(params: {
   const res = await fetch(`/api/strava/upload?${query.toString()}`, {
     method: 'POST',
     credentials: 'include',
-    headers: buildAuthHeaders({
+    headers: buildRequestHeaders({
       'Content-Type': 'application/octet-stream',
       Accept: 'application/json',
     }),
@@ -766,14 +381,8 @@ export async function uploadFitToStrava(params: {
   });
 
   const data = await parseJsonSafe(res);
-  if (data && typeof data.refreshedSessionToken === 'string' && data.refreshedSessionToken) {
-    inMemoryStravaSessionToken = data.refreshedSessionToken;
-  }
 
   if (!res.ok || !data) {
-    if (res.status === 401) {
-      inMemoryStravaSessionToken = null;
-    }
     const msg =
       (data && typeof data.error === 'string' && data.error) ||
       `Strava upload failed (HTTP ${res.status}).`;
@@ -807,22 +416,12 @@ export async function uploadFitToStrava(params: {
     const pollRes = await fetch(`/api/strava/uploads/${encodeURIComponent(idStr)}`, {
       method: 'GET',
       credentials: 'include',
-      headers: buildAuthHeaders({ Accept: 'application/json' }),
+      headers: buildRequestHeaders({ Accept: 'application/json' }),
     });
 
     const pollData = await parseJsonSafe(pollRes);
-    if (
-      pollData &&
-      typeof pollData.refreshedSessionToken === 'string' &&
-      pollData.refreshedSessionToken
-    ) {
-      inMemoryStravaSessionToken = pollData.refreshedSessionToken;
-    }
 
     if (!pollRes.ok || !pollData) {
-      if (pollRes.status === 401) {
-        inMemoryStravaSessionToken = null;
-      }
       const msg =
         (pollData && typeof pollData.error === 'string' && pollData.error) ||
         `Failed to check Strava upload status (HTTP ${pollRes.status}).`;

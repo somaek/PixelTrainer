@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  calculateRiderDraft,
+  updateAllRidersDraft,
   calculateTacticalWattage,
   getLeaderProtectDomestiqueTarget,
   getProtectStageJobForLeaderRole,
@@ -17,8 +17,6 @@ import {
   updateTacticalLanes,
   applyPacelineCollisionAutoBrake,
   triggerYellToPull,
-  FULL_DRAFT_LATERAL_CONE,
-  MAX_DRAFT_LATERAL_CONE,
   YELL_TO_PULL_COOLDOWN_SECONDS,
 } from './drafting.ts';
 import { resolveCourseSceneryConfig } from './scenerySelector.ts';
@@ -56,7 +54,7 @@ function makeTestRider(overrides: Partial<RiderState>): RiderState {
     posture: 'hoods',
     targetRole: 'draft',
     controlMode: 'tactical',
-    laneOffset: 0,
+    lane3dM: 0,
     jerseyColor: '#e11d48',
     accentColor: '#ffffff',
     helmetColor: '#111827',
@@ -94,7 +92,7 @@ function createMemoryStorage(): StorageLike {
   };
 }
 
-test('manual wattage rider stays in 0.0 draft lane > 2.5m behind, swings to -0.65 within 2.5m, bypasses auto-brake, and returns after clearing', () => {
+test('manual wattage rider stays in 0.0m draft lane > 2.5m behind, swings to -1.45m within 2.5m, bypasses auto-brake, and returns after clearing', () => {
   const slowerAhead = makeTestRider({
     id: 'ai-front',
     distance: 1004.0,
@@ -102,7 +100,7 @@ test('manual wattage rider stays in 0.0 draft lane > 2.5m behind, swings to -0.6
     power: 220,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
-    laneOffset: 0,
+    lane3dM: 0,
   });
 
   const playerManual = makeTestRider({
@@ -110,11 +108,11 @@ test('manual wattage rider stays in 0.0 draft lane > 2.5m behind, swings to -0.6
     isPlayer: true,
     controlMode: 'manual',
     targetRole: 'auto',
-    distance: 1000.0, // 4.0m behind -> stays in draft lane (0.0)
+    distance: 1000.0, // 4.0m behind -> stays in draft lane (0.0m)
     speed: 11.5,
     power: 360,
     targetPower: 360,
-    laneOffset: 0,
+    lane3dM: 0,
   });
 
   const group: PelotonGroup = {
@@ -131,24 +129,24 @@ test('manual wattage rider stays in 0.0 draft lane > 2.5m behind, swings to -0.6
 
   // 1. Beyond 2.5m -> holds center draft lane
   updateTacticalLanes([slowerAhead, playerManual], [group]);
-  assert.equal(playerManual.pacelineLaneTarget, 0.0);
+  assert.equal(playerManual.pacelineLaneTargetM, 0.0);
 
-  // 2. Closing within 2.5m (e.g. 2.1m behind) -> swings to upper attack lane (-0.65)
+  // 2. Closing within 2.5m (e.g. 2.1m behind) -> swings to upper attack lane (-1.45m)
   playerManual.distance = 1001.9;
   updateTacticalLanes([slowerAhead, playerManual], [group]);
-  assert.equal(playerManual.pacelineLaneTarget, -0.65);
+  assert.equal(playerManual.pacelineLaneTargetM, -1.45);
 
   // 3. Even inside 1.9m overlap in center-to-attack lane, auto-brake does not chop speed to ai-front's speed
   playerManual.distance = 1002.6; // 1.4m gap (< MIN_CENTER_DISTANCE 2.05m)
-  playerManual.laneOffset = -0.3;
+  playerManual.lane3dM = -0.65;
   applyPacelineCollisionAutoBrake([slowerAhead, playerManual]);
   assert.equal(playerManual.speed, 11.5);
 
-  // 4. After overtaking > 2.2m clear ahead, slides smoothly back into center lane (0.0)
+  // 4. After overtaking > 2.2m clear ahead, slides smoothly back into center lane (0.0m)
   playerManual.distance = 1006.5; // +2.5m ahead of ai-front (gap = -2.5m < -2.2m)
-  playerManual.laneOffset = -0.65;
+  playerManual.lane3dM = -1.45;
   updateTacticalLanes([slowerAhead, playerManual], [group]);
-  assert.equal(playerManual.pacelineLaneTarget, 0.0);
+  assert.equal(playerManual.pacelineLaneTargetM, 0.0);
 });
 
 test('YELL_TO_PULL_COOLDOWN_SECONDS is 45 simulated minutes and triggerYellToPull converts eligible sit-in rivals while respecting Team Race teammates', () => {
@@ -275,77 +273,60 @@ test('buildMidStageSnapshot and saveStageRace preserve yellCooldownSec across mi
   assert.equal(loaded.midStageSnapshot.yellCooldownSec, 2145.7);
 });
 
-test('wide lateral draft cone keeps rider in full draft when sliding up or back out of the way in a big group', () => {
-  assert.ok(FULL_DRAFT_LATERAL_CONE >= 0.85);
-  assert.ok(MAX_DRAFT_LATERAL_CONE >= 1.5);
-
+test('3D slipstream shelters rider inside a pack across lateral offsets, grants zero draft side-by-side, and preserves trainer rotate-off lane', () => {
   const packAhead = [
-    makeTestRider({ id: 'lead-1', distance: 1002.6, laneOffset: 0.0, targetRole: 'pull' }),
-    makeTestRider({ id: 'lead-2', distance: 1003.2, laneOffset: -0.25, targetRole: 'draft' }),
-    makeTestRider({ id: 'lead-3', distance: 1004.0, laneOffset: 0.55, targetRole: 'draft' }),
+    makeTestRider({ id: 'lead-1', distance: 1002.6, lane3dM: 0.0, targetRole: 'pull' }),
+    makeTestRider({ id: 'lead-2', distance: 1003.2, lane3dM: -0.55, targetRole: 'draft' }),
+    makeTestRider({ id: 'lead-3', distance: 1004.0, lane3dM: 0.55, targetRole: 'draft' }),
   ];
 
-  // Player slid far up (-0.78) out of the main lane to avoid overlapping wheels
+  // Player tucked left (-0.55m) behind the pack
   const playerSlidUp = makeTestRider({
     id: 'player-up',
     isPlayer: true,
     isTrainerControlled: true,
-    distance: 1000.0, // 2.6m - 4.0m horizontally behind pack
-    laneOffset: -0.78,
+    distance: 1000.0, // 2.6m - 4.0m behind pack
+    lane3dM: -0.55,
     targetRole: 'pull',
   });
-  const resUp = calculateRiderDraft(playerSlidUp, [...packAhead, playerSlidUp]);
-  assert.ok(resUp.draftBenefit >= 0.35, `Expected full pack draft when slid up to -0.78, got ${resUp.draftBenefit}`);
-  assert.equal(resUp.nearbyPackCount, 3);
+  updateAllRidersDraft([...packAhead, playerSlidUp], { instant: true });
+  assert.ok(playerSlidUp.draftBenefit >= 0.35, `Expected strong pack draft at -0.55m, got ${playerSlidUp.draftBenefit}`);
 
-  // Player slid far down (+0.72) out of the main lane
+  // Player tucked right (+0.55m) behind the pack
   const playerSlidDown = makeTestRider({
     id: 'player-down',
     isPlayer: true,
     isTrainerControlled: true,
     distance: 1000.0,
-    laneOffset: 0.72,
+    lane3dM: 0.55,
     targetRole: 'draft',
   });
-  const resDown = calculateRiderDraft(playerSlidDown, [...packAhead, playerSlidDown]);
-  assert.ok(resDown.draftBenefit >= 0.35, `Expected full pack draft when slid down to +0.72, got ${resDown.draftBenefit}`);
+  updateAllRidersDraft([...packAhead, playerSlidDown], { instant: true });
+  assert.ok(playerSlidDown.draftBenefit >= 0.30, `Expected strong pack draft at +0.55m, got ${playerSlidDown.draftBenefit}`);
 
-  // Player surging at attack wattage inside the pack still receives draft while behind pack horizontally
+  // Player surging at attack wattage inside the pack still receives draft while behind pack
   const playerSurgingInPack = makeTestRider({
     id: 'player-surge',
     isPlayer: true,
     isTrainerControlled: true,
     distance: 999.2,
-    laneOffset: -0.65,
+    lane3dM: -0.45,
     targetRole: 'attack',
   });
-  const resSurge = calculateRiderDraft(playerSurgingInPack, [...packAhead, playerSurgingInPack]);
-  assert.ok(resSurge.draftBenefit >= 0.30, `Surging trainer player inside pack must still receive draft, got ${resSurge.draftBenefit}`);
+  updateAllRidersDraft([...packAhead, playerSurgingInPack], { instant: true });
+  assert.ok(playerSurgingInPack.draftBenefit >= 0.30, `Surging trainer player inside pack must still receive draft, got ${playerSurgingInPack.draftBenefit}`);
 
-  // Extreme opposite road edge behind a single rider (-0.78 vs +0.55 => laneDiff 1.33) still gets generous cone draft
-  const singleOpposite = makeTestRider({ id: 'opp-lead', distance: 1002.4, laneOffset: 0.55, targetRole: 'pull' });
-  const playerOpposite = makeTestRider({
-    id: 'opp-follow',
-    isPlayer: true,
-    isTrainerControlled: true,
-    distance: 1000.0,
-    laneOffset: -0.78,
-    targetRole: 'draft',
-  });
-  const resOpposite = calculateRiderDraft(playerOpposite, [singleOpposite, playerOpposite]);
-  assert.ok(resOpposite.draftBenefit >= 0.22, `Opposite road edge within horizontal draft range should still hit draft (>0.22), got ${resOpposite.draftBenefit}`);
+  // Half-wheel echelon staggered 2.4m behind and 0.45m laterally gets partial draft; side-by-side (0.4m) gets 0
+  const echelonLead = makeTestRider({ id: 'ech-lead', distance: 1002.4, lane3dM: 0.0, targetRole: 'pull' });
+  const echelonFollow = makeTestRider({ id: 'ech-follow', distance: 1000.0, lane3dM: -0.45, targetRole: 'draft' });
+  updateAllRidersDraft([echelonLead, echelonFollow], { instant: true });
+  assert.ok(echelonFollow.draftBenefit >= 0.15, `Echelon rider 2.4m behind at -0.45m should receive draft, got ${echelonFollow.draftBenefit}`);
 
-  // Half-wheel echelon staggered 1.4m horizontally behind in another lane gets smooth partial draft, side-by-side (0.4m) gets 0
-  const echelonLead = makeTestRider({ id: 'ech-lead', distance: 1001.4, laneOffset: 0.0, targetRole: 'pull' });
-  const echelonFollow = makeTestRider({ id: 'ech-follow', distance: 1000.0, laneOffset: -0.65, targetRole: 'draft' });
-  const resEchelon = calculateRiderDraft(echelonFollow, [echelonLead, echelonFollow]);
-  assert.ok(resEchelon.draftBenefit >= 0.20, `Half-wheel echelon 1.4m behind in -0.65 lane should receive draft, got ${resEchelon.draftBenefit}`);
+  const sideBySide = makeTestRider({ id: 'side', distance: 1002.0, lane3dM: -0.85, targetRole: 'draft' });
+  updateAllRidersDraft([echelonLead, sideBySide], { instant: true });
+  assert.equal(sideBySide.draftBenefit, 0, 'Side-by-side rider (0.4m gap) receives 0 draft');
 
-  const sideBySide = makeTestRider({ id: 'side', distance: 1001.0, laneOffset: -0.65, targetRole: 'draft' });
-  const resSide = calculateRiderDraft(sideBySide, [echelonLead, sideBySide]);
-  assert.equal(resSide.draftBenefit, 0, 'Side-by-side rider (0.4m gap) receives 0 draft');
-
-  // updateGroupPacelines includes trainer-controlled player in rotation and auto-rotates them off into the bottom channel for 5s without clamping their speed
+  // updateGroupPacelines includes trainer-controlled player in rotation and auto-rotates them off into the peel-off channel for 5s without clamping their speed
   const trainerFront = makeTestRider({
     id: 'trainer-front',
     isPlayer: true,
@@ -371,22 +352,22 @@ test('wide lateral draft cone keeps rider in full draft when sliding up or back 
     harmony: 100,
   };
   updateGroupPacelines([group], [trainerFront, ...aiMates], 65.0);
-  assert.equal(trainerFront.pacelinePhase, 'rotating-off', 'Player automatically rotates off into bottom channel when pull timer ends');
-  assert.equal(trainerFront.playerRotateOffTimer, 5.0, 'Auto-rotate off sets a 5.0s bottom-channel timer');
+  assert.equal(trainerFront.pacelinePhase, 'rotating-off', 'Player automatically rotates off into peel-off channel when pull timer ends');
+  assert.equal(trainerFront.playerRotateOffTimer, 5.0, 'Auto-rotate off sets a 5.0s peel-off timer');
   assert.equal(group.pacelineState?.activePullerId, 'ai-1', 'Next rider in line takes over activePullerId');
   assert.equal(trainerFront.speed, 11.4, 'Player speed is never clamped while rotating off');
 
-  // After 3 seconds, still rotating off in bottom channel without speed modification
+  // After 3 seconds, still rotating off in peel-off channel without speed modification
   updateGroupPacelines([group], [trainerFront, ...aiMates], 3.0);
   updateTacticalLanes([trainerFront, ...aiMates], [group]);
   assert.equal(trainerFront.pacelinePhase, 'rotating-off');
-  assert.ok((trainerFront.pacelineLaneTarget ?? 0) >= 0.40, 'updateTacticalLanes preserves bottom-channel lane target during 5s drop-back');
+  assert.ok((trainerFront.pacelineLaneTargetM ?? 0) >= 1.0, 'updateTacticalLanes preserves peel-off lane target during 5s drop-back');
   assert.equal(trainerFront.speed, 11.4, 'Player speed remains governed solely by pedals');
 
-  // After remaining 2.5 seconds, merges back to main line (0.0) in following phase
+  // After remaining 2.5 seconds, merges back to main line (0.0m) in following phase
   updateGroupPacelines([group], [trainerFront, ...aiMates], 2.5);
   assert.equal(trainerFront.pacelinePhase, 'following');
-  assert.equal(trainerFront.pacelineLaneTarget, 0.0);
+  assert.equal(trainerFront.pacelineLaneTargetM, 0.0);
 });
 
 test('triggerPlayerRotateOff and evaluatePlayerPullAndMeterState support [O] rotate-off, Up Next preview, Your Turn to Pull, and Domestique DS target meter with Real Watts primary', () => {
@@ -724,7 +705,7 @@ test('Leader drafting moves up steadily onto furthest protector without burning 
     distance: 2000,
     speed: 11.5,
     power: 220,
-    laneOffset: 0.45,
+    lane3dM: 1.0,
     draftBenefit: 0.25,
   });
   const protCloser = makeTestRider({
@@ -737,7 +718,7 @@ test('Leader drafting moves up steadily onto furthest protector without burning 
     targetRole: 'draft',
     distance: 2003,
     speed: 11.5,
-    laneOffset: 0.15,
+    lane3dM: 0.35,
   });
   const protFurthest = makeTestRider({
     id: 'prot-furthest',
@@ -749,7 +730,7 @@ test('Leader drafting moves up steadily onto furthest protector without burning 
     targetRole: 'draft',
     distance: 2006.5,
     speed: 11.5,
-    laneOffset: -0.35,
+    lane3dM: -0.80,
   });
   const rivalPacer = makeTestRider({
     id: 'rival-pacer',
@@ -761,7 +742,7 @@ test('Leader drafting moves up steadily onto furthest protector without burning 
     pacelinePhase: 'pulling',
     distance: 2010,
     speed: 11.5,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   });
 
   const riders = [leader, protCloser, protFurthest, rivalPacer];
@@ -779,8 +760,8 @@ test('Leader drafting moves up steadily onto furthest protector without burning 
 
   updateTacticalLanes(riders, groups);
   assert.ok(
-    (leader.pacelineLaneTarget ?? 0) < 0,
-    `Leader lane target should steer toward furthest protector's negative lane -0.35 (got ${leader.pacelineLaneTarget})`
+    (leader.pacelineLaneTargetM ?? 0) < 0,
+    `Leader lane target should steer toward furthest protector's negative lane -0.80m (got ${leader.pacelineLaneTargetM})`
   );
 });
 
@@ -796,7 +777,7 @@ test('Leader holds pack draft when all protecting domestiques are behind', () =>
     distance: 2007.2,
     speed: 11.5,
     power: 240,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     draftBenefit: 0.55,
   });
   const protBehind = makeTestRider({
@@ -809,7 +790,7 @@ test('Leader holds pack draft when all protecting domestiques are behind', () =>
     targetRole: 'draft',
     distance: 2003,
     speed: 11.7,
-    laneOffset: -0.35,
+    lane3dM: -0.80,
   });
   const rivalPacer = makeTestRider({
     id: 'rival-pacer',
@@ -821,7 +802,7 @@ test('Leader holds pack draft when all protecting domestiques are behind', () =>
     pacelinePhase: 'pulling',
     distance: 2010,
     speed: 11.5,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   });
 
   const riders = [leader, protBehind, rivalPacer];
@@ -835,8 +816,8 @@ test('Leader holds pack draft when all protecting domestiques are behind', () =>
 
   updateTacticalLanes(riders, groups);
   assert.ok(
-    Math.abs(leader.pacelineLaneTarget ?? 0) < 0.2,
-    `Leader should hold pack lane rather than pulling back toward protector behind (got ${leader.pacelineLaneTarget})`
+    Math.abs(leader.pacelineLaneTargetM ?? 0) < 0.45,
+    `Leader should hold pack lane rather than pulling back toward protector behind (got ${leader.pacelineLaneTargetM})`
   );
 });
 

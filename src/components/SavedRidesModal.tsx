@@ -69,6 +69,7 @@ interface SavedRidesModalProps {
   onConnectIntervals?: () => void;
   onDeleteFitBackup?: (backupId: string) => void;
   stravaStatus?: StravaStatus;
+  stravaError?: string | null;
   uploadingStravaBackupId?: string | null;
   stravaUploadPhase?: StravaUploadStage | null;
   onUploadFitBackupToStrava?: (backupId: string) => void;
@@ -103,6 +104,7 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
   onConnectIntervals,
   onDeleteFitBackup,
   stravaStatus,
+  stravaError = null,
   uploadingStravaBackupId = null,
   stravaUploadPhase = null,
   onUploadFitBackupToStrava,
@@ -652,6 +654,7 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                   onConnectIntervals={onConnectIntervals}
                   onDeleteBackup={onDeleteFitBackup}
                   stravaStatus={stravaStatus}
+                  stravaError={stravaError}
                   uploadingStravaBackupId={uploadingStravaBackupId}
                   stravaUploadPhase={stravaUploadPhase}
                   onUploadBackupToStrava={onUploadFitBackupToStrava}

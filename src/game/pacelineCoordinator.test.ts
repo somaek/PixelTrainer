@@ -63,9 +63,7 @@ function makeRider(overrides: Partial<RiderState> & { id: string }): RiderState 
     hydrationPercent: 95,
     draftBenefit: overrides.draftBenefit ?? 0,
     currentGradient: overrides.currentGradient ?? 0,
-    laneOffset: overrides.laneOffset ?? 0,
     lane3dM: overrides.lane3dM ?? 0,
-    targetLaneOffset: 0,
     targetRole: overrides.targetRole ?? 'pull',
     pacelinePhase: overrides.pacelinePhase ?? 'following',
     rotatingTimer: overrides.rotatingTimer ?? 0,
@@ -137,7 +135,6 @@ function stepKinematics(riders: RiderState[], dt: number): void {
     const delta = targetLaneM - curLaneM;
     const clampedDelta = Math.max(-maxLatStep, Math.min(maxLatStep, delta));
     r.lane3dM = curLaneM + clampedDelta;
-    r.laneOffset = r.lane3dM / 2.2;
   }
 }
 
@@ -385,8 +382,8 @@ test('Zero wind-jumping while DRAFTING under speed ripples, 3D lane lock, and 2.
   // 2. updateTacticalLanes keeps DRAFTING rider squarely on workingLaneM (0)
   updateTacticalLanes(riders, [group]);
   assert.ok(
-    Math.abs(follower.pacelineLaneTarget ?? 0) < 0.02,
-    `DRAFTING pacelineLaneTarget ${follower.pacelineLaneTarget} stays straight on centerline`
+    Math.abs(follower.pacelineLaneTargetM ?? 0) < 0.05,
+    `DRAFTING pacelineLaneTargetM ${follower.pacelineLaneTargetM} stays straight on centerline`
   );
 
   // 3. 3D PackPositioning3D holds straight still-air workingLaneM without weaving or overtaking

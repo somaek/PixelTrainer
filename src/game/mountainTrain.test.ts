@@ -98,7 +98,6 @@ function makeRider(overrides: Partial<RiderState> & { id: string }): RiderState 
     gelCooldown: 0,
     harmony: 80,
     pedalAngle: 0,
-    laneOffset: overrides.laneOffset ?? 0,
     lane3dM: overrides.lane3dM ?? 0,
     statusEmoji: null,
     statusEmojiTimer: 0,
@@ -542,7 +541,6 @@ test('3D Mountain Train gives human anchor hasTrailingTrainTeammate no-cut-in pr
     rating: 80,
     distance: 14004.3,
     speed: 6.0,
-    laneOffset: -0.65,
     lane3dM: -1.8,
   });
   const h1 = makeRider({
@@ -554,7 +552,6 @@ test('3D Mountain Train gives human anchor hasTrailingTrainTeammate no-cut-in pr
     rating: 88,
     distance: 14002.15,
     speed: 6.0,
-    laneOffset: -0.65,
     lane3dM: -1.8,
   });
   const player = makeRider({
@@ -567,7 +564,6 @@ test('3D Mountain Train gives human anchor hasTrailingTrainTeammate no-cut-in pr
     rating: 94,
     distance: 14000.0,
     speed: 6.0,
-    laneOffset: -0.1,
     lane3dM: -0.3,
   });
   const rival = makeRider({
@@ -577,7 +573,6 @@ test('3D Mountain Train gives human anchor hasTrailingTrainTeammate no-cut-in pr
     bib: 40,
     distance: 14000.4,
     speed: 6.0,
-    laneOffset: -0.5,
     lane3dM: -1.4,
   });
 
@@ -617,14 +612,14 @@ test('3D Mountain Train gives human anchor hasTrailingTrainTeammate no-cut-in pr
   // Coupled Lateral Drift Guard check: when player is tethered to seated protector h1 and slightly bumped right,
   // protector anchors gently toward the pack's optimal center line rather than echoing player's bumped lane 1:1
   player.tetheredTeammateId = h1.id;
-  player.laneOffset = 0.60;
-  player.pacelineLaneTarget = 0.60;
-  h1.laneOffset = 0.55;
+  player.lane3dM = 1.32;
+  player.pacelineLaneTargetM = 1.32;
+  h1.lane3dM = 1.21;
   h1.distance = player.distance + 2.35;
-  // Place surrounding pack riders near center (0.0)
+  // Place surrounding pack riders near center (0.0m)
   const packMates = [
-    makeRider({ id: 'pm-1', team: 'OtherA', isUserTeam: false, bib: 51, distance: h1.distance + 2.0, laneOffset: 0.0, speed: 6.0 }),
-    makeRider({ id: 'pm-2', team: 'OtherB', isUserTeam: false, bib: 52, distance: h1.distance + 4.0, laneOffset: -0.05, speed: 6.0 }),
+    makeRider({ id: 'pm-1', team: 'OtherA', isUserTeam: false, bib: 51, distance: h1.distance + 2.0, lane3dM: 0.0, speed: 6.0 }),
+    makeRider({ id: 'pm-2', team: 'OtherB', isUserTeam: false, bib: 52, distance: h1.distance + 4.0, lane3dM: -0.11, speed: 6.0 }),
   ];
   const driftRiders = [h1, player, ...packMates];
   const driftGroups = [makeGroup('g1', driftRiders)];
@@ -642,7 +637,7 @@ test('3D Mountain Train gives human anchor hasTrailingTrainTeammate no-cut-in pr
   );
   assert.equal(h1.isHoldingLeaderNose, true);
   assert.ok(
-    (h1.pacelineLaneTarget ?? 1) < 0.35,
-    `Expected Coupled Lateral Drift Guard to pull seated tethered protector back toward pack line (< 0.35), got ${h1.pacelineLaneTarget}`
+    (h1.pacelineLaneTargetM ?? 2.2) < 0.78,
+    `Expected Coupled Lateral Drift Guard to pull seated tethered protector back toward pack line (< 0.78m), got ${h1.pacelineLaneTargetM}`
   );
 });

@@ -68,7 +68,7 @@ function makeTestRider(overrides: Partial<RiderState> & { id: string }): RiderSt
     helmetColor: overrides.helmetColor ?? '#232934',
     isPlayer: overrides.isPlayer ?? false,
     distance: overrides.distance ?? 200,
-    laneOffset: overrides.laneOffset ?? 0,
+    lane3dM: overrides.lane3dM ?? 0,
     speed: overrides.speed ?? 12.5,
     power: overrides.power ?? 260,
     criticalPower: overrides.criticalPower ?? 320,

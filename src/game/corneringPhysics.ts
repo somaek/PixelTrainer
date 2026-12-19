@@ -43,7 +43,6 @@ export const CORNER_STEP_COARSE_M = 9.0;
 export const CORNER_ANTICIPATION_DIST_M = 12.5;
 
 const RIDER_STEER_RATE_MPS = 1.15;
-const FALLBACK_LANE_TO_METERS = 2.3;
 
 export type CornerRoadSurface = 'tarmac' | 'cobbles' | 'sterrato';
 
@@ -301,7 +300,7 @@ export class CorneringPhysicsSolver {
   }
 
   /**
-   * Clears cornering & braking telemetry on all riders (used when running in 2D mode).
+   * Clears cornering & braking telemetry on all riders (used when no course spline is active).
    */
   public clearRiders(riders: RiderState[]): void {
     const count = riders.length;
@@ -351,9 +350,7 @@ export class CorneringPhysicsSolver {
           ? r.distance
           : 0;
       this.riderLane[i] =
-        typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM)
-          ? r.lane3dM
-          : (Number.isFinite(r.laneOffset) ? r.laneOffset : 0) * FALLBACK_LANE_TO_METERS;
+        typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM) ? r.lane3dM : 0;
       this.riderSpeed[i] = Math.max(0, Number.isFinite(r.speed) ? r.speed : 0);
       this.brakeDecelOut[i] = 0;
       this.safeLimitOut[i] = 99;

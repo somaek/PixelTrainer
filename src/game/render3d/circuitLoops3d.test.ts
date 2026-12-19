@@ -404,12 +404,12 @@ test('Multi-lap closed GPX circuit deduplicates road ribbon, shares Start/Finish
 
   // Verify SceneryInstancer3D final-lap finish chute toggle & canonical segment streaming
   const terrain = new Terrain3D();
-  await terrain.buildForCourse(spline3, threeLap, 'classic', 'gamecube', undefined, {
+  await terrain.buildForCourse(spline3, threeLap, 'classic', undefined, {
     satelliteOverlayEnabled: false,
   });
   const osm = createFallbackOsmSceneryDataset(spline3, terrain, threeLap);
   const scenery = new SceneryInstancer3D();
-  scenery.buildForCourse(spline3, terrain, osm, threeLap, 'classic', 'gamecube', 1);
+  scenery.buildForCourse(spline3, terrain, osm, threeLap, 'classic', 1);
   assert.equal(scenery.hasCircuitFinishChute(), true, 'Circuit must build a dedicated final-lap finish chute');
 
   // Lap 1 & Lap 2: finish chute hidden even when camera is right next to Finish line
@@ -424,7 +424,7 @@ test('Multi-lap closed GPX circuit deduplicates road ribbon, shares Start/Finish
 
   // Roadside clutter streams seamlessly both behind KM 0 and past Finish during post-finish rollout
   const clutter = new RoadsideClutter3D();
-  clutter.configureForCourse(spline3, terrain, osm, threeLap, 'classic', 'gamecube');
+  clutter.configureForCourse(spline3, terrain, osm, threeLap, 'classic');
   clutter.update(-20, 1);
   assert.ok(clutter.getActiveStats().activeSlices > 0, 'Roadside clutter must populate slices behind KM 0 on closed loops');
   clutter.update(spline3.totalDistanceM + 220, 2);

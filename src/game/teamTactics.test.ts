@@ -67,7 +67,7 @@ function makeRider(overrides: Partial<RiderState> & { id: string }): RiderState 
     power: cp * 0.85,
     cadence: 90,
     heartRate: 155,
-    laneOffset: 0,
+    lane3dM: 0,
     draftBenefit: 0.35,
     currentGradient: 0,
     posture: 'hoods',
@@ -723,7 +723,7 @@ test('Protect Leader holds player nose cleanly under [1] Sit In, avoids activeDu
     teamRole: 'leader',
     distance: 4000,
     speed: 11.5,
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const prot1 = makeRider({
     id: 'prot1',
@@ -735,7 +735,7 @@ test('Protect Leader holds player nose cleanly under [1] Sit In, avoids activeDu
     distance: 4002.35, // seated right at primary nose offset (+2.35m)
     speed: 11.5,
     criticalPower: 375,
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const prot2 = makeRider({
     id: 'prot2',
@@ -747,7 +747,7 @@ test('Protect Leader holds player nose cleanly under [1] Sit In, avoids activeDu
     distance: 4004.5, // secondary protector (+4.50m)
     speed: 11.5,
     criticalPower: 365,
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const rival = makeRider({
     id: 'r1',
@@ -757,7 +757,7 @@ test('Protect Leader holds player nose cleanly under [1] Sit In, avoids activeDu
     teamRole: 'domestique',
     distance: 4002.35,
     speed: 11.5,
-    laneOffset: 0.45,
+    lane3dM: 1.0,
   });
 
   const riders = [prot2, prot1, rival, player];
@@ -816,7 +816,7 @@ test('Protect Leader holds player nose cleanly under [1] Sit In, avoids activeDu
   const simProt = new PackPositioning3D();
   const simDraft = new PackPositioning3D();
 
-  const pA = makeRider({ id: 'pA', isPlayer: true, teamRole: 'leader', distance: 5000, laneOffset: 0, speed: 11.5 });
+  const pA = makeRider({ id: 'pA', isPlayer: true, teamRole: 'leader', distance: 5000, lane3dM: 0, speed: 11.5 });
   const noseProt = makeRider({
     id: 'nProt',
     bib: 2,
@@ -825,7 +825,7 @@ test('Protect Leader holds player nose cleanly under [1] Sit In, avoids activeDu
     isHoldingLeaderNose: true,
     targetRole: 'pull',
     distance: 5002.35,
-    laneOffset: 0,
+    lane3dM: 0,
     speed: 11.5,
   });
   const rivalA = makeRider({
@@ -834,11 +834,11 @@ test('Protect Leader holds player nose cleanly under [1] Sit In, avoids activeDu
     team: 'Rival',
     isUserTeam: false,
     distance: 5002.35,
-    laneOffset: 0.30,
+    lane3dM: 0.25,
     speed: 11.5,
   });
 
-  const pB = makeRider({ id: 'pB', isPlayer: true, teamRole: 'leader', distance: 5000, laneOffset: 0, speed: 11.5 });
+  const pB = makeRider({ id: 'pB', isPlayer: true, teamRole: 'leader', distance: 5000, lane3dM: 0, speed: 11.5 });
   const normalDom = makeRider({
     id: 'normDom',
     bib: 4,
@@ -846,7 +846,7 @@ test('Protect Leader holds player nose cleanly under [1] Sit In, avoids activeDu
     isHoldingLeaderNose: false,
     targetRole: 'draft',
     distance: 5002.35,
-    laneOffset: 0,
+    lane3dM: 0,
     speed: 11.5,
   });
   const rivalB = makeRider({
@@ -855,7 +855,7 @@ test('Protect Leader holds player nose cleanly under [1] Sit In, avoids activeDu
     team: 'Rival',
     isUserTeam: false,
     distance: 5002.35,
-    laneOffset: 0.30,
+    lane3dM: 0.25,
     speed: 11.5,
   });
 

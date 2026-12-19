@@ -161,8 +161,7 @@ function makeCornerTestRider(overrides: Partial<RiderState> & { id: string }): R
     gelCooldown: 0,
     harmony: 80,
     pedalAngle: overrides.pedalAngle ?? 1.2,
-    laneOffset: overrides.laneOffset ?? 0,
-    lane3dM: overrides.lane3dM,
+    lane3dM: overrides.lane3dM ?? 0,
     dist3dM: overrides.dist3dM,
     statusEmoji: null,
     statusEmojiTimer: 0,
@@ -568,7 +567,7 @@ test('PackPositioning3D biases open-road leader onto ideal racing line in bends 
     speed: 14.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
-    laneOffset: 0,
+    lane3dM: 0,
   });
 
   let minEntryLane = 0;
@@ -592,9 +591,9 @@ test('PackPositioning3D biases open-road leader onto ideal racing line in bends 
   // Side-by-side riders entering corner abreast preserve lateral clearance (blocked rider cannot cross peer)
   const pack2 = new PackPositioning3D();
   const sideRiders = [
-    makeCornerTestRider({ id: 'side-inside', distance: 175, speed: 13.0, laneOffset: 0.75, targetRole: 'pull' }),
-    makeCornerTestRider({ id: 'side-mid', distance: 175, speed: 13.0, laneOffset: 0.25, targetRole: 'pull' }),
-    makeCornerTestRider({ id: 'side-outside', distance: 175, speed: 13.0, laneOffset: -0.35, targetRole: 'pull' }),
+    makeCornerTestRider({ id: 'side-inside', distance: 175, speed: 13.0, lane3dM: 1.65, targetRole: 'pull' }),
+    makeCornerTestRider({ id: 'side-mid', distance: 175, speed: 13.0, lane3dM: 0.55, targetRole: 'pull' }),
+    makeCornerTestRider({ id: 'side-outside', distance: 175, speed: 13.0, lane3dM: -0.77, targetRole: 'pull' }),
   ];
   for (let f = 0; f < 45; f++) {
     for (const r of sideRiders) r.distance += r.speed * dt;

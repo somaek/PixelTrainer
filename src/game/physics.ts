@@ -244,12 +244,11 @@ export function stepPhysics(params: {
   draftReduction: number;
   posture: AeroPosture;
   dtSeconds: number;
-  isHairpinZone?: boolean;
   crr?: number;
   brakeDecelMps2?: number;
   accordionDragMultiplier?: number;
 }): { nextSpeedMps: number; acceleration: number; distanceTraveledMeters: number } {
-  const { speedMps, dtSeconds, isHairpinZone = false, brakeDecelMps2 = 0 } = params;
+  const { speedMps, dtSeconds, brakeDecelMps2 = 0 } = params;
 
   let accel: number;
   if (brakeDecelMps2 > 1e-4) {
@@ -261,12 +260,6 @@ export function stepPhysics(params: {
     accel = Math.min(coastAccel, -brakeDecelMps2);
   } else {
     accel = calculateInstantaneousAcceleration(params);
-
-    // Legacy 2D fallback hairpin clamp when 3D spline cornering envelope is inactive
-    const maxSafeCornerSpeed = isHairpinZone ? 11.1 : 25.0; // 40 km/h vs 90 km/h
-    if (speedMps > maxSafeCornerSpeed && isHairpinZone) {
-      accel = Math.min(accel, -2.5);
-    }
   }
 
   // Update speed
@@ -377,14 +370,14 @@ export function calculateDraftFollowWattage(params: {
   const speedDelta = effectiveLeaderSpeed - followerSpeedMps; // positive if reference pace is faster
   const rawGapError = gapMeters - targetGapMeters; // positive if too far, negative if too close
 
-  // In pack-draft mode, treat 0.45m..3.0m tire clearance as a comfortable draft pocket
+  // In pack-draft mode, treat 0.45m..1.5m tire clearance as a comfortable draft pocket
   // rather than rubber-banding to an exact 2.40m wheel position on every micro-ripple.
   let gapError = rawGapError;
   if (isPackDraftMode) {
-    if (tireClearance >= 0.45 && tireClearance <= 3.0) {
+    if (tireClearance >= 0.45 && tireClearance <= 1.5) {
       gapError = Math.abs(speedDelta) <= 0.35 ? 0 : rawGapError * 0.22;
-    } else if (tireClearance > 3.0) {
-      gapError = tireClearance - 3.0;
+    } else if (tireClearance > 1.5) {
+      gapError = tireClearance - 1.5;
     } else {
       gapError = tireClearance - 0.55;
     }
@@ -415,7 +408,7 @@ export function calculateDraftFollowWattage(params: {
   // Comfort deadband inside stable pocket:
   // Pro riders feather cadence naturally rather than spiking watts/braking on micro-ripples
   if (
-    ((isPackDraftMode && tireClearance >= 0.45 && tireClearance <= 2.6) ||
+    ((isPackDraftMode && tireClearance >= 0.45 && tireClearance <= 1.5) ||
       (!isPackDraftMode && tireClearance >= 0.35 && tireClearance <= 1.25)) &&
     Math.abs(speedDelta) <= 0.18 &&
     Math.abs(gapError) <= 0.45

@@ -51,7 +51,7 @@ function makeRider(
     currentGradient: 0,
     posture: 'hoods',
     targetRole: 'pull',
-    laneOffset: 0,
+    lane3dM: 0,
     isBonked: false,
     hasFinished: false,
     ...overrides,

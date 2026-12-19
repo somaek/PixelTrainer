@@ -65,8 +65,7 @@ function makeRider(overrides: Partial<RiderState> & { id: string }): RiderState 
     fatigue: 0,
     draftBenefit: overrides.draftBenefit ?? 0,
     currentGradient: overrides.currentGradient ?? 0,
-    laneOffset: overrides.laneOffset ?? 0,
-    targetLaneOffset: 0,
+    lane3dM: overrides.lane3dM ?? 0,
     targetRole: overrides.targetRole ?? 'draft',
     pacelinePhase: overrides.pacelinePhase ?? 'following',
     rotatingTimer: overrides.rotatingTimer ?? 0,
@@ -501,7 +500,7 @@ test('Domestique Sit-In rotate-off in a single-puller peloton swings wide withou
   updateGroupPacelines([group], allRiders, 2.0, 'sit-in');
   updateTacticalLanes(allRiders, [group]);
   assert.equal(player.pacelinePhase, 'rotating-off');
-  assert.ok(Math.abs(player.pacelineLaneTarget ?? 0) >= 0.70, 'Holds wide peel-off lane while dropping back');
+  assert.ok(Math.abs(player.pacelineLaneTargetM ?? 0) >= 1.5, 'Holds wide peel-off lane while dropping back');
 
   // Once dropped behind the tail of the group (sit-9 at 3993.4m), slots cleanly back to middle line (0.0)
   const tailRider = sitInPack[sitInPack.length - 1];
@@ -511,7 +510,7 @@ test('Domestique Sit-In rotate-off in a single-puller peloton swings wide withou
   updateTacticalLanes(allRiders, [group]);
   assert.equal(player.playerRotateOffTimer, 0);
   assert.equal(player.pacelinePhase, 'following');
-  assert.equal(player.pacelineLaneTarget, 0.0);
+  assert.equal(player.pacelineLaneTargetM, 0.0);
 
   // Rider dropped behind 2nd wheel into the body of the pack
   player.distance = 4000;
@@ -536,7 +535,7 @@ test('Rotating-off player merges immediately to middle line (0.0) when dropping 
     teamRole: 'domestique',
     stageJob: 'protect-leader',
     distance: 3008,
-    laneOffset: 0.70,
+    lane3dM: 1.55,
     targetRole: 'draft',
     pacelinePhase: 'rotating-off',
     playerRotateOffTimer: 4.2,
@@ -550,8 +549,8 @@ test('Rotating-off player merges immediately to middle line (0.0) when dropping 
   updateTacticalLanes([packA, packB, player], [packGroup]);
   assert.equal(player.playerRotateOffTimer, 0, 'Timer clears immediately when clear behind pack tail');
   assert.equal(player.pacelineRotationState, 'REJOINING');
-  assert.equal(player.pacelineLaneTarget, 0.0, 'Rider steers immediately back to middle channel behind tail');
-  player.laneOffset = 0.05;
+  assert.equal(player.pacelineLaneTargetM, 0.0, 'Rider steers immediately back to middle channel behind tail');
+  player.lane3dM = 0.05;
   updateGroupPacelines([packGroup], [packA, packB, player], 0.2, 'sit-in');
   assert.equal(player.pacelinePhase, 'following');
   assert.equal(player.pacelineRotationState, 'WORKING_LINE');
@@ -559,13 +558,13 @@ test('Rotating-off player merges immediately to middle line (0.0) when dropping 
   // 2. Solo rider with stale rotate-off timer -> cleared immediately to solo + 0.0
   player.pacelinePhase = 'rotating-off';
   player.playerRotateOffTimer = 3.8;
-  player.pacelineLaneTarget = 0.70;
+  player.pacelineLaneTargetM = 1.55;
   const soloGroup = makeGroup([player], 'g-solo');
   updateGroupPacelines([soloGroup], [player], 0.2, 'sit-in');
   updateTacticalLanes([player], [soloGroup]);
   assert.equal(player.playerRotateOffTimer, 0, 'Solo rider clears rotate-off timer immediately');
   assert.equal(player.pacelinePhase, 'solo');
-  assert.equal(player.pacelineLaneTarget, 0.0, 'Solo rider stays centered on middle line');
+  assert.equal(player.pacelineLaneTargetM, 0.0, 'Solo rider stays centered on middle line');
 
   // 3. Pressing [O] while solo does not arm a bottom-channel rotate-off timer
   const soloTrigger = triggerPlayerRotateOff({
@@ -575,7 +574,7 @@ test('Rotating-off player merges immediately to middle line (0.0) when dropping 
   });
   assert.equal(soloTrigger.rotatedOff, false);
   assert.equal(player.playerRotateOffTimer, 0);
-  assert.equal(player.pacelineLaneTarget, 0.0);
+  assert.equal(player.pacelineLaneTargetM, 0.0);
 });
 
 test('Human player domestique in protect-leader tactical mode re-centers to middle channel (0.0) when clear', () => {
@@ -588,25 +587,25 @@ test('Human player domestique in protect-leader tactical mode re-centers to midd
     teamRole: 'domestique',
     stageJob: 'protect-leader',
     distance: 2500,
-    laneOffset: 0.40,
+    lane3dM: 0.90,
     targetRole: 'draft',
     pacelinePhase: 'following',
     playerRotateOffTimer: 0,
   });
-  player.pacelineLaneTarget = 0.40;
+  player.pacelineLaneTargetM = 0.90;
   const leader = makeRider({
     id: 'team-leader',
     isUserTeam: true,
     teamRole: 'leader',
     distance: 2505,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     targetRole: 'draft',
   });
   const group = makeGroup([leader, player], 'g-escort');
 
   updateTacticalLanes([leader, player], [group]);
   assert.equal(
-    player.pacelineLaneTarget,
+    player.pacelineLaneTargetM,
     0.0,
     'Human player domestique with protect-leader should re-center to 0.0 when clear'
   );
@@ -1079,18 +1078,18 @@ test('Working player rotating off in a mixed small group auto-slots behind the l
   // Once player drops to 6004.7m (2.3m behind worker3 at 6007.0m >= 2.2m, still 2.7m AHEAD of slacker at 6002.0m):
   // Enters REJOINING toward 0.0 and completes to WORKING_LINE once < 0.2m!
   player.distance = 6004.7;
-  player.laneOffset = 0.70;
+  player.lane3dM = 1.55;
   player.speed = 10.4;
   updateGroupPacelines([group], allRiders, 0.2);
   assert.equal(player.pacelineRotationState, 'REJOINING');
-  assert.equal(player.pacelineLaneTarget, 0.0);
+  assert.equal(player.pacelineLaneTargetM, 0.0);
 
-  player.laneOffset = 0.05;
+  player.lane3dM = 0.05;
   updateGroupPacelines([group], allRiders, 0.2);
 
   assert.equal(player.pacelinePhase, 'following', 'Player slots in immediately behind last working wheel');
   assert.equal(player.pacelineRotationState, 'WORKING_LINE');
-  assert.equal(player.pacelineLaneTarget, 0.0);
+  assert.equal(player.pacelineLaneTargetM, 0.0);
   assert.equal(player.playerRotateOffTimer, 0);
   assert.equal(player.recentSpeech, 'Slotted behind rotation!');
   assert.ok(player.speed >= worker3.speed, 'Non-trainer player speed matches target wheel on slot-in');
@@ -1109,9 +1108,9 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
     distance: 5004.0,
     speed: 10.2,
     power: 160,
-    laneOffset: 0.65,
+    lane3dM: 1.45,
   });
-  rotDom.pacelineLaneTarget = 0.70;
+  rotDom.pacelineLaneTargetM = 1.55;
   const activeDom = makeRider({
     id: 'active-dom',
     team: 'Team A',
@@ -1122,7 +1121,7 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
     distance: 5006.5,
     speed: 11.8,
     power: 350,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   });
   const leader = makeRider({
     id: 'team-leader-no-rot-follow',
@@ -1134,7 +1133,7 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
     distance: 5002.0,
     speed: 11.8,
     power: 260,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   });
   const teamGroup = makeGroup([activeDom, rotDom, leader], 'g-dom-rot');
   const activeDoms = getActiveTeamPullingDomsInGroup(leader, [activeDom, rotDom, leader]);
@@ -1145,8 +1144,8 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
   );
   updateTacticalLanes([activeDom, rotDom, leader], [teamGroup]);
   assert.ok(
-    Math.abs(leader.pacelineLaneTarget ?? 0) < 0.25,
-    `Team leader must stay on working line instead of following rotating-off domestique lane (got ${leader.pacelineLaneTarget})`
+    Math.abs(leader.pacelineLaneTargetM ?? 0) < 0.55,
+    `Team leader must stay on working line instead of following rotating-off domestique lane (got ${leader.pacelineLaneTargetM})`
   );
 
   // 2. Follower with followTargetId releases lock immediately when target begins rotating off
@@ -1156,7 +1155,7 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
     distance: 5004.1,
     speed: 10.3,
     power: 150,
-    laneOffset: 0.60,
+    lane3dM: 1.35,
     pacelinePhase: 'rotating-off',
     playerRotateOffTimer: 3.5,
   });
@@ -1166,7 +1165,7 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
     distance: 5002.0,
     speed: 11.8,
     power: 270,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     targetRole: 'draft',
     pacelinePhase: 'following',
   });
@@ -1187,7 +1186,7 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
     distance: 5002.0,
     speed: 11.8,
     power: 320,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     targetRole: 'pull',
     pacelinePhase: 'following',
   });
@@ -1209,7 +1208,7 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
     distance: 5003.6,
     speed: 10.1,
     power: 140,
-    laneOffset: 0.08, // still inside 0.21 rail during initial peel-off frames
+    lane3dM: 0.18, // still inside rail during initial peel-off frames
     pacelinePhase: 'rotating-off',
     rotatingTimer: 0.2,
   });
@@ -1218,7 +1217,7 @@ test('Riders never stay in the wheel, follow lane, or auto-brake behind a rotati
     distance: 5002.0,
     speed: 11.8,
     power: 310,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     targetRole: 'draft',
     pacelinePhase: 'following',
   });
@@ -1247,7 +1246,7 @@ test('Position-based rotate-off continues past 5s in a 6-rider breakaway, feathe
     power: 380,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   });
   const w2 = makeRider({
     id: 'w2',
@@ -1335,7 +1334,7 @@ test('Position-based rotate-off continues past 5s in a 6-rider breakaway, feathe
     for (const r of [w2, w3, w4, s1, s2]) {
       r.distance += r.speed * dt;
     }
-    player.laneOffset += ((player.pacelineLaneTarget ?? 0) - player.laneOffset) * Math.min(1, 3.5 * dt);
+    player.lane3dM = (player.lane3dM ?? 0) + ((player.pacelineLaneTargetM ?? 0) - (player.lane3dM ?? 0)) * Math.min(1, 3.5 * dt);
     const plan = computeRotateOffSpeedPlan(player, w4, 13.0);
     if (plan.stage === 'braking') sawBrakingStage = true;
     player.distance += player.speed * dt;
@@ -1415,7 +1414,7 @@ test('2-rider paceline follower sitting abreast of active puller eases back to t
     groupPosition: 1,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
-    laneOffset: -0.25,
+    lane3dM: -0.55,
     draftBenefit: 0,
   });
   const redFollower = makeRider({
@@ -1429,7 +1428,7 @@ test('2-rider paceline follower sitting abreast of active puller eases back to t
     groupPosition: 2,
     targetRole: 'pull',
     pacelinePhase: 'following',
-    laneOffset: 0.45,
+    lane3dM: 1.0,
     draftBenefit: 0.02,
   });
   const group = makeGroup([bluePuller, redFollower], 'g-two-up');
@@ -1520,7 +1519,7 @@ test('Big-group rotate-off caps drop depth to a handful of riders instead of dro
     for (let i = 1; i < grPack.length; i++) {
       grPack[i].distance += grPack[i].speed * dt;
     }
-    grPack[0].laneOffset += ((grPack[0].pacelineLaneTarget ?? 0) - grPack[0].laneOffset) * Math.min(1, 3.5 * dt);
+    grPack[0].lane3dM = (grPack[0].lane3dM ?? 0) + ((grPack[0].pacelineLaneTargetM ?? 0) - (grPack[0].lane3dM ?? 0)) * Math.min(1, 3.5 * dt);
     grPack[0].distance += grPack[0].speed * dt;
     updateGroupPacelines([grGroup], grPack, dt, 'work');
     if (grPack[0].pacelinePhase === 'following') {
@@ -1616,7 +1615,7 @@ test('Climbing rotate-off slots cleanly behind the immediate next rider while pr
     for (let i = 1; i < climbRiders.length; i++) {
       climbRiders[i].distance += climbRiders[i].speed * dt;
     }
-    climbRiders[0].laneOffset += ((climbRiders[0].pacelineLaneTarget ?? 0) - climbRiders[0].laneOffset) * Math.min(1, 3.5 * dt);
+    climbRiders[0].lane3dM = (climbRiders[0].lane3dM ?? 0) + ((climbRiders[0].pacelineLaneTargetM ?? 0) - (climbRiders[0].lane3dM ?? 0)) * Math.min(1, 3.5 * dt);
     climbRiders[0].distance += climbRiders[0].speed * dt;
     updateGroupPacelines([climbGroup], climbRiders, dt, 'work');
     if (climbRiders[0].speed < minClimbSpeed) minClimbSpeed = climbRiders[0].speed;

@@ -691,12 +691,18 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         onClick={onFormSprintTrain}
                         title={
                           sprintTrainHud?.hasActiveTrain
-                            ? 'Shortcut [5] Disband Train: Release all riders from the train back to independent racing'
+                            ? sprintTrainHud.targetKind === 'banner'
+                              ? `Shortcut [5] Disband Sprint Train (${sprintTrainHud.targetBannerName || 'Sprint Banner'}): Release all riders back to independent racing`
+                              : 'Shortcut [5] Disband Train: Release all riders from the train back to independent racing'
                             : sprintTrainHud?.unlocked
                             ? teamTacticsHud?.trainContextMode === 'mountain'
                               ? 'Shortcut [5] Mountain Train: Align up to 4 climbers ahead (ascending order) and immediately drive hard climb tempo'
+                              : sprintTrainHud.targetKind === 'banner'
+                              ? `Shortcut [5] Sprint Train for ${sprintTrainHud.targetBannerName || 'Sprint Banner'} (${(sprintTrainHud.distToTargetM / 1000).toFixed(1)} km · ${sprintTrainHud.bannerRemainingPointsPlaces ?? 0} pts places left): Align lead-out teammates ahead of your Protected Sprinter`
                               : 'Shortcut [5] Sprint Train: Align lead-out teammates ahead of your Protected Sprinter'
-                            : 'Shortcut [5] Unlocks inside final 10 km (Sprint Train) or anywhere on sustained >= 4.5% climbs (Mountain Train)'
+                            : sprintTrainHud?.lockedReason
+                            ? `Shortcut [5] ${sprintTrainHud.lockedReason}`
+                            : 'Shortcut [5] Unlocks within 5 km of a Sprint Banner (while points remain), inside final 10 km, or on sustained >= 4.5% climbs (Mountain Train)'
                         }
                         className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
                           sprintTrainHud?.hasActiveTrain
@@ -735,6 +741,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         title={
                           (sprintTrainHud?.trainMode ?? teamTacticsHud?.trainContextMode) === 'mountain'
                             ? 'Shortcut [6] Drill It: Burn-to-empty 115–130% CP mountain launchpad pull (auto-releases when you surge past wheel ahead)'
+                            : sprintTrainHud?.targetKind === 'banner'
+                            ? `Shortcut [6] Full Gas (${sprintTrainHud.targetBannerName || 'Sprint Banner'}): Start conservative mid-race lead-out pulls immediately with connected teammates`
                             : 'Shortcut [6] Full Gas: Start sequential lead-out pulls immediately with connected teammates'
                         }
                         className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
@@ -790,6 +798,12 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                               : `MTN · ${sprintTrainHud.connectedCount}/${sprintTrainHud.trainDepth}${
                                   sprintTrainHud.lookBackWaiting ? ' · Wait' : ' · Tempo'
                                 }`
+                            : sprintTrainHud.targetKind === 'banner'
+                            ? sprintTrainHud.phase === 'PULLING'
+                              ? `SPRINT ${(sprintTrainHud.distToTargetM / 1000).toFixed(1)}k · ${sprintTrainHud.laneLabel}${
+                                  sprintTrainHud.lookBackWaiting ? ' · Wait' : ' · Pull'
+                                }`
+                              : `SPRINT ${(sprintTrainHud.distToTargetM / 1000).toFixed(1)}k · ${sprintTrainHud.connectedCount}/${sprintTrainHud.trainDepth}`
                             : sprintTrainHud.phase === 'PULLING'
                             ? `${sprintTrainHud.laneLabel} · ${sprintTrainHud.trainDepth}R${
                                 sprintTrainHud.lookBackWaiting ? ' · Wait' : ' · Pull'

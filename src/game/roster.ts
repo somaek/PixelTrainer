@@ -698,7 +698,7 @@ export function createRiderStateFromPro(
     attackCooldown: 0,
 
     pedalAngle: 0,
-    laneOffset: (bib % 5 - 2) * 0.15,
+    lane3dM: Math.round(((bib % 5) - 2) * 0.33 * 100) / 100,
     statusEmoji: null,
     statusEmojiTimer: 0,
     recentSpeech: null,
@@ -804,7 +804,7 @@ export function randomizeStartingGrid(peloton: RiderState[]): RiderState[] {
   const n = peloton.length;
   const slots = Array.from({ length: n }, (_, idx) => ({
     distance: Math.round(idx * 0.7 * 100) / 100,
-    laneOffset: ((idx % 5) - 2) * 0.15,
+    lane3dM: Math.round(((idx % 5) - 2) * 0.33 * 100) / 100,
   }));
 
   for (let i = n - 1; i > 0; i--) {
@@ -814,7 +814,7 @@ export function randomizeStartingGrid(peloton: RiderState[]): RiderState[] {
 
   for (let i = 0; i < n; i++) {
     peloton[i].distance = slots[i].distance;
-    peloton[i].laneOffset = slots[i].laneOffset;
+    peloton[i].lane3dM = slots[i].lane3dM;
   }
 
   return peloton;

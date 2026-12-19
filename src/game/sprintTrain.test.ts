@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   SPRINT_TRAIN_ALIGN_MAX_CATCHUP_MPS,
+  SPRINT_TRAIN_BANNER_LAUNCH_WPRIME_FLOOR,
+  SPRINT_TRAIN_BANNER_PEEL_OFF_WPRIME_RATIO,
   SPRINT_TRAIN_CONNECT_CHAIN_GAP_M,
   SPRINT_TRAIN_FORM_SURGE_MAX_CP_RATIO,
   SPRINT_TRAIN_FORM_SURGE_MIN_WPRIME_RATIO,
@@ -20,13 +22,15 @@ import {
   executeSprintTrainPeelOff,
   getConnectedSprintTrainRiderIds,
   getPlayerSprintTrainHudStatus,
+  getSprintBannerRemainingPointsPlaces,
   getSprintTrainAutoTriggerDistanceMeters,
   getSprintTrainPullTriggerDistanceMeters,
+  resolveActiveSprintTarget,
   resolveTeamSprintTrainLineup,
   updateSprintTrains,
 } from './sprintTrain.ts';
 import { BIKE_LENGTH } from './physics.ts';
-import { CourseRoute, PelotonGroup, RiderState, TrainAnchor } from './types.ts';
+import { CourseBanner, CourseRoute, PelotonGroup, RiderState, TrainAnchor } from './types.ts';
 
 function makeRider(overrides: Partial<RiderState> = {}): RiderState {
   return {
@@ -70,7 +74,7 @@ function makeRider(overrides: Partial<RiderState> = {}): RiderState {
     gelCooldown: 0,
     harmony: 80,
     pedalAngle: 0,
-    laneOffset: overrides.laneOffset ?? 0,
+    lane3dM: overrides.lane3dM ?? 0,
     statusEmoji: null,
     statusEmojiTimer: 0,
     recentSpeech: null,
@@ -147,8 +151,8 @@ test('Virtual lane allocation assigns distinct corridors to competing 3-rider tr
 });
 
 test('Outside Filtering steers to open gutter when blocked behind slotZ and slots into laneX once level', () => {
-  const rider = makeRider({ id: 'lo1', distance: 47000, laneOffset: -0.26 });
-  const blocker = makeRider({ id: 'rival', distance: 47001.5, laneOffset: -0.24 });
+  const rider = makeRider({ id: 'lo1', distance: 47000, lane3dM: -0.26 * 2.75 });
+  const blocker = makeRider({ id: 'rival', distance: 47001.5, lane3dM: -0.24 * 2.75 });
 
   // Blocked 1.5m ahead while 6m behind target slotZ -> Step 1: Move Up Outside
   const blockedStep = evaluateOutsideFilterSteering(rider, 47006, -0.26, [rider, blocker]);
@@ -165,9 +169,9 @@ test('Outside Filtering steers to open gutter when blocked behind slotZ and slot
 
 test('Clean Peel-Off drops wattage, swings away from laneX, preserves PULLING, and immediately decrements remaining slotIndices', () => {
   const coord = createSprintTrainCoordinatorState(false);
-  const r0 = makeRider({ id: 'r0', team: 'Team A', distance: 48200, wPrimeBal: 2200, wPrimeMax: 22000, laneOffset: -0.78 }); // 10% W'
-  const r1 = makeRider({ id: 'r1', team: 'Team A', distance: 48198, wPrimeBal: 18000, wPrimeMax: 22000, stageJob: 'lead-out', leadOutOrder: 1, laneOffset: -0.78 });
-  const r2 = makeRider({ id: 'r2', team: 'Team A', distance: 48196, wPrimeBal: 21000, wPrimeMax: 22000, isProtectedSprinter: true, maxSprintPower: 1700, laneOffset: -0.78 });
+  const r0 = makeRider({ id: 'r0', team: 'Team A', distance: 48200, wPrimeBal: 2200, wPrimeMax: 22000, lane3dM: -0.78 * 2.75 }); // 10% W'
+  const r1 = makeRider({ id: 'r1', team: 'Team A', distance: 48198, wPrimeBal: 18000, wPrimeMax: 22000, stageJob: 'lead-out', leadOutOrder: 1, lane3dM: -0.78 * 2.75 });
+  const r2 = makeRider({ id: 'r2', team: 'Team A', distance: 48196, wPrimeBal: 21000, wPrimeMax: 22000, isProtectedSprinter: true, maxSprintPower: 1700, lane3dM: -0.78 * 2.75 });
 
   const ridersById = new Map([r0, r1, r2].map((r) => [r.id, r]));
   const train: TrainAnchor = {
@@ -335,9 +339,9 @@ test('2. Look-Back Gap Check gates acceleration and throttles slot 0 when slot 1
 
 test('3. Aggressive Wheel-Lock: trailing train riders match slotIndex - 1 speed and trigger 120-130% CP micro-surge when gap > 0.8m', () => {
   const coord = createSprintTrainCoordinatorState(false);
-  const dom = makeRider({ id: 'dom', team: 'Team A', distance: 48800, speed: 15.2, criticalPower: 420, laneOffset: 0.26 });
-  const lo1 = makeRider({ id: 'lo1', team: 'Team A', distance: 48800 - BIKE_LENGTH - 0.35, speed: 15.2, criticalPower: 400, stageJob: 'lead-out', leadOutOrder: 1, laneOffset: 0.26 });
-  const spr = makeRider({ id: 'spr', team: 'Team A', distance: 48800 - 2 * BIKE_LENGTH - 0.70, speed: 15.2, criticalPower: 380, isProtectedSprinter: true, maxSprintPower: 1680, laneOffset: 0.26 });
+  const dom = makeRider({ id: 'dom', team: 'Team A', distance: 48800, speed: 15.2, criticalPower: 420, lane3dM: 0.26 * 2.75 });
+  const lo1 = makeRider({ id: 'lo1', team: 'Team A', distance: 48800 - BIKE_LENGTH - 0.35, speed: 15.2, criticalPower: 400, stageJob: 'lead-out', leadOutOrder: 1, lane3dM: 0.26 * 2.75 });
+  const spr = makeRider({ id: 'spr', team: 'Team A', distance: 48800 - 2 * BIKE_LENGTH - 0.70, speed: 15.2, criticalPower: 380, isProtectedSprinter: true, maxSprintPower: 1680, lane3dM: 0.26 * 2.75 });
 
   const all = [dom, lo1, spr];
   const groups: PelotonGroup[] = [{ id: 'g0', name: 'Peloton', riderIds: all.map((r) => r.id), leaderId: 'dom', avgSpeed: 15.2, leadDistance: 48800, gapToNextAheadMeters: 0, gapToNextAheadSeconds: 0 }];
@@ -422,8 +426,8 @@ test('4. Distance-Budgeted Pacing enforces 105-110% CP (>1.5km), 115-125% CP (1.
 });
 
 test('30-50m corner curvature lookahead biases FORMING_TRAIN outside filtering away from closing inside curb', () => {
-  const rider = makeRider({ id: 'lo-turn', team: 'Team A', distance: 47000, laneOffset: 0.25 });
-  const blocker = makeRider({ id: 'rival-turn', team: 'Team B', distance: 47001.5, laneOffset: 0.25 });
+  const rider = makeRider({ id: 'lo-turn', team: 'Team A', distance: 47000, lane3dM: 0.25 * 2.75 });
+  const blocker = makeRider({ id: 'rival-turn', team: 'Team B', distance: 47001.5, lane3dM: 0.25 * 2.75 });
 
   // Approaching right turn (+0.012 rad/m): inside gutter is +1 (right), so filter must bias to -1 (left/outside)
   const rightTurnFilter = evaluateOutsideFilterSteering(rider, 47006, 0.26, [rider, blocker], 0.012);
@@ -432,8 +436,8 @@ test('30-50m corner curvature lookahead biases FORMING_TRAIN outside filtering a
   assert.ok(rightTurnFilter.desiredNormX < -0.85);
 
   // Approaching left turn (-0.012 rad/m) even when rider starts on left half (-0.28): biases away from closing -1 curb to +1 (right/outside)
-  rider.laneOffset = -0.28;
-  blocker.laneOffset = -0.28;
+  rider.lane3dM = -0.28 * 2.75;
+  blocker.lane3dM = -0.28 * 2.75;
   const leftTurnFilter = evaluateOutsideFilterSteering(rider, 47006, -0.26, [rider, blocker], -0.012);
   assert.equal(leftTurnFilter.mode, 'filter-outside');
   assert.equal(leftTurnFilter.filterSide, 1, 'Left corner ahead forces FORMING_TRAIN to steer outside right (+1)');
@@ -451,10 +455,10 @@ test('Form Train ALIGNING closed-loop: far-ahead Vacek sits up to regroup while 
   const solver3d = new PackPositioning3D();
 
   // Exact scenario at 2.5km to go (47.5km / 50km) capped to 3 riders (Milan sprinter + Vacek 35m up road + Pedersen behind):
-  const vacek = makeRider({ id: 'vacek', name: 'Mathias Vacek', team: 'Lidl-Trek', isUserTeam: true, distance: 47535.0, speed: 14.2, criticalPower: 425, maxSprintPower: 1260, laneOffset: 0.0, lane3dM: 0.0 });
-  const milan = makeRider({ id: 'milan', name: 'Jonathan Milan', team: 'Lidl-Trek', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, distance: 47500.0, speed: 14.0, criticalPower: 400, maxSprintPower: 1720, laneOffset: 0.0, lane3dM: 0.0 });
-  const pedersen = makeRider({ id: 'pedersen', name: 'Mads Pedersen', team: 'Lidl-Trek', isUserTeam: true, distance: 47497.8, speed: 14.0, criticalPower: 420, maxSprintPower: 1460, stageJob: 'lead-out', leadOutOrder: 1, laneOffset: 0.0, lane3dM: 0.0 });
-  const packRival = makeRider({ id: 'rival', name: 'Pack Rival', team: 'Other Team', distance: 47501.0, speed: 14.0, criticalPower: 390, laneOffset: -0.6, lane3dM: -1.6 });
+  const vacek = makeRider({ id: 'vacek', name: 'Mathias Vacek', team: 'Lidl-Trek', isUserTeam: true, distance: 47535.0, speed: 14.2, criticalPower: 425, maxSprintPower: 1260, lane3dM: 0.0 });
+  const milan = makeRider({ id: 'milan', name: 'Jonathan Milan', team: 'Lidl-Trek', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, distance: 47500.0, speed: 14.0, criticalPower: 400, maxSprintPower: 1720, lane3dM: 0.0 });
+  const pedersen = makeRider({ id: 'pedersen', name: 'Mads Pedersen', team: 'Lidl-Trek', isUserTeam: true, distance: 47497.8, speed: 14.0, criticalPower: 420, maxSprintPower: 1460, stageJob: 'lead-out', leadOutOrder: 1, lane3dM: 0.0 });
+  const packRival = makeRider({ id: 'rival', name: 'Pack Rival', team: 'Other Team', distance: 47501.0, speed: 14.0, criticalPower: 390, lane3dM: -1.6 });
 
   const all = [vacek, milan, pedersen, packRival];
   const makeGroups = (): PelotonGroup[] => [
@@ -539,11 +543,6 @@ test('Form Train ALIGNING closed-loop: far-ahead Vacek sits up to regroup while 
 
     apply3DSoftWheelLockAndBlocking(all, dt);
     solver3d.update(all, spline, dt, 50000, false);
-    for (const r of all) {
-      if (typeof r.lane3dM === 'number') {
-        r.laneOffset = Math.max(-1, Math.min(1, r.lane3dM / 2.75));
-      }
-    }
 
     pedersenMaxLatOffsetFromMilan = Math.max(
       pedersenMaxLatOffsetFromMilan,
@@ -582,10 +581,10 @@ test('Full Gas PULLING closed-loop: 3-rider train burns W\' at 65+ km/h with zer
   const spline = new CourseSpline3D(FLAT_50KM_ROUTE);
   const solver3d = new PackPositioning3D();
 
-  const simmons = makeRider({ id: 'simmons', name: 'Quinn Simmons', team: 'Lidl-Trek', isUserTeam: true, distance: 48000 + 2 * 2.15, speed: 14.2, criticalPower: 415, maxSprintPower: 1300, wPrimeMax: 22000, wPrimeBal: 22000, stageJob: 'lead-out', leadOutOrder: 2, laneOffset: 0.26, lane3dM: 0.7, draftBenefit: 0 });
-  const pedersen = makeRider({ id: 'pedersen', name: 'Mads Pedersen', team: 'Lidl-Trek', isUserTeam: true, distance: 48000 + 1 * 2.15, speed: 14.2, criticalPower: 420, maxSprintPower: 1460, wPrimeMax: 22000, wPrimeBal: 22000, stageJob: 'lead-out', leadOutOrder: 1, laneOffset: 0.26, lane3dM: 0.7, draftBenefit: 0.42 });
-  const milan = makeRider({ id: 'milan', name: 'Jonathan Milan', team: 'Lidl-Trek', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, distance: 48000, speed: 14.2, criticalPower: 400, maxSprintPower: 1720, wPrimeMax: 22000, wPrimeBal: 22000, laneOffset: 0.26, lane3dM: 0.7, draftBenefit: 0.42 });
-  const rival = makeRider({ id: 'rival', name: 'Rival', team: 'Other', distance: 48002, speed: 14.2, criticalPower: 400, maxSprintPower: 1620, wPrimeMax: 22000, wPrimeBal: 22000, laneOffset: -0.3, lane3dM: -0.9, draftBenefit: 0 });
+  const simmons = makeRider({ id: 'simmons', name: 'Quinn Simmons', team: 'Lidl-Trek', isUserTeam: true, distance: 48000 + 2 * 2.15, speed: 14.2, criticalPower: 415, maxSprintPower: 1300, wPrimeMax: 22000, wPrimeBal: 22000, stageJob: 'lead-out', leadOutOrder: 2, lane3dM: 0.7, draftBenefit: 0 });
+  const pedersen = makeRider({ id: 'pedersen', name: 'Mads Pedersen', team: 'Lidl-Trek', isUserTeam: true, distance: 48000 + 1 * 2.15, speed: 14.2, criticalPower: 420, maxSprintPower: 1460, wPrimeMax: 22000, wPrimeBal: 22000, stageJob: 'lead-out', leadOutOrder: 1, lane3dM: 0.7, draftBenefit: 0.42 });
+  const milan = makeRider({ id: 'milan', name: 'Jonathan Milan', team: 'Lidl-Trek', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, distance: 48000, speed: 14.2, criticalPower: 400, maxSprintPower: 1720, wPrimeMax: 22000, wPrimeBal: 22000, lane3dM: 0.7, draftBenefit: 0.42 });
+  const rival = makeRider({ id: 'rival', name: 'Rival', team: 'Other', distance: 48002, speed: 14.2, criticalPower: 400, maxSprintPower: 1620, wPrimeMax: 22000, wPrimeBal: 22000, lane3dM: -0.9, draftBenefit: 0 });
 
   const all = [simmons, pedersen, milan, rival];
   const makeGroups = (): PelotonGroup[] => [
@@ -685,11 +684,6 @@ test('Full Gas PULLING closed-loop: 3-rider train burns W\' at 65+ km/h with zer
 
     apply3DSoftWheelLockAndBlocking(all, dt);
     solver3d.update(all, spline, dt, 50000, false);
-    for (const r of all) {
-      if (typeof r.lane3dM === 'number') {
-        r.laneOffset = Math.max(-1, Math.min(1, r.lane3dM / 2.75));
-      }
-    }
 
     if (milan.hasFinished && pedersen.hasFinished) break;
   }
@@ -722,19 +716,19 @@ test('Gutter-first virtual lane claiming: mid-pack trains always claim Far Left 
 
   // Team A & Team B & Team C capped to 3 riders inside 2.5km AI auto-trigger window (47.7km)
   const teamA = [
-    makeRider({ id: 'a-spr', team: 'Team A', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, maxSprintPower: 1700, distance: 47700, laneOffset: -0.05 }),
-    makeRider({ id: 'a-lo1', team: 'Team A', isUserTeam: true, stageJob: 'lead-out', leadOutOrder: 1, distance: 47702, laneOffset: -0.04 }),
-    makeRider({ id: 'a-lo2', team: 'Team A', isUserTeam: true, stageJob: 'lead-out', leadOutOrder: 2, distance: 47704, laneOffset: -0.03 }),
+    makeRider({ id: 'a-spr', team: 'Team A', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, maxSprintPower: 1700, distance: 47700, lane3dM: -0.05 * 2.75 }),
+    makeRider({ id: 'a-lo1', team: 'Team A', isUserTeam: true, stageJob: 'lead-out', leadOutOrder: 1, distance: 47702, lane3dM: -0.04 * 2.75 }),
+    makeRider({ id: 'a-lo2', team: 'Team A', isUserTeam: true, stageJob: 'lead-out', leadOutOrder: 2, distance: 47704, lane3dM: -0.03 * 2.75 }),
   ];
   const teamB = [
-    makeRider({ id: 'b-spr', team: 'Team B', isProtectedSprinter: true, maxSprintPower: 1650, distance: 47700, laneOffset: 0.05 }),
-    makeRider({ id: 'b-lo1', team: 'Team B', stageJob: 'lead-out', leadOutOrder: 1, distance: 47702, laneOffset: 0.04 }),
-    makeRider({ id: 'b-lo2', team: 'Team B', stageJob: 'lead-out', leadOutOrder: 2, distance: 47704, laneOffset: 0.03 }),
+    makeRider({ id: 'b-spr', team: 'Team B', isProtectedSprinter: true, maxSprintPower: 1650, distance: 47700, lane3dM: 0.05 * 2.75 }),
+    makeRider({ id: 'b-lo1', team: 'Team B', stageJob: 'lead-out', leadOutOrder: 1, distance: 47702, lane3dM: 0.04 * 2.75 }),
+    makeRider({ id: 'b-lo2', team: 'Team B', stageJob: 'lead-out', leadOutOrder: 2, distance: 47704, lane3dM: 0.03 * 2.75 }),
   ];
   const teamC = [
-    makeRider({ id: 'c-spr', team: 'Team C', isProtectedSprinter: true, maxSprintPower: 1600, distance: 47700, laneOffset: 0.01 }),
-    makeRider({ id: 'c-lo1', team: 'Team C', stageJob: 'lead-out', leadOutOrder: 1, distance: 47702, laneOffset: 0.01 }),
-    makeRider({ id: 'c-lo2', team: 'Team C', stageJob: 'lead-out', leadOutOrder: 2, distance: 47704, laneOffset: 0.01 }),
+    makeRider({ id: 'c-spr', team: 'Team C', isProtectedSprinter: true, maxSprintPower: 1600, distance: 47700, lane3dM: 0.01 * 2.75 }),
+    makeRider({ id: 'c-lo1', team: 'Team C', stageJob: 'lead-out', leadOutOrder: 1, distance: 47702, lane3dM: 0.01 * 2.75 }),
+    makeRider({ id: 'c-lo2', team: 'Team C', stageJob: 'lead-out', leadOutOrder: 2, distance: 47704, lane3dM: 0.01 * 2.75 }),
   ];
 
   const all = [...teamA, ...teamB, ...teamC];
@@ -784,7 +778,6 @@ test('Closed-loop 3D unblocked gutter flow: cruising riders yield gently inward 
     criticalPower: 430,
     speed: 14.8,
     distance: 48204,
-    laneOffset: 0.78,
     lane3dM: 2.1,
     sprintTrainStatus: 'IN_TRAIN',
     sprintTrainSlotIndex: 0,
@@ -805,7 +798,6 @@ test('Closed-loop 3D unblocked gutter flow: cruising riders yield gently inward 
     criticalPower: 425,
     speed: 14.8,
     distance: 48202,
-    laneOffset: 0.78,
     lane3dM: 2.1,
     sprintTrainStatus: 'IN_TRAIN',
     sprintTrainSlotIndex: 1,
@@ -827,7 +819,6 @@ test('Closed-loop 3D unblocked gutter flow: cruising riders yield gently inward 
     criticalPower: 410,
     speed: 14.8,
     distance: 48200,
-    laneOffset: 0.78,
     lane3dM: 2.1,
     sprintTrainStatus: 'IN_TRAIN',
     sprintTrainSlotIndex: 2,
@@ -848,7 +839,6 @@ test('Closed-loop 3D unblocked gutter flow: cruising riders yield gently inward 
     criticalPower: 360,
     speed: 12.6,
     distance: 48208.0,
-    laneOffset: 0.72,
     lane3dM: 2.0,
     targetRole: 'draft',
     targetPower: 260,
@@ -861,7 +851,6 @@ test('Closed-loop 3D unblocked gutter flow: cruising riders yield gently inward 
     criticalPower: 360,
     speed: 12.6,
     distance: 48210.5,
-    laneOffset: 0.68,
     lane3dM: 1.9,
     targetRole: 'draft',
     targetPower: 260,
@@ -905,11 +894,6 @@ test('Closed-loop 3D unblocked gutter flow: cruising riders yield gently inward 
     }
 
     solver3d.update(all, spline, dt, 50000, false);
-    for (const r of all) {
-      if (typeof r.lane3dM === 'number') {
-        r.laneOffset = Math.max(-1, Math.min(1, r.lane3dM / 2.75));
-      }
-    }
 
     cruiser1MinLaneM = Math.min(cruiser1MinLaneM, cruiser1.lane3dM ?? 2.0);
 
@@ -1280,7 +1264,6 @@ test('Closed-loop 3D sprint train move-up: train formed 22m back in a dense pelo
         speed: 13.4,
         distance: d,
         lane3dM: laneM,
-        laneOffset: laneM / 2.75,
         targetRole: 'draft',
         power: 280,
         targetPower: 280,
@@ -1304,7 +1287,6 @@ test('Closed-loop 3D sprint train move-up: train formed 22m back in a dense pelo
     speed: 13.4,
     distance: 46476,
     lane3dM: 0.4,
-    laneOffset: 0.4 / 2.75,
   });
   const pedersen = makeRider({
     id: 'pedersen',
@@ -1320,7 +1302,6 @@ test('Closed-loop 3D sprint train move-up: train formed 22m back in a dense pelo
     speed: 13.4,
     distance: 46478,
     lane3dM: 0.7,
-    laneOffset: 0.7 / 2.75,
   });
   const ayuso = makeRider({
     id: 'ayuso',
@@ -1335,7 +1316,6 @@ test('Closed-loop 3D sprint train move-up: train formed 22m back in a dense pelo
     speed: 13.4,
     distance: 46480,
     lane3dM: 1.0,
-    laneOffset: 1.0 / 2.75,
   });
 
   const trainRiders = [ayuso, pedersen, milan];
@@ -1439,11 +1419,6 @@ test('Closed-loop 3D sprint train move-up: train formed 22m back in a dense pelo
 
     apply3DSoftWheelLockAndBlocking(all, dt);
     solver3d.update(all, spline, dt, 50000, false);
-    for (const r of all) {
-      if (typeof r.lane3dM === 'number') {
-        r.laneOffset = Math.max(-1, Math.min(1, r.lane3dM / 2.75));
-      }
-    }
 
     for (let i = 0; i < all.length; i++) {
       for (let j = i + 1; j < all.length; j++) {
@@ -1819,7 +1794,6 @@ test('Closed-loop 3D bump resilience: active sprint train resists lateral bumpin
     criticalPower: 430,
     maxSprintPower: 1280,
     lane3dM: 2.1,
-    laneOffset: 2.1 / 2.75,
   });
   const lo = makeRider({
     id: 't-lo',
@@ -1832,7 +1806,6 @@ test('Closed-loop 3D bump resilience: active sprint train resists lateral bumpin
     criticalPower: 425,
     maxSprintPower: 1500,
     lane3dM: 2.1,
-    laneOffset: 2.1 / 2.75,
   });
   const spr = makeRider({
     id: 't-spr',
@@ -1844,7 +1817,6 @@ test('Closed-loop 3D bump resilience: active sprint train resists lateral bumpin
     criticalPower: 410,
     maxSprintPower: 1740,
     lane3dM: 2.1,
-    laneOffset: 2.1 / 2.75,
   });
 
   // Slower rival peloton riders positioned directly alongside the intermediate gaps of the train,
@@ -1857,7 +1829,6 @@ test('Closed-loop 3D bump resilience: active sprint train resists lateral bumpin
       speed: 13.7,
       criticalPower: 380,
       lane3dM: 1.58,
-      laneOffset: 1.58 / 2.75,
       targetRole: 'draft',
     }),
     makeRider({
@@ -1867,7 +1838,6 @@ test('Closed-loop 3D bump resilience: active sprint train resists lateral bumpin
       speed: 13.7,
       criticalPower: 380,
       lane3dM: 1.56,
-      laneOffset: 1.56 / 2.75,
       targetRole: 'draft',
     }),
     makeRider({
@@ -1877,7 +1847,6 @@ test('Closed-loop 3D bump resilience: active sprint train resists lateral bumpin
       speed: 13.8,
       criticalPower: 390,
       lane3dM: 1.72,
-      laneOffset: 1.72 / 2.75,
       targetRole: 'draft',
     }),
     makeRider({
@@ -1887,7 +1856,6 @@ test('Closed-loop 3D bump resilience: active sprint train resists lateral bumpin
       speed: 14.1,
       criticalPower: 400,
       lane3dM: 0.4,
-      laneOffset: 0.4 / 2.75,
       targetRole: 'pull',
     }),
   ];
@@ -1972,11 +1940,6 @@ test('Closed-loop 3D bump resilience: active sprint train resists lateral bumpin
     }
 
     solver3d.update(all, spline, dt, 50000, false);
-    for (const r of all) {
-      if (typeof r.lane3dM === 'number') {
-        r.laneOffset = Math.max(-1, Math.min(1, r.lane3dM / 2.75));
-      }
-    }
 
     const gap01 = dom.distance - lo.distance - BIKE_LENGTH;
     const gap12 = lo.distance - spr.distance - BIKE_LENGTH;
@@ -2041,7 +2004,6 @@ test('Assembly watt-tax surge: FORMING_TRAIN riders revert to ~125% CP cap while
     team: 'Rival',
     distance: 46484.3, // inside seam scan
     speed: 13.4,
-    laneOffset: 0,
     lane3dM: 0.0,
     power: 250,
     targetPower: 250,
@@ -2210,7 +2172,7 @@ test('Peloton and rival sprinters actively respond when a 3-man player train sta
     speed: 16.0,
     criticalPower: 420,
     maxSprintPower: 1240,
-    laneOffset: 0.78,
+    lane3dM: 0.78 * 2.75,
   });
   const lo1 = makeRider({
     id: 'u-lo1',
@@ -2220,7 +2182,7 @@ test('Peloton and rival sprinters actively respond when a 3-man player train sta
     speed: 16.0,
     criticalPower: 410,
     maxSprintPower: 1460,
-    laneOffset: 0.78,
+    lane3dM: 0.78 * 2.75,
   });
   const spr = makeRider({
     id: 'u-spr',
@@ -2232,7 +2194,7 @@ test('Peloton and rival sprinters actively respond when a 3-man player train sta
     speed: 16.0,
     criticalPower: 395,
     maxSprintPower: 1700,
-    laneOffset: 0.78,
+    lane3dM: 0.78 * 2.75,
   });
 
   // Rival sprinter (solo, no active team train) + general peloton rival slightly gapped behind pulling train
@@ -2337,7 +2299,6 @@ test('Closed-loop 3D sprinter & wheel-surfer wheel-hold: surfing up through traf
     speed: 14.0,
     distance: 47805.0,
     lane3dM: 1.9,
-    laneOffset: 1.9 / 2.75,
   });
   const lo = makeRider({
     id: 'surf-lo',
@@ -2349,7 +2310,6 @@ test('Closed-loop 3D sprinter & wheel-surfer wheel-hold: surfing up through traf
     speed: 14.0,
     distance: 47805.0 - BIKE_LENGTH - 0.35,
     lane3dM: 1.9,
-    laneOffset: 1.9 / 2.75,
   });
   const spr = makeRider({
     id: 'surf-spr',
@@ -2360,7 +2320,6 @@ test('Closed-loop 3D sprinter & wheel-surfer wheel-hold: surfing up through traf
     speed: 14.0,
     distance: 47805.0 - 2 * BIKE_LENGTH - 0.70,
     lane3dM: 1.9,
-    laneOffset: 1.9 / 2.75,
   });
   const rivalSurfer = makeRider({
     id: 'surf-rival',
@@ -2372,15 +2331,14 @@ test('Closed-loop 3D sprinter & wheel-surfer wheel-hold: surfing up through traf
     speed: 14.0,
     distance: 47805.0 - 3 * BIKE_LENGTH - 1.15,
     lane3dM: 1.85,
-    laneOffset: 1.85 / 2.75,
   });
 
   // Pack blockers placed right along the surfing path + elbows beside the sprinter's lead-out wheel
   const blockers = [
-    makeRider({ id: 'blk-0', team: 'Pack-A', speed: 13.5, distance: 47809.5, lane3dM: 1.95, laneOffset: 1.95 / 2.75, targetRole: 'draft' }),
-    makeRider({ id: 'blk-1', team: 'Pack-B', speed: 13.5, distance: 47815.0, lane3dM: 1.75, laneOffset: 1.75 / 2.75, targetRole: 'draft' }),
-    makeRider({ id: 'blk-2', team: 'Pack-C', speed: 13.6, distance: spr.distance + 0.8, lane3dM: 1.55, laneOffset: 1.55 / 2.75, targetRole: 'draft' }),
-    makeRider({ id: 'blk-3', team: 'Pack-D', speed: 13.6, distance: rivalSurfer.distance + 0.8, lane3dM: 1.50, laneOffset: 1.50 / 2.75, targetRole: 'draft' }),
+    makeRider({ id: 'blk-0', team: 'Pack-A', speed: 13.5, distance: 47809.5, lane3dM: 1.95, targetRole: 'draft' }),
+    makeRider({ id: 'blk-1', team: 'Pack-B', speed: 13.5, distance: 47815.0, lane3dM: 1.75, targetRole: 'draft' }),
+    makeRider({ id: 'blk-2', team: 'Pack-C', speed: 13.6, distance: spr.distance + 0.8, lane3dM: 1.55, targetRole: 'draft' }),
+    makeRider({ id: 'blk-3', team: 'Pack-D', speed: 13.6, distance: rivalSurfer.distance + 0.8, lane3dM: 1.50, targetRole: 'draft' }),
   ];
 
   const all = [...blockers, dom, lo, spr, rivalSurfer];
@@ -2444,11 +2402,6 @@ test('Closed-loop 3D sprinter & wheel-surfer wheel-hold: surfing up through traf
 
     apply3DSoftWheelLockAndBlocking(all, dt);
     solver3d.update(all, spline, dt, 50000, false);
-    for (const r of all) {
-      if (typeof r.lane3dM === 'number') {
-        r.laneOffset = Math.max(-1, Math.min(1, r.lane3dM / 2.75));
-      }
-    }
 
     maxSprinterLatErr = Math.max(maxSprinterLatErr, Math.abs((spr.lane3dM ?? 0) - (lo.lane3dM ?? 0)));
     maxSurferLatErr = Math.max(maxSurferLatErr, Math.abs((rivalSurfer.lane3dM ?? 0) - (spr.lane3dM ?? 0)));
@@ -2555,3 +2508,608 @@ test('Form Train positional effort: only riders behind their target slot surge u
     `Lead-out behind assigned slot surges up to ~125% CP to move into position (got ${loDir.targetPower}W vs CP ${loBehind.criticalPower}W)`
   );
 });
+
+const FLAT_50KM_WITH_BANNERS_ROUTE: CourseRoute = {
+  ...FLAT_50KM_ROUTE,
+  id: 'flat-50k-banners',
+  banners: [
+    {
+      id: 'sprint-20k',
+      type: 'sprint',
+      distanceKm: 20,
+      name: 'Town Square Sprint',
+    },
+    {
+      id: 'sprint-32k',
+      type: 'sprint',
+      distanceKm: 32,
+      name: 'Market Boulevard Sprint',
+    },
+  ],
+};
+
+test('Mid-race Sprint Banner unlocks Sprint Train within 5km only while points remain unclaimed', () => {
+  const banners: CourseBanner[] = FLAT_50KM_WITH_BANNERS_ROUTE.banners!;
+  const coord = createSprintTrainCoordinatorState();
+  const spr = makeRider({
+    id: 'p-spr',
+    team: 'Player Squad',
+    isUserTeam: true,
+    isPlayer: true,
+    isProtectedSprinter: true,
+    distance: 14800, // 5.2km before 20km banner -> still locked
+  });
+  const dom = makeRider({
+    id: 'p-dom',
+    team: 'Player Squad',
+    isUserTeam: true,
+    distance: 14802,
+  });
+  const all = [spr, dom];
+
+  // > 5km out from mid-race banner (and > 10km from finish) -> locked
+  const hudFar = getPlayerSprintTrainHudStatus(coord, all, 50000, 'sprint', banners);
+  assert.equal(hudFar.unlocked, false);
+  assert.equal(hudFar.canFormTrain, false);
+  assert.equal(hudFar.targetKind, null);
+
+  // Move inside 5km (4.8km before 20km banner) -> unlocked with 5 points places remaining
+  spr.distance = 15200;
+  dom.distance = 15202;
+  const hudInWindow = getPlayerSprintTrainHudStatus(coord, all, 50000, 'sprint', banners);
+  assert.equal(hudInWindow.unlocked, true);
+  assert.equal(hudInWindow.canFormTrain, true);
+  assert.equal(hudInWindow.targetKind, 'banner');
+  assert.equal(hudInWindow.targetBannerName, 'Town Square Sprint');
+  assert.equal(hudInWindow.bannerRemainingPointsPlaces, 5);
+  assert.equal(Math.round(hudInWindow.distToTargetM), 4800);
+
+  // 5 breakaway riders sweep all points at 20km -> Sprint Train locks with clear reason
+  const breakaway = Array.from({ length: 5 }, (_, idx) =>
+    makeRider({ id: `brk-${idx}`, team: `Break ${idx}`, distance: 20050 + idx })
+  );
+  const allWithBreak = [...all, ...breakaway];
+  assert.equal(getSprintBannerRemainingPointsPlaces(banners[0], allWithBreak), 0);
+
+  const hudClaimed = getPlayerSprintTrainHudStatus(coord, allWithBreak, 50000, 'sprint', banners);
+  assert.equal(hudClaimed.unlocked, false);
+  assert.equal(hudClaimed.canFormTrain, false);
+  assert.equal(hudClaimed.bannerRemainingPointsPlaces, 0);
+  assert.ok(
+    hudClaimed.lockedReason?.includes('Town Square Sprint') &&
+      hudClaimed.lockedReason?.toLowerCase().includes('claimed'),
+    `Expected claimed lockedReason, got: ${hudClaimed.lockedReason}`
+  );
+
+  const groups: PelotonGroup[] = [
+    {
+      id: 'g0',
+      name: 'Peloton',
+      riderIds: all.map((r) => r.id),
+      leaderId: dom.id,
+      avgSpeed: 13.5,
+      leadDistance: dom.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+  const formBlocked = commandPlayerFormSprintTrain(coord, allWithBreak, groups, 50000, 'sprint', banners);
+  assert.equal(formBlocked.ok, false);
+  assert.ok(formBlocked.reason?.includes('Town Square Sprint'));
+});
+
+test('Mid-race Sprint Banner train budgets to banner line, uses conservative pacing/28% peel-off, and respects 18% launch floor', () => {
+  const banners: CourseBanner[] = FLAT_50KM_WITH_BANNERS_ROUTE.banners!;
+  const coord = createSprintTrainCoordinatorState();
+  const spr = makeRider({
+    id: 'p-spr',
+    name: 'Sprinter',
+    team: 'Player Squad',
+    isUserTeam: true,
+    isPlayer: true,
+    isProtectedSprinter: true,
+    criticalPower: 380,
+    maxSprintPower: 1600,
+    wPrimeMax: 22000,
+    wPrimeBal: 22000,
+    distance: 16500, // 3.5km before 20km banner
+    speed: 14.0,
+  });
+  const lo1 = makeRider({
+    id: 'p-lo1',
+    name: 'Pilot Fish',
+    team: 'Player Squad',
+    isUserTeam: true,
+    criticalPower: 400,
+    maxSprintPower: 1400,
+    wPrimeMax: 22000,
+    wPrimeBal: 22000,
+    distance: 16502.15,
+    speed: 14.0,
+  });
+  const lo0 = makeRider({
+    id: 'p-lo0',
+    name: 'Rouleur Lead',
+    team: 'Player Squad',
+    isUserTeam: true,
+    criticalPower: 410,
+    maxSprintPower: 1180,
+    wPrimeMax: 22000,
+    wPrimeBal: 22000,
+    distance: 16504.3,
+    speed: 14.0,
+  });
+  const rival = makeRider({ id: 'riv-1', team: 'Rival', distance: 16506, speed: 14.0 });
+  const all = [lo0, lo1, spr, rival];
+  const groups: PelotonGroup[] = [
+    {
+      id: 'g0',
+      name: 'Peloton',
+      riderIds: all.map((r) => r.id),
+      leaderId: rival.id,
+      avgSpeed: 14.0,
+      leadDistance: rival.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+
+  // Form mid-race Sprint Train
+  const formRes = commandPlayerFormSprintTrain(coord, all, groups, 50000, 'sprint', banners);
+  assert.equal(formRes.ok, true);
+  assert.equal(formRes.targetKind, 'banner');
+  assert.equal(formRes.bannerName, 'Town Square Sprint');
+
+  const train = coord.activeTrains['Player Squad'];
+  assert.ok(train);
+  assert.equal(train.targetKind, 'banner');
+  assert.equal(train.targetDistanceM, 20000);
+
+  // Command Full Gas -> budgets pull slice against 20km banner (not 50km finish)
+  const fullGasRes = commandPlayerFullGasSprintTrain(coord, all, 50000);
+  assert.equal(fullGasRes.ok, true);
+  assert.equal(fullGasRes.targetKind, 'banner');
+  assert.ok(
+    train.currentPullerSliceM > 1000 && train.currentPullerSliceM < 2500,
+    `Expected banner-budgeted pull slice (~1.6km), got ${train.currentPullerSliceM}m`
+  );
+
+  // Conservative pacing comparison vs finish train at 2000m, 1000m, and 450m
+  const finishTrain: TrainAnchor = { ...train, targetKind: 'finish', targetDistanceM: 50000 };
+  const b2000 = computeDistanceBudgetedPullWatts(lo0, train, 2000);
+  const f2000 = computeDistanceBudgetedPullWatts(lo0, finishTrain, 2000);
+  assert.ok(b2000.targetPower <= f2000.targetPower, 'Banner >1.5km watts should be <= finish watts');
+
+  const b1000 = computeDistanceBudgetedPullWatts(lo0, train, 1000);
+  const f1000 = computeDistanceBudgetedPullWatts(lo0, finishTrain, 1000);
+  assert.ok(b1000.targetPower < f1000.targetPower, 'Banner 1.0km watts should be more conservative than finish');
+
+  const b450 = computeDistanceBudgetedPullWatts(lo0, train, 450);
+  const f450 = computeDistanceBudgetedPullWatts(lo0, finishTrain, 450);
+  assert.ok(b450.targetPower < f450.targetPower, 'Banner <600m lead-out should be capped below finish anaerobic burn');
+  assert.ok(b450.targetPower <= Math.round(lo0.criticalPower * 1.48) + 1);
+
+  // Earlier peel-off at 28% W' (above finish-line 13% W')
+  lo0.wPrimeBal = lo0.wPrimeMax * (SPRINT_TRAIN_BANNER_PEEL_OFF_WPRIME_RATIO - 0.02); // 26% W'
+  updateSprintTrains(coord, all, groups, FLAT_50KM_WITH_BANNERS_ROUTE, 0.1, 200);
+  assert.equal(lo0.sprintTrainStatus, 'PEELING_OFF', 'Mid-race puller should peel off at <=28% W');
+
+  // Conservative sprinter launch inside 230m respects 18% W' floor & 88% Pmax cap
+  const aiSprinter = makeRider({
+    id: 'ai-spr',
+    team: 'Player Squad',
+    isUserTeam: true,
+    isPlayer: false,
+    isProtectedSprinter: true,
+    criticalPower: 380,
+    maxSprintPower: 1600,
+    wPrimeMax: 22000,
+    wPrimeBal: 22000 * 0.6,
+    distance: 19800, // 200m to banner
+    sprintTrainStatus: 'LAUNCHING',
+    sprintTrainTeam: 'Player Squad',
+  });
+  const freshLaunch = evaluateSprintTrainAiDirective(aiSprinter, [aiSprinter], coord, 50000)!;
+  assert.ok(freshLaunch.targetPower <= Math.round(aiSprinter.maxSprintPower * 0.88) + 1);
+
+  aiSprinter.wPrimeBal = aiSprinter.wPrimeMax * (SPRINT_TRAIN_BANNER_LAUNCH_WPRIME_FLOOR - 0.03);
+  const lowWLaunch = evaluateSprintTrainAiDirective(aiSprinter, [aiSprinter], coord, 50000)!;
+  assert.ok(
+    lowWLaunch.targetPower <= Math.round(aiSprinter.criticalPower * 1.1),
+    `Expected mid-race launch safety cap at <=18% W', got ${lowWLaunch.targetPower}W`
+  );
+});
+
+test('Rival AI sprint teams auto-form trains and solo rival sprinters wheel-surf for mid-race Sprint Banners when points remain', () => {
+  const coord = createSprintTrainCoordinatorState();
+  // Player squad (should NOT auto-form without [5])
+  const pSpr = makeRider({ id: 'p-spr', team: 'Player Squad', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, distance: 17600 });
+  const pDom = makeRider({ id: 'p-dom', team: 'Player Squad', isUserTeam: true, distance: 17602 });
+
+  // Fresh rival sprint team (should auto-form inside 3km)
+  const r1Spr = makeRider({ id: 'r1-spr', team: 'FastJet', isProtectedSprinter: true, maxSprintPower: 1550, distance: 17610, wPrimeBal: 20000 });
+  const r1H1 = makeRider({ id: 'r1-h1', team: 'FastJet', maxSprintPower: 1320, distance: 17612, wPrimeBal: 18000 });
+  const r1H2 = makeRider({ id: 'r1-h2', team: 'FastJet', maxSprintPower: 1200, distance: 17614, wPrimeBal: 18000 });
+
+  // Fatigued rival sprint team (helpers < 45% W' -> should stay idle)
+  const r2Spr = makeRider({ id: 'r2-spr', team: 'TiredSquad', isProtectedSprinter: true, maxSprintPower: 1500, distance: 17605, wPrimeBal: 18000 });
+  const r2H1 = makeRider({ id: 'r2-h1', team: 'TiredSquad', maxSprintPower: 1250, distance: 17607, wPrimeMax: 22000, wPrimeBal: 6000 });
+  const r2H2 = makeRider({ id: 'r2-h2', team: 'TiredSquad', maxSprintPower: 1180, distance: 17609, wPrimeMax: 22000, wPrimeBal: 6000 });
+
+  // Solo rival sprinter (should WHEEL_SURFING onto FastJet inside 2.5km)
+  const soloSpr = makeRider({ id: 'solo-spr', team: 'SoloPro', maxSprintPower: 1450, isProtectedSprinter: true, distance: 17608 });
+
+  const all = [pSpr, pDom, r1Spr, r1H1, r1H2, r2Spr, r2H1, r2H2, soloSpr];
+  const groups: PelotonGroup[] = [
+    {
+      id: 'g0',
+      name: 'Peloton',
+      riderIds: all.map((r) => r.id),
+      leaderId: r1H2.id,
+      avgSpeed: 14.0,
+      leadDistance: r1H2.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+
+  updateSprintTrains(coord, all, groups, FLAT_50KM_WITH_BANNERS_ROUTE, 0.1, 300);
+
+  assert.equal(coord.activeTrains['Player Squad'], undefined, 'Player squad must not auto-form mid-race banner trains');
+  assert.ok(coord.activeTrains['FastJet'], 'Fresh rival sprint team should auto-form mid-race banner train');
+  assert.equal(coord.activeTrains['FastJet'].targetKind, 'banner');
+  assert.equal(coord.activeTrains['FastJet'].targetDistanceM, 20000);
+  assert.equal(coord.activeTrains['TiredSquad'], undefined, 'Fatigued rival helpers (<45% W) should skip mid-race banner train');
+  assert.equal(soloSpr.sprintTrainStatus, 'WHEEL_SURFING', 'Solo rival sprinter should wheel-surf rival mid-race banner train');
+  assert.equal(soloSpr.sprintTrainSurfTargetTeam, 'FastJet');
+
+  // If all points are already claimed before anyone forms, AI stays idle
+  const coordClaimed = createSprintTrainCoordinatorState();
+  const breakaway = Array.from({ length: 5 }, (_, idx) =>
+    makeRider({ id: `b-${idx}`, team: `Break ${idx}`, distance: 20100 + idx })
+  );
+  const freshSolo = makeRider({ id: 'solo2', team: 'SoloPro2', maxSprintPower: 1450, isProtectedSprinter: true, distance: 17608 });
+  const freshR1Spr = makeRider({ id: 'fr1-spr', team: 'FastJet2', isProtectedSprinter: true, maxSprintPower: 1550, distance: 17610 });
+  const freshR1H1 = makeRider({ id: 'fr1-h1', team: 'FastJet2', maxSprintPower: 1320, distance: 17612 });
+  const freshR1H2 = makeRider({ id: 'fr1-h2', team: 'FastJet2', maxSprintPower: 1200, distance: 17614 });
+  const claimedPool = [pSpr, pDom, freshR1Spr, freshR1H1, freshR1H2, freshSolo, ...breakaway];
+  const claimedGroups: PelotonGroup[] = [
+    {
+      id: 'g0',
+      name: 'Peloton',
+      riderIds: [pSpr, pDom, freshR1Spr, freshR1H1, freshR1H2, freshSolo].map((r) => r.id),
+      leaderId: freshR1H2.id,
+      avgSpeed: 14.0,
+      leadDistance: freshR1H2.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+  updateSprintTrains(coordClaimed, claimedPool, claimedGroups, FLAT_50KM_WITH_BANNERS_ROUTE, 0.1, 310);
+  assert.equal(Object.keys(coordClaimed.activeTrains).length, 0, 'No rival banner trains should form when 0 points remain');
+  assert.equal(freshSolo.sprintTrainStatus ?? 'IDLE', 'IDLE');
+});
+
+test('Mid-race Sprint Train auto-disbands and eases back into pack on crossing banner OR when breakaway sweeps all points', () => {
+  const banners: CourseBanner[] = FLAT_50KM_WITH_BANNERS_ROUTE.banners!;
+
+  // Case A: Crossing the Sprint Banner
+  const coordCross = createSprintTrainCoordinatorState();
+  const spr = makeRider({ id: 'p-spr', team: 'Player Squad', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, distance: 19950 });
+  const lo = makeRider({ id: 'p-lo', team: 'Player Squad', isUserTeam: true, distance: 19952 });
+  const brkHelper = makeRider({ id: 'p-brk', team: 'Player Squad', isUserTeam: true, stageJob: 'breakaway', distance: 19954 });
+  const rival = makeRider({ id: 'riv', team: 'Rival', distance: 19955 });
+  const allA = [spr, lo, brkHelper, rival];
+  const groupsA: PelotonGroup[] = [
+    {
+      id: 'g0',
+      name: 'Peloton',
+      riderIds: allA.map((r) => r.id),
+      leaderId: rival.id,
+      avgSpeed: 15.0,
+      leadDistance: rival.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+
+  const fA = commandPlayerFormSprintTrain(coordCross, allA, groupsA, 50000, 'sprint', banners);
+  assert.equal(fA.ok, true);
+  updateSprintTrains(coordCross, allA, groupsA, FLAT_50KM_WITH_BANNERS_ROUTE, 0.1, 400);
+  assert.ok(coordCross.activeTrains['Player Squad']);
+
+  // Advance riders past 20,000m banner
+  spr.distance = 20005;
+  lo.distance = 20007;
+  brkHelper.distance = 20009;
+  rival.distance = 20010;
+  groupsA[0].leadDistance = 20010;
+  updateSprintTrains(coordCross, allA, groupsA, FLAT_50KM_WITH_BANNERS_ROUTE, 0.1, 405);
+
+  assert.equal(coordCross.activeTrains['Player Squad'], undefined, 'Train should auto-disband after crossing banner');
+  assert.equal(coordCross.playerFormCommandActive, false);
+  assert.equal(coordCross.lastAutoDisbandEvent?.reason, 'crossed');
+  assert.equal(coordCross.lastAutoDisbandEvent?.bannerName, 'Town Square Sprint');
+  assert.equal(spr.sprintTrainStatus, 'IDLE');
+  assert.equal(lo.sprintTrainStatus, 'IDLE');
+  assert.ok((lo.postBannerDriftRemainingSec ?? 0) > 0, 'Non-breakaway train rider should ease back via postBannerDriftRemainingSec');
+  assert.equal(brkHelper.postBannerDriftRemainingSec ?? 0, 0, 'Breakaway-job rider must not be forced into sit-up drift');
+
+  // Case B: Breakaway sweeps all 5 points while player train is still approaching
+  const coordPts = createSprintTrainCoordinatorState();
+  const sprB = makeRider({ id: 'pb-spr', team: 'Player Squad', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, distance: 18500 });
+  const loB = makeRider({ id: 'pb-lo', team: 'Player Squad', isUserTeam: true, distance: 18502 });
+  const rivB = makeRider({ id: 'rb-1', team: 'Rival', distance: 18504 });
+  const breakaway5 = Array.from({ length: 5 }, (_, idx) =>
+    makeRider({ id: `brk5-${idx}`, team: `Brk ${idx}`, distance: 19980 })
+  );
+  const allB = [sprB, loB, rivB, ...breakaway5];
+  const groupsB: PelotonGroup[] = [
+    {
+      id: 'g0',
+      name: 'Peloton',
+      riderIds: [sprB.id, loB.id, rivB.id],
+      leaderId: rivB.id,
+      avgSpeed: 14.0,
+      leadDistance: rivB.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+  assert.equal(commandPlayerFormSprintTrain(coordPts, allB, groupsB, 50000, 'sprint', banners).ok, true);
+  updateSprintTrains(coordPts, allB, groupsB, FLAT_50KM_WITH_BANNERS_ROUTE, 0.1, 410);
+  assert.ok(coordPts.activeTrains['Player Squad']);
+
+  // Breakaway crosses 20km banner -> 0 points left -> immediate auto-disband
+  for (const b of breakaway5) b.distance = 20015;
+  updateSprintTrains(coordPts, allB, groupsB, FLAT_50KM_WITH_BANNERS_ROUTE, 0.1, 412);
+  assert.equal(coordPts.activeTrains['Player Squad'], undefined);
+  assert.equal(coordPts.lastAutoDisbandEvent?.reason, 'points_claimed');
+  assert.ok((loB.postBannerDriftRemainingSec ?? 0) > 0);
+});
+
+test('Multi-banner and stage-finish independence: disbanding at Banner 1 does not block Banner 2 or Finish Line', () => {
+  const banners: CourseBanner[] = FLAT_50KM_WITH_BANNERS_ROUTE.banners!;
+  const coord = createSprintTrainCoordinatorState();
+  const spr = makeRider({ id: 'p-spr', team: 'Player Squad', isUserTeam: true, isPlayer: true, isProtectedSprinter: true, distance: 17000 });
+  const lo = makeRider({ id: 'p-lo', team: 'Player Squad', isUserTeam: true, distance: 17002 });
+  const riv = makeRider({ id: 'riv', team: 'Rival', distance: 17005 });
+  const all = [spr, lo, riv];
+  const groups: PelotonGroup[] = [
+    {
+      id: 'g0',
+      name: 'Peloton',
+      riderIds: all.map((r) => r.id),
+      leaderId: riv.id,
+      avgSpeed: 14.0,
+      leadDistance: riv.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+
+  // Form and manually disband at Banner 1 (20km)
+  const form1 = commandPlayerFormSprintTrain(coord, all, groups, 50000, 'sprint', banners);
+  assert.equal(form1.ok, true);
+  assert.equal(form1.bannerName, 'Town Square Sprint');
+  const disband1 = commandPlayerDisbandSprintTrain(coord, all);
+  assert.equal(disband1.ok, true);
+  assert.equal(coord.playerManuallyDisbanded, false, 'Disbanding a mid-race banner train must not set finish-line disband flag');
+  assert.equal(coord.playerManuallyDisbandedTargetId, 'sprint-20k');
+
+  // Move inside 5km of Banner 2 (32km) -> resolves Banner 2 and forms cleanly
+  spr.distance = 29000;
+  lo.distance = 29002;
+  riv.distance = 29005;
+  groups[0].leadDistance = 29005;
+  const target2 = resolveActiveSprintTarget({
+    refDistanceM: spr.distance,
+    totalDistanceMeters: 50000,
+    banners,
+    allRiders: all,
+  });
+  assert.equal(target2.target?.bannerId, 'sprint-32k');
+  const form2 = commandPlayerFormSprintTrain(coord, all, groups, 50000, 'sprint', banners);
+  assert.equal(form2.ok, true);
+  assert.equal(form2.bannerName, 'Market Boulevard Sprint');
+
+  // Cross Banner 2 -> auto-disbands, then enter final 2km -> finish-line train auto-triggers cleanly
+  spr.distance = 32010;
+  lo.distance = 32012;
+  riv.distance = 32015;
+  groups[0].leadDistance = 32015;
+  updateSprintTrains(coord, all, groups, FLAT_50KM_WITH_BANNERS_ROUTE, 0.1, 500);
+  assert.equal(coord.activeTrains['Player Squad'], undefined);
+
+  spr.distance = 48200;
+  lo.distance = 48202;
+  riv.distance = 48205;
+  groups[0].leadDistance = 48205;
+  updateSprintTrains(coord, all, groups, FLAT_50KM_WITH_BANNERS_ROUTE, 0.1, 600);
+  const finishTrain = coord.activeTrains['Player Squad'] as
+    | (typeof coord.activeTrains)[string]
+    | undefined;
+  assert.ok(finishTrain, 'Player finish-line train should still auto-trigger in final 2km');
+  assert.equal(finishTrain.targetKind, 'finish');
+  assert.equal(finishTrain.targetDistanceM, 50000);
+});
+
+test('Unattached riders chain single-file behind a pulling sprint train without cutting ahead of a priority sprinter', () => {
+  const coord = createSprintTrainCoordinatorState(false);
+
+  const dom = makeRider({ id: 'ch-dom', team: 'PullTeam', distance: 47206, speed: 15.2, criticalPower: 420, maxSprintPower: 1200 });
+  const lo = makeRider({ id: 'ch-lo', team: 'PullTeam', stageJob: 'lead-out', leadOutOrder: 1, distance: 47204, speed: 15.2, criticalPower: 410, maxSprintPower: 1450 });
+  const spr = makeRider({ id: 'ch-spr', team: 'PullTeam', isProtectedSprinter: true, distance: 47202, speed: 15.2, criticalPower: 400, maxSprintPower: 1720 });
+
+  const midTrainBlocker = makeRider({ id: 'ch-mid', team: 'OtherM', teamRole: 'domestique', maxSprintPower: 1100, distance: 47203.2, speed: 14.5 });
+  const prioSprinter = makeRider({ id: 'ch-prio', team: 'RivalSpr', isProtectedSprinter: true, maxSprintPower: 1650, distance: 47200.2, speed: 15.0 });
+  const u1 = makeRider({ id: 'ch-u1', team: 'SoloA', teamRole: 'domestique', maxSprintPower: 1050, distance: 47198.2, speed: 14.8 });
+  const u2 = makeRider({ id: 'ch-u2', team: 'SoloB', teamRole: 'domestique', maxSprintPower: 1020, distance: 47196.2, speed: 14.6 });
+
+  const all = [dom, lo, spr, midTrainBlocker, prioSprinter, u1, u2];
+  const groups: PelotonGroup[] = [
+    {
+      id: 'g0',
+      name: 'Peloton',
+      riderIds: all.map((r) => r.id),
+      leaderId: dom.id,
+      avgSpeed: 14.8,
+      leadDistance: dom.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+
+  // Activate a pulling sprint train for PullTeam
+  coord.activeTrains['PullTeam'] = {
+    teamName: 'PullTeam',
+    trainMode: 'sprint',
+    targetKind: 'finish',
+    targetBannerId: null,
+    targetBannerName: null,
+    targetDistanceM: 50000,
+    laneIndex: 0,
+    laneNormX: 0.72,
+    laneLabel: 'Right Gutter',
+    anchorZ: dom.distance,
+    targetSpeedMps: 15.6,
+    pelotonFrontSpeedMps: 14.8,
+    riderSpacingM: 2.0,
+    riderIds: [dom.id, lo.id, spr.id],
+    protectedSprinterId: spr.id,
+    teamSprintRating: 1600,
+    triggeredAtMetersToGo: 2800,
+    isPlayerTeam: false,
+    phase: 'PULLING',
+    fullGasActive: true,
+    fullGasRiderId: dom.id,
+    lookBackWaiting: false,
+    pullGateCleared: true,
+    slot1GapM: 0.2,
+    sprinterGapM: 0.2,
+    currentPullerId: dom.id,
+    currentPullerSliceM: 800,
+    currentPullerHandoffDistM: 1200,
+  };
+
+  updateSprintTrains(coord, all, groups, FLAT_50KM_ROUTE, 0.2, 400);
+
+  assert.equal(prioSprinter.sprintTrainStatus, 'WHEEL_SURFING');
+  assert.equal(prioSprinter.followTargetId, spr.id, 'Priority sprinter takes the immediate tail wheel behind the train');
+  assert.equal(u1.sprintTrainStatus, 'WHEEL_SURFING');
+  assert.equal(u1.followTargetId, prioSprinter.id, 'First unattached rider chains behind the priority sprinter');
+  assert.equal(u2.sprintTrainStatus, 'WHEEL_SURFING');
+  assert.equal(u2.followTargetId, u1.id, 'Second unattached rider chains single-file behind the first unattached rider');
+  assert.notEqual(
+    midTrainBlocker.sprintTrainStatus,
+    'WHEEL_SURFING',
+    'Unattached rider alongside the middle of the train must not cut ahead of the tail wheel'
+  );
+
+  const u2Dir = evaluateSprintTrainAiDirective(u2, all, coord, 50000);
+  assert.ok(u2Dir);
+  assert.equal(u2Dir.followTargetId, u1.id, 'Directive preserves chained followTargetId instead of overwriting to team tail');
+});
+
+test('Unattached riders surf an active mountain train on a summit finish without sprint LAUNCHING and match climb surge', async () => {
+  const { updateAiRiderDecisions } = await import('./ai.ts');
+  const climbRoute: CourseRoute = {
+    id: 'summit-climb-20k',
+    name: 'Summit Finish 20k',
+    description: 'Steep summit finish',
+    totalDistanceKm: 20,
+    totalAscentMeters: 1200,
+    maxGradient: 0.09,
+    theme: 'alpine',
+    sectors: [
+      { id: 'c1', name: 'Final Climb', description: 'Steep climb', startKm: 0, endKm: 20, avgGradient: 0.07, maxGradient: 0.09, roadType: 'tarmac' },
+    ],
+  };
+
+  const coord = createSprintTrainCoordinatorState(false);
+  const mtnDom = makeRider({ id: 'm-dom', team: 'Climbers Inc', distance: 19820, speed: 6.0, criticalPower: 410, currentGradient: 0.075, maxSprintPower: 1100 });
+  const mtnLeader = makeRider({ id: 'm-ldr', team: 'Climbers Inc', teamRole: 'leader', isProtectedSprinter: true, distance: 19818, speed: 6.0, criticalPower: 425, currentGradient: 0.075, maxSprintPower: 1200 });
+  const unatt1 = makeRider({ id: 'm-u1', team: 'SoloClimber1', teamRole: 'leader', distance: 19816, speed: 5.9, criticalPower: 405, currentGradient: 0.075, maxSprintPower: 1180 });
+  const unatt2 = makeRider({ id: 'm-u2', team: 'SoloClimber2', teamRole: 'domestique', distance: 19814, speed: 5.8, criticalPower: 395, currentGradient: 0.075, maxSprintPower: 1050 });
+  const packRider = makeRider({ id: 'm-pack', team: 'PackTeam', teamRole: 'domestique', distance: 19808, speed: 5.6, criticalPower: 390, currentGradient: 0.075, maxSprintPower: 1020, draftBenefit: 0.1 });
+
+  const all = [mtnDom, mtnLeader, unatt1, unatt2, packRider];
+  const groups: PelotonGroup[] = [
+    {
+      id: 'g0',
+      name: 'GC Group',
+      riderIds: all.map((r) => r.id),
+      leaderId: mtnDom.id,
+      avgSpeed: 5.9,
+      leadDistance: mtnDom.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+
+  coord.activeTrains['Climbers Inc'] = {
+    teamName: 'Climbers Inc',
+    trainMode: 'mountain',
+    targetKind: 'finish',
+    targetBannerId: null,
+    targetBannerName: null,
+    targetDistanceM: 20000,
+    laneIndex: 0,
+    laneNormX: 0.55,
+    laneLabel: 'Right Gutter',
+    anchorZ: mtnDom.distance,
+    targetSpeedMps: 6.2,
+    pelotonFrontSpeedMps: 5.8,
+    riderSpacingM: 2.0,
+    riderIds: [mtnDom.id, mtnLeader.id],
+    protectedSprinterId: mtnLeader.id,
+    teamSprintRating: 1150,
+    triggeredAtMetersToGo: 3500,
+    isPlayerTeam: false,
+    phase: 'PULLING',
+    fullGasActive: true,
+    fullGasRiderId: mtnDom.id,
+    lookBackWaiting: false,
+    pullGateCleared: true,
+    slot1GapM: 0.2,
+    sprinterGapM: 0,
+    currentPullerId: mtnDom.id,
+    currentPullerSliceM: 200,
+    currentPullerHandoffDistM: 0,
+  };
+
+  // Inside 180m of a summit finish: mountain-train surfers must stay WHEEL_SURFING (never sprint LAUNCHING)
+  updateSprintTrains(coord, all, groups, climbRoute, 0.2, 500);
+
+  assert.equal(unatt1.sprintTrainStatus, 'WHEEL_SURFING');
+  assert.equal(unatt1.sprintTrainMode, 'mountain');
+  assert.equal(unatt1.followTargetId, mtnLeader.id);
+  assert.equal(unatt2.sprintTrainStatus, 'WHEEL_SURFING');
+  assert.equal(unatt2.sprintTrainMode, 'mountain');
+  assert.equal(unatt2.followTargetId, unatt1.id);
+
+  const dir1 = evaluateSprintTrainAiDirective(unatt1, all, coord, 20000);
+  assert.ok(dir1);
+  assert.equal(dir1.posture, 'hoods', 'Steep climb wheel-surfing uses climb posture');
+  assert.ok(dir1.targetPower <= Math.ceil(unatt1.criticalPower * 1.24), `Mountain wheel-surf stays within climb CP cap (got ${dir1.targetPower}W vs CP ${unatt1.criticalPower}W)`);
+
+  // Verify general peloton AI still surge-matches a pulling mountain train on a >=5.5% climb
+  const packDecision = updateAiRiderDecisions(
+    packRider,
+    all,
+    groups,
+    0.2,
+    undefined,
+    undefined,
+    undefined,
+    1.0,
+    undefined,
+    coord
+  );
+  assert.ok(
+    packDecision.targetPower >= packRider.criticalPower * 1.04,
+    `Peloton rider matches pulling mountain train surge on steep climb (got ${packDecision.targetPower}W vs CP ${packRider.criticalPower}W)`
+  );
+});
+
+

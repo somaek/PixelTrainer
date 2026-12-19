@@ -5,7 +5,6 @@
 
 import * as THREE from 'three';
 import type { SceneryBiomeId } from '../types.ts';
-import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 
 export type RegionalCityStyle =
   | 'european-classic'
@@ -196,7 +195,6 @@ function mergeSimpleGeometries(geoms: THREE.BufferGeometry[]): THREE.BufferGeome
  */
 export function createUrbanFacadeTexture(
   kind: 'haussmann' | 'townhouse' | 'commercial' | 'tower' | 'towerBroad',
-  stylePreset: Render3DStylePreset,
   maxAnisotropy: number
 ): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
@@ -490,10 +488,9 @@ export function createUrbanFacadeTexture(
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.ClampToEdgeWrapping;
-  const isN64 = stylePreset === 'n64';
-  tex.magFilter = isN64 ? THREE.NearestFilter : THREE.LinearFilter;
-  tex.minFilter = isN64 ? THREE.NearestMipmapNearestFilter : THREE.LinearMipmapLinearFilter;
-  tex.anisotropy = isN64 ? 1 : Math.max(1, maxAnisotropy);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = Math.max(1, maxAnisotropy);
   tex.needsUpdate = true;
   return tex;
 }

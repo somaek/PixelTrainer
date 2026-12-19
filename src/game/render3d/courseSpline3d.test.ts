@@ -299,7 +299,7 @@ test('Adaptive road subdivision scales by quality preset while keeping straighta
   const course = buildLocalMetersGpxCourse('test-adaptive-quality', pts);
   const spline = new CourseSpline3D(course);
 
-  const stFull = spline.buildAdaptiveStations({ qualityTier: 'full' });
+  const stFull = spline.buildAdaptiveStations({ qualityTier: 'high' });
   const stMed = spline.buildAdaptiveStations({ qualityTier: 'medium' });
   const stLow = spline.buildAdaptiveStations({ qualityTier: 'low' });
 
@@ -321,26 +321,26 @@ test('Adaptive road subdivision scales by quality preset while keeping straighta
   assert.ok(minCurve <= 3.5, `expected subdivided bend spacing <= 3.5m on full, got ${minCurve.toFixed(2)}m`);
 
   const built = buildCourseRoadMeshes(spline, course, undefined, undefined, undefined, {
-    qualityTier: 'full',
+    qualityTier: 'high',
   });
   try {
     const ribbonGroup = built.root.getObjectByName('road-ribbon');
     const fullTris = countGroupTriangles(ribbonGroup);
     const fullStations = built.getRoadStationCount();
-    assert.equal(built.getGraphicsQualityTier(), 'full');
+    assert.equal(built.getGraphicsPreset(), 'high');
 
-    built.setGraphicsQualityTier('medium');
+    built.setGraphicsPreset('medium');
     const medTris = countGroupTriangles(ribbonGroup);
     const medStations = built.getRoadStationCount();
-    assert.equal(built.getGraphicsQualityTier(), 'medium');
+    assert.equal(built.getGraphicsPreset(), 'medium');
 
-    built.setGraphicsQualityTier('low');
+    built.setGraphicsPreset('low');
     const lowTris = countGroupTriangles(ribbonGroup);
     const lowStations = built.getRoadStationCount();
-    assert.equal(built.getGraphicsQualityTier(), 'low');
+    assert.equal(built.getGraphicsPreset(), 'low');
 
     assert.ok(fullStations > medStations && medStations > lowStations);
-    assert.ok(fullTris > medTris && medTris > lowTris, `expected ribbon tris full (${fullTris}) > medium (${medTris}) > low (${lowTris})`);
+    assert.ok(fullTris > medTris && medTris > lowTris, `expected ribbon tris high (${fullTris}) > medium (${medTris}) > low (${lowTris})`);
   } finally {
     built.dispose();
   }
@@ -378,7 +378,7 @@ test('Hairpin inner-radius clamp prevents self-intersection across ribbon, marki
 
   const course = buildLocalMetersGpxCourse('test-hairpin-clamp', pts);
   const spline = new CourseSpline3D(course);
-  const stations = spline.buildAdaptiveStations({ qualityTier: 'full' });
+  const stations = spline.buildAdaptiveStations({ qualityTier: 'high' });
 
   const assertStripForwardProgression = (
     geom: THREE.BufferGeometry | null | undefined,
@@ -422,7 +422,7 @@ test('Hairpin inner-radius clamp prevents self-intersection across ribbon, marki
         ? hit.roadY - 8.0
         : hit.roadY;
     },
-    { qualityTier: 'full' }
+    { qualityTier: 'high' }
   );
   try {
     const ribbonMesh = collectGroupMeshes(wallBuilt.root.getObjectByName('road-ribbon'))[0];
@@ -448,7 +448,7 @@ test('Hairpin inner-radius clamp prevents self-intersection across ribbon, marki
 
   // Case B: Bridge guardrail on tight hairpin
   const railBuilt = buildCourseRoadMeshes(spline, course, undefined, undefined, undefined, {
-    qualityTier: 'full',
+    qualityTier: 'high',
     bridgeSpanChecker: (d) => d >= 820 && d <= 900,
   });
   try {
@@ -502,7 +502,7 @@ test('Smooth longitudinal normals, sharp cross-section creases, lifted markings,
 
   const course = buildLocalMetersGpxCourse('test-normals-uv-markings', pts);
   const spline = new CourseSpline3D(course);
-  const stations = spline.buildAdaptiveStations({ qualityTier: 'full' });
+  const stations = spline.buildAdaptiveStations({ qualityTier: 'high' });
 
   const built = buildCourseRoadMeshes(
     spline,
@@ -525,7 +525,7 @@ test('Smooth longitudinal normals, sharp cross-section creases, lifted markings,
       return hit.roadY;
     },
     {
-      qualityTier: 'full',
+      qualityTier: 'high',
       bridgeSpanChecker: (d) => d >= 770 && d <= 895,
     }
   );
@@ -882,7 +882,7 @@ test('Urban corner retaining walls emit sealed toe-skirts, end-curtains, zero tr
   const course = buildLocalMetersGpxCourse('urban-corner-wall-seam', pts);
   course.theme = 'city';
   const spline = new CourseSpline3D(course);
-  const stations = spline.buildAdaptiveStations({ qualityTier: 'full' });
+  const stations = spline.buildAdaptiveStations({ qualityTier: 'high' });
 
   // Steep drop on the inside of the left corner (~370..450m) triggering a corner retaining wall
   // surrounded by raised urban concrete sidewalks before and after the corner.
@@ -904,7 +904,7 @@ test('Urban corner retaining walls emit sealed toe-skirts, end-curtains, zero tr
   };
 
   const built = buildCourseRoadMeshes(spline, course, 'city', carvedSampler, uncarvedSampler, {
-    qualityTier: 'full',
+    qualityTier: 'high',
     urbanIntensitySampler: () => 0.92,
     metroIntensitySampler: () => 0.90,
   });

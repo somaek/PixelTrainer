@@ -50,7 +50,7 @@ function makeRider(overrides: Partial<RiderState>): RiderState {
     gelCooldown: 0,
     harmony: 80,
     pedalAngle: 0,
-    laneOffset: 0,
+    lane3dM: 0,
     statusEmoji: null,
     statusEmojiTimer: 0,
     recentSpeech: null,
@@ -150,7 +150,7 @@ test('Trainer-controlled rider pedaling harder overtakes slower wheel without sp
     distance: 101.5,
     speed: 10.0,
     power: 280,
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const trainerPlayer = makeRider({
     id: 'player',
@@ -159,12 +159,12 @@ test('Trainer-controlled rider pedaling harder overtakes slower wheel without sp
     distance: 100.0, // 1.5m gap (< 2.05m MIN_CENTER_DISTANCE)
     speed: 12.2,
     power: 510,
-    laneOffset: 0,
+    lane3dM: 0,
   });
 
   applyPacelineCollisionAutoBrake([slowAhead, trainerPlayer], 0.1);
 
   assert.equal(trainerPlayer.speed, 12.2, 'Trainer rider speed is not auto-braked when pushing higher watts');
   assert.equal(trainerPlayer.power, 510, 'Trainer rider scaled watts are never overwritten');
-  assert.notEqual(trainerPlayer.laneOffset, 0, 'Trainer rider steps laterally into passing lane');
+  assert.notEqual(trainerPlayer.lane3dM, 0, 'Trainer rider steps laterally into passing lane');
 });

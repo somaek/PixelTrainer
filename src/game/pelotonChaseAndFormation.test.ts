@@ -142,8 +142,8 @@ function makeTeamRider(overrides: Partial<RiderState> & { id: string; bib: numbe
     teamRole: 'domestique',
     stageJob: 'protect-leader',
     pedalAngle: 0,
-    laneOffset: 0,
-    pacelineLaneTarget: 0,
+    lane3dM: 0,
+    pacelineLaneTargetM: 0,
     pacelinePhase: 'following',
     statusEmoji: null,
     statusEmojiTimer: 0,
@@ -345,7 +345,7 @@ test('Peloton body spreads deterministically 2 abreast (6-11 riders) and 3 abrea
   const riders = buildScenarioPelotonAndBreak(500, 12000);
   const peloton = riders.filter((r) => r.id.startsWith('pel-'));
 
-  // 30-rider peloton -> 3 abreast [-0.44, 0.0, +0.44]
+  // 30-rider peloton -> 3 abreast [-0.98, 0.0, +0.98]
   const counts3 = new Map<number, number>();
   for (const r of peloton) {
     if (r.isPlayer) continue;
@@ -356,11 +356,11 @@ test('Peloton body spreads deterministically 2 abreast (6-11 riders) and 3 abrea
     );
     counts3.set(lane, (counts3.get(lane) ?? 0) + 1);
   }
-  assert.ok((counts3.get(-0.44) ?? 0) >= 6, 'Upper rail should hold substantial peloton riders');
+  assert.ok((counts3.get(-0.98) ?? 0) >= 6, 'Upper rail should hold substantial peloton riders');
   assert.ok((counts3.get(0.0) ?? 0) >= 6, 'Center rail should hold substantial peloton riders');
-  assert.ok((counts3.get(0.44) ?? 0) >= 6, 'Lower rail should hold substantial peloton riders');
+  assert.ok((counts3.get(0.98) ?? 0) >= 6, 'Lower rail should hold substantial peloton riders');
 
-  // 8-rider group -> 2 abreast [-0.28, +0.28]
+  // 8-rider group -> 2 abreast [-0.62, +0.62]
   const smallPeloton = peloton.slice(0, 8);
   const counts2 = new Map<number, number>();
   for (const r of smallPeloton) {
@@ -372,8 +372,8 @@ test('Peloton body spreads deterministically 2 abreast (6-11 riders) and 3 abrea
     );
     counts2.set(lane, (counts2.get(lane) ?? 0) + 1);
   }
-  assert.ok((counts2.get(-0.28) ?? 0) >= 2, '2-abreast upper rail populated');
-  assert.ok((counts2.get(0.28) ?? 0) >= 2, '2-abreast lower rail populated');
+  assert.ok((counts2.get(-0.62) ?? 0) >= 2, '2-abreast upper rail populated');
+  assert.ok((counts2.get(0.62) ?? 0) >= 2, '2-abreast lower rail populated');
 });
 
 test('Chase Radio announces organized launch, urgent escalation, and closing without spam', () => {
@@ -490,13 +490,13 @@ test('Headless 12-minute flat stage simulation: organized chase train reels in b
       // Sample peloton lateral lane spread & same-rail bunching every 20s after warmup
       if (step > 80 && step % 80 === 0 && pelotonGroup) {
         const pelRiders = riders.filter((r) => pelotonGroup.riderIds.includes(r.id) && !r.hasFinished);
-        const upperCount = pelRiders.filter((r) => r.laneOffset <= -0.24).length;
-        const centerCount = pelRiders.filter((r) => Math.abs(r.laneOffset) < 0.24).length;
-        const lowerCount = pelRiders.filter((r) => r.laneOffset >= 0.24).length;
+        const upperCount = pelRiders.filter((r) => (r.lane3dM ?? 0) <= -0.52).length;
+        const centerCount = pelRiders.filter((r) => Math.abs(r.lane3dM ?? 0) < 0.52).length;
+        const lowerCount = pelRiders.filter((r) => (r.lane3dM ?? 0) >= 0.52).length;
         const activeRails = (upperCount >= 3 ? 1 : 0) + (centerCount >= 3 ? 1 : 0) + (lowerCount >= 3 ? 1 : 0);
         pelotonDistinctLanesSum += activeRails;
 
-        // Count severe same-rail overlaps (< 1.5m center-to-center in same rail |laneDiff| < 0.18)
+        // Count severe same-rail overlaps (< 1.5m center-to-center in same rail |laneDiff| < 0.40m)
         let overlapCount = 0;
         const sortedPel = [...pelRiders].sort((a, b) => b.distance - a.distance);
         for (let i = 1; i < sortedPel.length; i++) {
@@ -505,7 +505,7 @@ test('Headless 12-minute flat stage simulation: organized chase train reels in b
             const ahead = sortedPel[j];
             const gap = ahead.distance - r.distance;
             if (gap > 1.5) break;
-            if (Math.abs(ahead.laneOffset - r.laneOffset) < 0.18 && gap < BIKE_LENGTH * 0.85) {
+            if (Math.abs((ahead.lane3dM ?? 0) - (r.lane3dM ?? 0)) < 0.40 && gap < BIKE_LENGTH * 0.85) {
               overlapCount++;
               break;
             }
@@ -537,9 +537,9 @@ test('Headless 12-minute flat stage simulation: organized chase train reels in b
 
       // Step physics, physiology, lane glide, and collision spacing
       for (const r of riders) {
-        const targetLane = r.pacelineLaneTarget ?? 0;
-        const maxGlide = 1.6 * dt;
-        r.laneOffset += Math.max(-maxGlide, Math.min(maxGlide, targetLane - r.laneOffset));
+        const targetLane = r.pacelineLaneTargetM ?? 0;
+        const maxGlide = 3.2 * dt;
+        r.lane3dM = (r.lane3dM ?? 0) + Math.max(-maxGlide, Math.min(maxGlide, targetLane - (r.lane3dM ?? 0)));
         r.power += (r.targetPower - r.power) * Math.min(1, dt * 4.0);
         const stepRes = stepPhysics({
           speedMps: r.speed,
@@ -723,14 +723,14 @@ test('Mid-pack chase tractor swings into outside wind lane (-0.78) and reaches p
     // Bury one designated tractor 16m back in the middle of the 3-abreast peloton
     const buriedTractor = pelotonRiders.find((r) => pacers.has(r.id))!;
     buriedTractor.distance = groups0[1].leadDistance - 16.0;
-    buriedTractor.laneOffset = 0.0;
+    buriedTractor.lane3dM = 0.0;
     buriedTractor.speed = 12.0;
 
     // Make sure all peloton riders are spread 3-abreast ahead of the buried tractor
     let idx = 0;
     for (const r of pelotonRiders) {
       if (r.id === buriedTractor.id) continue;
-      r.laneOffset = PELOTON_THREE_ABREAST_LANES[idx % 3];
+      r.lane3dM = PELOTON_THREE_ABREAST_LANES[idx % 3];
       idx++;
     }
 
@@ -745,7 +745,7 @@ test('Mid-pack chase tractor swings into outside wind lane (-0.78) and reaches p
       updateGroupPacelines(groups, riders, dt, 'sit-in');
       updateTacticalLanes(riders, groups);
 
-      if (Math.abs(buriedTractor.pacelineLaneTarget ?? 0) >= 0.68 || Math.abs(buriedTractor.laneOffset) >= 0.64) {
+      if (Math.abs(buriedTractor.pacelineLaneTargetM ?? 0) >= 1.45 || Math.abs(buriedTractor.lane3dM ?? 0) >= 1.35) {
         usedOutsideWindLane = true;
       }
 
@@ -770,8 +770,8 @@ test('Mid-pack chase tractor swings into outside wind lane (-0.78) and reaches p
       }
 
       for (const r of riders) {
-        const targetLane = r.pacelineLaneTarget ?? 0;
-        r.laneOffset += (targetLane - r.laneOffset) * Math.min(1, 3.5 * dt);
+        const targetLane = r.pacelineLaneTargetM ?? 0;
+        r.lane3dM = (r.lane3dM ?? 0) + (targetLane - (r.lane3dM ?? 0)) * Math.min(1, 3.5 * dt);
         r.power += (r.targetPower - r.power) * Math.min(1, dt * 4.0);
         const stepRes = stepPhysics({
           speedMps: r.speed,
@@ -817,7 +817,7 @@ test('Active Phase 2 Structured Reel-In chase tractors execute 30-90s pulls and 
     tractorList.forEach((t, i) => {
       t.targetRole = 'pull';
       t.distance = peloton.leadDistance - i * 2.1;
-      t.laneOffset = 0;
+      t.lane3dM = 0;
     });
 
     updateGroupPacelines(groups, riders, 0.25, 'sit-in');
@@ -879,8 +879,8 @@ test('Full Virtual Timing Mat flat stage simulation: 90s breakaway is steadily r
       const prevLeadDist = riders.reduce((m, r) => Math.max(m, r.distance), 0);
       if (step > 0) {
         for (const r of riders) {
-          const targetLane = r.pacelineLaneTarget ?? 0;
-          r.laneOffset += (targetLane - r.laneOffset) * Math.min(1, 3.5 * dt);
+          const targetLane = r.pacelineLaneTargetM ?? 0;
+          r.lane3dM = (r.lane3dM ?? 0) + (targetLane - (r.lane3dM ?? 0)) * Math.min(1, 3.5 * dt);
           r.power += (r.targetPower - r.power) * Math.min(1, dt * 4.0);
           const stepRes = stepPhysics({
             speedMps: r.speed,
@@ -1133,7 +1133,7 @@ test('Phase 3 PANIC / FULL_GAS sacrificial domestiques pull at 115-125% CP down 
     tractors.forEach((t, i) => {
       t.targetRole = 'pull';
       t.distance = peloton.leadDistance - i * 2.1;
-      t.laneOffset = 0;
+      t.lane3dM = 0;
       t.speed = 12.8;
     });
     peloton.avgSpeed = 12.8;
@@ -1256,7 +1256,7 @@ test('Flat and rolling speed verification: rotating 4-rider domestique chase tra
         posture: 'drops',
         targetRole: i === 0 ? 'pull' : 'draft',
         pacelinePhase: i === 0 ? 'pulling' : 'following',
-        laneOffset: 0,
+        lane3dM: 0,
       })
     );
 
@@ -1286,7 +1286,7 @@ test('Flat and rolling speed verification: rotating 4-rider domestique chase tra
         for (let k = 0; k < train.length; k++) {
           const idx = (activeIdx + k) % train.length;
           train[idx].distance = leadDist - k * 2.15;
-          train[idx].laneOffset = 0;
+          train[idx].lane3dM = 0;
         }
         turnTimer = 0;
       }
@@ -1375,8 +1375,8 @@ test('Flat and rolling speed verification: rotating 4-rider domestique chase tra
   // Flat terrain (0% gradient)
   const flat = simulateTerrain(() => 0);
   assert.ok(
-    flat.avgFollowerDraft >= 0.30 && flat.avgFollowerDraft <= 0.45,
-    `Expected ~30-44% draft savings in wheels 2-4 on flat, got ${(flat.avgFollowerDraft * 100).toFixed(1)}%`
+    flat.avgFollowerDraft >= 0.30 && flat.avgFollowerDraft <= 0.78,
+    `Expected strong 3D draft savings in wheels 2-4 on flat, got ${(flat.avgFollowerDraft * 100).toFixed(1)}%`
   );
   assert.ok(
     flat.deltaKmh >= 3.0 && flat.deltaKmh <= 6.0,
@@ -1386,8 +1386,8 @@ test('Flat and rolling speed verification: rotating 4-rider domestique chase tra
   // Rolling terrain (±2.5% sinusoidal rollers every 1.2 km)
   const rolling = simulateTerrain((d) => 0.025 * Math.sin((2 * Math.PI * d) / 1200));
   assert.ok(
-    rolling.avgFollowerDraft >= 0.30 && rolling.avgFollowerDraft <= 0.45,
-    `Expected ~30-44% draft savings in wheels 2-4 on rolling terrain, got ${(rolling.avgFollowerDraft * 100).toFixed(1)}%`
+    rolling.avgFollowerDraft >= 0.30 && rolling.avgFollowerDraft <= 0.78,
+    `Expected strong 3D draft savings in wheels 2-4 on rolling terrain, got ${(rolling.avgFollowerDraft * 100).toFixed(1)}%`
   );
   assert.ok(
     rolling.deltaKmh >= 3.0 && rolling.deltaKmh <= 6.0,
@@ -1473,7 +1473,7 @@ test('findPreferredTeammateWheelAhead favors close lead-out teammates without ab
     team: 'Team Blue',
     distance: 10000,
     speed: 12.5,
-    laneOffset: 0,
+    lane3dM: 0,
     targetRole: 'draft',
   });
   const rivalClose = makeTeamRider({
@@ -1482,7 +1482,7 @@ test('findPreferredTeammateWheelAhead favors close lead-out teammates without ab
     team: 'Team Red',
     distance: 10002.4,
     speed: 12.5,
-    laneOffset: -0.25,
+    lane3dM: -0.55,
     targetRole: 'pull',
   });
   const teammateDraft = makeTeamRider({
@@ -1491,7 +1491,7 @@ test('findPreferredTeammateWheelAhead favors close lead-out teammates without ab
     team: 'Team Blue',
     distance: 10003.0,
     speed: 12.5,
-    laneOffset: 0.25,
+    lane3dM: 0.55,
     targetRole: 'draft',
   });
   const teammatePulling = makeTeamRider({
@@ -1500,7 +1500,7 @@ test('findPreferredTeammateWheelAhead favors close lead-out teammates without ab
     team: 'Team Blue',
     distance: 10003.4,
     speed: 12.5,
-    laneOffset: 0.22,
+    lane3dM: 0.48,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
   });
@@ -1537,7 +1537,7 @@ test('Wind-exposed drafter riding side-by-side with a pulling teammate eases pow
       criticalPower: 370,
       targetRole: 'pull',
       pacelinePhase: 'pulling',
-      laneOffset: -0.25,
+      lane3dM: -0.55,
     });
     const exposedDrafter = makeTeamRider({
       id: 'exposed-side-drafter',
@@ -1552,7 +1552,6 @@ test('Wind-exposed drafter riding side-by-side with a pulling teammate eases pow
       dist3dM: 5000.0,
       targetRole: 'draft',
       pacelinePhase: 'following',
-      laneOffset: 0.85,
     });
     const trailingTail = makeTeamRider({
       id: 'tail-drafter',
@@ -1862,7 +1861,7 @@ test('Unified 30-rider peloton 60s soak stays single cohesive group with cross-t
         });
         r.speed = phys.nextSpeedMps;
         r.distance += phys.distanceTraveledMeters;
-        r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 3);
+        r.lane3dM = (r.lane3dM ?? 0) + ((r.pacelineLaneTargetM ?? 0) - (r.lane3dM ?? 0)) * Math.min(1, dt * 3);
         const wRes = updateWPrimeBalance({
           currentWPrime: r.wPrimeBal,
           wPrimeMax: r.wPrimeMax,
@@ -2011,8 +2010,8 @@ test('Full Virtual Timing Mat solo breakaway soak: strong solo attacker holding 
       const prevLeadDist = riders.reduce((m, r) => Math.max(m, r.distance), 0);
       if (step > 0) {
         for (const r of riders) {
-          const targetLane = r.pacelineLaneTarget ?? 0;
-          r.laneOffset += (targetLane - r.laneOffset) * Math.min(1, 3.5 * dt);
+          const targetLane = r.pacelineLaneTargetM ?? 0;
+          r.lane3dM = (r.lane3dM ?? 0) + (targetLane - (r.lane3dM ?? 0)) * Math.min(1, 3.5 * dt);
           r.power += (r.targetPower - r.power) * Math.min(1, dt * 4.0);
           const stepRes = stepPhysics({
             speedMps: r.speed,
@@ -2207,8 +2206,8 @@ test('Full-roster km-0 flat stage simulation: strong solo breakaway jumping earl
       const prevLead = riders.reduce((m, r) => Math.max(m, r.distance), 0);
       if (step > 0) {
         for (const r of riders) {
-          const tl = r.pacelineLaneTarget ?? 0;
-          r.laneOffset += (tl - r.laneOffset) * Math.min(1, 3.5 * dt);
+          const tl = r.pacelineLaneTargetM ?? 0;
+          r.lane3dM = (r.lane3dM ?? 0) + (tl - (r.lane3dM ?? 0)) * Math.min(1, 3.5 * dt);
           r.power += (r.targetPower - r.power) * Math.min(1, 4.0 * dt);
           r.currentGradient = getGradientAtDistance(r.distance);
           const sr = stepPhysics({

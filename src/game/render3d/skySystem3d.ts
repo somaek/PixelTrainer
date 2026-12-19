@@ -6,8 +6,7 @@
 import * as THREE from 'three';
 import type { RouteTheme, SceneryBiomeId } from '../types.ts';
 import { normalizeSceneryPresetId } from '../scenerySelector.ts';
-import type { Render3DStylePreset } from './roadMeshBuilder.ts';
-import type { SkyCloudQuality3D } from './graphicsQuality3d.ts';
+import type { SkyCloudQuality3D } from './graphicsPresets.ts';
 import {
   DEFAULT_DAYTIME_WEATHER,
   type DaytimeWeatherState,
@@ -311,20 +310,13 @@ interface WeatherAtmosphereProfile {
   biomeRetention: number; // 1.0 = pure biome sky, 0.10 = mostly weather-overcast sky
   sunColorOverride: string;
   sunColorMix: number;
-  sunIntensityGC: number;
-  sunIntensityN64: number;
-  hemiIntensityGC: number;
-  hemiIntensityN64: number;
-  fillIntensityGC: number;
-  fillIntensityN64: number;
-  fogNearGC: number;
-  fogFarGC: number;
-  fogNearN64: number;
-  fogFarN64: number;
-  fogDensityGC: number;
-  fogDensityN64: number;
-  hazeDepthDensityGC: number;
-  hazeDepthDensityN64: number;
+  sunIntensity: number;
+  hemiIntensity: number;
+  fillIntensity: number;
+  fogNear: number;
+  fogFar: number;
+  fogDensity: number;
+  hazeDepthDensity: number;
   valleyMistDensity: number;
   valleyFalloffM: number;
   hazeDesatStrength: number;
@@ -348,20 +340,13 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     biomeRetention: 1.0,
     sunColorOverride: '#fff8e6',
     sunColorMix: 0.0,
-    sunIntensityGC: 2.68,
-    sunIntensityN64: 2.38,
-    hemiIntensityGC: 1.56,
-    hemiIntensityN64: 1.42,
-    fillIntensityGC: 0.50,
-    fillIntensityN64: 0.44,
-    fogNearGC: 1200,
-    fogFarGC: 24500,
-    fogNearN64: 1000,
-    fogFarN64: 20500,
-    fogDensityGC: 0.000100,
-    fogDensityN64: 0.000120,
-    hazeDepthDensityGC: 0.000016,
-    hazeDepthDensityN64: 0.000022,
+    sunIntensity: 2.68,
+    hemiIntensity: 1.56,
+    fillIntensity: 0.50,
+    fogNear: 1200,
+    fogFar: 24500,
+    fogDensity: 0.000100,
+    hazeDepthDensity: 0.000016,
     valleyMistDensity: 0.000042,
     valleyFalloffM: 260,
     hazeDesatStrength: 0.34,
@@ -383,20 +368,13 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     biomeRetention: 0.92,
     sunColorOverride: '#fff6e2',
     sunColorMix: 0.05,
-    sunIntensityGC: 2.34,
-    sunIntensityN64: 2.08,
-    hemiIntensityGC: 1.66,
-    hemiIntensityN64: 1.50,
-    fillIntensityGC: 0.58,
-    fillIntensityN64: 0.50,
-    fogNearGC: 1050,
-    fogFarGC: 21500,
-    fogNearN64: 880,
-    fogFarN64: 18000,
-    fogDensityGC: 0.000116,
-    fogDensityN64: 0.000138,
-    hazeDepthDensityGC: 0.000020,
-    hazeDepthDensityN64: 0.000026,
+    sunIntensity: 2.34,
+    hemiIntensity: 1.66,
+    fillIntensity: 0.58,
+    fogNear: 1050,
+    fogFar: 21500,
+    fogDensity: 0.000116,
+    hazeDepthDensity: 0.000020,
     valleyMistDensity: 0.000056,
     valleyFalloffM: 300,
     hazeDesatStrength: 0.42,
@@ -418,20 +396,13 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     biomeRetention: 0.16,
     sunColorOverride: '#edf2f8',
     sunColorMix: 0.78,
-    sunIntensityGC: 1.08,
-    sunIntensityN64: 0.96,
-    hemiIntensityGC: 2.06,
-    hemiIntensityN64: 1.88,
-    fillIntensityGC: 0.78,
-    fillIntensityN64: 0.70,
-    fogNearGC: 820,
-    fogFarGC: 15500,
-    fogNearN64: 680,
-    fogFarN64: 13000,
-    fogDensityGC: 0.000165,
-    fogDensityN64: 0.000196,
-    hazeDepthDensityGC: 0.000034,
-    hazeDepthDensityN64: 0.000044,
+    sunIntensity: 1.08,
+    hemiIntensity: 2.06,
+    fillIntensity: 0.78,
+    fogNear: 820,
+    fogFar: 15500,
+    fogDensity: 0.000165,
+    hazeDepthDensity: 0.000034,
     valleyMistDensity: 0.000095,
     valleyFalloffM: 380,
     hazeDesatStrength: 0.58,
@@ -453,20 +424,13 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     biomeRetention: 0.22,
     sunColorOverride: '#f4f6f2',
     sunColorMix: 0.62,
-    sunIntensityGC: 1.32,
-    sunIntensityN64: 1.18,
-    hemiIntensityGC: 1.96,
-    hemiIntensityN64: 1.78,
-    fillIntensityGC: 0.74,
-    fillIntensityN64: 0.66,
-    fogNearGC: 420,
-    fogFarGC: 6600,
-    fogNearN64: 350,
-    fogFarN64: 5500,
-    fogDensityGC: 0.000400,
-    fogDensityN64: 0.000475,
-    hazeDepthDensityGC: 0.000130,
-    hazeDepthDensityN64: 0.000165,
+    sunIntensity: 1.32,
+    hemiIntensity: 1.96,
+    fillIntensity: 0.74,
+    fogNear: 420,
+    fogFar: 6600,
+    fogDensity: 0.000400,
+    hazeDepthDensity: 0.000130,
     valleyMistDensity: 0.000280,
     valleyFalloffM: 520,
     hazeDesatStrength: 0.68,
@@ -488,20 +452,13 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     biomeRetention: 0.08,
     sunColorOverride: '#d9e3ee',
     sunColorMix: 0.88,
-    sunIntensityGC: 0.74,
-    sunIntensityN64: 0.66,
-    hemiIntensityGC: 1.68,
-    hemiIntensityN64: 1.52,
-    fillIntensityGC: 0.62,
-    fillIntensityN64: 0.56,
-    fogNearGC: 600,
-    fogFarGC: 10800,
-    fogNearN64: 500,
-    fogFarN64: 9000,
-    fogDensityGC: 0.000240,
-    fogDensityN64: 0.000285,
-    hazeDepthDensityGC: 0.000075,
-    hazeDepthDensityN64: 0.000098,
+    sunIntensity: 0.74,
+    hemiIntensity: 1.68,
+    fillIntensity: 0.62,
+    fogNear: 600,
+    fogFar: 10800,
+    fogDensity: 0.000240,
+    hazeDepthDensity: 0.000075,
     valleyMistDensity: 0.000165,
     valleyFalloffM: 460,
     hazeDesatStrength: 0.70,
@@ -523,20 +480,13 @@ const WEATHER_PROFILES: Record<WeatherPresetId, WeatherAtmosphereProfile> = {
     biomeRetention: 0.12,
     sunColorOverride: '#f4f8fc',
     sunColorMix: 0.80,
-    sunIntensityGC: 1.24,
-    sunIntensityN64: 1.12,
-    hemiIntensityGC: 2.16,
-    hemiIntensityN64: 1.96,
-    fillIntensityGC: 0.82,
-    fillIntensityN64: 0.74,
-    fogNearGC: 520,
-    fogFarGC: 9000,
-    fogNearN64: 440,
-    fogFarN64: 7500,
-    fogDensityGC: 0.000290,
-    fogDensityN64: 0.000345,
-    hazeDepthDensityGC: 0.000105,
-    hazeDepthDensityN64: 0.000138,
+    sunIntensity: 1.24,
+    hemiIntensity: 2.16,
+    fillIntensity: 0.82,
+    fogNear: 520,
+    fogFar: 9000,
+    fogDensity: 0.000290,
+    hazeDepthDensity: 0.000105,
     valleyMistDensity: 0.000220,
     valleyFalloffM: 500,
     hazeDesatStrength: 0.66,
@@ -569,7 +519,6 @@ uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform float uSunDiscIntensity;
 uniform float uMieIntensity;
-uniform float uBandingSteps;
 uniform float uCloudCover;
 uniform float uCloudDetailLevel;
 uniform vec3 uCloudDeckColor;
@@ -658,13 +607,6 @@ void main() {
     cloudCol += uSunColor * sunBreak;
 
     sky = mix(sky, cloudCol, deckAlpha);
-  }
-
-  // Subtle retro N64 5-bit/6-bit sky gradient color banding when enabled
-  if (uBandingSteps > 0.5) {
-    vec3 perc = sqrt(max(sky, vec3(0.0)));
-    perc = floor(perc * uBandingSteps + 0.5) / uBandingSteps;
-    sky = perc * perc;
   }
 
   gl_FragColor = vec4(sky, 1.0);
@@ -832,7 +774,7 @@ function copyInternalAtmosphere(
 }
 
 /**
- * Procedural N64 / GameCube 3D atmospheric sky dome with procedural FBM shader clouds,
+ * Procedural 3D atmospheric sky dome with procedural FBM shader clouds,
  * dynamic daytime weather atmosphere, and lightweight camera-centered rain/snow particles.
  */
 export class SkySystem3D {
@@ -863,7 +805,6 @@ export class SkySystem3D {
   // State & smooth atmosphere transition
   private biomeId: SceneryBiomeId = 'french-countryside';
   private weather: DaytimeWeatherState = { ...DEFAULT_DAYTIME_WEATHER };
-  private stylePreset: Render3DStylePreset = 'gamecube';
   private cloudQuality: SkyCloudQuality3D = 'full';
 
   private readonly currentAtmo: InternalAtmosphereState = createInternalAtmosphere();
@@ -926,7 +867,6 @@ export class SkySystem3D {
         uSunColor: { value: this.currentAtmo.sunColor.clone() },
         uSunDiscIntensity: { value: this.currentAtmo.sunDiscIntensity },
         uMieIntensity: { value: this.currentAtmo.mieIntensity },
-        uBandingSteps: { value: 0.0 },
         uCloudCover: { value: this.currentAtmo.cloudCoverage },
         uCloudDetailLevel: { value: 2.0 },
         uCloudDeckColor: { value: this.currentAtmo.cloudDeckColor.clone() },
@@ -970,7 +910,7 @@ export class SkySystem3D {
     this.snowTex = createSnowflakeTexture();
     this.snowMat = new THREE.PointsMaterial({
       color: 0xf4f9ff,
-      size: 0.28,
+      size: 0.30,
       map: this.snowTex,
       transparent: true,
       opacity: 0.88,
@@ -1021,24 +961,6 @@ export class SkySystem3D {
     if (immediate) {
       this.snapToTargetAtmosphere();
     }
-  }
-
-  public setStylePreset(preset: Render3DStylePreset): void {
-    this.stylePreset = preset;
-    const isN64 = preset === 'n64';
-
-    this.skyMat.uniforms.uBandingSteps.value = isN64 ? 28.0 : 0.0;
-
-    // Crisp retro square pixels in N64 snow vs soft radial flakes in GameCube
-    const desiredSnowMap = isN64 ? null : this.snowTex;
-    if (this.snowMat.map !== desiredSnowMap) {
-      this.snowMat.map = desiredSnowMap;
-      this.snowMat.size = isN64 ? 0.24 : 0.30;
-      this.snowMat.needsUpdate = true;
-    }
-
-    this.recomputeTargetAtmosphere();
-    this.snapToTargetAtmosphere();
   }
 
   public getAtmosphere(): ResolvedAtmosphere3D {
@@ -1227,7 +1149,6 @@ export class SkySystem3D {
     const biome = BIOME_SKY_PALETTES[this.biomeId] ?? BIOME_SKY_PALETTES['french-countryside'];
     const profile = WEATHER_PROFILES[this.weather.preset] ?? WEATHER_PROFILES['partly-cloudy'];
     const overcastProfile = WEATHER_PROFILES.overcast;
-    const isN64 = this.stylePreset === 'n64';
 
     const coverT = clamp(this.weather.cloudCoverPct / 100, 0, 1);
     const cloudCoverage = clamp(
@@ -1303,12 +1224,12 @@ export class SkySystem3D {
     }
     this.targetAtmo.cloudCoverage = cloudCoverage;
 
-    const baseSun = isN64 ? profile.sunIntensityN64 : profile.sunIntensityGC;
-    const baseHemi = isN64 ? profile.hemiIntensityN64 : profile.hemiIntensityGC;
-    const baseFill = isN64 ? profile.fillIntensityN64 : profile.fillIntensityGC;
-    const ocSun = isN64 ? overcastProfile.sunIntensityN64 : overcastProfile.sunIntensityGC;
-    const ocHemi = isN64 ? overcastProfile.hemiIntensityN64 : overcastProfile.hemiIntensityGC;
-    const ocFill = isN64 ? overcastProfile.fillIntensityN64 : overcastProfile.fillIntensityGC;
+    const baseSun = profile.sunIntensity;
+    const baseHemi = profile.hemiIntensity;
+    const baseFill = profile.fillIntensity;
+    const ocSun = overcastProfile.sunIntensity;
+    const ocHemi = overcastProfile.hemiIntensity;
+    const ocFill = overcastProfile.fillIntensity;
 
     this.targetAtmo.sunIntensity =
       baseSun + (ocSun - baseSun) * overcastBlend + sunBoost * 0.34;
@@ -1317,19 +1238,17 @@ export class SkySystem3D {
     this.targetAtmo.fillIntensity =
       baseFill + (ocFill - baseFill) * overcastBlend - sunBoost * 0.06;
 
-    const baseFogNear = isN64 ? profile.fogNearN64 : profile.fogNearGC;
-    const baseFogFar = isN64 ? profile.fogFarN64 : profile.fogFarGC;
-    const baseFogDensity = isN64 ? profile.fogDensityN64 : profile.fogDensityGC;
-    const ocFogNear = isN64 ? overcastProfile.fogNearN64 : overcastProfile.fogNearGC;
-    const ocFogFar = isN64 ? overcastProfile.fogFarN64 : overcastProfile.fogFarGC;
-    const ocFogDensity = isN64 ? overcastProfile.fogDensityN64 : overcastProfile.fogDensityGC;
+    const baseFogNear = profile.fogNear;
+    const baseFogFar = profile.fogFar;
+    const baseFogDensity = profile.fogDensity;
+    const ocFogNear = overcastProfile.fogNear;
+    const ocFogFar = overcastProfile.fogFar;
+    const ocFogDensity = overcastProfile.fogDensity;
 
     this.targetAtmo.fogNear = baseFogNear + (ocFogNear - baseFogNear) * overcastBlend;
     this.targetAtmo.fogFar = baseFogFar + (ocFogFar - baseFogFar) * overcastBlend;
     this.targetAtmo.fogDensity = baseFogDensity + (ocFogDensity - baseFogDensity) * overcastBlend;
-    this.targetAtmo.hazeDepthDensity = isN64
-      ? profile.hazeDepthDensityN64
-      : profile.hazeDepthDensityGC;
+    this.targetAtmo.hazeDepthDensity = profile.hazeDepthDensity;
     const isDryAridBiome = this.biomeId === 'arid' || this.biomeId === 'desert';
     const isSunnyPreset =
       this.weather.preset === 'clear' || this.weather.preset === 'partly-cloudy';

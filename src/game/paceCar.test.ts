@@ -119,7 +119,7 @@ test('stepNeutralPaceCar obeys 65kg grade physics, transitions at KM 0, and exit
   assert.ok(powerNearEnd >= 340, `Power ramped close to 350W before KM 0 (was ${powerNearEnd})`);
   assert.equal(shortCar.active, false);
   assert.equal(shortCar.visible, false, 'Pace car fades out after 3s post-KM 0 exit');
-  assert.ok(shortCar.laneOffset <= -0.65, 'Pace car pulls off onto shoulder during exit');
+  assert.ok(shortCar.laneM <= -2.0, 'Pace car pulls off onto shoulder during exit');
 });
 
 test('enforceNeutralPaceCarCeiling keeps riders behind bumper while active and releases after KM 0', () => {

@@ -38,7 +38,7 @@ export const CORNER_LOOKAHEAD_MAX_M = 50.0;
 export const ROTATE_OFF_WIDE_OFFSET_M = 2.15;
 export const MIN_LONG_M = 2.00;
 export const HARD_CORE_LAT_M = 0.48;
-export const SOFT_BUFFER_LAT_M = 0.82;
+export const SOFT_BUFFER_LAT_M = 0.70;
 export const MIN_LAT_M = 0.88;
 export const MIN_LAT_SPRINT_M = 0.70;
 export const MAX_VISUAL_DIST_OFFSET_M = 2.60;
@@ -59,7 +59,7 @@ const NORMAL_MAX_LAT_ACCEL_MPS2 = 1.4;
 const SLOT_BREATHE_SMOOTH_RATE = 3.5;
 const SEPARATION_PASSES = 3;
 
-const SEP_MAX_LAT_VEL_MPS = 1.25;
+const SEP_MAX_LAT_VEL_MPS = 0.90;
 const SEP_MAX_LONG_VEL_MPS = 1.1;
 const RENDER_LANE_SMOOTH_RATE = 3.2;
 const RENDER_LANE_MAX_VEL_MPS = 1.15;
@@ -74,7 +74,12 @@ const CALM_STEER_GAIN = 1.35;
 const CALM_RENDER_LANE_MAX_VEL_MPS = 0.65;
 const CALM_LEADER_TRACK_DEADBAND_M = 0.14;
 const CALM_POS_DEADBAND_M = 0.04;
-const FIRST_PERSON_MIN_LAT_M = 0.98;
+export const DRAFT_SEEK_MIN_THRESHOLD = 0.25;
+export const ENABLE_REAR_CORRIDOR_YIELDING = false;
+export const AUTO_MOVING_UP_SPEED_DELTA_MPS = 0.90;
+export const AUTO_MOVING_UP_ACCEL_DELTA_MPS2 = 0.25;
+export const AUTO_MOVING_UP_HOLD_SEC = 0.40;
+const FIRST_PERSON_MIN_LAT_M = 0.84;
 const MAX_DRAFT_CANDIDATES = 15;
 
 const ARCHETYPE_CODE_PACELINE = 0;
@@ -231,8 +236,10 @@ export interface PackRiderSpatialState {
   lookaheadCornerCurv: number;
   isIntentionalMovingUp: boolean;
   isMovingUp: boolean;
+  autoMovingUpSurgeTimerSec: number;
   isPushingThroughTraffic: boolean;
   isDraftingOrCruising: boolean;
+  isHoldingDraftLine: boolean;
   envMinM: number;
   envMaxM: number;
   targetLaneM: number;
@@ -408,7 +415,11 @@ export class PackPositioning3D {
             : Number.isFinite(rider.distance)
             ? rider.distance
             : 0;
-        const st = this.getOrInitState(riderKey, rawDistM, rider.laneOffset || 0);
+        const st = this.getOrInitState(
+          riderKey,
+          rawDistM,
+          typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM) ? rider.lane3dM : 0
+        );
         st.lastSeenFrame = this.frameCounter;
         st.activeIdx = i;
         st.rawDistM = rawDistM;
@@ -460,7 +471,11 @@ export class PackPositioning3D {
           : Number.isFinite(rider.distance)
           ? rider.distance
           : 0;
-      const st = this.getOrInitState(riderKey, rawDistM, rider.laneOffset || 0);
+      const st = this.getOrInitState(
+        riderKey,
+        rawDistM,
+        typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM) ? rider.lane3dM : 0
+      );
 
       st.lastSeenFrame = this.frameCounter;
       st.activeIdx = i;
@@ -491,6 +506,7 @@ export class PackPositioning3D {
         st.dropBackSide = 0;
         st.pacelineCol = 0;
         st.wasPullingRecentlySec = 0;
+        st.autoMovingUpSurgeTimerSec = 0;
         st.forceWakeSearch = false;
       } else {
         st.smoothBaseDistM = rawDistM;
@@ -1003,6 +1019,7 @@ export class PackPositioning3D {
       const size = end - start;
 
       let sumSpeed = 0;
+      let sumAccel = 0;
       let sumGrade = 0;
       let anyGroupRide = false;
       let anySprintOrTrain = false;
@@ -1013,6 +1030,7 @@ export class PackPositioning3D {
         const idx = this.sortedIndices[r];
         const st = this.activeStates[idx]!;
         sumSpeed += st.speedMps;
+        sumAccel += st.accelMps2;
         sumGrade += st.grade;
         if (st.isGroupRide) anyGroupRide = true;
         if (st.isSprinting || st.isInActiveSprintTrain) anySprintOrTrain = true;
@@ -1041,6 +1059,7 @@ export class PackPositioning3D {
       }
 
       const avgSpeed = sumSpeed / size;
+      const avgAccel = sumAccel / size;
       const avgGrade = sumGrade / size;
       const isNeutralizedGroup = !anyGroupRide && neutralizedCount * 2 >= size;
 
@@ -1255,6 +1274,16 @@ export class PackPositioning3D {
           st.dropBackSide = 0;
         }
 
+        const hasAutoMoveUpSurge =
+          (st.speedMps - avgSpeed >= AUTO_MOVING_UP_SPEED_DELTA_MPS && !st.isWheelLocked) ||
+          st.accelMps2 - avgAccel >= AUTO_MOVING_UP_ACCEL_DELTA_MPS2;
+        if (hasAutoMoveUpSurge && !st.effectiveRotatingOff && !st.isSprinting && !st.isAttacking) {
+          st.autoMovingUpSurgeTimerSec = Math.min(2.0, st.autoMovingUpSurgeTimerSec + dt);
+        } else {
+          st.autoMovingUpSurgeTimerSec = Math.max(0, st.autoMovingUpSurgeTimerSec - dt * 2.5);
+        }
+        const autoMovingUpTriggered = st.autoMovingUpSurgeTimerSec >= AUTO_MOVING_UP_HOLD_SEC;
+
         st.isMovingUp =
           !st.effectiveRotatingOff &&
           !st.isSprinting &&
@@ -1266,8 +1295,7 @@ export class PackPositioning3D {
             st.playerLaneSideDir !== 0 ||
             st.sprintTrainStatus === 'FORMING_TRAIN' ||
             (st.isPulling && st.rankFromFront > 0) ||
-            (st.speedMps - avgSpeed >= 0.45 && !st.isWheelLocked) ||
-            st.accelMps2 >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2);
+            autoMovingUpTriggered);
 
         const env = st.offsetEnvelope;
         let maxNeg = 0.45 * env;
@@ -1359,7 +1387,7 @@ export class PackPositioning3D {
             let blockedByTightWheelHolder = false;
             if (
               !(st.isWheelLocked && st.wheelLockLeaderId === colASt.riderKey) &&
-              Math.abs(st.laneM - colASt.laneM) > 0.65
+              Math.abs(st.laneM - colASt.laneM) > (st.pacelineCol === 1 ? 0.35 : 0.65)
             ) {
               for (let nr = r - 1; nr >= start; nr--) {
                 const nSt = this.activeStates[this.sortedIndices[nr]]!;
@@ -1663,6 +1691,7 @@ export class PackPositioning3D {
         st.sprintTrainStatus !== 'FORMING_TRAIN' &&
         st.sprintTrainStatus !== 'PEELING_OFF';
       st.isDraftingOrCruising = isDraftingOrCruising;
+      if (!isDraftingOrCruising) st.isHoldingDraftLine = false;
       st.envMinM = envMin;
       st.envMaxM = envMax;
 
@@ -2784,8 +2813,29 @@ export class PackPositioning3D {
           (idx & 3) === (this.frameCounter & 3);
         st.forceWakeSearch = false;
 
+        const canHoldDraftLine =
+          isDraftingOrCruising &&
+          !st.isMovingUp &&
+          !st.isAttacking &&
+          !st.isChasing &&
+          !st.isSprinting &&
+          !st.isInActiveSprintTrain &&
+          !st.isActivelyChasing &&
+          !st.activeDutyFilterActive &&
+          st.surgeSlipTimerSec <= 0 &&
+          st.playerLaneSideDir === 0 &&
+          st.passTargetId === null &&
+          st.cornerSeverity <= 0.05 &&
+          st.laneM >= envMin - 0.18 &&
+          st.laneM <= envMax + 0.18 &&
+          st.protectTargetKey === null;
+
         if (!runFullWakeSearch) {
-          let heldLane = clamp(st.targetLaneM, minLane, maxLane);
+          if (canHoldDraftLine && st.isHoldingDraftLine && !prevLeaderRotatedOff) {
+            desiredLane = clamp(st.laneM, envMin, envMax);
+          } else {
+            st.isHoldingDraftLine = false;
+            let heldLane = clamp(st.targetLaneM, minLane, maxLane);
           if (st.draftLeaderId !== null) {
             const leadSt = this.stateMap.get(st.draftLeaderId);
             if (leadSt && leadSt.lastSeenFrame === this.frameCounter) {
@@ -2861,6 +2911,7 @@ export class PackPositioning3D {
             }
           }
           desiredLane = heldLane;
+          }
         } else {
         // Pre-collect upstream wake contributors (capped to 18 nearest; pacelines detect puller down to 0.30m ahead)
         let localUpCount = 0;
@@ -2947,6 +2998,7 @@ export class PackPositioning3D {
         }
 
         if (localUpCount === 0) {
+          st.isHoldingDraftLine = false;
           st.draftLeaderId = null;
           if (st.playerLaneSideDir !== 0) {
             desiredLane = sideOuterTargetM;
@@ -3743,22 +3795,40 @@ export class PackPositioning3D {
             prevLeaderRotatedOff ||
             escapingOpenWind ||
             isOutsideSoftBand;
-          if (
-            this.frameCounter > 1 &&
-            st.hasRenderedOnce &&
-            curCandIdx >= 0 &&
-            bestCandIdx !== curCandIdx &&
-            !isUrgentOverride
-          ) {
-            const hasCollisionOnCur = curCandOverlap >= 0.35;
-            const beatsMargin = bestScore >= curCandScore + WHEEL_LOCK_MIN_SCORE_GAIN;
-            const cooldownReady = st.laneTargetCooldownSec <= 0 || hasCollisionOnCur;
-            if (!cooldownReady || !beatsMargin) {
-              bestCandIdx = curCandIdx;
-              bestCandWakeLeaderKey =
-                this.candidateTopWakeKeys[curCandIdx] ??
-                this.candidateLeaderIds[curCandIdx] ??
-                st.draftLeaderId;
+          const curLaneFrontalWake = this.candidateFrontalWake[0];
+          const curLaneOverlap = this.candidateOverlap[0];
+          const holdCurrentLaneForDraft =
+            canHoldDraftLine &&
+            !prevLeaderRotatedOff &&
+            curLaneOverlap < 0.35 &&
+            curLaneFrontalWake >= DRAFT_SEEK_MIN_THRESHOLD;
+
+          if (holdCurrentLaneForDraft) {
+            bestCandIdx = 0;
+            bestCandWakeLeaderKey =
+              this.candidateTopWakeKeys[0] ??
+              this.candidateLeaderIds[0] ??
+              st.draftLeaderId;
+            st.isHoldingDraftLine = true;
+          } else {
+            st.isHoldingDraftLine = false;
+            if (
+              this.frameCounter > 1 &&
+              st.hasRenderedOnce &&
+              curCandIdx >= 0 &&
+              bestCandIdx !== curCandIdx &&
+              !isUrgentOverride
+            ) {
+              const hasCollisionOnCur = curCandOverlap >= 0.35;
+              const beatsMargin = bestScore >= curCandScore + WHEEL_LOCK_MIN_SCORE_GAIN;
+              const cooldownReady = st.laneTargetCooldownSec <= 0 || hasCollisionOnCur;
+              if (!cooldownReady || !beatsMargin) {
+                bestCandIdx = curCandIdx;
+                bestCandWakeLeaderKey =
+                  this.candidateTopWakeKeys[curCandIdx] ??
+                  this.candidateLeaderIds[curCandIdx] ??
+                  st.draftLeaderId;
+              }
             }
           }
 
@@ -3859,11 +3929,15 @@ export class PackPositioning3D {
               targetBase = clamp(targetBase, envMin, envMax);
             }
           }
-          desiredLane = clamp(
-            targetBase + leadAnticipation + microOffset,
-            minLane,
-            maxLane
-          );
+          if (holdCurrentLaneForDraft) {
+            desiredLane = clamp(st.laneM, envMin, envMax);
+          } else {
+            desiredLane = clamp(
+              targetBase + leadAnticipation + microOffset,
+              minLane,
+              maxLane
+            );
+          }
         }
         }
       }
@@ -3926,8 +4000,9 @@ export class PackPositioning3D {
             isPlayerSeekingOuterSide ||
             isEarlyMovingUpAvoidance ||
             st.hasBrokenOut ||
-            accelDelta >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2 ||
-            speedDelta >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS;
+            speedDelta >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS ||
+            (accelDelta >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2 &&
+              st.autoMovingUpSurgeTimerSec >= AUTO_MOVING_UP_HOLD_SEC);
 
           if (hasBreakoutSurge && Math.abs(other.laneM - st.laneM) < triggerLat) {
             passTarget = other;
@@ -4042,6 +4117,7 @@ export class PackPositioning3D {
       // sacrificing extra watts to push through (0.2m..4.8m back, within 1.05m laterally), proactively
       // nudge aside so trains stay cohesive instead of getting bumped or pinched mid-pass.
       if (
+        ENABLE_REAR_CORRIDOR_YIELDING &&
         hasActivePushOrTrainRider &&
         isDraftingOrCruising &&
         !st.isInActiveSprintTrain &&
@@ -4392,13 +4468,17 @@ export class PackPositioning3D {
             b.sprintTrainStatus === 'FORMING_TRAIN' ||
             a.isPushingThroughTraffic ||
             b.isPushingThroughTraffic;
+          const isActivePassPair =
+            a.passTargetId === b.riderKey || b.passTargetId === a.riderKey;
           const baseSoftLat =
             a.isSprinting || b.isSprinting
               ? MIN_LAT_SPRINT_M
+              : isActivePassPair
+              ? MIN_LAT_M
               : isTrainFormingOrPushPair
-              ? 0.70
+              ? 0.64
               : isNarrowSector
-              ? 0.76
+              ? 0.66
               : SOFT_BUFFER_LAT_M;
           const reqSoftLat = isFpPair ? Math.max(baseSoftLat, FIRST_PERSON_MIN_LAT_M) : baseSoftLat;
 
@@ -5534,7 +5614,7 @@ export class PackPositioning3D {
   private getOrInitState(
     riderKey: string,
     initialDistM: number,
-    rawLaneOffset: number
+    initialLaneM: number
   ): PackRiderSpatialState {
     let st = this.stateMap.get(riderKey);
     if (!st) {
@@ -5546,7 +5626,7 @@ export class PackPositioning3D {
       const weavePhase = ((seed >>> 19) % 628) * 0.01;
       const weaveFreq = 0.22 + ((seed >>> 5) % 19) * 0.01;
       const initialLane = clamp(
-        clamp(rawLaneOffset, -1.0, 1.0) * 2.2 + personalBiasM,
+        (Number.isFinite(initialLaneM) ? initialLaneM : 0) + personalBiasM,
         -2.8,
         2.8
       );
@@ -5692,8 +5772,10 @@ export class PackPositioning3D {
         lookaheadCornerCurv: 0,
         isIntentionalMovingUp: false,
         isMovingUp: false,
+        autoMovingUpSurgeTimerSec: 0,
         isPushingThroughTraffic: false,
         isDraftingOrCruising: true,
+        isHoldingDraftLine: false,
         envMinM: -ROAD_USABLE_HALF_WIDTH_M * PACK_SOFT_ENVELOPE_WIDTH_RATIO,
         envMaxM: ROAD_USABLE_HALF_WIDTH_M * PACK_SOFT_ENVELOPE_WIDTH_RATIO,
         targetLaneM: initialLane,

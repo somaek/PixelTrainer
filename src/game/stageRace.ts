@@ -1305,7 +1305,7 @@ export function instantiateStagePelotonFromRoster(
       attackCooldown: 0,
 
       pedalAngle: 0,
-      laneOffset: ((def.bib % 5) - 2) * 0.15,
+      lane3dM: Math.round(((def.bib % 5) - 2) * 0.33 * 100) / 100,
       statusEmoji: null,
       statusEmojiTimer: 0,
       recentSpeech: null,
@@ -1879,8 +1879,8 @@ export function serializeMidStageRiders(riders: RiderState[]): MidStageRiderSnap
     finishRank: r.finishRank,
     finishDeltaText: r.finishDeltaText,
     pedalAngle: Math.round(r.pedalAngle * 100) / 100,
-    laneOffset: Math.round(r.laneOffset * 100) / 100,
-    pacelineLaneTarget: r.pacelineLaneTarget,
+    lane3dM: Math.round((Number.isFinite(r.lane3dM) ? r.lane3dM : 0) * 100) / 100,
+    pacelineLaneTargetM: r.pacelineLaneTargetM,
     pacelinePhase: r.pacelinePhase,
     rotatingTimer: r.rotatingTimer,
     stageJob: r.stageJob,
@@ -2040,8 +2040,16 @@ export function restoreMidStageRiders(
       finishRank: snap.finishRank,
       finishDeltaText: snap.finishDeltaText,
       pedalAngle: snap.pedalAngle,
-      laneOffset: snap.laneOffset,
-      pacelineLaneTarget: snap.pacelineLaneTarget,
+      lane3dM:
+        typeof snap.lane3dM === 'number' && Number.isFinite(snap.lane3dM)
+          ? snap.lane3dM
+          : ((snap as { laneOffset?: number }).laneOffset ?? 0) * 2.2,
+      pacelineLaneTargetM:
+        typeof snap.pacelineLaneTargetM === 'number' && Number.isFinite(snap.pacelineLaneTargetM)
+          ? snap.pacelineLaneTargetM
+          : typeof (snap as { pacelineLaneTarget?: number }).pacelineLaneTarget === 'number'
+          ? (snap as { pacelineLaneTarget?: number }).pacelineLaneTarget! * 2.2
+          : undefined,
       pacelinePhase: snap.pacelinePhase,
       rotatingTimer: snap.rotatingTimer,
       contestingBannerId: snap.contestingBannerId,

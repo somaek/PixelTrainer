@@ -5,7 +5,6 @@
 
 import * as THREE from 'three';
 import type { DustEmitterSample3D } from './pelotonRenderer3d.ts';
-import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 import type { WeatherPresetId } from './weatherService3d.ts';
 
 export const MAX_DUST_PARTICLES = 560;
@@ -264,20 +263,6 @@ export class DustPlumeSystem3D {
 
   public getBiomePalette(): DustBiomePalette3D {
     return this.palette;
-  }
-
-  public setStylePreset(preset: Render3DStylePreset): void {
-    if (!this.texture) return;
-    if (preset === 'n64') {
-      this.texture.minFilter = THREE.NearestFilter;
-      this.texture.magFilter = THREE.NearestFilter;
-      this.texture.generateMipmaps = false;
-    } else {
-      this.texture.minFilter = THREE.LinearMipmapLinearFilter;
-      this.texture.magFilter = THREE.LinearFilter;
-      this.texture.generateMipmaps = true;
-    }
-    this.texture.needsUpdate = true;
   }
 
   public getActiveParticleCount(): number {

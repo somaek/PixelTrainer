@@ -113,15 +113,6 @@ test('SkySystem3D manages sky dome, atmospheric shader clouds, weather particles
     assert.ok(a.fogFar > a.fogNear);
   }
 
-  sky.setStylePreset('n64');
-  sky.update(cam, 1 / 60);
-  const n64FogFar = sky.getAtmosphere().fogFar;
-
-  sky.setStylePreset('gamecube');
-  sky.update(cam, 1 / 60);
-  const gcFogFar = sky.getAtmosphere().fogFar;
-  assert.ok(gcFogFar > n64FogFar);
-
   sky.dispose();
   assert.equal(scene.children.includes(sky.root), false);
 });
@@ -236,7 +227,6 @@ test('Sky cloud coverage and daytime scene lighting stay aligned across weather 
 test('Unified Beer-Lambert aerial perspective keeps 0-220m crisp, gently softens 2-6km midground, and preserves 15-30km mountain silhouettes', () => {
   const sky = new SkySystem3D();
   sky.setBiome('alpine', true);
-  sky.setStylePreset('gamecube');
 
   assert.ok(
     THREE.ShaderChunk.fog_fragment.includes('Beer-Lambert aerial perspective'),
@@ -314,15 +304,15 @@ test('All 3D world materials explicitly enable fog, preserve fog shader chunks, 
   const spline = new CourseSpline3D(course);
   const road = buildCourseRoadMeshes(spline, course, 'alpine');
   const terrain = new Terrain3D();
-  await terrain.buildForCourse(spline, course, 'alpine', 'gamecube', undefined, {
+  await terrain.buildForCourse(spline, course, 'alpine', undefined, {
     satelliteOverlayEnabled: false,
     hazeUniforms: createAtmosphericHazeUniforms(),
   });
   const osm = createFallbackOsmSceneryDataset(spline, terrain, course);
   const scenery = new SceneryInstancer3D();
-  scenery.buildForCourse(spline, terrain, osm, course, 'alpine', 'gamecube', 2);
+  scenery.buildForCourse(spline, terrain, osm, course, 'alpine', 2);
   const clutter = new RoadsideClutter3D();
-  clutter.configureForCourse(spline, terrain, osm, course, 'alpine', 'gamecube');
+  clutter.configureForCourse(spline, terrain, osm, course, 'alpine');
   const peloton = new PelotonRenderer3D(8);
   const paceCar = new PaceCarRenderer3D();
   const dust = new DustPlumeSystem3D();

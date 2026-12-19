@@ -32,15 +32,14 @@ import {
   type OsmSceneryDataset3D,
 } from './osmLandcover3d.ts';
 import {
-  getGraphicsQualityPresetConfig,
-  type GraphicsQualityTier3D,
-} from './graphicsQuality3d.ts';
+  getGraphicsPresetConfig,
+  type GraphicsPresetTier,
+} from './graphicsPresets.ts';
 import {
   createRoadProfileSample3D,
   GUARDRAIL_SHOULDER_OFFSET_M,
   isSteepCliffDrop,
   sampleRoadProfileAtDistance,
-  type Render3DStylePreset,
 } from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
@@ -840,7 +839,6 @@ export class RoadsideClutter3D {
   private minValidSlice = 0;
   private maxValidSlice = -1;
   private seaLevelY: number | null = null;
-  private stylePreset: Render3DStylePreset = 'gamecube';
   private disposed = false;
 
   private readonly buildingCells = new Set<number>();
@@ -912,7 +910,7 @@ export class RoadsideClutter3D {
   private readonly tmpZ = new THREE.Vector3();
   private readonly tmpColor = new THREE.Color();
   private readonly tmpSatColor = new THREE.Color();
-  private graphicsQualityTier: GraphicsQualityTier3D = 'full';
+  private graphicsPreset: GraphicsPresetTier = 'high';
 
   constructor() {
     this.root = new THREE.Group();
@@ -923,7 +921,6 @@ export class RoadsideClutter3D {
   }
 
   private initStaticLayers(): void {
-    const isN64 = this.stylePreset === 'n64';
 
     const makeRingMesh = (
       name: string,
@@ -958,7 +955,7 @@ export class RoadsideClutter3D {
     const grassMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      flatShading: isN64,
+      flatShading: false,
       side: THREE.DoubleSide,
       fog: true,
     });
@@ -971,7 +968,7 @@ export class RoadsideClutter3D {
     const flowerMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      flatShading: isN64,
+      flatShading: false,
       side: THREE.DoubleSide,
       fog: true,
     });
@@ -995,7 +992,7 @@ export class RoadsideClutter3D {
     const bushMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      flatShading: isN64,
+      flatShading: false,
       fog: true,
     });
     const bushGeom = createBushGeometry();
@@ -1007,7 +1004,7 @@ export class RoadsideClutter3D {
     const rockMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      flatShading: isN64,
+      flatShading: false,
       fog: true,
     });
     const rockGeom = createBoulderGeometry();
@@ -1019,7 +1016,7 @@ export class RoadsideClutter3D {
     const propMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      flatShading: isN64,
+      flatShading: false,
       fog: true,
     });
     this.materials.push(propMat);
@@ -1091,7 +1088,7 @@ export class RoadsideClutter3D {
     this.coneMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      flatShading: isN64,
+      flatShading: false,
       fog: true,
     });
     this.materials.push(this.coneMat);
@@ -1103,7 +1100,6 @@ export class RoadsideClutter3D {
     osmData: OsmSceneryDataset3D,
     course: CourseRoute,
     biome: RouteTheme | string | undefined,
-    stylePreset: Render3DStylePreset,
     climateProfile?: RouteClimateProfile
   ): void {
     if (this.disposed) return;
@@ -1196,7 +1192,6 @@ export class RoadsideClutter3D {
 
     this.buildCourseSafetyCones(spline);
     this.setOsmData(osmData);
-    this.setStylePreset(stylePreset);
   }
 
   private disposeCourseSafetyCones(): void {
@@ -1417,33 +1412,14 @@ export class RoadsideClutter3D {
     this.invalidateAllSlices();
   }
 
-  public setGraphicsQualityTier(tier: GraphicsQualityTier3D): void {
-    if (this.graphicsQualityTier === tier) return;
-    this.graphicsQualityTier = tier;
+  public setGraphicsPreset(tier: GraphicsPresetTier): void {
+    if (this.graphicsPreset === tier) return;
+    this.graphicsPreset = tier;
     this.invalidateAllSlices();
   }
 
-  public getGraphicsQualityTier(): GraphicsQualityTier3D {
-    return this.graphicsQualityTier;
-  }
-
-  public setStylePreset(preset: Render3DStylePreset): void {
-    this.stylePreset = preset;
-    const isN64 = preset === 'n64';
-    for (let i = 0; i < this.materials.length; i++) {
-      const mat = this.materials[i];
-      if (mat === this.treePrimaryMat || mat === this.treeTrunkMat) {
-        if (!mat.flatShading) {
-          mat.flatShading = true;
-          mat.needsUpdate = true;
-        }
-        continue;
-      }
-      if (mat.flatShading !== isN64) {
-        mat.flatShading = isN64;
-        mat.needsUpdate = true;
-      }
-    }
+  public getGraphicsPreset(): GraphicsPresetTier {
+    return this.graphicsPreset;
   }
 
   private invalidateAllSlices(): void {
@@ -1563,7 +1539,7 @@ export class RoadsideClutter3D {
     this.updateSafetyConeVisibility(sceneryDrawDistanceM, cameraPos, cameraFrustum);
     if (this.maxValidSlice < this.minValidSlice) return;
 
-    const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const qualityCfg = getGraphicsPresetConfig(this.graphicsPreset);
     const drawDistFactor =
       typeof sceneryDrawDistanceM === 'number' &&
       Number.isFinite(sceneryDrawDistanceM) &&
@@ -2342,7 +2318,7 @@ export class RoadsideClutter3D {
     const climateTreeScale = clamp(sliceTreeWeight / 0.42, 0, 1.35);
     const effectiveTreeDensity =
       isAridClimate || spec.isArid ? spec.treeDensity : Math.max(spec.treeDensity, 0.55);
-    const clutterDensityScale = getGraphicsQualityPresetConfig(this.graphicsQualityTier).clutterDensityScale;
+    const clutterDensityScale = getGraphicsPresetConfig(this.graphicsPreset).clutterDensityScale;
     let baseTreeBudget = Math.min(
       14,
       Math.round(
@@ -2468,7 +2444,7 @@ export class RoadsideClutter3D {
     // -------------------------------------------------------------------------
     if (buildNear) {
       const townFactor = inTown ? 0.30 : 1.0;
-      const isLowQuality = this.graphicsQualityTier === 'low';
+      const isLowQuality = this.graphicsPreset === 'low';
       const nearFoliageScale = isLowQuality ? 0.14 : clutterDensityScale;
       const climateGrassScale = clamp(sliceGrassWeight / 0.15, 0.32, 1.18);
       const grassCount = Math.min(

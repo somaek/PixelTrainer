@@ -2178,15 +2178,18 @@ export function updateAiRiderDecisions(
     sprintTrainState?.pullingTrainTeam
       ? sprintTrainState.activeTrains[sprintTrainState.pullingTrainTeam]
       : undefined;
+  const activePullingIsMountain = activePullingTrain?.trainMode === 'mountain';
   const hasRivalPullingTrain = Boolean(
     activePullingTrain &&
       activePullingTrain.phase === 'PULLING' &&
       sprintTrainState?.pullingTrainTeam &&
       (sprintTrainState.pullingTrainSpeedMps ?? 0) > 0 &&
       rider.team !== sprintTrainState.pullingTrainTeam &&
-      distToGoMeters <= 8000 &&
-      distToGoMeters > 500 &&
-      (rider.currentGradient || 0) < 0.055
+      (activePullingIsMountain
+        ? distToGoMeters > 300
+        : distToGoMeters <= 8000 &&
+          distToGoMeters > 500 &&
+          (rider.currentGradient || 0) < 0.055)
   );
   if (
     !rider.isPlayer &&
@@ -2356,8 +2359,15 @@ export function updateAiRiderDecisions(
             (rider.maxSprintPower || 0) >= 1120 ||
             (rider.teamRole === 'domestique' && gapToTailM <= 20)
         );
+        const isClimbingSurge = (rider.currentGradient || 0) >= 0.055 || activePullingIsMountain;
         const lowReserve = riderWPrimeRatio < 0.25;
-        const cpRatioCap = isHighPriorityResponder
+        const cpRatioCap = isClimbingSurge
+          ? lowReserve
+            ? 1.06
+            : gapToTailM >= 8
+            ? 1.22
+            : 1.16
+          : isHighPriorityResponder
           ? lowReserve
             ? 1.18
             : gapToTailM >= 8
@@ -4027,9 +4037,9 @@ function computeAiDecision(
 
         if (gapAheadOfLeader > -1.5) {
           if (gapAheadOfLeader > -0.5 && myGroupRidersEarly.length > 1) {
-            rider.pacelineLaneTarget = pickClearLaneOffset(
+            rider.pacelineLaneTargetM = pickClearLaneOffset(
               rider,
-              [0.58, -0.58, 0.78, -0.78],
+              [1.28, -1.28, 1.72, -1.72],
               myGroupRidersEarly
             );
           }
@@ -4280,7 +4290,7 @@ function computeAiDecision(
       distToGoMeters
     )
   ) {
-    rider.pacelineLaneTarget = pickClearLaneOffset(rider, [0.55, 0.72, 0.38], allRiders);
+    rider.pacelineLaneTargetM = pickClearLaneOffset(rider, [1.22, 1.60, 0.85], allRiders);
     rider.chaseCommitTimer = 0;
     const targetGrpSpeed =
       protectedGroupIdx !== -1 ? groups[protectedGroupIdx]?.avgSpeed ?? protectedLeader.speed : protectedLeader.speed;
@@ -4294,9 +4304,9 @@ function computeAiDecision(
     };
   }
 
-  if (rider.targetRole === 'recover' && (rider.pacelineLaneTarget ?? 0) >= 0.35) {
+  if (rider.targetRole === 'recover' && (rider.pacelineLaneTargetM ?? 0) >= 0.78) {
     if (canSafelyMergeToCenter(rider, allRiders)) {
-      rider.pacelineLaneTarget = 0.0;
+      rider.pacelineLaneTargetM = 0.0;
     }
   }
 
@@ -4386,7 +4396,7 @@ function computeAiDecision(
         const seatedOnNose = isProtectorSeatedOnLeaderNose(rider, targetLeader, noseSlotIdx);
         rider.isHoldingLeaderNose = seatedOnNose;
 
-        const leaderLane = targetLeader.pacelineLaneTarget ?? targetLeader.laneOffset ?? 0.0;
+        const leaderLane = targetLeader.pacelineLaneTargetM ?? targetLeader.lane3dM ?? 0.0;
         if (seatedOnNose) {
           if (targetLeader.tetheredTeammateId === rider.id) {
             // Coupled Lateral Drift Guard: when the human player is actively tethered to this
@@ -4400,23 +4410,23 @@ function computeAiDecision(
               if (m.id === rider.id || m.id === targetLeader.id || m.hasFinished) continue;
               const dzM = m.distance - rider.distance;
               if (dzM >= -1.0 && dzM <= 8.0) {
-                packLaneSum += m.laneOffset ?? 0;
+                packLaneSum += m.lane3dM ?? 0;
                 packLaneCount++;
               }
             }
             const optimalPackLine = packLaneCount > 0 ? packLaneSum / packLaneCount : 0.0;
-            const currentProtectorLane = rider.laneOffset ?? 0.0;
-            rider.pacelineLaneTarget =
+            const currentProtectorLane = rider.lane3dM ?? 0.0;
+            rider.pacelineLaneTargetM =
               optimalPackLine * 0.65 + currentProtectorLane * 0.20 + leaderLane * 0.15;
           } else {
             // Seated cleanly inside the nose band: mirror leader lane so player can acquire tether cleanly
-            rider.pacelineLaneTarget = leaderLane;
+            rider.pacelineLaneTargetM = leaderLane;
           }
         } else {
           // Moving up from behind or easing back from too far ahead: use a clear escort lane so we never brake trailing wheels
-          rider.pacelineLaneTarget = pickClearLaneOffset(
+          rider.pacelineLaneTargetM = pickClearLaneOffset(
             rider,
-            [-0.25, 0.25, -0.42],
+            [-0.55, 0.55, -0.95],
             myGroupRiders
           );
         }
@@ -4501,16 +4511,16 @@ function computeAiDecision(
         (targetLeaderPulling && signedGap <= 2.2) || abreastAtNoseIn3D;
 
       if (shouldTuckBehindLeader) {
-        const leaderLane = targetLeader.pacelineLaneTarget ?? targetLeader.laneOffset ?? 0.0;
-        rider.pacelineLaneTarget = pickClearLaneOffset(
+        const leaderLane = targetLeader.pacelineLaneTargetM ?? targetLeader.lane3dM ?? 0.0;
+        rider.pacelineLaneTargetM = pickClearLaneOffset(
           rider,
-          [leaderLane, 0.0, -0.25, 0.25],
+          [leaderLane, 0.0, -0.55, 0.55],
           myGroupRiders
         );
       } else {
-        rider.pacelineLaneTarget = pickClearLaneOffset(
+        rider.pacelineLaneTargetM = pickClearLaneOffset(
           rider,
-          [-0.25, 0.25, -0.42],
+          [-0.55, 0.55, -0.95],
           myGroupRiders
         );
       }
@@ -4761,7 +4771,7 @@ function computeAiDecision(
           });
           if (settleWorkers.some((w) => w.id === rider.id)) {
             if (canSafelyMergeToCenter(rider, myGroupRiders)) {
-              rider.pacelineLaneTarget = 0.0;
+              rider.pacelineLaneTargetM = 0.0;
             }
             rider.pacelinePhase = 'pulling';
             const [sMin, sMax] = chaseCfg.caughtSettleTempoRange;
@@ -4862,7 +4872,7 @@ function computeAiDecision(
           }
           rider.pacelinePhase = 'following';
           if (canSafelyMergeToCenter(rider, myGroupRiders)) {
-            rider.pacelineLaneTarget = 0.0;
+            rider.pacelineLaneTargetM = 0.0;
           }
           const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
           return {
@@ -4906,7 +4916,7 @@ function computeAiDecision(
           // Queued Panic worker #2/#3: slide up onto front puller's wheel ready to roll through
           const gapBehindFront = activeFrontPanic.distance - rider.distance;
           if (gapBehindFront > 4.0) {
-            rider.pacelineLaneTarget = pickClearLaneOffset(rider, [-0.42, -0.68, 0.42], myGroupRiders);
+            rider.pacelineLaneTargetM = pickClearLaneOffset(rider, [-0.95, -1.50, 0.95], myGroupRiders);
             return {
               targetPower: Math.round(rider.criticalPower * 1.06),
               posture: 'drops',
@@ -4924,7 +4934,7 @@ function computeAiDecision(
 
         // Active Front Panic Puller: 108-125% CP scaled by gap tightness & late-race urgency
         if (canSafelyMergeToCenter(rider, myGroupRiders)) {
-          rider.pacelineLaneTarget = 0.0;
+          rider.pacelineLaneTargetM = 0.0;
         }
         rider.pacelinePhase = 'pulling';
         const [pMin, pMax] = chaseCfg.panicPowerRange;
@@ -5032,7 +5042,7 @@ function computeAiDecision(
           }
           rider.pacelinePhase = 'following';
           if (canSafelyMergeToCenter(rider, myGroupRiders)) {
-            rider.pacelineLaneTarget = 0.0;
+            rider.pacelineLaneTargetM = 0.0;
           }
           const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
           return {
@@ -5072,14 +5082,14 @@ function computeAiDecision(
             (m) =>
               m.id !== rider.id &&
               m.targetRole !== 'pull' &&
-              Math.abs(m.laneOffset ?? 0) < 0.25 &&
+              Math.abs(m.lane3dM ?? 0) < 0.55 &&
               m.distance > rider.distance + 0.1 &&
               m.distance - rider.distance <= 2.4
           );
           if (gapBehindPaceFront > 6.0 && nonPaceBlockerAhead) {
-            rider.pacelineLaneTarget = pickClearLaneOffset(
+            rider.pacelineLaneTargetM = pickClearLaneOffset(
               rider,
-              [-0.38, -0.62, -0.82],
+              [-0.85, -1.38, -1.82],
               myGroupRiders
             );
             const catchPaceWatts = Math.min(
@@ -5097,7 +5107,7 @@ function computeAiDecision(
             };
           }
           if (canSafelyMergeToCenter(rider, myGroupRiders)) {
-            rider.pacelineLaneTarget = 0.0;
+            rider.pacelineLaneTargetM = 0.0;
           }
           const queuePullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
           return {
@@ -5115,15 +5125,15 @@ function computeAiDecision(
           (m) =>
             m.id !== rider.id &&
             !(m.team === rider.team && m.teamRole === 'domestique' && m.id !== workAnchor.id) &&
-            Math.abs(m.laneOffset ?? 0) < 0.25 &&
+            Math.abs(m.lane3dM ?? 0) < 0.55 &&
             m.distance > rider.distance + 0.1 &&
             m.distance - rider.distance <= 2.4
         );
 
         if (gapAheadOfFocused < 1.8 || (gapAheadOfFocused < desiredMaxGap - 0.5 && blockerInCenter)) {
-          rider.pacelineLaneTarget = pickClearLaneOffset(
+          rider.pacelineLaneTargetM = pickClearLaneOffset(
             rider,
-            [-0.38, -0.62, -0.82],
+            [-0.85, -1.38, -1.82],
             myGroupRiders
           );
           rider.pacelinePhase = 'pulling';
@@ -5143,7 +5153,7 @@ function computeAiDecision(
         }
 
         if (canSafelyMergeToCenter(rider, myGroupRiders)) {
-          rider.pacelineLaneTarget = 0.0;
+          rider.pacelineLaneTargetM = 0.0;
         }
         rider.pacelinePhase = 'pulling';
 
@@ -5319,7 +5329,7 @@ function computeAiDecision(
           });
           if (gkWorkers.some((w) => w.id === rider.id)) {
             if (canSafelyMergeToCenter(rider, myGroupRiders)) {
-              rider.pacelineLaneTarget = 0.0;
+              rider.pacelineLaneTargetM = 0.0;
             }
             rider.pacelinePhase = 'pulling';
             const [gMin, gMax] = ctrlCfg.gatekeeperPowerRange;

@@ -19,9 +19,9 @@ import {
   createRoadProfileSample3D,
   sampleRoadCrownElevationOffset,
   sampleRoadProfileAtDistance,
-  type Render3DStylePreset,
   type RoadProfileSample3D,
 } from './roadMeshBuilder.ts';
+import { getGraphicsPresetConfig, type GraphicsPresetTier } from './graphicsPresets.ts';
 import {
   BIKE_SHOE_BALL_Z_M,
   BIKE_SHOE_SOLE_DROP_Y_M,
@@ -204,8 +204,6 @@ export function computeSurfaceRattle3D(
 }
 
 export const MAX_PELOTON_INSTANCES = 256;
-// Fallback compression mapping 2D laneOffset [-1..+1] to meters
-export const PELOTON_LANE_OFFSET_TO_METERS = 2.3;
 
 // Corner lean, heading yaw, front-wheel steer, and render-framerate wheel spin smoothing constants
 const TWO_PI = Math.PI * 2;
@@ -267,7 +265,7 @@ const EFFORT_HEAD_DIP_MAX_RAD = 7.5 * DEG_TO_RAD;
 const LANE_HEAD_GLANCE_MAX_RAD = 10.0 * DEG_TO_RAD;
 const BIKE_ROCK_PHASE_LAG_RAD = 0.28;
 
-export type PelotonGraphicsQualityTier = 'full' | 'medium' | 'low';
+export type PelotonGraphicsQualityTier = GraphicsPresetTier;
 
 export interface CorneringDetailScales {
   readonly kneeFlareScale: number;
@@ -412,16 +410,16 @@ export function computeWheelSpokeBlurFactor(speedMps: number): number {
  */
 export function resolveRiderAnimationDetailLevel(
   camDistSq: number,
-  qualityTier: PelotonGraphicsQualityTier,
+  qualityTier: GraphicsPresetTier,
   useCulling: boolean,
   isFocusRider: boolean
 ): 0 | 1 | 2 {
   if (!useCulling) {
-    if (qualityTier === 'full') return 2;
+    if (qualityTier === 'high') return 2;
     if (qualityTier === 'medium') return 1;
     return isFocusRider ? 1 : 0;
   }
-  if (qualityTier === 'full') {
+  if (qualityTier === 'high') {
     if (isFocusRider || camDistSq <= 32 * 32) return 2;
     if (camDistSq <= 70 * 70) return 1;
     return 0;
@@ -1347,8 +1345,7 @@ export class PelotonRenderer3D {
   private readonly detailSlotHashes: Uint32Array;
   private readonly lastJerseyAtlasOffsets: Float32Array;
   private frameCounter = 0;
-  private graphicsQualityTier: PelotonGraphicsQualityTier = 'full';
-  private graphicsQualityOverride: PelotonGraphicsQualityTier | null = null;
+  private graphicsPreset: GraphicsPresetTier = 'high';
   private firstPersonHideMode: FirstPersonHideMode3D = 'full';
 
   // Per-rider smoothed visual kinematics & spatial positioning solver (zero per-frame allocations)
@@ -1699,32 +1696,17 @@ export class PelotonRenderer3D {
     );
   }
 
-  public setStylePreset(preset: Render3DStylePreset, maxAnisotropy: number): void {
-    const isN64 = preset === 'n64';
-    if (this.graphicsQualityOverride === null) {
-      this.graphicsQualityTier = isN64 ? 'medium' : 'full';
-    }
-
-    // Always preserve crisp flat-shaded facets on sculpted low-poly cyclists & aero road bikes
-    for (let i = 0; i < this.lambertMaterials.length; i++) {
-      const mat = this.lambertMaterials[i];
-      if (!mat.flatShading) {
-        mat.flatShading = true;
-        mat.needsUpdate = true;
-      }
-    }
-
+  public setMaxAnisotropy(maxAnisotropy: number): void {
     const atlasTex = this.jerseyBackAtlas.texture;
     if (atlasTex) {
-      atlasTex.anisotropy = isN64 ? 2 : Math.min(4, Math.max(1, maxAnisotropy));
+      atlasTex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
       atlasTex.needsUpdate = true;
     }
   }
 
-  public setGraphicsQualityTier(tier: PelotonGraphicsQualityTier): void {
-    const changed = this.graphicsQualityTier !== tier;
-    this.graphicsQualityOverride = tier;
-    this.graphicsQualityTier = tier;
+  public setGraphicsPreset(tier: GraphicsPresetTier): void {
+    const changed = this.graphicsPreset !== tier;
+    this.graphicsPreset = tier;
     this.shadowMat.opacity = tier === 'low' ? 1.0 : 0.78;
     if (changed) {
       this.riderStateMap.forEach((st) => {
@@ -1733,8 +1715,8 @@ export class PelotonRenderer3D {
     }
   }
 
-  public getGraphicsQualityTier(): PelotonGraphicsQualityTier {
-    return this.graphicsQualityTier;
+  public getGraphicsPreset(): GraphicsPresetTier {
+    return this.graphicsPreset;
   }
 
   public setFirstPersonHideMode(mode: FirstPersonHideMode3D): void {
@@ -1883,6 +1865,7 @@ export class PelotonRenderer3D {
     const rootPosX = this.root.position.x;
     const rootPosY = this.root.position.y;
     const rootPosZ = this.root.position.z;
+    const skipDistantWheelSpin = getGraphicsPresetConfig(this.graphicsPreset).skipDistantWheelSpin;
 
     let ringShown = false;
 
@@ -1895,7 +1878,8 @@ export class PelotonRenderer3D {
           : Number.isFinite(rider.distance)
           ? rider.distance
           : 0;
-      const fallbackLaneM = clamp(rider.laneOffset || 0, -1.0, 1.0) * PELOTON_LANE_OFFSET_TO_METERS;
+      const fallbackLaneM =
+        typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM) ? rider.lane3dM : 0;
       const placement = this.packPositioning.getPlacementByIndex(i);
       const targetLaneM = placement ? placement.laneM : fallbackLaneM;
       const visualDistM = placement ? placement.visualDistM : rawDistM;
@@ -2167,9 +2151,20 @@ export class PelotonRenderer3D {
       }
 
       if (wheelDt > 0) {
-        state.wheelSpinAngle =
-          (state.wheelSpinAngle + (state.smoothSpeedMps / WHEEL_RADIUS_M) * wheelDt) % TWO_PI;
-        if (state.wheelSpinAngle < 0) state.wheelSpinAngle += TWO_PI;
+        let skipWheelSpin = false;
+        if (skipDistantWheelSpin && useCulling && !isFocusRider) {
+          const dxW = groundMidX + rootPosX - camPosX;
+          const dyW = groundMidY + rootPosY - camPosY;
+          const dzW = groundMidZ + rootPosZ - camPosZ;
+          if (dxW * dxW + dyW * dyW + dzW * dzW > 1600) {
+            skipWheelSpin = true;
+          }
+        }
+        if (!skipWheelSpin) {
+          state.wheelSpinAngle =
+            (state.wheelSpinAngle + (state.smoothSpeedMps / WHEEL_RADIUS_M) * wheelDt) % TWO_PI;
+          if (state.wheelSpinAngle < 0) state.wheelSpinAngle += TWO_PI;
+        }
       }
 
       const grade = Number.isFinite(rider.currentGradient) ? rider.currentGradient : f.grade;
@@ -2396,7 +2391,7 @@ export class PelotonRenderer3D {
         ? 0
         : resolveRiderAnimationDetailLevel(
             camDistSq,
-            this.graphicsQualityTier,
+            this.graphicsPreset,
             useCulling,
             isFocusRider
           );

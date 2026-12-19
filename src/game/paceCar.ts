@@ -16,6 +16,7 @@ export const PACE_CAR_CDA = 0.30;
 export const PACE_CAR_BUMPER_GAP_METERS = 3.0;
 export const PACE_CAR_LEAD_START_OFFSET_METERS = 5.0;
 export const PACE_CAR_EXIT_DURATION_SEC = 3.0;
+export const PACE_CAR_EXIT_LANE_M = -2.52;
 
 /**
  * Neutralized rollout ends at 5% of course distance, capped at 2.5 km (2500 m).
@@ -68,7 +69,7 @@ export function createNeutralPaceCar(
       massKg: PACE_CAR_MASS_KG,
       cdaBase: PACE_CAR_CDA,
       neutralEndMeters,
-      laneOffset: -0.72,
+      laneM: PACE_CAR_EXIT_LANE_M,
       exitElapsedSec: PACE_CAR_EXIT_DURATION_SEC,
       visible: false,
     };
@@ -88,7 +89,7 @@ export function createNeutralPaceCar(
     massKg: PACE_CAR_MASS_KG,
     cdaBase: PACE_CAR_CDA,
     neutralEndMeters,
-    laneOffset: 0,
+    laneM: 0,
     exitElapsedSec: 0,
     visible: true,
   };
@@ -106,7 +107,7 @@ export function createInactiveNeutralPaceCar(): NeutralPaceCarState {
     massKg: PACE_CAR_MASS_KG,
     cdaBase: PACE_CAR_CDA,
     neutralEndMeters: 0,
-    laneOffset: -0.72,
+    laneM: PACE_CAR_EXIT_LANE_M,
     exitElapsedSec: PACE_CAR_EXIT_DURATION_SEC,
     visible: false,
   };
@@ -148,7 +149,7 @@ export function stepNeutralPaceCar(
 
     paceCar.speed = phys.nextSpeedMps;
     paceCar.distance += phys.distanceTraveledMeters;
-    paceCar.laneOffset = 0;
+    paceCar.laneM = 0;
 
     if (paceCar.distance >= paceCar.neutralEndMeters) {
       paceCar.active = false;
@@ -164,7 +165,7 @@ export function stepNeutralPaceCar(
   paceCar.exitElapsedSec += dtSeconds;
   paceCar.speed = Math.min(24.0, paceCar.speed + 5.5 * dtSeconds);
   paceCar.distance += paceCar.speed * dtSeconds;
-  paceCar.laneOffset += (-0.72 - paceCar.laneOffset) * Math.min(1.0, 3.0 * dtSeconds);
+  paceCar.laneM += (PACE_CAR_EXIT_LANE_M - paceCar.laneM) * Math.min(1.0, 3.0 * dtSeconds);
 
   if (paceCar.exitElapsedSec >= PACE_CAR_EXIT_DURATION_SEC) {
     paceCar.visible = false;

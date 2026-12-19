@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import type { CourseRoute, GpxTrackPoint } from '../types.ts';
 import { getElevationAtDistance } from '../track.ts';
+import type { GraphicsPresetTier } from './graphicsPresets.ts';
 
 export const DEFAULT_SPLINE_STEP_METERS = 2.5;
 export const DEFAULT_LEAD_IN_METERS = 150;
@@ -161,7 +162,7 @@ export interface CourseSplineOptions {
   leadOutMeters?: number;
 }
 
-export type RoadSubdivisionQuality = 'full' | 'medium' | 'low';
+export type RoadSubdivisionQuality = GraphicsPresetTier;
 
 export interface AdaptiveSubdivisionConfig {
   maxStepM: number;
@@ -171,7 +172,7 @@ export interface AdaptiveSubdivisionConfig {
 }
 
 export function getAdaptiveSubdivisionConfig(
-  quality: RoadSubdivisionQuality = 'full'
+  quality: RoadSubdivisionQuality = 'high'
 ): AdaptiveSubdivisionConfig {
   if (quality === 'low') {
     return {
@@ -4572,12 +4573,12 @@ export class CourseSpline3D {
 
   /**
    * Generates a curvature-adaptive sequence of road cross-section stations driven by
-   * the graphics quality preset (`full` | `medium` | `low`): keeps coarse ~12-15m spacing
+   * the graphics preset (`high` | `medium` | `low`): keeps coarse ~12-15m spacing
    * on straightaways while subdividing bends and tight hairpins dynamically down to ~1.5-5m
    * whenever heading delta or chord deviation exceeds quality tolerances.
    */
   public buildAdaptiveStations(options: AdaptiveStationOptions = {}): AdaptiveRoadStations3D {
-    const qualityTier: RoadSubdivisionQuality = options.qualityTier ?? 'full';
+    const qualityTier: RoadSubdivisionQuality = options.qualityTier ?? 'high';
     const cfg = getAdaptiveSubdivisionConfig(qualityTier);
     const minD = this.minDistM;
     const maxD = this.hasWrappedLeadOut ? this.totalDistanceM : this.maxDistM;

@@ -157,7 +157,7 @@ test('Terrain3D builds two-tier synthetic terrain with road-bed carving and O(1)
   assert.equal(spline.hasRealGeo, false);
 
   const terrain = new Terrain3D();
-  const ok = await terrain.buildForCourse(spline, shortAlpine, 'alpine', 'n64');
+  const ok = await terrain.buildForCourse(spline, shortAlpine, 'alpine');
   assert.equal(ok, true);
 
   // Near-corridor chunks + far vista should be mounted under terrain.root
@@ -228,7 +228,7 @@ test('Terrain3D builds two-tier synthetic terrain with road-bed carving and O(1)
   terrain.setSatelliteOverlayEnabled(true);
   assert.equal(terrain.getSatelliteOverlayEnabled(), true);
 
-  terrain.setStylePreset('gamecube', 4);
+  terrain.setMaxAnisotropy(4);
   terrain.updateVisibility(new THREE.Vector3(f.position.x, f.position.y + 4, f.position.z));
   terrain.dispose();
   assert.equal(terrain.root.children.length, 0);
@@ -410,7 +410,7 @@ test('Terrain3D Tier 1 carves 24m/55m corridor, omits <=13m triangles, clamps <1
 
   const dem = makeSyntheticDemDataset(spline, course, cliffHeight);
   const terrain = new Terrain3D();
-  const ok1 = await terrain.buildForCourse(spline, course, 'alpine', 'gamecube', undefined, {
+  const ok1 = await terrain.buildForCourse(spline, course, 'alpine', undefined, {
     satelliteOverlayEnabled: false,
     demDatasetOverride: dem,
   });
@@ -490,7 +490,7 @@ test('Terrain3D Tier 1 carves 24m/55m corridor, omits <=13m triangles, clamps <1
   const flatSpline = new CourseSpline3D(flatCourse);
   const flatDem = makeSyntheticDemDataset(flatSpline, flatCourse, () => 0);
   const flatTerrain = new Terrain3D();
-  const ok2 = await flatTerrain.buildForCourse(flatSpline, flatCourse, 'alpine', 'gamecube', undefined, {
+  const ok2 = await flatTerrain.buildForCourse(flatSpline, flatCourse, 'alpine', undefined, {
     satelliteOverlayEnabled: false,
     demDatasetOverride: flatDem,
   });
@@ -628,7 +628,6 @@ test('Terrain3D Tier 1 carves 24m/55m corridor, omits <=13m triangles, clamps <1
     flatSpline,
     flatCourse,
     'alpine',
-    'gamecube',
     undefined,
     {
       satelliteOverlayEnabled: false,
@@ -711,7 +710,7 @@ test('RoadsideClutter3D slides cleanly, respects road/building/chute clearances,
   const spline = new CourseSpline3D(course);
   const dem = makeSyntheticDemDataset(spline, course, () => 0);
   const terrain = new Terrain3D();
-  const ok = await terrain.buildForCourse(spline, course, 'french-countryside', 'gamecube', undefined, {
+  const ok = await terrain.buildForCourse(spline, course, 'french-countryside', undefined, {
     satelliteOverlayEnabled: false,
     demDatasetOverride: dem,
   });
@@ -742,8 +741,7 @@ test('RoadsideClutter3D slides cleanly, respects road/building/chute clearances,
     terrain,
     osmWithBuilding,
     course,
-    'french-countryside',
-    'gamecube'
+    'french-countryside'
   );
   clutter.update(500);
 
@@ -816,8 +814,6 @@ test('RoadsideClutter3D slides cleanly, respects road/building/chute clearances,
   }
   assert.ok(farForwardCount > 50, 'expected sliding clutter window to repopulate past 1400m');
 
-  clutter.setStylePreset('n64');
-  clutter.setStylePreset('gamecube');
   clutter.dispose();
   assert.equal(clutter.root.children.length, 0);
   terrain.dispose();
@@ -830,14 +826,14 @@ test('SceneryInstancer3D streams 120km courses around camera without late-route 
   };
   const spline = new CourseSpline3D(course);
   const terrain = new Terrain3D();
-  const ok = await terrain.buildForCourse(spline, course, 'alpine', 'gamecube', undefined, {
+  const ok = await terrain.buildForCourse(spline, course, 'alpine', undefined, {
     satelliteOverlayEnabled: false,
   });
   assert.equal(ok, true);
   const osmData = createFallbackOsmSceneryDataset(spline, terrain, course);
 
   const scenery = new SceneryInstancer3D();
-  scenery.buildForCourse(spline, terrain, osmData, course, 'alpine', 'gamecube', 1);
+  scenery.buildForCourse(spline, terrain, osmData, course, 'alpine', 1);
 
   const sumCounts = (c: { trees: number; buildings: number; roadsideProps: number; spectators: number }) =>
     c.trees + c.buildings + c.roadsideProps + c.spectators;
@@ -992,10 +988,10 @@ test('Self-overlapping routes: out-and-back 180° turnaround bulb, canonical sna
   // 4. Verify PackPositioning3D keeps outbound (500m) and return (1500m) riders in separate right-hand lanes (>= 0.96m apart)
   const pack = new PackPositioning3D();
   const mockRiders = [
-    { id: 'out-1', name: 'Out 1', distance: 500, speed: 11, currentPower: 260, laneOffset: 0 },
-    { id: 'out-2', name: 'Out 2', distance: 498, speed: 11, currentPower: 250, laneOffset: 0 },
-    { id: 'ret-1', name: 'Ret 1', distance: 1500, speed: 11, currentPower: 260, laneOffset: 0 },
-    { id: 'ret-2', name: 'Ret 2', distance: 1498, speed: 11, currentPower: 250, laneOffset: 0 },
+    { id: 'out-1', name: 'Out 1', distance: 500, speed: 11, currentPower: 260, lane3dM: 0 },
+    { id: 'out-2', name: 'Out 2', distance: 498, speed: 11, currentPower: 250, lane3dM: 0 },
+    { id: 'ret-1', name: 'Ret 1', distance: 1500, speed: 11, currentPower: 260, lane3dM: 0 },
+    { id: 'ret-2', name: 'Ret 2', distance: 1498, speed: 11, currentPower: 250, lane3dM: 0 },
   ] as unknown as Parameters<PackPositioning3D['update']>[0];
 
   pack.update(mockRiders, spline, 0.05, 2000);
@@ -1542,7 +1538,7 @@ test('Geographic treeline, subalpine taper, aspen & 18-tri midground silhouette 
 
   const coSpline = new CourseSpline3D(coCourse);
   const coTerrain = new Terrain3D();
-  await coTerrain.buildForCourse(coSpline, coCourse, coCourse.theme, 'gamecube');
+  await coTerrain.buildForCourse(coSpline, coCourse, coCourse.theme);
 
   // Verify pre-baked 256x256 Tier 1 procedural micro-detail textures
   const detailTex = coTerrain.getTier1DetailTextures();
@@ -1568,7 +1564,7 @@ test('Geographic treeline, subalpine taper, aspen & 18-tri midground silhouette 
   // Verify RoadsideClutter3D populates dense near-road trees (~450-550) and midground forest carpet (~1,200-1,600) at 2,650m in Colorado
   const coOsm = createFallbackOsmSceneryDataset(coSpline, coTerrain, coCourse);
   const coClutter = new RoadsideClutter3D();
-  coClutter.configureForCourse(coSpline, coTerrain, coOsm, coCourse, coCourse.theme, 'gamecube');
+  coClutter.configureForCourse(coSpline, coTerrain, coOsm, coCourse, coCourse.theme);
   coClutter.update(500);
 
   const nearTreeA = coClutter.root.getObjectByName('clutter-trees-a') as THREE.InstancedMesh;
@@ -1593,8 +1589,7 @@ test('Geographic treeline, subalpine taper, aspen & 18-tri midground silhouette 
     coTerrain,
     coOsm,
     coCourse,
-    coCourse.theme,
-    'gamecube'
+    coCourse.theme
   );
   assert.ok(
     sceneryStats.trees > 50,
@@ -1691,7 +1686,7 @@ test('3-mode terrain coloring (Full Satellite default -> Blended 500m-1000m -> V
   };
 
   const desertSpline = new CourseSpline3D(desertCourse);
-  await terrain.buildForCourse(desertSpline, desertCourse, 'desert', 'gamecube');
+  await terrain.buildForCourse(desertSpline, desertCourse, 'desert');
 
   let checkedTier1Shader = false;
   let checkedTier2Shader = false;
@@ -1749,8 +1744,7 @@ test('3-mode terrain coloring (Full Satellite default -> Blended 500m-1000m -> V
     terrain,
     desertOsm,
     desertCourse,
-    'desert',
-    'gamecube'
+    'desert'
   );
   desertClutter.update(500);
 
@@ -1855,7 +1849,7 @@ test('Arid juniper archetype, Dry-Forest Scrub Override in Sedona woodland polyg
 
   const sedonaSpline = new CourseSpline3D(sedonaCourse);
   const sedonaTerrain = new Terrain3D();
-  await sedonaTerrain.buildForCourse(sedonaSpline, sedonaCourse, 'desert', 'gamecube', () => false, {
+  await sedonaTerrain.buildForCourse(sedonaSpline, sedonaCourse, 'desert', () => false, {
     terrainColorMode: 'vertex',
     satelliteOverlayEnabled: false,
   });
@@ -1900,7 +1894,7 @@ test('Arid juniper archetype, Dry-Forest Scrub Override in Sedona woodland polyg
     sedonaTerrain
   );
   const dryClutter = new RoadsideClutter3D();
-  dryClutter.configureForCourse(sedonaSpline, sedonaTerrain, dryForestOsm, sedonaCourse, 'arid', 'gamecube');
+  dryClutter.configureForCourse(sedonaSpline, sedonaTerrain, dryForestOsm, sedonaCourse, 'arid');
   dryClutter.update(700);
   const dryStats = dryClutter.getActiveStats();
   const dryTreesB = dryClutter.root.getObjectByName('clutter-trees-b') as THREE.InstancedMesh;
@@ -1912,7 +1906,7 @@ test('Arid juniper archetype, Dry-Forest Scrub Override in Sedona woodland polyg
   );
 
   const dryScenery = new SceneryInstancer3D();
-  const drySceneryStats = dryScenery.buildForCourse(sedonaSpline, sedonaTerrain, dryForestOsm, sedonaCourse, 'arid', 'gamecube');
+  const drySceneryStats = dryScenery.buildForCourse(sedonaSpline, sedonaTerrain, dryForestOsm, sedonaCourse, 'arid');
   let dryUmbrellaCount = 0;
   let dryShadeCount = 0;
   dryScenery.root.traverse((obj) => {
@@ -1963,7 +1957,7 @@ test('Arid juniper archetype, Dry-Forest Scrub Override in Sedona woodland polyg
   );
 
   const homesClutter = new RoadsideClutter3D();
-  homesClutter.configureForCourse(sedonaSpline, sedonaTerrain, homesOsm, sedonaCourse, 'arid', 'gamecube');
+  homesClutter.configureForCourse(sedonaSpline, sedonaTerrain, homesOsm, sedonaCourse, 'arid');
   homesClutter.update(700);
   const homesStats = homesClutter.getActiveStats();
   const homesTreesB = homesClutter.root.getObjectByName('clutter-trees-b') as THREE.InstancedMesh;
@@ -1978,7 +1972,7 @@ test('Arid juniper archetype, Dry-Forest Scrub Override in Sedona woodland polyg
   );
 
   const homesScenery = new SceneryInstancer3D();
-  homesScenery.buildForCourse(sedonaSpline, sedonaTerrain, homesOsm, sedonaCourse, 'arid', 'gamecube');
+  homesScenery.buildForCourse(sedonaSpline, sedonaTerrain, homesOsm, sedonaCourse, 'arid');
   let homesUmbrellaCount = 0;
   let homesShadeCount = 0;
   homesScenery.root.traverse((obj) => {
@@ -2063,7 +2057,7 @@ test('Terrain3D Tier 1 keeps carved safety-floor triangles under tight corners w
   const spline = new CourseSpline3D(course);
   const dem = makeSyntheticDemDataset(spline, course, () => 0);
   const terrain = new Terrain3D();
-  const ok = await terrain.buildForCourse(spline, course, 'city', 'gamecube', undefined, {
+  const ok = await terrain.buildForCourse(spline, course, 'city', undefined, {
     satelliteOverlayEnabled: false,
     demDatasetOverride: dem,
   });

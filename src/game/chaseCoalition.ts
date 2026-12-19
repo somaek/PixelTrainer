@@ -738,9 +738,12 @@ function chooseChasePeelSide(
     // Swing into the windward side away from the sheltered echelon line
     return crosswindSkew > 0 ? -1 : 1;
   }
-  const curLane = rider.laneOffset ?? laneNormX;
-  if (Math.abs(curLane) > 0.15) {
-    return curLane > 0 ? 1 : -1;
+  const curLaneM =
+    typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM)
+      ? rider.lane3dM
+      : laneNormX * 2.75;
+  if (Math.abs(curLaneM) > 0.35) {
+    return curLaneM > 0 ? 1 : -1;
   }
   return (rider.bib || 1) % 2 === 0 ? 1 : -1;
 }
@@ -1123,7 +1126,7 @@ export function updateChaseCoalitions(
           !desiredSet.has(o.id) &&
           o.distance > r.distance + 0.25 &&
           o.distance - r.distance <= 3.8 &&
-          Math.abs((o.laneOffset ?? 0) - (r.laneOffset ?? 0)) <= 0.34
+          Math.abs((o.lane3dM ?? 0) - (r.lane3dM ?? 0)) <= 0.85
       );
       if (r.distance >= targetTailZ - 1.6 && !hasPassiveBlockerAhead) {
         cc.pacelineRiderIds.push(id);
@@ -1161,7 +1164,7 @@ export function updateChaseCoalitions(
       );
 
       const reachedFrontWindow = r.distance >= pacelineInsertSlotZ - 0.95;
-      const latCloseToLine = Math.abs((r.laneOffset ?? 0) - cc.laneNormX) <= 0.36;
+      const latCloseToLine = Math.abs((r.lane3dM ?? 0) - cc.laneNormX * 2.75) <= 0.90;
 
       if (reachedFrontWindow && (filterEval.mode === 'slot-in' || latCloseToLine)) {
         // Reached nose / chase paceline slot -> merge into ChaseCoalition paceline!
@@ -1174,8 +1177,8 @@ export function updateChaseCoalitions(
         r.chaseFilterSide = filterEval.filterSide;
         r.pacelinePhase = 'pulling';
         r.pacelineRotationState = 'WORKING_LINE';
-        r.pacelineLaneTarget =
-          filterEval.mode === 'filter-outside' ? filterEval.desiredNormX : cc.laneNormX;
+        r.pacelineLaneTargetM =
+          (filterEval.mode === 'filter-outside' ? filterEval.desiredNormX : cc.laneNormX) * 2.75;
         stillFilteringIds.push(r.id);
       }
     }
@@ -1306,7 +1309,7 @@ export function updateChaseCoalitions(
           frontRider.pacelinePhase = 'rotating-off';
           frontRider.pacelineRotationState = 'SWINGING_OFF';
           frontRider.rotateOffSide = peelSide;
-          frontRider.pacelineLaneTarget = peelSide < 0 ? -0.82 : 0.82;
+          frontRider.pacelineLaneTargetM = peelSide < 0 ? -2.25 : 2.25;
           cc.peelingRiderIds.push(frontRider.id);
 
           // Select freshest replacement in paceline (preferring a different team for smooth multi-team relay)
@@ -1385,10 +1388,10 @@ export function updateChaseCoalitions(
         r.followTargetId = null;
         r.pacelinePhase = 'pulling';
         r.pacelineRotationState = 'WORKING_LINE';
-        r.pacelineLaneTarget =
-          noseFilter && noseFilter.mode === 'filter-outside'
+        r.pacelineLaneTargetM =
+          (noseFilter && noseFilter.mode === 'filter-outside'
             ? noseFilter.desiredNormX
-            : cc.laneNormX;
+            : cc.laneNormX) * 2.75;
       } else {
         const aheadId = cc.pacelineRiderIds[slotIdx - 1];
         const aheadRider = ridersById.get(aheadId);
@@ -1412,10 +1415,10 @@ export function updateChaseCoalitions(
         r.followTargetId = aheadId;
         r.pacelinePhase = 'following';
         r.pacelineRotationState = 'WORKING_LINE';
-        r.pacelineLaneTarget =
-          slotFilter && slotFilter.mode === 'filter-outside'
+        r.pacelineLaneTargetM =
+          (slotFilter && slotFilter.mode === 'filter-outside'
             ? slotFilter.desiredNormX
-            : cc.laneNormX;
+            : cc.laneNormX) * 2.75;
       }
     }
   }

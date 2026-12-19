@@ -26,7 +26,7 @@ import {
   updateAiRiderDecisions,
 } from './ai.ts';
 import {
-  calculateRiderDraft,
+  computeRealistic3DDraft,
   partitionPelotonGroups,
   updateAllRidersDraft,
 } from './drafting.ts';
@@ -183,7 +183,7 @@ test('computeSimulationStepPlan preserves exact 1x/2x/4x/8x scaling at 60Hz and 
   assert.equal(computeSimulationStepPlan(Number.NaN, 4, false).subSteps, 0);
 });
 
-test('updateAllRidersDraft matches calculateRiderDraft bit-for-bit across multi-lane 45-rider peloton', () => {
+test('updateAllRidersDraft matches computeRealistic3DDraft bit-for-bit across multi-lane 45-rider peloton', () => {
   const riders: RiderState[] = [];
   for (let i = 0; i < 45; i++) {
     const groupOffset = i < 8 ? 140 : i < 38 ? 0 : -65;
@@ -198,7 +198,7 @@ test('updateAllRidersDraft matches calculateRiderDraft bit-for-bit across multi-
         distance: dist,
         speed: i % 4 === 0 ? 16.5 : 12.2,
         currentGradient: i % 5 === 0 ? -0.06 : 0.01,
-        laneOffset: ((i % 5) - 2) * 0.35,
+        lane3dM: ((i % 5) - 2) * 0.77,
         pacelinePhase: i === 5 || i === 19 ? 'rotating-off' : i % 6 === 0 ? 'pulling' : 'following',
         isTrainerControlled: i === 19,
         targetRole: i === 6 ? 'attack' : 'draft',
@@ -210,12 +210,14 @@ test('updateAllRidersDraft matches calculateRiderDraft bit-for-bit across multi-
 
   // Shuffle order to verify sort-independence
   const shuffled = [...riders].sort((a, b) => a.id.localeCompare(b.id));
+  const clone = shuffled.map((r) => ({ ...r }));
+  computeRealistic3DDraft(clone, { instant: true });
   const expectedById = new Map<string, number>();
-  for (const r of shuffled) {
-    expectedById.set(r.id, calculateRiderDraft(r, shuffled).draftBenefit);
+  for (const r of clone) {
+    expectedById.set(r.id, r.draftBenefit);
   }
 
-  updateAllRidersDraft(shuffled);
+  updateAllRidersDraft(shuffled, { instant: true });
   for (const r of shuffled) {
     const expected = expectedById.get(r.id) ?? 0;
     assert.ok(

@@ -99,7 +99,7 @@ function makeRider(overrides: Partial<RiderState> = {}): RiderState {
     gelCooldown: 0,
     harmony: 80,
     pedalAngle: 0,
-    laneOffset: overrides.laneOffset ?? 0,
+    lane3dM: overrides.lane3dM ?? 0,
     statusEmoji: null,
     statusEmojiTimer: 0,
     recentSpeech: null,
@@ -162,7 +162,7 @@ function buildMultiTeamPelotonScenario(params: {
         power: 375,
         targetPower: 375,
         targetRole: 'pull',
-        laneOffset: 0,
+        lane3dM: 0,
       })
     );
   }
@@ -188,7 +188,7 @@ function buildMultiTeamPelotonScenario(params: {
         gcRank: t.isSprinter ? 25 : 2,
         distance: pelotonNoseM - 6.2 - (slotOffset % 5) * 0.85,
         speed: pelotonSpeed,
-        laneOffset: ((slotOffset % 3) - 1) * 0.35,
+        lane3dM: ((slotOffset % 3) - 1) * 0.78,
       })
     );
     slotOffset++;
@@ -212,7 +212,7 @@ function buildMultiTeamPelotonScenario(params: {
           rating: 78,
           distance: pelotonNoseM - d * 2.1 - (slotOffset % 3) * 0.6,
           speed: pelotonSpeed,
-          laneOffset: ((d % 3) - 1) * 0.28,
+          lane3dM: ((d % 3) - 1) * 0.62,
         })
       );
       slotOffset++;
@@ -465,7 +465,7 @@ test('Req 3b: Phase 2 Structured Reel-In rotates off at 40% W\', peels laterally
       const dom = riders.find((r) => r.id === `${tName}-dom-${dIdx}`);
       if (dom) {
         dom.distance = 32000 - offset * 2.05;
-        dom.laneOffset = 0;
+        dom.lane3dM = 0;
         offset++;
       }
     }
@@ -473,7 +473,7 @@ test('Req 3b: Phase 2 Structured Reel-In rotates off at 40% W\', peels laterally
   for (const r of riders) {
     if (!r.id.startsWith('brk-') && r.team === 'Break Squad') {
       r.distance = 31970;
-      r.laneOffset = 0.45;
+      r.lane3dM = 1.0;
     }
   }
 
@@ -492,7 +492,7 @@ test('Req 3b: Phase 2 Structured Reel-In rotates off at 40% W\', peels laterally
   assert.equal(initialFront.chaseStatus, 'PEELING_OFF');
   assert.ok(cc.peelingRiderIds.includes(initialFrontId));
   assert.notEqual(cc.pacelineRiderIds[0], initialFrontId, 'Fresh teammate/coalition rider should take slot 0');
-  assert.ok(Math.abs(initialFront.pacelineLaneTarget ?? 0) >= 0.75, 'Peeling rider must swing laterally away');
+  assert.ok(Math.abs(initialFront.pacelineLaneTargetM ?? 0) >= 1.8, 'Peeling rider must swing laterally away');
 
   // Verify peeling rider drops power briefly
   const peelDir = evaluateChaseCoalitionAiDirective(initialFront, groups[1], groups, riders);
@@ -560,7 +560,7 @@ test('Req 3c: Phase 3 Panic triggers on >6 s/km or <8km, commits all domestiques
   for (const r of riders) {
     if (!r.id.startsWith('brk-') && r.teamRole === 'domestique' && r.team !== 'Break Squad') {
       r.distance = 43000 - offset * 2.0;
-      r.laneOffset = 0;
+      r.lane3dM = 0;
       offset++;
     }
   }
@@ -601,7 +601,7 @@ test('Req 3c: Phase 3 Panic triggers on >6 s/km or <8km, commits all domestiques
   assert.equal(cc.filteringRiderIds.includes(frontId), false);
 });
 
-test('Req 4: Outside filtering steers blocked domestiques to open edge and gives chase paceline 2D & 3D lateral priority', () => {
+test('Req 4: Outside filtering steers blocked domestiques to open edge and gives chase paceline lateral priority', () => {
   setActiveRoute(FLAT_50KM_ROUTE);
   const { riders, groups } = buildMultiTeamPelotonScenario({
     pelotonNoseM: 32000,
@@ -616,25 +616,25 @@ test('Req 4: Outside filtering steers blocked domestiques to open edge and gives
   // Put passive Break Squad riders at the nose forming a wall, and Sprint A-dom-1 deep behind them
   const deepChaser = riders.find((r) => r.id === 'Sprint A-dom-1')!;
   deepChaser.distance = 31986;
-  deepChaser.laneOffset = 0.05;
+  deepChaser.lane3dM = 0.12;
 
   const blockers = riders.filter((r) => r.team === 'Break Squad' && !r.id.startsWith('brk-'));
   blockers.forEach((b, idx) => {
     b.distance = 31987.4 + idx * 0.4; // < 2m directly ahead of deepChaser
-    b.laneOffset = -0.1 + idx * 0.08;
+    b.lane3dM = -0.22 + idx * 0.18;
   });
 
   updateChaseCoalitions(groups, riders, 0.25, { totalDistanceKm: 50 });
   assert.equal(deepChaser.chaseStatus, 'FILTERING');
   assert.ok(
-    Math.abs(deepChaser.pacelineLaneTarget ?? 0) >= 0.85,
-    `Blocked filtering chaser must steer toward open road edge, got laneTarget=${deepChaser.pacelineLaneTarget}`
+    Math.abs(deepChaser.pacelineLaneTargetM ?? 0) >= 1.85,
+    `Blocked filtering chaser must steer toward open road edge, got laneTargetM=${deepChaser.pacelineLaneTargetM}`
   );
   assert.notEqual(deepChaser.chaseFilterSide, 0);
 
   // Move deepChaser level with the nose -> should slot back into the active ChaseCoalition paceline
   deepChaser.distance = groups[1].leadDistance + 0.2;
-  deepChaser.laneOffset = 0.05;
+  deepChaser.lane3dM = 0.12;
   updateChaseCoalitions(groups, riders, 0.25, { totalDistanceKm: 50 });
   const statusAfterMerge: string | undefined = deepChaser.chaseStatus;
   assert.ok(
@@ -642,25 +642,25 @@ test('Req 4: Outside filtering steers blocked domestiques to open edge and gives
     `Chaser reaching nose should slot into paceline, got ${statusAfterMerge}`
   );
 
-  // 2D Lateral Collision Priority: overlapping passive rider is pushed laterally away from active chase paceline rider
+  // Lateral Collision Priority: overlapping passive rider is pushed laterally away from active chase paceline rider
   const chaser = deepChaser;
   const passiveIntruder = blockers[0];
   chaser.chaseStatus = 'PACELINE_PULLING';
-  chaser.laneOffset = 0.0;
+  chaser.lane3dM = 0.0;
   chaser.distance = 32000;
   chaser.speed = 13.4;
   passiveIntruder.chaseStatus = 'IDLE';
-  passiveIntruder.laneOffset = 0.04;
+  passiveIntruder.lane3dM = 0.08;
   passiveIntruder.distance = 32000.2;
   passiveIntruder.speed = 12.6;
 
-  const prevChaserLane = chaser.laneOffset;
-  const prevPassiveLane = passiveIntruder.laneOffset;
+  const prevChaserLane = chaser.lane3dM;
+  const prevPassiveLane = passiveIntruder.lane3dM;
   applyPacelineCollisionAutoBrake(riders, 0.2);
 
-  assert.equal(chaser.laneOffset, prevChaserLane, 'Active chase paceline rider should hold their lane');
+  assert.equal(chaser.lane3dM, prevChaserLane, 'Active chase paceline rider should hold their lane');
   assert.ok(
-    Math.abs(passiveIntruder.laneOffset - chaser.laneOffset) > Math.abs(prevPassiveLane - prevChaserLane),
+    Math.abs(passiveIntruder.lane3dM - chaser.lane3dM) > Math.abs(prevPassiveLane - prevChaserLane),
     'Passive rider overlapping chase paceline must be deflected laterally'
   );
 
@@ -672,7 +672,7 @@ test('Req 4: Outside filtering steers blocked domestiques to open edge and gives
     team: 'Sprint A',
     distance: 32000,
     speed: 13.5,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     chaseStatus: 'PACELINE_PULLING',
     chaseSlotIndex: 0,
     chaseLaneNormX: 0.0,
@@ -682,7 +682,7 @@ test('Req 4: Outside filtering steers blocked domestiques to open edge and gives
     team: 'Break Squad',
     distance: 32000.1,
     speed: 12.8,
-    laneOffset: 0.04,
+    lane3dM: 0.08,
     chaseStatus: 'IDLE',
   });
 

@@ -153,7 +153,6 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   const [isConnectingIntervals, setIsConnectingIntervals] = useState<boolean>(false);
   const [copiedCallbackUrl, setCopiedCallbackUrl] = useState<boolean>(false);
   const [isConnectingStrava, setIsConnectingStrava] = useState<boolean>(false);
-  const [copiedStravaCallbackUrl, setCopiedStravaCallbackUrl] = useState<boolean>(false);
 
   useEffect(() => {
     setCpDraft(String(profile.userCpWatts));
@@ -914,6 +913,8 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                             <Unlink className="w-3 h-3" />
                             <span>Disconnect</span>
                           </button>
+                        ) : !stravaStatus.configured ? (
+                          <span className="text-[10px] text-slate-500">Unavailable</span>
                         ) : (
                           <button
                             type="button"
@@ -950,50 +951,10 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                       </div>
                     )}
                     {stravaStatus.available && !stravaStatus.configured && (
-                      <div className="text-[11px] text-amber-300/90 bg-amber-950/30 border border-amber-500/40 px-2 py-1.5 leading-snug">
-                        Strava OAuth not configured yet. Set{' '}
-                        <code className="text-amber-200">STRAVA_CLIENT_ID</code> and{' '}
-                        <code className="text-amber-200">STRAVA_CLIENT_SECRET</code> in server environment settings.
+                      <div className="text-[11px] text-slate-400 leading-snug">
+                        Strava sync is temporarily unavailable.
                       </div>
                     )}
-                    {stravaStatus.available &&
-                      !stravaStatus.connected &&
-                      stravaStatus.callbackUrl && (
-                        <div className="flex flex-wrap items-center justify-between gap-1.5 bg-[#0E1420] border border-[#2C3B59]/80 px-2 py-1.5 text-[10px] text-slate-400">
-                          <div className="min-w-0 flex-1 leading-snug">
-                            <span className="text-slate-300 font-bold">Strava Callback URI:</span>{' '}
-                            <code
-                              data-testid="strava-callback-url"
-                              className="text-orange-300 break-all select-all"
-                            >
-                              {stravaStatus.callbackUrl}
-                            </code>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!stravaStatus.callbackUrl) return;
-                              navigator.clipboard?.writeText(stravaStatus.callbackUrl).catch(() => {});
-                              setCopiedStravaCallbackUrl(true);
-                              window.setTimeout(() => setCopiedStravaCallbackUrl(false), 2000);
-                            }}
-                            className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] text-orange-300 border border-[#FC4C02]/40 font-bold cursor-pointer whitespace-nowrap shrink-0"
-                            title="Copy exact Callback URI (host matches Strava Authorization Callback Domain)"
-                          >
-                            {copiedStravaCallbackUrl ? (
-                              <>
-                                <Check className="w-2.5 h-2.5 text-emerald-400" />
-                                <span className="text-emerald-300">Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-2.5 h-2.5" />
-                                <span>Copy URI</span>
-                              </>
-                            )}
-                          </button>
-                        </div>
-                      )}
                     {stravaFeedback?.error && (
                       <div className="flex items-start gap-1.5 text-[11px] text-rose-200 bg-rose-950/50 border border-rose-600/60 px-2 py-1.5 leading-snug">
                         <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />

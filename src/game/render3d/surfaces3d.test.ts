@@ -95,7 +95,7 @@ function makeTestRider(overrides: Partial<RiderState>): RiderState {
     posture: 'hoods',
     targetRole: 'draft',
     controlMode: 'tactical',
-    laneOffset: 0,
+    lane3dM: 0,
     jerseyColor: '#e11d48',
     accentColor: '#ffffff',
     helmetColor: '#111827',
@@ -188,7 +188,7 @@ test('PackPositioning3D funnels a wide bunch smoothly inside narrowed cobble lan
         bib: i + 1,
         distance: 480 - Math.floor(i / 4) * 1.9,
         speed: 10.2,
-        laneOffset: ((i % 7) - 3) * 0.32,
+        lane3dM: ((i % 7) - 3) * 0.72,
         targetRole: i === 0 ? 'pull' : 'draft',
       })
     );
@@ -287,7 +287,7 @@ test('PelotonRenderer3D keeps camera telemetry and HUD anchors steady on cobbles
     isPlayer: true,
     distance: 850, // Middle of cobble sector
     speed: 11.5,
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const riderTarmac = makeTestRider({
     id: 'player-1',
@@ -295,7 +295,7 @@ test('PelotonRenderer3D keeps camera telemetry and HUD anchors steady on cobbles
     isPlayer: true,
     distance: 850,
     speed: 11.5,
-    laneOffset: 0,
+    lane3dM: 0,
   });
 
   // Advance several frames on cobbles vs tarmac

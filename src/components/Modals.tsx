@@ -71,6 +71,7 @@ interface PauseModalProps {
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
   stravaStatus?: StravaStatus;
+  stravaError?: string | null;
   isUploadingFitToStrava?: boolean;
   stravaUploadPhase?: StravaUploadStage | null;
   onUploadActiveFitToStrava?: () => void;
@@ -126,6 +127,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onUploadActiveFitToIntervals,
   onConnectIntervals,
   stravaStatus,
+  stravaError = null,
   isUploadingFitToStrava = false,
   stravaUploadPhase = null,
   onUploadActiveFitToStrava,
@@ -516,7 +518,10 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 <span className="truncate">{activeFitBackup.intervalsLastError}</span>
               </div>
             )}
-            {hasFitData && stravaStatus?.available && (onUploadActiveFitToStrava || onConnectStrava) && (
+            {hasFitData &&
+              stravaStatus?.available &&
+              (stravaStatus.connected || stravaStatus.configured) &&
+              (onUploadActiveFitToStrava || onConnectStrava) && (
               stravaStatus.connected ? (
                 <button
                   type="button"
@@ -559,17 +564,14 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 <button
                   type="button"
                   data-testid="pause-connect-strava-btn"
-                  disabled={!stravaStatus.configured}
                   onClick={() => {
                     soundManager.playClick();
                     onConnectStrava?.();
                   }}
-                  className="pixel-btn w-full bg-[#1A2234] hover:bg-[#243049] text-[#FF8A5C] border border-[#FC4C02]/60 py-2 cursor-pointer flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="pixel-btn w-full bg-[#1A2234] hover:bg-[#243049] text-[#FF8A5C] border border-[#FC4C02]/60 py-2 cursor-pointer flex items-center justify-center gap-1.5"
                 >
                   <Link2 className="w-3.5 h-3.5" />
-                  <span>
-                    {stravaStatus.configured ? 'CONNECT STRAVA TO UPLOAD' : 'STRAVA NOT CONFIGURED'}
-                  </span>
+                  <span>CONNECT STRAVA TO UPLOAD</span>
                 </button>
               )
             )}
@@ -603,10 +605,12 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 )}
               </div>
             )}
-            {isStravaError && activeFitBackup?.stravaLastError && (
+            {((isStravaError && activeFitBackup?.stravaLastError) || stravaError) && (
               <div className="font-mono text-xs text-rose-200 bg-rose-950/75 border border-rose-500/70 px-2 py-1 flex items-center justify-center gap-1">
                 <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                <span className="truncate">{activeFitBackup.stravaLastError}</span>
+                <span className="truncate">
+                  {activeFitBackup?.stravaLastError || stravaError}
+                </span>
               </div>
             )}
             {isStageRace && onSaveAndExitTour && (
@@ -677,6 +681,7 @@ interface VictoryModalProps {
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
   stravaStatus?: StravaStatus;
+  stravaError?: string | null;
   isUploadingFitToStrava?: boolean;
   stravaUploadPhase?: StravaUploadStage | null;
   onUploadActiveFitToStrava?: () => void;
@@ -707,6 +712,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   onUploadActiveFitToIntervals,
   onConnectIntervals,
   stravaStatus,
+  stravaError = null,
   isUploadingFitToStrava = false,
   stravaUploadPhase = null,
   onUploadActiveFitToStrava,
@@ -1227,13 +1233,13 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             </div>
           )}
 
-          {isStravaError && activeFitBackup?.stravaLastError && (
+          {((isStravaError && activeFitBackup?.stravaLastError) || stravaError) && (
             <div
               data-testid="victory-strava-error-banner"
               className="font-mono text-xs text-rose-200 bg-rose-950/80 border border-rose-500/70 px-2.5 py-1 mb-2 flex items-center gap-1.5 text-left flex-shrink-0"
             >
               <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-              <span className="truncate">{activeFitBackup.stravaLastError}</span>
+              <span className="truncate">{activeFitBackup?.stravaLastError || stravaError}</span>
             </div>
           )}
 
@@ -1364,6 +1370,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               )}
             {(fitSummary?.sampleCount ?? 0) > 0 &&
               stravaStatus?.available &&
+              (stravaStatus.connected || stravaStatus.configured) &&
               (onUploadActiveFitToStrava || onConnectStrava) && (
                 stravaStatus.connected ? (
                   <button
@@ -1407,15 +1414,14 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
                   <button
                     type="button"
                     data-testid="victory-connect-strava-btn"
-                    disabled={!stravaStatus.configured}
                     onClick={() => {
                       soundManager.playClick();
                       onConnectStrava?.();
                     }}
-                    className="pixel-btn flex-1 bg-[#1A2234] hover:bg-[#243049] text-[#FF8A5C] border border-[#FC4C02]/60 font-pixel text-[12px] py-2 px-3 uppercase cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="pixel-btn flex-1 bg-[#1A2234] hover:bg-[#243049] text-[#FF8A5C] border border-[#FC4C02]/60 font-pixel text-[12px] py-2 px-3 uppercase cursor-pointer whitespace-nowrap inline-flex items-center justify-center gap-1.5"
                   >
                     <Link2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>{stravaStatus.configured ? 'CONNECT STRAVA' : 'STRAVA UNSET'}</span>
+                    <span>CONNECT STRAVA</span>
                   </button>
                 )
               )}

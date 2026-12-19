@@ -19,7 +19,6 @@ export const CHAINGANG_BIKE_LENGTH_M = 1.75;
 // Confirmed rotation direction: Advance on Right (+0.55m), Drop back / Recover on Left (-0.55m)
 export const CHAINGANG_ADVANCING_LANE_M = 0.55;
 export const CHAINGANG_RECOVERING_LANE_M = -0.55;
-export const CHAINGANG_LANE_OFFSET_SCALE = 2.2;
 
 export const CHAINGANG_SPEED_DELTA_KPH = 1.5;
 export const CHAINGANG_SPEED_DELTA_MPS = CHAINGANG_SPEED_DELTA_KPH / 3.6; // ~0.4167 m/s
@@ -129,10 +128,6 @@ export function getChaingangIntensityForShortcut(
   shortcut: string
 ): ChaingangIntensity | null {
   return PRESET_SHORTCUT_MAP.get(shortcut) ?? null;
-}
-
-export function laneMetersToNormOffset(laneM: number): number {
-  return Math.max(-1, Math.min(1, laneM / CHAINGANG_LANE_OFFSET_SCALE));
 }
 
 export function getDefaultLaneForPhase(phase: ChaingangPhase): number {
@@ -258,8 +253,6 @@ export function initChaingangState(
     r.chaingangHalfWheelWarned = false;
     r.chaingangCruiseSpeedMps = cruiseSpeedMps;
     r.lane3dM = CHAINGANG_ADVANCING_LANE_M;
-    r.laneOffset = laneMetersToNormOffset(CHAINGANG_ADVANCING_LANE_M);
-    r.pacelineLaneTarget = r.laneOffset;
     r.pacelineLaneTargetM = CHAINGANG_ADVANCING_LANE_M;
     r.distance = Math.max(0, frontAnchorDist - i * CHAINGANG_ADVANCING_CENTER_SPACING_M);
     r.dist3dM = r.distance;
@@ -279,8 +272,6 @@ export function initChaingangState(
     r.chaingangHalfWheelWarned = false;
     r.chaingangCruiseSpeedMps = cruiseSpeedMps;
     r.lane3dM = CHAINGANG_RECOVERING_LANE_M;
-    r.laneOffset = laneMetersToNormOffset(CHAINGANG_RECOVERING_LANE_M);
-    r.pacelineLaneTarget = r.laneOffset;
     r.pacelineLaneTargetM = CHAINGANG_RECOVERING_LANE_M;
     r.distance = Math.max(0, frontAnchorDist - (0.85 + j * CHAINGANG_ADVANCING_CENTER_SPACING_M));
     r.dist3dM = r.distance;
@@ -442,10 +433,7 @@ export function stepChaingangGroup(params: {
   const effAdvLead = advList[0];
   for (let i = 0; i < topCrossingList.length; i++) {
     const r = topCrossingList[i];
-    const latM =
-      typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM)
-        ? r.lane3dM
-        : (r.laneOffset || 0) * CHAINGANG_LANE_OFFSET_SCALE;
+    const latM = typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM) ? r.lane3dM : 0;
     const settledLeft = latM <= CHAINGANG_RECOVERING_LANE_M + 0.28;
     const passedByNewLeader = Boolean(effAdvLead && effAdvLead.distance >= r.distance + 0.35);
     if (settledLeft || passedByNewLeader) {
@@ -458,10 +446,7 @@ export function stepChaingangGroup(params: {
   const effAdvTail = advList[advList.length - 1];
   for (let i = 0; i < botCrossingList.length; i++) {
     const r = botCrossingList[i];
-    const latM =
-      typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM)
-        ? r.lane3dM
-        : (r.laneOffset || 0) * CHAINGANG_LANE_OFFSET_SCALE;
+    const latM = typeof r.lane3dM === 'number' && Number.isFinite(r.lane3dM) ? r.lane3dM : 0;
     const settledRight = latM >= CHAINGANG_ADVANCING_LANE_M - 0.28;
     const behindTail = Boolean(
       effAdvTail && r.distance <= effAdvTail.distance - 1.2
@@ -516,7 +501,7 @@ export function stepChaingangGroup(params: {
     }
   }
 
-  // Sync final slots, lane targets, and Auto-Lateral Assist laneOffset for all riders
+  // Sync final slots, lane targets, and Auto-Lateral Assist lane3dM for all riders
   const finalAdv = activeRiders
     .filter((r) => r.chaingangPhase === 'ADVANCING')
     .sort((a, b) => b.distance - a.distance);
@@ -536,12 +521,10 @@ export function stepChaingangGroup(params: {
     const targetM = getDefaultLaneForPhase(r.chaingangPhase || 'ADVANCING');
     r.chaingangLaneTargetM = targetM;
     r.pacelineLaneTargetM = targetM;
-    r.pacelineLaneTarget = laneMetersToNormOffset(targetM);
-    // Smooth laneOffset convergence in 2D/headless simulation (3D PackPositioning3D also steers lane3dM cleanly)
     if (dt > 0) {
-      const targetOffset = laneMetersToNormOffset(targetM);
       const steerAlpha = 1 - Math.exp(-dt * 4.5);
-      r.laneOffset = r.laneOffset + (targetOffset - r.laneOffset) * steerAlpha;
+      const curM = Number.isFinite(r.lane3dM) ? r.lane3dM : 0;
+      r.lane3dM = curM + (targetM - curM) * steerAlpha;
     }
   }
 

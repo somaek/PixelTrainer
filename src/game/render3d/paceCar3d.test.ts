@@ -9,7 +9,6 @@ import * as THREE from 'three';
 import {
   PACE_CAR_CENTER_AHEAD_M,
   PACE_CAR_HALF_WHEELBASE_M,
-  PACE_CAR_LANE_OFFSET_TO_METERS,
   PACE_CAR_WHEEL_RADIUS_M,
   PaceCarRenderer3D,
 } from './paceCar3d.ts';
@@ -48,7 +47,7 @@ function makePaceCarState(overrides: Partial<NeutralPaceCarState> = {}): Neutral
     massKg: 65,
     cdaBase: 0.30,
     neutralEndMeters: 600,
-    laneOffset: 0,
+    laneM: 0,
     exitElapsedSec: 0,
     visible: true,
     ...overrides,
@@ -206,14 +205,14 @@ test('PaceCarRenderer3D handles KM 0 left-shoulder pull-off, white flag, steerin
     .material as THREE.MeshLambertMaterial;
   const steerFL = renderer.root.getObjectByName('pace-car-steer-fl')!;
 
-  const car = makePaceCarState({ distance: 599, speed: 10, active: true, laneOffset: 0 });
+  const car = makePaceCarState({ distance: 599, speed: 10, active: true, laneM: 0 });
   renderer.update(car, spline, 0.016, 1.0);
 
-  // Trigger KM 0 exit: active=false, pulling left (-0.72) across several steps
+  // Trigger KM 0 exit: active=false, pulling left (-2.52m) across several steps
   car.active = false;
   for (let s = 0; s < 15; s++) {
     car.distance += 0.3;
-    car.laneOffset += (-0.72 - car.laneOffset) * 0.25;
+    car.laneM += (-2.52 - car.laneM) * 0.25;
     car.exitElapsedSec += 0.05;
     renderer.update(car, spline, 0.05, 1.0 + s * 0.05);
   }
@@ -222,7 +221,7 @@ test('PaceCarRenderer3D handles KM 0 left-shoulder pull-off, white flag, steerin
   assert.ok(steerFL.rotation.y > 0.005, 'expected front wheels turning slightly left during pull-off');
 
   // Settle all the way onto the left shoulder before fade begins (t = 1.5s < 1.9s)
-  car.laneOffset = -0.72;
+  car.laneM = -2.52;
   for (let s = 0; s < 30; s++) {
     car.distance += 0.4;
     car.exitElapsedSec = 1.5;
@@ -230,12 +229,12 @@ test('PaceCarRenderer3D handles KM 0 left-shoulder pull-off, white flag, steerin
   }
 
   const fShoulder = createRoadFrame3D();
-  spline.sampleRoadFrame(car.distance + PACE_CAR_CENTER_AHEAD_M, -0.72 * PACE_CAR_LANE_OFFSET_TO_METERS, fShoulder);
+  spline.sampleRoadFrame(car.distance + PACE_CAR_CENTER_AHEAD_M, -2.52, fShoulder);
   assert.ok(
     vehicle.position.distanceTo(
       new THREE.Vector3(fShoulder.position.x, fShoulder.position.y, fShoulder.position.z)
     ) < 0.15,
-    'expected pace car pulled onto left shoulder at -0.72 * 3.5m'
+    'expected pace car pulled onto left shoulder at -2.52m'
   );
   assert.equal(bodyMat.transparent, false, 'expected car stays opaque prior to 1.9s fade start');
 
@@ -256,7 +255,7 @@ test('PaceCarRenderer3D handles KM 0 left-shoulder pull-off, white flag, steerin
   renderer.dispose();
 });
 
-test('PaceCarRenderer3D toggles N64/GameCube shading, resets cleanly, and disposes', () => {
+test('PaceCarRenderer3D uses smooth shading, resets cleanly, and disposes', () => {
   const spline = new CourseSpline3D(makeTestCourse());
   const renderer = new PaceCarRenderer3D();
   const parent = new THREE.Group();
@@ -268,11 +267,6 @@ test('PaceCarRenderer3D toggles N64/GameCube shading, resets cleanly, and dispos
     .material as THREE.MeshLambertMaterial;
   const vehicle = renderer.root.getObjectByName('pace-car-3d-vehicle')!;
 
-  renderer.setStylePreset('n64');
-  assert.equal(bodyMat.flatShading, true);
-  assert.equal(flagMat.flatShading, true);
-
-  renderer.setStylePreset('gamecube');
   assert.equal(bodyMat.flatShading, false);
   assert.equal(flagMat.flatShading, false);
 

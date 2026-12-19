@@ -17,11 +17,9 @@ import {
   buildCourseRoadMeshes,
   ROAD_SURFACE_ELEV_M,
   type BuiltCourseMeshes,
-  type Render3DStylePreset,
 } from './roadMeshBuilder.ts';
 import {
   MAX_PELOTON_INSTANCES,
-  PELOTON_LANE_OFFSET_TO_METERS,
   PelotonRenderer3D,
   type PelotonCameraCullingInfo3D,
   type PelotonGraphicsQualityTier,
@@ -81,10 +79,6 @@ import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { PaceCarRenderer3D } from './paceCar3d.ts';
 import { DustPlumeSystem3D } from './dustPlumeSystem3d.ts';
 import {
-  getGraphicsQualityPresetConfig,
-  type GraphicsQualityTier3D,
-} from './graphicsQuality3d.ts';
-import {
   computePresetPixelRatio,
   getGraphicsPresetConfig,
   loadGraphicsPresetPreference,
@@ -92,9 +86,7 @@ import {
   type GraphicsPresetTier,
 } from './graphicsPresets.ts';
 
-export type { Render3DStylePreset } from './roadMeshBuilder.ts';
 export type { PelotonGraphicsQualityTier } from './pelotonRenderer3d.ts';
-export type { GraphicsQualityTier3D } from './graphicsQuality3d.ts';
 export type { GraphicsPresetTier } from './graphicsPresets.ts';
 export type { TerrainColorMode3D, TerrainCoverKind } from './terrainMeshBuilder.ts';
 export type { DaytimeWeatherState, WeatherPresetId } from './weatherService3d.ts';
@@ -181,13 +173,11 @@ export interface Scene3DProfilerSnapshot {
   terrainMs: number;
   webglRenderMs: number;
   hud2dMs: number;
-  stylePreset: Render3DStylePreset;
   cameraMode: CameraMode3D;
   graphicsPreset: GraphicsPresetTier;
   pixelRatio: number;
 }
 
-const N64_RENDER_SCALE = 0.55;
 const HELICOPTER_FOG_SCALE = 1.15;
 const DRAFT_CONE_VIS_LEN_M = REALISTIC_3D_MAX_GAP_M;
 const DRAFT_CONE_VIS_REAR_Z_M = -0.875;
@@ -298,7 +288,7 @@ function formatWeatherToastLabel(mode: WeatherMode3D, weather: DaytimeWeatherSta
 }
 
 /**
- * Imperative Three.js 3D renderer with retro N64 / GameCube style presets,
+ * Imperative Three.js 3D renderer with High/Medium/Low graphics presets,
  * broadcast chase camera damping, articulated low-poly 3D peloton cyclists,
  * three-tier real-world / synthetic DEM 3D vistas with stylized satellite overlay,
  * live daytime sky/cloud/weather atmosphere, and projected 2D HUD rider tags.
@@ -338,7 +328,6 @@ export class ThreeSceneRenderer {
   private readonly overlayOpts: OverlayHud3DOptions = {
     enabled: true,
     selectedRiderId: null,
-    stylePreset: 'gamecube',
     cameraMode: 'chase',
   };
 
@@ -378,10 +367,7 @@ export class ThreeSceneRenderer {
   private activeCourseId: string | null = null;
   private activeThemeKey: string | null = null;
 
-  private stylePreset: Render3DStylePreset = 'gamecube';
   private graphicsPreset: GraphicsPresetTier = loadGraphicsPresetPreference();
-  private graphicsQualityTier: GraphicsQualityTier3D =
-    getGraphicsPresetConfig(this.graphicsPreset).legacyQualityTier;
   private terrainColorMode: TerrainColorMode3D = 'satellite';
   private satelliteOverlayEnabled = true;
   private cssWidth = 960;
@@ -480,7 +466,7 @@ export class ThreeSceneRenderer {
     // Expansive 220 km frustum to match doubled view distance & 195 km sky dome while near=0.9 preserves depth precision
     this.camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.9, 220000);
 
-    // Bright GameCube / N64 outdoor lighting driven by SkySystem3D
+    // Bright outdoor lighting driven by SkySystem3D
     this.hemiLight = new THREE.HemisphereLight('#8ac4f0', '#8ea882', 1.66);
     this.scene.add(this.hemiLight);
 
@@ -502,7 +488,7 @@ export class ThreeSceneRenderer {
     this.skySystem = new SkySystem3D();
     this.skySystem.attach(this.scene);
     this.skySystem.setCloudQuality(
-      getGraphicsQualityPresetConfig(this.graphicsQualityTier).cloudQuality
+      getGraphicsPresetConfig(this.graphicsPreset).cloudQuality
     );
     this.applyResolvedAtmosphere();
 
@@ -511,7 +497,7 @@ export class ThreeSceneRenderer {
 
     // Step 2: Articulated low-poly InstancedMesh 3D cyclists (aligned flush with +0.12m road ribbon)
     this.pelotonRenderer = new PelotonRenderer3D();
-    this.pelotonRenderer.setGraphicsQualityTier(this.graphicsQualityTier);
+    this.pelotonRenderer.setGraphicsPreset(this.graphicsPreset);
     this.pelotonRenderer.root.position.y = ROAD_SURFACE_ELEV_M;
     this.scene.add(this.pelotonRenderer.root);
 
@@ -553,15 +539,14 @@ export class ThreeSceneRenderer {
 
   public mount(
     canvas: HTMLCanvasElement,
-    initialPreset?: GraphicsPresetTier | GraphicsQualityTier3D
+    initialPreset?: GraphicsPresetTier
   ): void {
     if (this.disposed) return;
     if (initialPreset) {
       this.graphicsPreset = normalizeGraphicsPresetTier(initialPreset);
-      this.graphicsQualityTier = getGraphicsPresetConfig(this.graphicsPreset).legacyQualityTier;
-      this.pelotonRenderer.setGraphicsQualityTier(this.graphicsQualityTier);
+      this.pelotonRenderer.setGraphicsPreset(this.graphicsPreset);
       this.skySystem.setCloudQuality(
-        getGraphicsQualityPresetConfig(this.graphicsQualityTier).cloudQuality
+        getGraphicsPresetConfig(this.graphicsPreset).cloudQuality
       );
     }
     if (this.canvas === canvas && this.renderer) return;
@@ -574,7 +559,7 @@ export class ThreeSceneRenderer {
 
     this.canvas = canvas;
     const presetCfg = getGraphicsPresetConfig(this.graphicsPreset);
-    const wantAntialias = this.stylePreset === 'gamecube' && presetCfg.antialias;
+    const wantAntialias = presetCfg.antialias;
     try {
       this.renderer = new THREE.WebGLRenderer({
         canvas,
@@ -595,7 +580,7 @@ export class ThreeSceneRenderer {
     }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = this.stylePreset === 'gamecube' ? 1.10 : 1.05;
+    this.renderer.toneMappingExposure = 1.10;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.lastShadowsEnabled = !presetCfg.shadowsEnabled; // force initial shadow sync
     this.applyShadowQualitySettings();
@@ -790,7 +775,6 @@ export class ThreeSceneRenderer {
       terrainMs: this.profTerrainMs,
       webglRenderMs: this.profWebglMs,
       hud2dMs: this.profHud2dMs,
-      stylePreset: this.stylePreset,
       cameraMode: this.cameraRig.getEffectiveMode(),
       graphicsPreset: this.graphicsPreset,
       pixelRatio,
@@ -827,10 +811,6 @@ export class ThreeSceneRenderer {
     this.cssWidth = safeW;
     this.cssHeight = safeH;
     this.applyResolution();
-  }
-
-  public getStylePreset(): Render3DStylePreset {
-    return this.stylePreset;
   }
 
   public getTerrainColorMode(): TerrainColorMode3D {
@@ -934,28 +914,17 @@ export class ThreeSceneRenderer {
     return this.terrain ? this.terrain.sampleTerrainCover(x, z) : 'meadow';
   }
 
-  public setStylePreset(preset: Render3DStylePreset): void {
-    if (this.stylePreset === preset && this.renderer) {
-      this.applyPresetSettings();
-      return;
-    }
-    this.stylePreset = preset;
-    this.applyPresetSettings();
-  }
-
   public setGraphicsPreset(presetTier: GraphicsPresetTier): void {
     const presetCfg = getGraphicsPresetConfig(presetTier);
-    const legacyTier = presetCfg.legacyQualityTier;
-    this.graphicsPreset = presetCfg.tier;
-    this.graphicsQualityTier = legacyTier;
-    const qualityCfg = getGraphicsQualityPresetConfig(legacyTier);
-    this.pelotonRenderer.setGraphicsQualityTier(legacyTier);
-    this.skySystem.setCloudQuality(qualityCfg.cloudQuality);
-    this.scenery?.setGraphicsQualityTier(legacyTier);
-    this.roadsideClutter?.setGraphicsQualityTier(legacyTier);
-    this.terrain?.setGraphicsQualityTier(legacyTier);
+    const tier = presetCfg.tier;
+    this.graphicsPreset = tier;
+    this.pelotonRenderer.setGraphicsPreset(tier);
+    this.skySystem.setCloudQuality(presetCfg.cloudQuality);
+    this.scenery?.setGraphicsPreset(tier);
+    this.roadsideClutter?.setGraphicsPreset(tier);
+    this.terrain?.setGraphicsPreset(tier);
     if (this.courseMeshes) {
-      this.courseMeshes.setGraphicsQualityTier(legacyTier);
+      this.courseMeshes.setGraphicsPreset(tier);
     }
     this.applyShadowQualitySettings();
     this.applyResolvedAtmosphere();
@@ -999,14 +968,6 @@ export class ThreeSceneRenderer {
     return this.graphicsPreset;
   }
 
-  public setGraphicsQualityTier(tier: GraphicsQualityTier3D): void {
-    this.setGraphicsPreset(normalizeGraphicsPresetTier(tier));
-  }
-
-  public getGraphicsQualityTier(): GraphicsQualityTier3D {
-    return this.graphicsQualityTier;
-  }
-
   public setCourse(course: CourseRoute, theme?: RouteTheme): void {
     if (this.disposed || !course) return;
     const themeKey = `${theme ?? course.theme ?? 'default'}:${course.totalDistanceKm}:${course.sectors.length}:${course.banners?.length ?? 0}`;
@@ -1019,7 +980,7 @@ export class ThreeSceneRenderer {
     const spline = new CourseSpline3D(course);
     this.courseSpline = spline;
     this.courseMeshes = buildCourseRoadMeshes(spline, course, theme, undefined, undefined, {
-      qualityTier: this.graphicsQualityTier,
+      qualityTier: this.graphicsPreset,
     });
     this.bannerDistsM.length = 0;
     const markers = this.courseMeshes.archMarkers;
@@ -1054,7 +1015,7 @@ export class ThreeSceneRenderer {
     // Launch race-guarded async two-tier Terrain3D build (sync-fast for cached or synthetic courses)
     const buildToken = ++this.terrainBuildToken;
     const nextTerrain = new Terrain3D();
-    nextTerrain.setGraphicsQualityTier(this.graphicsQualityTier);
+    nextTerrain.setGraphicsPreset(this.graphicsPreset);
     const isCancelled = () => this.disposed || this.terrainBuildToken !== buildToken;
     const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
 
@@ -1082,7 +1043,7 @@ export class ThreeSceneRenderer {
     const immediateClimate = getImmediateRouteClimateProfile(course, theme ?? course.theme);
 
     void nextTerrain
-      .buildForCourse(spline, course, theme ?? course.theme, this.stylePreset, isCancelled, {
+      .buildForCourse(spline, course, theme ?? course.theme, isCancelled, {
         satelliteOverlayEnabled: this.satelliteOverlayEnabled,
         terrainColorMode: this.terrainColorMode,
         maxAnisotropy: maxAniso,
@@ -1114,8 +1075,8 @@ export class ThreeSceneRenderer {
         }
         this.terrain = nextTerrain;
         const liveMaxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
-        this.terrain.setGraphicsQualityTier(this.graphicsQualityTier);
-        this.terrain.setStylePreset(this.stylePreset, liveMaxAniso);
+        this.terrain.setGraphicsPreset(this.graphicsPreset);
+        this.terrain.setMaxAnisotropy(liveMaxAniso);
         this.terrain.setTerrainColorMode(this.terrainColorMode);
         this.scene.add(this.terrain.root);
         this.terrainReady = true;
@@ -1160,7 +1121,6 @@ export class ThreeSceneRenderer {
           initialOsm,
           course,
           biomeId,
-          this.stylePreset,
           liveMaxAniso,
           immediateClimate
         );
@@ -1172,14 +1132,13 @@ export class ThreeSceneRenderer {
           this.roadsideClutter = null;
         }
         const initialClutter = new RoadsideClutter3D();
-        initialClutter.setGraphicsQualityTier(this.graphicsQualityTier);
+        initialClutter.setGraphicsPreset(this.graphicsPreset);
         initialClutter.configureForCourse(
           spline,
           nextTerrain,
           initialOsm,
           course,
           biomeId,
-          this.stylePreset,
           immediateClimate
         );
         this.roadsideClutter = initialClutter;
@@ -1227,7 +1186,6 @@ export class ThreeSceneRenderer {
                 liveOsm,
                 course,
                 biomeId,
-                this.stylePreset,
                 aniso,
                 liveClimate
               );
@@ -1687,7 +1645,6 @@ export class ThreeSceneRenderer {
     const headView = this.pelotonRenderer.getHeadAnchors();
     this.overlayOpts.enabled = this.hudVisible && this.showOverlayTags;
     this.overlayOpts.selectedRiderId = this.lastSelectedRiderId;
-    this.overlayOpts.stylePreset = this.stylePreset;
     this.overlayOpts.cameraMode = this.cameraRig.getEffectiveMode();
     this.overlayOpts.pacelineDebug = this.pacelineDebugEnabled;
     this.overlayOpts.groups = this.lastGroups;
@@ -1739,7 +1696,7 @@ export class ThreeSceneRenderer {
         ? placement.laneM
         : typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM)
         ? rider.lane3dM
-        : Math.max(-1.0, Math.min(1.0, rider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS;
+        : 0;
 
       spline.sampleRoadFrame(distM, laneM, f);
       const surfaceY = f.position.y + ROAD_SURFACE_ELEV_M;
@@ -1825,7 +1782,7 @@ export class ThreeSceneRenderer {
       this.scenery = null;
     }
     this.scenery = nextScenery;
-    nextScenery.setGraphicsQualityTier(this.pelotonRenderer.getGraphicsQualityTier());
+    nextScenery.setGraphicsPreset(this.pelotonRenderer.getGraphicsPreset());
     this.scene.add(nextScenery.root);
     if (this.cameraRig.isInitialized()) {
       const liveDistM = this.cameraRig.getSmoothedDistM();
@@ -2059,7 +2016,6 @@ export class ThreeSceneRenderer {
 
   private applyResolvedAtmosphere(): void {
     const atmo = this.skySystem.getAtmosphere();
-    const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
     const presetCfg = getGraphicsPresetConfig(this.graphicsPreset);
     this.backgroundColor.copy(atmo.horizonColor);
     this.fog.color.copy(atmo.horizonColor);
@@ -2068,7 +2024,7 @@ export class ThreeSceneRenderer {
     const fogScale = this.cameraRig.getEffectiveMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
     const effectiveDensity = Math.max(
       1e-5,
-      (atmo.fogDensity * qualityCfg.fogDensityScale) / fogScale
+      (atmo.fogDensity * presetCfg.fogDensityScale) / fogScale
     );
     this.fog.density = effectiveDensity;
     this.activeFogFarM = atmo.fogFar * fogScale * presetCfg.drawDistanceScale;
@@ -2076,7 +2032,7 @@ export class ThreeSceneRenderer {
     this.skySystem.syncHazeUniforms(
       this.hazeUniforms,
       this.valleyBaseY,
-      fogScale / qualityCfg.fogDensityScale
+      fogScale / presetCfg.fogDensityScale
     );
 
     this.sunLight.color.copy(atmo.sunColor);
@@ -2100,54 +2056,47 @@ export class ThreeSceneRenderer {
   }
 
   private applyPresetSettings(): void {
-    const isN64 = this.stylePreset === 'n64';
-
-    this.skySystem.setStylePreset(this.stylePreset);
     this.skySystem.setCloudQuality(
-      getGraphicsQualityPresetConfig(this.graphicsQualityTier).cloudQuality
+      getGraphicsPresetConfig(this.graphicsPreset).cloudQuality
     );
     this.applyShadowQualitySettings();
     this.applyResolvedAtmosphere();
 
     if (this.renderer) {
       // Balanced daytime exposure keeps riders, terrain, and sky vibrant without blowing out highlights
-      this.renderer.toneMappingExposure = isN64 ? 1.05 : 1.10;
+      this.renderer.toneMappingExposure = 1.10;
     }
 
     if (this.canvas) {
-      this.canvas.style.imageRendering = isN64 ? 'pixelated' : 'auto';
+      this.canvas.style.imageRendering = 'auto';
     }
 
     const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
     if (this.courseMeshes) {
-      this.courseMeshes.applyStylePreset(this.stylePreset, maxAniso);
-      this.courseMeshes.setGraphicsQualityTier(this.graphicsQualityTier);
+      this.courseMeshes.applyMaxAnisotropy(maxAniso);
+      this.courseMeshes.setGraphicsPreset(this.graphicsPreset);
     }
-    this.pelotonRenderer.setStylePreset(this.stylePreset, maxAniso);
-    this.pelotonRenderer.setGraphicsQualityTier(this.graphicsQualityTier);
-    this.paceCarRenderer.setStylePreset(this.stylePreset);
-    this.dustPlumeSystem.setStylePreset(this.stylePreset);
+    this.pelotonRenderer.setMaxAnisotropy(maxAniso);
+    this.pelotonRenderer.setGraphicsPreset(this.graphicsPreset);
     if (this.terrain) {
-      this.terrain.setGraphicsQualityTier(this.graphicsQualityTier);
-      this.terrain.setStylePreset(this.stylePreset, maxAniso);
+      this.terrain.setGraphicsPreset(this.graphicsPreset);
+      this.terrain.setMaxAnisotropy(maxAniso);
     }
     if (this.scenery) {
-      this.scenery.setStylePreset(this.stylePreset, maxAniso);
-      this.scenery.setGraphicsQualityTier(this.graphicsQualityTier);
+      this.scenery.setMaxAnisotropy(maxAniso);
+      this.scenery.setGraphicsPreset(this.graphicsPreset);
     }
     if (this.roadsideClutter) {
-      this.roadsideClutter.setStylePreset(this.stylePreset);
-      this.roadsideClutter.setGraphicsQualityTier(this.graphicsQualityTier);
+      this.roadsideClutter.setGraphicsPreset(this.graphicsPreset);
     }
 
     this.applyResolution();
   }
 
   private applyResolution(): void {
-    const isN64 = this.stylePreset === 'n64';
     const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     // Keep 2D name tags & HUD crisp across all graphics presets
-    const overlayDpr = Math.min(rawDpr, isN64 ? 1.0 : 2.0);
+    const overlayDpr = Math.min(rawDpr, 2.0);
     this.overlayHud.resize(this.cssWidth, this.cssHeight, overlayDpr);
 
     if (!this.renderer) return;
@@ -2155,11 +2104,6 @@ export class ThreeSceneRenderer {
     if (this.isSoftwareGl) {
       this.renderer.setPixelRatio(0.5);
       this.renderer.setSize(this.cssWidth, this.cssHeight, false);
-    } else if (isN64) {
-      this.renderer.setPixelRatio(1);
-      const internalW = Math.max(1, Math.round(this.cssWidth * N64_RENDER_SCALE));
-      const internalH = Math.max(1, Math.round(this.cssHeight * N64_RENDER_SCALE));
-      this.renderer.setSize(internalW, internalH, false);
     } else {
       const webglDpr = computePresetPixelRatio(this.graphicsPreset, rawDpr);
       this.renderer.setPixelRatio(webglDpr);
@@ -2195,8 +2139,8 @@ export class ThreeSceneRenderer {
       ? placement.laneM
       : riderVisual
       ? riderVisual.smoothLaneM
-      : activeRider
-      ? Math.max(-1.0, Math.min(1.0, activeRider.laneOffset || 0)) * PELOTON_LANE_OFFSET_TO_METERS
+      : activeRider && typeof activeRider.lane3dM === 'number' && Number.isFinite(activeRider.lane3dM)
+      ? activeRider.lane3dM
       : 0;
 
     const riderSpeedMps =

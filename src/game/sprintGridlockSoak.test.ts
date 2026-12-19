@@ -178,7 +178,6 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
       r.distance = startDist;
       r.dist3dM = startDist;
       r.lane3dM = laneM;
-      r.laneOffset = laneM / 2.75;
       r.speed = 13.4;
       r.power = 310;
       r.targetPower = 310;
@@ -279,7 +278,6 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
       }
 
       updateAllRidersDraft(peloton, {
-        use3D: true,
         dtSeconds: dt,
         crosswindSkew: 0,
       });
@@ -579,7 +577,6 @@ test('Soak: 5 km flat bunch-sprint finale (50 riders, 3+ trains, AI-sim player m
         rider.lastAccelMps2 = physStep.acceleration;
         rider.speed = physStep.nextSpeedMps;
         rider.distance += physStep.distanceTraveledMeters;
-        rider.laneOffset += ((rider.pacelineLaneTarget ?? 0) - rider.laneOffset) * Math.min(1, 3.5 * dt);
       }
 
       const liveTension = computeRacePhaseTension({

@@ -56,6 +56,7 @@ interface TrainerRaceHistoryModalProps {
   onConnectIntervals?: () => void;
   onDeleteFitBackup?: (backupId: string) => void;
   stravaStatus?: StravaStatus;
+  stravaError?: string | null;
   uploadingStravaBackupId?: string | null;
   stravaUploadPhase?: StravaUploadStage | null;
   onUploadFitBackupToStrava?: (backupId: string) => void;
@@ -119,6 +120,7 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
   onConnectIntervals,
   onDeleteFitBackup,
   stravaStatus,
+  stravaError = null,
   uploadingStravaBackupId = null,
   stravaUploadPhase = null,
   onUploadFitBackupToStrava,
@@ -455,6 +457,7 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                     onConnectIntervals={onConnectIntervals}
                     onDeleteBackup={onDeleteFitBackup}
                     stravaStatus={stravaStatus}
+                    stravaError={stravaError}
                     uploadingStravaBackupId={uploadingStravaBackupId}
                     stravaUploadPhase={stravaUploadPhase}
                     onUploadBackupToStrava={onUploadFitBackupToStrava}
@@ -620,9 +623,9 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                             <span>Processing on Strava</span>
                           </span>
                         )}
-                        {isStravaError && matchingBackup.stravaLastError && (
+                        {((isStravaError && matchingBackup.stravaLastError) || stravaError) && (
                           <span className="text-rose-300 text-[11px] truncate max-w-[260px]">
-                            {matchingBackup.stravaLastError}
+                            {matchingBackup.stravaLastError || stravaError}
                           </span>
                         )}
                       </div>
@@ -673,6 +676,7 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                             )
                           ))}
                         {stravaStatus?.available &&
+                          (stravaStatus.connected || stravaStatus.configured) &&
                           (stravaStatus.connected ? (
                             onUploadFitBackupToStrava && (
                               <button
@@ -706,14 +710,11 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
                             onConnectStrava && (
                               <button
                                 type="button"
-                                disabled={!stravaStatus.configured}
                                 onClick={onConnectStrava}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#1A2234] hover:bg-[#232F46] text-[#FF8A5C] border border-[#FC4C02]/50 font-bold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-[#1A2234] hover:bg-[#232F46] text-[#FF8A5C] border border-[#FC4C02]/50 font-bold cursor-pointer whitespace-nowrap"
                               >
                                 <Link2 className="w-3.5 h-3.5" />
-                                <span>
-                                  {stravaStatus.configured ? 'Connect Strava' : 'Strava Unset'}
-                                </span>
+                                <span>Connect Strava</span>
                               </button>
                             )
                           ))}

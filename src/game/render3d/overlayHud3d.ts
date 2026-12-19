@@ -6,7 +6,7 @@
 import * as THREE from 'three';
 import type { PelotonGroup, RiderPacelineState, RiderState } from '../types.ts';
 import { STAGE_RACE_JERSEY_META } from '../stageRace.ts';
-import type { ArchMarker3D, Render3DStylePreset } from './roadMeshBuilder.ts';
+import type { ArchMarker3D } from './roadMeshBuilder.ts';
 import type { RiderHeadAnchor3D } from './pelotonRenderer3d.ts';
 import type { CameraMode3D } from './cameraRig3d.ts';
 import type { PaceCarHudAnchor3D } from './paceCar3d.ts';
@@ -15,7 +15,6 @@ import { createRoadFrame3D, type CourseSpline3D } from './courseSpline3d.ts';
 export interface OverlayHud3DOptions {
   enabled?: boolean;
   selectedRiderId?: string | null;
-  stylePreset?: Render3DStylePreset;
   cameraMode?: CameraMode3D;
   pacelineDebug?: boolean;
   groups?: readonly PelotonGroup[];
@@ -1255,7 +1254,7 @@ export class OverlayHud3D {
       ctx.fillText(statusText, stX + stW * 0.5, stY + stH * 0.5 + 0.5);
     }
 
-    // 2. Main retro rider name badge card (matching pixelRenderer.ts styling)
+    // 2. Main retro rider name badge card
     if (isPrimary) {
       ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
       ctx.strokeStyle = c.isPlayer ? '#fbbf24' : '#38bdf8';

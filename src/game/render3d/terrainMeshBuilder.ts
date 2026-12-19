@@ -18,12 +18,11 @@ import {
   ROAD_SURFACE_ELEV_M,
   sampleRoadVergeApronY,
   VERGE_OUTER_HALF_WIDTH_METERS,
-  type Render3DStylePreset,
 } from './roadMeshBuilder.ts';
 import {
-  getGraphicsQualityPresetConfig,
-  type GraphicsQualityTier3D,
-} from './graphicsQuality3d.ts';
+  getGraphicsPresetConfig,
+  type GraphicsPresetTier,
+} from './graphicsPresets.ts';
 import {
   collectCorridorChunksWithWings,
   collectTier2ChunksWithWings,
@@ -980,18 +979,11 @@ function extractBiomeStylizationRgb(
 
 function applyTerrainTextureFiltering(
   tex: THREE.CanvasTexture,
-  preset: Render3DStylePreset,
   maxAnisotropy: number
 ): void {
-  if (preset === 'n64') {
-    tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.LinearMipmapNearestFilter;
-    tex.anisotropy = 1;
-  } else {
-    tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
-  }
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
   tex.needsUpdate = true;
 }
 
@@ -1111,7 +1103,7 @@ function buildGridIndices(cols: number, rows: number): Uint32Array {
       const v01 = v00 + cols;
       const v11 = v01 + 1;
 
-      // Checkerboard alternating diagonals for crisp, organic N64 low-poly mountain facets
+      // Checkerboard alternating diagonals for crisp, organic low-poly mountain facets
       if (((r + c) & 1) === 0) {
         indices[out++] = v00;
         indices[out++] = v01;
@@ -1217,7 +1209,6 @@ export class Terrain3D {
   private ultraFarVista: UltraFarVistaRuntime | null = null;
   private geometries: THREE.BufferGeometry[] = [];
 
-  private stylePreset: Render3DStylePreset = 'gamecube';
   private maxAnisotropy = 4;
   private terrainColorMode: TerrainColorMode3D = 'satellite';
   private satelliteOverlayEnabled = true;
@@ -1253,7 +1244,7 @@ export class Terrain3D {
   private rockBankDetailTex: THREE.DataTexture;
   private readonly detailCamPosUniform = { value: new THREE.Vector3() };
   private readonly nearDetailEnabledUniform = { value: 1.0 };
-  private graphicsQualityTier: GraphicsQualityTier3D = 'full';
+  private graphicsPreset: GraphicsPresetTier = 'high';
 
   // Pre-allocated scratch buffers for zero-GC nearest-road, lowest-leg & satellite RGB queries
   private readonly scratchRoadHit: NearestRoadQueryResult = {
@@ -1403,12 +1394,10 @@ export class Terrain3D {
     spline: CourseSpline3D,
     course: CourseRoute,
     biome: RouteTheme | string | undefined,
-    stylePreset: Render3DStylePreset,
     isCancelled?: () => boolean,
     options?: Terrain3DBuildOptions
   ): Promise<boolean> {
     if (this.disposed) return false;
-    this.stylePreset = stylePreset;
     if (options?.terrainColorMode) {
       this.terrainColorMode = options.terrainColorMode;
       this.satelliteOverlayEnabled = options.terrainColorMode !== 'vertex';
@@ -1612,75 +1601,48 @@ export class Terrain3D {
     }
   }
 
-  public setGraphicsQualityTier(tier: GraphicsQualityTier3D): void {
-    this.graphicsQualityTier = tier;
-    const cfg = getGraphicsQualityPresetConfig(tier);
+  public setGraphicsPreset(tier: GraphicsPresetTier): void {
+    this.graphicsPreset = tier;
+    const cfg = getGraphicsPresetConfig(tier);
     this.nearDetailEnabledUniform.value = cfg.terrainNearDetailEnabled ? 1.0 : 0.0;
-    const effAniso =
-      this.stylePreset === 'n64'
-        ? 1
-        : Math.min(this.maxAnisotropy, cfg.terrainMaxAnisotropy);
+    const effAniso = Math.min(this.maxAnisotropy, cfg.terrainMaxAnisotropy);
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
       if (chunk.satTexture) {
-        applyTerrainTextureFiltering(chunk.satTexture, this.stylePreset, effAniso);
+        applyTerrainTextureFiltering(chunk.satTexture, effAniso);
       }
     }
     for (let i = 0; i < this.farChunksList.length; i++) {
       const chunk = this.farChunksList[i];
       if (chunk.satTexture) {
-        applyTerrainTextureFiltering(chunk.satTexture, this.stylePreset, effAniso);
+        applyTerrainTextureFiltering(chunk.satTexture, effAniso);
       }
     }
   }
 
-  public getGraphicsQualityTier(): GraphicsQualityTier3D {
-    return this.graphicsQualityTier;
+  public getGraphicsPreset(): GraphicsPresetTier {
+    return this.graphicsPreset;
   }
 
-  public setStylePreset(preset: Render3DStylePreset, maxAnisotropy?: number): void {
-    this.stylePreset = preset;
+  public setMaxAnisotropy(maxAnisotropy: number): void {
     if (typeof maxAnisotropy === 'number' && Number.isFinite(maxAnisotropy)) {
       this.maxAnisotropy = Math.max(1, maxAnisotropy);
     }
-    const isN64 = preset === 'n64';
-    const effAniso = isN64
-      ? 1
-      : Math.min(
-          this.maxAnisotropy,
-          getGraphicsQualityPresetConfig(this.graphicsQualityTier).terrainMaxAnisotropy
-        );
-
+    const effAniso = Math.min(
+      this.maxAnisotropy,
+      getGraphicsPresetConfig(this.graphicsPreset).terrainMaxAnisotropy
+    );
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
-      if (chunk.material.flatShading !== isN64) {
-        chunk.material.flatShading = isN64;
-        chunk.material.needsUpdate = true;
-      }
       if (chunk.satTexture) {
-        applyTerrainTextureFiltering(chunk.satTexture, preset, effAniso);
+        applyTerrainTextureFiltering(chunk.satTexture, effAniso);
       }
     }
-
     for (let i = 0; i < this.farChunksList.length; i++) {
       const chunk = this.farChunksList[i];
-      if (chunk.material.flatShading !== isN64) {
-        chunk.material.flatShading = isN64;
-        chunk.material.needsUpdate = true;
-      }
       if (chunk.satTexture) {
-        applyTerrainTextureFiltering(chunk.satTexture, preset, effAniso);
+        applyTerrainTextureFiltering(chunk.satTexture, effAniso);
       }
-    }
-
-    if (this.ultraFarVista && this.ultraFarVista.material.flatShading !== isN64) {
-      this.ultraFarVista.material.flatShading = isN64;
-      this.ultraFarVista.material.needsUpdate = true;
-    }
-
-    if (this.waterMaterial && this.waterMaterial.flatShading !== isN64) {
-      this.waterMaterial.flatShading = isN64;
-      this.waterMaterial.needsUpdate = true;
     }
   }
 
@@ -1701,7 +1663,7 @@ export class Terrain3D {
     this.detailCamPosUniform.value.copy(cameraPos);
     this.visTick++;
 
-    const drawScale = getGraphicsQualityPresetConfig(this.graphicsQualityTier).drawDistanceScale;
+    const drawScale = getGraphicsPresetConfig(this.graphicsPreset).drawDistanceScale;
     const hasFwd =
       typeof cameraFwdX === 'number' &&
       typeof cameraFwdZ === 'number' &&
@@ -2001,7 +1963,7 @@ export class Terrain3D {
     const mat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      flatShading: this.stylePreset === 'n64',
+      flatShading: false,
       polygonOffset: true,
       polygonOffsetFactor: isNearTier1 ? 1 : 3,
       polygonOffsetUnits: isNearTier1 ? 1 : 4,
@@ -2562,7 +2524,7 @@ export class Terrain3D {
           : FAR_SAT_DISTANT_TEX_SIZE;
       const texSize = Math.min(
         rawFarTexSize,
-        getGraphicsQualityPresetConfig(this.graphicsQualityTier).terrainSatMaxResFar
+        getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResFar
       );
       const baked = this.bakeFarChunkSatelliteTexture(
         chunk,
@@ -2679,7 +2641,7 @@ export class Terrain3D {
         distSq <= NEAR_SAT_HIGH_RES_RADIUS_SQ ? NEAR_SAT_TEX_SIZE : NEAR_SAT_DISTANT_TEX_SIZE;
       const texSize = Math.min(
         rawNearTexSize,
-        getGraphicsQualityPresetConfig(this.graphicsQualityTier).terrainSatMaxResNear
+        getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear
       );
       const tex = this.bakeNearChunkSatelliteTexture(
         chunk,
@@ -2839,7 +2801,7 @@ export class Terrain3D {
           (x0 - fc.originX) * invFarSpan,
           1 - (z1 - fc.originZ) * invFarSpan
         );
-        applyTerrainTextureFiltering(previewTex, this.stylePreset, this.maxAnisotropy);
+        applyTerrainTextureFiltering(previewTex, this.maxAnisotropy);
         const prevTex = chunk.satTexture;
         chunk.satTexture = previewTex;
         chunk.satState = 'overview';
@@ -2896,7 +2858,7 @@ export class Terrain3D {
       previewTex.wrapS = THREE.ClampToEdgeWrapping;
       previewTex.wrapT = THREE.ClampToEdgeWrapping;
       previewTex.generateMipmaps = true;
-      applyTerrainTextureFiltering(previewTex, this.stylePreset, this.maxAnisotropy);
+      applyTerrainTextureFiltering(previewTex, this.maxAnisotropy);
       const prevTex = chunk.satTexture;
       chunk.satTexture = previewTex;
       chunk.satState = 'overview';
@@ -3181,7 +3143,7 @@ export class Terrain3D {
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.generateMipmaps = true;
-    applyTerrainTextureFiltering(tex, this.stylePreset, this.maxAnisotropy);
+    applyTerrainTextureFiltering(tex, this.maxAnisotropy);
     return { tex, canvas, pixels, texSize };
   }
 
@@ -3231,7 +3193,7 @@ export class Terrain3D {
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.generateMipmaps = true;
-    applyTerrainTextureFiltering(tex, this.stylePreset, this.maxAnisotropy);
+    applyTerrainTextureFiltering(tex, this.maxAnisotropy);
     return tex;
   }
 
@@ -4354,7 +4316,7 @@ export class Terrain3D {
     const material = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
-      flatShading: this.stylePreset === 'n64',
+      flatShading: false,
       polygonOffset: true,
       polygonOffsetFactor: 5,
       polygonOffsetUnits: 8,
@@ -4396,7 +4358,7 @@ export class Terrain3D {
     }
     this.waterMaterial = new THREE.MeshLambertMaterial({
       color: new THREE.Color(waterColorHex),
-      flatShading: this.stylePreset === 'n64',
+      flatShading: false,
       polygonOffset: true,
       polygonOffsetFactor: 2,
       polygonOffsetUnits: 3,

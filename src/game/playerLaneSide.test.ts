@@ -48,7 +48,7 @@ function makeRider(overrides: Partial<RiderState>): RiderState {
     posture: 'hoods',
     targetRole: 'draft',
     controlMode: 'tactical',
-    laneOffset: 0,
+    lane3dM: 0,
     jerseyColor: '#e11d48',
     accentColor: '#ffffff',
     helmetColor: '#111827',
@@ -67,7 +67,7 @@ function makeRider(overrides: Partial<RiderState>): RiderState {
     isUserTeam: true,
     pacelinePhase: 'following',
     pacelineRotationState: 'WORKING_LINE',
-    pacelineLaneTarget: 0,
+    pacelineLaneTargetM: 0,
     sprintElapsedSeconds: 0,
     gelsRemaining: 2,
     maxGels: 2,
@@ -165,7 +165,6 @@ test('Tactical lane solver steers boxed-in player to clear outer lane or side te
     team: 'Rival',
     distance: 1002.1,
     speed: 11.4,
-    laneOffset: 0.0,
     lane3dM: 0.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
@@ -177,8 +176,7 @@ test('Tactical lane solver steers boxed-in player to clear outer lane or side te
     teamRole: 'domestique',
     distance: 1005.0,
     speed: 12.2,
-    laneOffset: 0.56,
-    pacelineLaneTarget: 0.56,
+    pacelineLaneTargetM: 1.23,
     lane3dM: 1.23,
   });
   const player = makeRider({
@@ -187,7 +185,6 @@ test('Tactical lane solver steers boxed-in player to clear outer lane or side te
     team: 'Team A',
     distance: 1000.0,
     speed: 12.0,
-    laneOffset: 0.0,
     lane3dM: 0.0,
     isWheelLocked3D: true,
     wheelLockLeaderId: 'blocker',
@@ -203,18 +200,18 @@ test('Tactical lane solver steers boxed-in player to clear outer lane or side te
 
   // Player moves out to clear left outer lane and breaks center wheel-lock
   assert.ok(
-    (player.pacelineLaneTarget ?? 0) <= -0.45,
-    `Expected clear left outer lane target (<= -0.45), got ${player.pacelineLaneTarget}`
+    (player.pacelineLaneTargetM ?? 0) <= -1.0,
+    `Expected clear left outer lane target (<= -1.0m), got ${player.pacelineLaneTargetM}`
   );
   assert.equal(player.isWheelLocked3D, false, 'Center wheel lock releases so boxed-in player can pull out');
 
-  // Switch to Right side -> targets teammate's wheel (~0.56) on the right side
+  // Switch to Right side -> targets teammate's wheel (~1.23m) on the right side
   setPlayerLaneSideExplicit(player, 'right');
   updateGroupPacelines(groups, riders, 0);
   updateTacticalLanes(riders, groups);
   assert.ok(
-    (player.pacelineLaneTarget ?? 0) >= 0.45,
-    `Expected right-side lane toward teammate (>= 0.45), got ${player.pacelineLaneTarget}`
+    (player.pacelineLaneTargetM ?? 0) >= 1.0,
+    `Expected right-side lane toward teammate (>= 1.0m), got ${player.pacelineLaneTargetM}`
   );
 });
 
@@ -227,7 +224,7 @@ test('3D PackPositioning3D steers player out to requested Left or Right side, ca
     team: 'Rival',
     distance: 1006,
     speed: 12.2,
-    laneOffset: 0,
+    lane3dM: 0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
   });
@@ -236,7 +233,7 @@ test('3D PackPositioning3D steers player out to requested Left or Right side, ca
     team: 'Rival',
     distance: 1002.2,
     speed: 12.0,
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const rightTeammate = makeRider({
     id: 'tm-right',
@@ -244,7 +241,7 @@ test('3D PackPositioning3D steers player out to requested Left or Right side, ca
     teamRole: 'domestique',
     distance: 1004.5,
     speed: 12.2,
-    laneOffset: 0.65,
+    lane3dM: 1.43,
   });
   const player = makeRider({
     id: 'player',
@@ -252,7 +249,7 @@ test('3D PackPositioning3D steers player out to requested Left or Right side, ca
     team: 'Team A',
     distance: 1000,
     speed: 12.0,
-    laneOffset: 0,
+    lane3dM: 0,
   });
 
   const riders = [puller, rightTeammate, blocker, player];
@@ -306,7 +303,7 @@ test('Human Left/Right filtering breaks draft-lock, grants yield priority, allow
     distance: 1012,
     speed: 12.0,
     power: 320,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
   });
@@ -316,7 +313,7 @@ test('Human Left/Right filtering breaks draft-lock, grants yield priority, allow
     distance: 1004,
     speed: 12.0,
     power: 240,
-    laneOffset: 0.15,
+    lane3dM: 0.33,
   });
   const outerNeighbor = makeRider({
     id: 'outer-neighbor',
@@ -324,7 +321,7 @@ test('Human Left/Right filtering breaks draft-lock, grants yield priority, allow
     distance: 1002.0,
     speed: 12.0,
     power: 240,
-    laneOffset: 0.55, // sits in outer-right shoulder-rubbing corridor (~1.7m)
+    lane3dM: 1.21, // sits in outer-right shoulder-rubbing corridor
   });
   const trailingRider = makeRider({
     id: 'trailer',
@@ -332,7 +329,7 @@ test('Human Left/Right filtering breaks draft-lock, grants yield priority, allow
     distance: 997.5,
     speed: 12.0,
     power: 240,
-    laneOffset: 0.65,
+    lane3dM: 1.43,
   });
   const player = makeRider({
     id: 'player',
@@ -342,7 +339,6 @@ test('Human Left/Right filtering breaks draft-lock, grants yield priority, allow
     speed: 12.0,
     power: 240,
     targetPower: 240,
-    laneOffset: 0.15,
     lane3dM: 0.45,
     isWheelLocked3D: true,
     wheelLockLeaderId: 'inner-wheel',

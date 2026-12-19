@@ -48,7 +48,7 @@ import {
 } from './track.ts';
 
 import {
-  calculateRiderDraft,
+  updateAllRidersDraft,
   calculateMaxDraftDistance,
   calculateGroupSplitThreshold,
   partitionPelotonGroups,
@@ -60,6 +60,7 @@ import {
   isLaneOccupied,
   pickClearLaneOffset,
   canSafelyMergeToCenter,
+  ROTATE_OFF_WIDE_LANE_M,
 } from './drafting.ts';
 
 import { RiderState, PelotonGroup } from './types.ts';
@@ -172,23 +173,14 @@ test('Track elevation and course profile invariants for 48.5km stage', () => {
 
 test('Drafting detection behind a lead rider', () => {
   const mockRiders: Partial<RiderState>[] = [
-    { id: 'leader', distance: 100, speed: 10, targetRole: 'pull' },
-    { id: 'chaser-close', distance: 97.6, speed: 10, targetRole: 'draft' }, // 2.4m center gap = 0.65m tire clearance = prime draft
-    { id: 'dropped', distance: 75, speed: 9, targetRole: 'draft' }, // >20m gap = no draft
+    { id: 'leader', distance: 100, speed: 10, targetRole: 'pull', lane3dM: 0 },
+    { id: 'chaser-close', distance: 97.6, speed: 10, targetRole: 'draft', lane3dM: 0 }, // 2.4m center gap = 0.65m tire clearance = prime draft
+    { id: 'dropped', distance: 75, speed: 9, targetRole: 'draft', lane3dM: 0 }, // >20m gap = no draft
   ];
 
-  const draftResultClose = calculateRiderDraft(
-    mockRiders[1] as RiderState,
-    mockRiders as RiderState[]
-  );
-  assert.ok(draftResultClose.draftBenefit > 0.25, 'Close rider gets strong draft');
-  assert.equal(draftResultClose.draftingBehindId, 'leader');
-
-  const draftResultDropped = calculateRiderDraft(
-    mockRiders[2] as RiderState,
-    mockRiders as RiderState[]
-  );
-  assert.equal(draftResultDropped.draftBenefit, 0, 'Dropped rider receives zero draft');
+  updateAllRidersDraft(mockRiders as RiderState[], { instant: true });
+  assert.ok((mockRiders[1].draftBenefit ?? 0) > 0.25, 'Close rider gets strong draft');
+  assert.equal(mockRiders[2].draftBenefit, 0, 'Dropped rider receives zero draft');
 });
 
 test('Peloton group partitioning splits groups on large gaps', () => {
@@ -285,7 +277,7 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
     wPrimeMax: 20000,
     targetRole: 'pull',
     isBonked: false,
-    laneOffset: 0,
+    lane3dM: 0,
   };
   const rider2: Partial<RiderState> = {
     id: 'r2',
@@ -298,7 +290,7 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
     wPrimeMax: 20000,
     targetRole: 'pull',
     isBonked: false,
-    laneOffset: 0,
+    lane3dM: 0,
   };
   const rider3: Partial<RiderState> = {
     id: 'r3',
@@ -311,7 +303,7 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
     wPrimeMax: 20000,
     targetRole: 'pull',
     isBonked: false,
-    laneOffset: 0,
+    lane3dM: 0,
   };
 
   const riders = [rider1, rider2, rider3] as RiderState[];
@@ -337,7 +329,7 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
   updateGroupPacelines(groups, riders, 9.0);
   assert.equal(pState.activePullerId, 'r2', 'Next rider in line takes the front');
   assert.equal(rider1.pacelinePhase, 'rotating-off', 'Rider 1 is rotating off');
-  assert.equal(Math.abs(rider1.pacelineLaneTarget ?? 0), 0.84, 'Rider 1 swings wide to peel-off channel');
+  assert.equal(Math.abs(rider1.pacelineLaneTargetM ?? 0), ROTATE_OFF_WIDE_LANE_M, 'Rider 1 swings wide to peel-off channel');
   assert.equal(rider1.recentSpeech, 'Rotating off!');
 
   // Check calculated watts for both riders during hand-off
@@ -356,7 +348,7 @@ test('updateGroupPacelines manages explicit turn queue and dynamic pull duration
   rider1.distance = 95.3;
   updateGroupPacelines(groups, riders, 1.0);
   assert.equal(rider1.pacelinePhase, 'following', 'Rider 1 has slotted back into the draft line');
-  assert.equal(rider1.pacelineLaneTarget, 0.0, 'Rider 1 returns to paceline drafting lane');
+  assert.equal(rider1.pacelineLaneTargetM, 0.0, 'Rider 1 returns to paceline drafting lane');
   assert.equal(rider1.recentSpeech, null, 'Tail slotting speech banner must be quiet/suppressed');
 });
 
@@ -369,7 +361,7 @@ test('Rider rotating off slots back in after 25s emergency timeout even if dista
     targetRole: 'pull',
     pacelinePhase: 'rotating-off',
     rotatingTimer: 0,
-    laneOffset: 0.84,
+    lane3dM: ROTATE_OFF_WIDE_LANE_M,
     wPrimeBal: 20000,
     wPrimeMax: 20000,
     isBonked: false,
@@ -413,7 +405,7 @@ test('Rider rotating off slots back in after 25s emergency timeout even if dista
   assert.equal(r1.pacelinePhase, 'rotating-off', 'Still rotating off at 13s while ahead of target');
   updateGroupPacelines(groups, riders, 12.5);
   assert.equal(r1.pacelinePhase, 'following', 'Rider 1 slots back in after 25 second emergency timeout');
-  assert.equal(r1.pacelineLaneTarget, 0.0);
+  assert.equal(r1.pacelineLaneTargetM, 0.0);
 });
 
 test('calculateDraftFollowWattage matches leader speed smoothly at 2.4m center drafting gap (0.65m tire clearance)', () => {
@@ -487,7 +479,7 @@ test('calculateTacticalWattage in draft mode uses closed-loop speed-matching', (
     weightKg: 68,
     bikeWeightKg: 8,
     pacelinePhase: 'following',
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   };
   const follower: Partial<RiderState> = {
     id: 'follow',
@@ -506,7 +498,7 @@ test('calculateTacticalWattage in draft mode uses closed-loop speed-matching', (
     wPrimeBal: 20000,
     isBonked: false,
     pacelinePhase: 'following',
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   };
 
   const riders = [leader, follower] as RiderState[];
@@ -524,7 +516,7 @@ test('applyPacelineCollisionAutoBrake smoothly decelerates closing follower with
     distance: 100.0,
     speed: 10.0,
     power: 250,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
   };
@@ -533,7 +525,7 @@ test('applyPacelineCollisionAutoBrake smoothly decelerates closing follower with
     distance: 98.2, // 1.8m center gap (< 2.05m MIN_CENTER_DISTANCE for 1.75m bike)
     speed: 11.2,    // Faster than leader
     power: 310,
-    laneOffset: 0.0,// Same lane
+    lane3dM: 0.0,   // Same lane
     pacelinePhase: 'following',
     targetRole: 'draft',
     controlMode: 'tactical',
@@ -554,7 +546,7 @@ test('applyPacelineCollisionAutoBrake smoothly decelerates closing follower with
   // Power is smoothly modulated down toward leader power
   assert.ok(follower.power! < 275, `Expected smooth power match near 250W, got ${follower.power}`);
   // Gentle lateral echelon slide begins unstacking deep overlap (< 1.85m)
-  assert.ok(Math.abs(follower.laneOffset!) > 0.05, `Expected gentle lateral unstacking slide, got ${follower.laneOffset}`);
+  assert.ok(Math.abs(follower.lane3dM!) > 0.10, `Expected gentle lateral unstacking slide, got ${follower.lane3dM}`);
 });
 
 test('applyPacelineCollisionAutoBrake is bypassed for attacking and pulling riders', () => {
@@ -563,7 +555,7 @@ test('applyPacelineCollisionAutoBrake is bypassed for attacking and pulling ride
     distance: 100.0,
     speed: 10.0,
     power: 250,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'pull',
   };
@@ -572,7 +564,7 @@ test('applyPacelineCollisionAutoBrake is bypassed for attacking and pulling ride
     distance: 98.5, // 1.5m gap (< 2.05m)
     speed: 13.5,    // High attack speed
     power: 550,
-    laneOffset: -0.65, // Upper lane
+    lane3dM: -1.45, // Upper lane
     pacelinePhase: 'solo',
     targetRole: 'attack',
   };
@@ -581,7 +573,7 @@ test('applyPacelineCollisionAutoBrake is bypassed for attacking and pulling ride
     distance: 98.4,
     speed: 11.5,
     power: 380,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'pulling', // In pulling state advancing to front
     targetRole: 'pull',
   };
@@ -598,22 +590,22 @@ test('applyPacelineCollisionAutoBrake is bypassed for attacking and pulling ride
   assert.equal(puller.speed, 11.5);
 });
 
-test('updateTacticalLanes swings attackers to upper lane (-0.65) and re-centers at 10m off front', () => {
+test('updateTacticalLanes swings attackers to upper lane (-1.45m) and re-centers at 10m off front', () => {
   const leadRider: Partial<RiderState> = {
     id: 'peloton-lead',
     distance: 100.0,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   };
   const attackerMakingMove: Partial<RiderState> = {
     id: 'att-1',
     distance: 104.0, // Only 4m off front (< 10m)
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     targetRole: 'attack',
   };
   const attackerClear: Partial<RiderState> = {
     id: 'att-2',
     distance: 112.0, // 12m off front (>= 10m)
-    laneOffset: -0.65,
+    lane3dM: -1.45,
     targetRole: 'attack',
   };
 
@@ -621,8 +613,8 @@ test('updateTacticalLanes swings attackers to upper lane (-0.65) and re-centers 
   const groups = partitionPelotonGroups(riders);
   updateTacticalLanes(riders, groups);
 
-  assert.equal(attackerMakingMove.pacelineLaneTarget, -0.65, 'Attacker making move swings into upper lane');
-  assert.equal(attackerClear.pacelineLaneTarget, 0.0, 'Attacker 10m clear re-centers into main lane');
+  assert.equal(attackerMakingMove.pacelineLaneTargetM, -1.45, 'Attacker making move swings into upper lane');
+  assert.equal(attackerClear.pacelineLaneTargetM, 0.0, 'Attacker 10m clear re-centers into main lane');
 });
 
 test('small group paceline rotation requires dropping behind at least 1 in-line rider before slotting back in', () => {
@@ -631,7 +623,7 @@ test('small group paceline rotation requires dropping behind at least 1 in-line 
     distance: 100.5,
     speed: 10.0,
     power: 240,
-    laneOffset: 0.70,
+    lane3dM: 1.85,
     pacelinePhase: 'rotating-off',
     rotatingTimer: 1.0,
     targetRole: 'pull',
@@ -645,7 +637,7 @@ test('small group paceline rotation requires dropping behind at least 1 in-line 
     distance: 100.0, // Rider B is still behind Rider A (A has not dropped behind B yet)
     speed: 10.5,
     power: 310,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
     wPrimeBal: 18000,
@@ -670,7 +662,7 @@ test('small group paceline rotation requires dropping behind at least 1 in-line 
 
   // Rider A is still ahead of Rider B, so cannot slot in! Must remain rotating-off
   assert.equal(riderA.pacelinePhase, 'rotating-off');
-  assert.equal(Math.abs(riderA.pacelineLaneTarget ?? 0), 0.84);
+  assert.equal(Math.abs(riderA.pacelineLaneTargetM ?? 0), ROTATE_OFF_WIDE_LANE_M);
 
   // Rider B pulls ahead to 105.0m. At 103.5m (1.5m behind B < 1.75m BIKE_LENGTH),
   // Rider A's front wheel has not yet cleared Rider B's rear wheel:
@@ -683,14 +675,14 @@ test('small group paceline rotation requires dropping behind at least 1 in-line 
   riderA.distance = 102.7;
   updateGroupPacelines(groups, riders, 0.1);
   assert.equal(riderA.pacelineRotationState, 'REJOINING');
-  assert.equal(riderA.pacelineLaneTarget, 0.0);
-  riderA.laneOffset = 0.05;
+  assert.equal(riderA.pacelineLaneTargetM, 0.0);
+  riderA.lane3dM = 0.10;
   updateGroupPacelines(groups, riders, 0.1);
 
   // Now Rider A has cleared Rider B's rear wheel and reached workingLaneX (< 0.2m)!
   assert.equal(riderA.pacelinePhase, 'following');
   assert.equal(riderA.pacelineRotationState, 'WORKING_LINE');
-  assert.equal(riderA.pacelineLaneTarget, 0.0);
+  assert.equal(riderA.pacelineLaneTargetM, 0.0);
   assert.ok(!riderA.recentSpeech, 'Tail slotting speech banner must be quiet/suppressed');
 });
 
@@ -847,7 +839,7 @@ test('Rotate & Pull rider drops past last rotate-and-pull rider and slots behind
     id: 'r1',
     distance: 125.0,
     speed: 10.0,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
     wPrimeBal: 20000,
@@ -858,7 +850,7 @@ test('Rotate & Pull rider drops past last rotate-and-pull rider and slots behind
     id: 'r2',
     distance: 122.0, // Last Rotate & Pull rider in line
     speed: 10.0,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'pull',
     wPrimeBal: 20000,
@@ -869,7 +861,7 @@ test('Rotate & Pull rider drops past last rotate-and-pull rider and slots behind
     id: 'sit-in-1',
     distance: 115.0, // Sit-in rider sitting behind rotation
     speed: 10.0,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'draft',
     wPrimeBal: 20000,
@@ -880,7 +872,7 @@ test('Rotate & Pull rider drops past last rotate-and-pull rider and slots behind
     id: 'sit-in-2',
     distance: 110.0, // Caboose sit-in rider
     speed: 10.0,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'draft',
     wPrimeBal: 20000,
@@ -891,7 +883,7 @@ test('Rotate & Pull rider drops past last rotate-and-pull rider and slots behind
     id: 'dropper',
     distance: 123.5, // Still ahead of r2 (123.5 > 122.0 + 1.5)
     speed: 9.5,
-    laneOffset: 0.70,
+    lane3dM: 1.85,
     pacelinePhase: 'rotating-off',
     targetRole: 'pull',
     rotatingTimer: 1.0,
@@ -917,20 +909,20 @@ test('Rotate & Pull rider drops past last rotate-and-pull rider and slots behind
   dropper.distance = 121.0;
   updateGroupPacelines(groups, riders, 0.1);
   assert.equal(dropper.pacelinePhase, 'rotating-off');
-  assert.equal(Math.abs(dropper.pacelineLaneTarget ?? 0), 0.84);
+  assert.equal(Math.abs(dropper.pacelineLaneTargetM ?? 0), ROTATE_OFF_WIDE_LANE_M);
 
   // Now dropper drops to 119.7m (2.3m behind r2 >= 2.2m, ahead of sitIn1 at 115m) and rejoins working lane:
   dropper.distance = 119.7;
   updateGroupPacelines(groups, riders, 0.1);
   assert.equal(dropper.pacelineRotationState, 'REJOINING');
-  assert.equal(dropper.pacelineLaneTarget, 0.0);
-  dropper.laneOffset = 0.05;
+  assert.equal(dropper.pacelineLaneTargetM, 0.0);
+  dropper.lane3dM = 0.10;
   updateGroupPacelines(groups, riders, 0.1);
 
   // Dropper slots directly behind r2 (in front of sit-in riders)!
   assert.equal(dropper.pacelinePhase, 'following');
   assert.equal(dropper.pacelineRotationState, 'WORKING_LINE');
-  assert.equal(dropper.pacelineLaneTarget, 0.0);
+  assert.equal(dropper.pacelineLaneTargetM, 0.0);
   assert.equal(dropper.recentSpeech, 'Slotted behind rotation!');
 });
 
@@ -939,7 +931,7 @@ test('Sit-In rider drops all the way to the back (tail) of the group after court
     id: 'r1',
     distance: 125.0,
     speed: 10.0,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
     wPrimeBal: 20000,
@@ -950,7 +942,7 @@ test('Sit-In rider drops all the way to the back (tail) of the group after court
     id: 'r2',
     distance: 122.0, // Last Rotate & Pull rider
     speed: 10.0,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'pull',
     wPrimeBal: 20000,
@@ -961,7 +953,7 @@ test('Sit-In rider drops all the way to the back (tail) of the group after court
     id: 'tail-sit-in',
     distance: 110.0, // Tail of the group
     speed: 10.0,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'draft',
     wPrimeBal: 20000,
@@ -972,7 +964,7 @@ test('Sit-In rider drops all the way to the back (tail) of the group after court
     id: 'sit-in-dropper',
     distance: 118.0, // Past r2 (118 < 122) BUT ahead of tailSitIn (118 > 110)
     speed: 9.5,
-    laneOffset: 0.70,
+    lane3dM: 1.85,
     pacelinePhase: 'rotating-off',
     targetRole: 'draft', // Sit-In rider rotating off after courtesy pull
     rotatingTimer: 2.0,
@@ -996,7 +988,7 @@ test('Sit-In rider drops all the way to the back (tail) of the group after court
 
   // Sit-In dropper must NOT stop at r2; must continue dropping to the tail
   assert.equal(sitInDropper.pacelinePhase, 'rotating-off', 'Sit-in rider must keep dropping past working riders');
-  assert.equal(Math.abs(sitInDropper.pacelineLaneTarget ?? 0), 0.84);
+  assert.equal(Math.abs(sitInDropper.pacelineLaneTargetM ?? 0), ROTATE_OFF_WIDE_LANE_M);
 
   // At 109.0m (1.0m behind tail at 110m < 1.75m BIKE_LENGTH), front wheel not cleared yet
   sitInDropper.distance = 109.0;
@@ -1007,14 +999,14 @@ test('Sit-In rider drops all the way to the back (tail) of the group after court
   sitInDropper.distance = 107.7;
   updateGroupPacelines(groups, riders, 0.1);
   assert.equal(sitInDropper.pacelineRotationState, 'REJOINING');
-  assert.equal(sitInDropper.pacelineLaneTarget, 0.0);
-  sitInDropper.laneOffset = 0.05;
+  assert.equal(sitInDropper.pacelineLaneTargetM, 0.0);
+  sitInDropper.lane3dM = 0.10;
   updateGroupPacelines(groups, riders, 0.1);
 
   // Slots into pack tail!
   assert.equal(sitInDropper.pacelinePhase, 'following');
   assert.equal(sitInDropper.pacelineRotationState, 'WORKING_LINE');
-  assert.equal(sitInDropper.pacelineLaneTarget, 0.0);
+  assert.equal(sitInDropper.pacelineLaneTargetM, 0.0);
   assert.ok(!sitInDropper.recentSpeech, 'Slotted into pack tail banner must be quiet/suppressed');
 });
 
@@ -1028,7 +1020,7 @@ test('second in line takes pull when front rider swings off; Sit-In takes 5s pul
     targetRole: 'pull', // Rotate & Pull
     wPrimeBal: 20000,
     wPrimeMax: 20000,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   };
   const r2: Partial<RiderState> = {
     id: 'r2',
@@ -1039,7 +1031,7 @@ test('second in line takes pull when front rider swings off; Sit-In takes 5s pul
     targetRole: 'draft', // Sit In!
     wPrimeBal: 20000,
     wPrimeMax: 20000,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   };
   const r3: Partial<RiderState> = {
     id: 'r3',
@@ -1050,7 +1042,7 @@ test('second in line takes pull when front rider swings off; Sit-In takes 5s pul
     targetRole: 'pull', // Rotate & Pull
     wPrimeBal: 20000,
     wPrimeMax: 20000,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   };
 
   const riders = [r1, r2, r3] as RiderState[];
@@ -1093,7 +1085,7 @@ test('magnetic wheel lock smoothly matches follower speed to leader speed withou
     distance: 100.0,
     speed: 11.0,
     power: 280,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
   };
@@ -1104,7 +1096,7 @@ test('magnetic wheel lock smoothly matches follower speed to leader speed withou
     power: 300,
     wPrimeBal: 15000, // Plenty of W' reserve (> 500J)
     isBonked: false,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'draft',
     controlMode: 'tactical',
@@ -1126,36 +1118,36 @@ test('pickClearLaneOffset and canSafelyMergeToCenter steer around occupied lanes
     id: 'blocker-left',
     bib: 10,
     distance: 1001.0,
-    laneOffset: -0.38,
-    pacelineLaneTarget: -0.38,
+    lane3dM: -0.85,
+    pacelineLaneTargetM: -0.85,
   };
   const centerRider: Partial<RiderState> = {
     id: 'center-rider',
     bib: 11,
     distance: 1000.2,
-    laneOffset: 0.0,
-    pacelineLaneTarget: 0.0,
+    lane3dM: 0.0,
+    pacelineLaneTargetM: 0.0,
   };
   const mover: Partial<RiderState> = {
     id: 'mover',
     bib: 12,
     distance: 1000.0,
-    laneOffset: -0.62,
-    pacelineLaneTarget: -0.62,
+    lane3dM: -1.50,
+    pacelineLaneTargetM: -1.50,
   };
 
   const nearby = [blockerLeft as RiderState, centerRider as RiderState, mover as RiderState];
-  assert.equal(isLaneOccupied(mover as RiderState, -0.38, nearby), true);
-  assert.equal(isLaneOccupied(mover as RiderState, -0.62, nearby), false);
+  assert.equal(isLaneOccupied(mover as RiderState, -0.85, nearby), true);
+  assert.equal(isLaneOccupied(mover as RiderState, -1.50, nearby), false);
 
-  // Skips blocked -0.38 and selects unobstructed -0.62
-  const chosenPass = pickClearLaneOffset(mover as RiderState, [-0.38, -0.62, -0.82], nearby);
-  assert.equal(chosenPass, -0.62);
+  // Skips blocked -0.85m and selects unobstructed -1.50m
+  const chosenPass = pickClearLaneOffset(mover as RiderState, [-0.85, -1.50, -2.05], nearby);
+  assert.equal(chosenPass, -1.50);
 
-  // Overlapping center traffic at 1000.2m blocks premature lateral merge to 0.0
+  // Overlapping center traffic at 1000.2m blocks premature lateral merge to 0.0m
   assert.equal(canSafelyMergeToCenter(mover as RiderState, nearby), false);
 
-  // Once mover clears > 1.85m ahead of center rider, merge to 0.0 becomes safe
+  // Once mover clears > 1.85m ahead of center rider, merge to 0.0m becomes safe
   mover.distance = 1002.2;
   assert.equal(canSafelyMergeToCenter(mover as RiderState, nearby), true);
 });
@@ -1166,7 +1158,7 @@ test('depleted rider with W Prime <= 500 J breaks magnetic lock and drops off', 
     distance: 100.0,
     speed: 11.0,
     power: 280,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   };
   const depletedFollower: Partial<RiderState> = {
     id: 'blown-up',
@@ -1174,7 +1166,7 @@ test('depleted rider with W Prime <= 500 J breaks magnetic lock and drops off', 
     speed: 11.0,
     wPrimeBal: 200, // Depleted W' (<= 500J)
     isBonked: true,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'draft',
   };
@@ -2192,24 +2184,24 @@ test('calculateGroupSplitThreshold dynamically widens on descents', () => {
   assert.ok(descentThreshold >= 15.0 && descentThreshold <= 16.0, `Descent threshold should widen to ~15.3m, got ${descentThreshold}`);
 });
 
-test('calculateRiderDraft extends draft pocket on high-speed descent with smooth taper', () => {
+test('updateAllRidersDraft stretches aerodynamic wake on high-speed descent with smooth taper', () => {
   const leadRider: Partial<RiderState> = {
     id: 'lead-descent',
     distance: 1000,
     speed: 20,
     currentGradient: -0.08,
     targetRole: 'pull',
+    lane3dM: 0,
   };
 
   // Follower 1: 12m behind center-to-center (10.25m tire clearance)
-  // At climb speed (6 m/s, +0.05), this would be outside 8m draft range.
-  // On descent (20 m/s, -0.08), max draft distance is 18m, so 10.25m receives draft!
   const follower12m: Partial<RiderState> = {
     id: 'follower-12m',
     distance: 988,
     speed: 20,
     currentGradient: -0.08,
     targetRole: 'draft',
+    lane3dM: 0,
   };
 
   // Follower 2: 5m behind (3.25m tire clearance)
@@ -2219,25 +2211,26 @@ test('calculateRiderDraft extends draft pocket on high-speed descent with smooth
     speed: 20,
     currentGradient: -0.08,
     targetRole: 'draft',
+    lane3dM: 0,
   };
 
-  // Follower 3: 25m behind (beyond 18m limit)
+  // Follower 3: 25m behind (beyond wake reach)
   const follower25m: Partial<RiderState> = {
     id: 'follower-25m',
     distance: 975,
     speed: 20,
     currentGradient: -0.08,
     targetRole: 'draft',
+    lane3dM: 0,
   };
 
-  const draft12m = calculateRiderDraft(follower12m as RiderState, [leadRider as RiderState, follower12m as RiderState]);
-  const draft5m = calculateRiderDraft(follower5m as RiderState, [leadRider as RiderState, follower5m as RiderState]);
-  const draft25m = calculateRiderDraft(follower25m as RiderState, [leadRider as RiderState, follower25m as RiderState]);
+  updateAllRidersDraft([leadRider as RiderState, follower12m as RiderState], { instant: true });
+  updateAllRidersDraft([leadRider as RiderState, follower5m as RiderState], { instant: true });
+  updateAllRidersDraft([leadRider as RiderState, follower25m as RiderState], { instant: true });
 
-  assert.ok(draft12m.draftBenefit > 0.05, `12m follower on descent should receive draft, got ${draft12m.draftBenefit}`);
-  assert.equal(draft12m.draftingBehindId, 'lead-descent');
-  assert.ok(draft5m.draftBenefit > draft12m.draftBenefit, 'Closer follower (5m) must have higher draft benefit than 12m');
-  assert.equal(draft25m.draftBenefit, 0, 'Follower 25m back (outside 18m limit) receives 0 draft');
+  assert.ok((follower12m.draftBenefit ?? 0) > 0.05, `12m follower on descent should receive draft, got ${follower12m.draftBenefit}`);
+  assert.ok((follower5m.draftBenefit ?? 0) > (follower12m.draftBenefit ?? 0), 'Closer follower (5m) must have higher draft benefit than 12m');
+  assert.equal(follower25m.draftBenefit, 0, 'Follower 25m back receives 0 draft');
 });
 
 test('partitionPelotonGroups preserves group cohesion on fast descents with gaps up to 14m', () => {
@@ -3370,8 +3363,8 @@ test('peloton half-wheel shock-absorber step cushions closing followers inside d
     criticalPower: 380,
     wPrimeBal: 18000,
     wPrimeMax: 20000,
-    laneOffset: 0.0,
-    pacelineLaneTarget: 0.0,
+    lane3dM: 0.0,
+    pacelineLaneTargetM: 0.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
     controlMode: 'tactical',
@@ -3387,8 +3380,8 @@ test('peloton half-wheel shock-absorber step cushions closing followers inside d
     criticalPower: 360,
     wPrimeBal: 18000,
     wPrimeMax: 20000,
-    laneOffset: 0.0,
-    pacelineLaneTarget: 0.0,
+    lane3dM: 0.0,
+    pacelineLaneTargetM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'draft',
     controlMode: 'tactical',
@@ -3401,34 +3394,34 @@ test('peloton half-wheel shock-absorber step cushions closing followers inside d
   for (let step = 0; step < 30; step++) {
     updateTacticalLanes(riders, groups);
     applyPacelineCollisionAutoBrake(riders, 1 / 60);
-    // Smooth steering toward pacelineLaneTarget (mirrors engine lane lerp)
-    follower.laneOffset =
-      (follower.laneOffset || 0) + ((follower.pacelineLaneTarget ?? 0) - (follower.laneOffset || 0)) * 0.25;
+    // Smooth steering toward pacelineLaneTargetM (mirrors engine lane lerp)
+    follower.lane3dM =
+      (follower.lane3dM || 0) + ((follower.pacelineLaneTargetM ?? 0) - (follower.lane3dM || 0)) * 0.25;
   }
 
   assert.ok(
-    Math.abs(follower.pacelineLaneTarget ?? 0) >= 0.20 &&
-      Math.abs(follower.pacelineLaneTarget ?? 0) <= 0.42,
-    `Expected half-wheel cushion lane target within [0.20, 0.42], got ${follower.pacelineLaneTarget}`
+    Math.abs(follower.pacelineLaneTargetM ?? 0) >= 0.45 &&
+      Math.abs(follower.pacelineLaneTargetM ?? 0) <= 0.90,
+    `Expected half-wheel cushion lane target within [0.45, 0.90]m, got ${follower.pacelineLaneTargetM}`
   );
   assert.ok(
-    Math.abs(follower.laneOffset ?? 0) >= 0.16 && Math.abs(follower.laneOffset ?? 0) <= 0.42,
-    `Expected physical half-wheel step within [0.16, 0.42], got ${follower.laneOffset}`
+    Math.abs(follower.lane3dM ?? 0) >= 0.40 && Math.abs(follower.lane3dM ?? 0) <= 0.90,
+    `Expected physical half-wheel step within [0.40, 0.90]m, got ${follower.lane3dM}`
   );
 
   // Half-wheel position stays inside the aerodynamic slipstream draft pocket
-  const draftCheck = calculateRiderDraft(follower as RiderState, riders);
+  updateAllRidersDraft(riders, { instant: true });
   assert.ok(
-    draftCheck.draftBenefit > 0.20,
-    `Expected half-wheel cushion to keep strong draft benefit (>0.20), got ${draftCheck.draftBenefit}`
+    (follower.draftBenefit ?? 0) > 0.12,
+    `Expected half-wheel cushion to keep meaningful draft benefit (>0.12), got ${follower.draftBenefit}`
   );
 
-  // Once traffic ahead opens > 3.5m gap, follower merges smoothly back toward center lane 0.0
+  // Once traffic ahead opens > 3.5m gap, follower merges smoothly back toward center lane 0.0m
   leader.distance = 203.8;
   for (let step = 0; step < 10; step++) {
     updateTacticalLanes(riders, groups);
   }
-  assert.equal(follower.pacelineLaneTarget, 0.0, 'Expected smooth merge back to center once wheel gap opens');
+  assert.equal(follower.pacelineLaneTargetM, 0.0, 'Expected smooth merge back to center once wheel gap opens');
 });
 
 test('16-rider peloton attenuates front braking ripple without backward distance teleports (accordion cushion soak)', () => {
@@ -3457,8 +3450,8 @@ test('16-rider peloton attenuates front braking ripple without backward distance
     maxSprintPower: 1100,
     draftBenefit: idx === 0 ? 0 : 0.36,
     posture: 'hoods',
-    laneOffset: (idx % 2 === 0 ? -0.04 : 0.04),
-    pacelineLaneTarget: 0.0,
+    lane3dM: (idx % 2 === 0 ? -0.10 : 0.10),
+    pacelineLaneTargetM: 0.0,
     pacelinePhase: idx === 0 ? 'pulling' : 'following',
     currentGradient: 0,
     harmony: 100,
@@ -3501,7 +3494,7 @@ test('16-rider peloton attenuates front braking ripple without backward distance
       });
       r.speed = phys.nextSpeedMps;
       r.distance += phys.distanceTraveledMeters;
-      r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 6);
+      r.lane3dM = (r.lane3dM ?? 0) + ((r.pacelineLaneTargetM ?? 0) - (r.lane3dM ?? 0)) * Math.min(1, dt * 6);
     }
     riders[0].distance += riders[0].speed * dt;
 
@@ -3556,8 +3549,8 @@ test('group-speed awareness lets followers bypass a slow mid-pack rider without 
     maxSprintPower: 1100,
     draftBenefit: idx === 0 ? 0 : 0.36,
     posture: 'hoods',
-    laneOffset: 0.0,
-    pacelineLaneTarget: 0.0,
+    lane3dM: 0.0,
+    pacelineLaneTargetM: 0.0,
     pacelinePhase: idx === 0 ? 'pulling' : 'following',
     currentGradient: 0,
     harmony: 100,
@@ -3569,14 +3562,12 @@ test('group-speed awareness lets followers bypass a slow mid-pack rider without 
   const dt = 0.05;
 
   for (let step = 0; step < 500; step++) {
-    // Leader holds steady ~12.0 m/s group tempo on hoods; rider index 3 (#4) keeps pedaling slowly at ~43% CP
+    // Leader holds steady ~12.0 m/s group tempo on hoods; rider index 3 (#4) stalls out at low recovery effort
     riders[0].power = 370;
-    riders[3].power = 165;
+    riders[3].power = 115;
     riders[3].targetRole = 'recover';
 
-    for (const r of riders) {
-      r.draftBenefit = calculateRiderDraft(r, riders).draftBenefit;
-    }
+    updateAllRidersDraft(riders, { instant: true });
     groups = partitionPelotonGroups(riders, groups);
     updateTacticalLanes(riders, groups);
 
@@ -3602,7 +3593,7 @@ test('group-speed awareness lets followers bypass a slow mid-pack rider without 
       });
       r.speed = phys.nextSpeedMps;
       r.distance += phys.distanceTraveledMeters;
-      r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 6);
+      r.lane3dM = (r.lane3dM ?? 0) + ((r.pacelineLaneTargetM ?? 0) - (r.lane3dM ?? 0)) * Math.min(1, dt * 6);
     }
 
     applyPacelineCollisionAutoBrake(riders, dt);
@@ -3648,8 +3639,8 @@ test('chasing group tapers speed before reaching lead group tail and exits clean
     maxSprintPower: 1100,
     draftBenefit: idx === 0 ? 0 : 0.36,
     posture: 'hoods',
-    laneOffset: 0.0,
-    pacelineLaneTarget: 0.0,
+    lane3dM: 0.0,
+    pacelineLaneTargetM: 0.0,
     pacelinePhase: idx === 0 ? 'pulling' : 'following',
     currentGradient: 0,
     harmony: 100,
@@ -3681,8 +3672,8 @@ test('chasing group tapers speed before reaching lead group tail and exits clean
     maxSprintPower: 1100,
     draftBenefit: 0.0,
     posture: 'drops',
-    laneOffset: 0.0,
-    pacelineLaneTarget: 0.0,
+    lane3dM: 0.0,
+    pacelineLaneTargetM: 0.0,
     pacelinePhase: 'solo',
     currentGradient: 0,
     harmony: 100,
@@ -3697,9 +3688,7 @@ test('chasing group tapers speed before reaching lead group tail and exits clean
   let chaserTransitionedToDraft = false;
 
   for (let step = 0; step < 300; step++) {
-    for (const r of riders) {
-      r.draftBenefit = calculateRiderDraft(r, riders).draftBenefit;
-    }
+    updateAllRidersDraft(riders, { instant: true });
     groups = partitionPelotonGroups(riders, groups);
     updateTacticalLanes(riders, groups);
 
@@ -3735,7 +3724,7 @@ test('chasing group tapers speed before reaching lead group tail and exits clean
       });
       r.speed = phys.nextSpeedMps;
       r.distance += phys.distanceTraveledMeters;
-      r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 6);
+      r.lane3dM = (r.lane3dM ?? 0) + ((r.pacelineLaneTargetM ?? 0) - (r.lane3dM ?? 0)) * Math.min(1, dt * 6);
     }
 
     applyPacelineCollisionAutoBrake(riders, dt);

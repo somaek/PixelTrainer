@@ -90,7 +90,6 @@ function makeRider(overrides: Partial<RiderState>): RiderState {
     cdaBase: 0.30,
     posture: 'drops',
     draftBenefit: overrides.draftBenefit ?? 0.35,
-    laneOffset: overrides.laneOffset ?? 0,
     lane3dM: overrides.lane3dM ?? 0,
     dist3dM: overrides.dist3dM,
     currentGradient: overrides.currentGradient ?? 0,
@@ -123,7 +122,6 @@ test('Phase 2.1: Magnetic slot-finding guides human Left/Right filtering into op
     power: 210,
     targetPower: 210,
     lane3dM: 2.65,
-    laneOffset: 0.85,
   });
   const innerBlocker = makeRider({
     id: 'b-inner',
@@ -133,7 +131,6 @@ test('Phase 2.1: Magnetic slot-finding guides human Left/Right filtering into op
     power: 210,
     targetPower: 210,
     lane3dM: 0.55,
-    laneOffset: 0.2,
   });
   const player = makeRider({
     id: 'player-mag',
@@ -145,7 +142,6 @@ test('Phase 2.1: Magnetic slot-finding guides human Left/Right filtering into op
     power: 380,
     targetPower: 380,
     lane3dM: 0.50,
-    laneOffset: 0.18,
   });
 
   // Player taps Right to filter up
@@ -350,7 +346,7 @@ test('Phase 2.3: Dynamic phase-scaled pack tightness narrows at climb/cobble cho
           sprintElapsedSeconds: isSprinter ? 2.0 : 0,
           sprintTrainStatus: isSprinter ? 'LAUNCHING' : 'IDLE',
           pacelinePhase: i < 2 ? 'pulling' : 'following',
-          laneOffset: ((col - 1.5) / 1.5) * 0.85,
+          lane3dM: ((col - 1.5) / 1.5) * 1.87,
         })
       );
     }

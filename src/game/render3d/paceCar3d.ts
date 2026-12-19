@@ -6,7 +6,6 @@
 import * as THREE from 'three';
 import type { NeutralPaceCarState } from '../types.ts';
 import { CourseSpline3D, createRoadFrame3D, type RoadFrame3D } from './courseSpline3d.ts';
-import type { Render3DStylePreset } from './roadMeshBuilder.ts';
 
 /**
  * Center the 4.20m estate car slightly ahead of paceCar.distance so its rear bumper
@@ -15,7 +14,6 @@ import type { Render3DStylePreset } from './roadMeshBuilder.ts';
  */
 export const PACE_CAR_CENTER_AHEAD_M = 0.85;
 export const PACE_CAR_HALF_WHEELBASE_M = 1.45;
-export const PACE_CAR_LANE_OFFSET_TO_METERS = 3.5;
 export const PACE_CAR_WHEEL_RADIUS_M = 0.33;
 export const PACE_CAR_BEACON_PERIOD_SEC = 0.24;
 
@@ -542,7 +540,7 @@ export class PaceCarRenderer3D {
         : Number.isFinite(paceCar.distance)
         ? paceCar.distance
         : 0;
-    const targetLaneM = clamp(paceCar.laneOffset || 0, -1, 1) * PACE_CAR_LANE_OFFSET_TO_METERS;
+    const targetLaneM = Number.isFinite(paceCar.laneM) ? clamp(paceCar.laneM, -3.5, 3.5) : 0;
 
     const isSnap = !this.initialized || Math.abs(rawDistM - this.prevDistM) > 20;
     let laneVelMps = 0;
@@ -633,7 +631,7 @@ export class PaceCarRenderer3D {
     this.frontLeftSteerPivot.rotation.y = wheelSteerAngle;
     this.frontRightSteerPivot.rotation.y = wheelSteerAngle;
 
-    // Alternating amber roof beacon lightbar (0.24s half-period matching pixelRenderer.ts)
+    // Alternating amber roof beacon lightbar (0.24s half-period)
     const flashOn = Math.floor(Math.max(0, clockSec) / PACE_CAR_BEACON_PERIOD_SEC) % 2 === 0;
     if (flashOn !== this.lastFlashState) {
       this.lastFlashState = flashOn;
@@ -681,17 +679,6 @@ export class PaceCarRenderer3D {
 
   public getHudAnchor(): Readonly<PaceCarHudAnchor3D> {
     return this.hudAnchor;
-  }
-
-  public setStylePreset(preset: Render3DStylePreset): void {
-    const isN64 = preset === 'n64';
-    for (let i = 0; i < this.fadeMaterials.length; i++) {
-      const mat = this.fadeMaterials[i];
-      if (mat instanceof THREE.MeshLambertMaterial && mat.flatShading !== isN64) {
-        mat.flatShading = isN64;
-        mat.needsUpdate = true;
-      }
-    }
   }
 
   public reset(): void {

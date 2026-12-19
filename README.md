@@ -1,6 +1,6 @@
 # Chasse Patate: World Tour Racing
 
-Welcome to **Chasse Patate: World Tour Racing** — a WorldTour cycling simulator powered by a **Three.js 3D broadcast engine** (retro **GameCube** and **N64** visual presets, multi-tier real-world DEM mountain vistas, satellite imagery, live daytime weather, and procedural WorldTour cyclists). Pair your Bluetooth smart trainer (or roll out in AI Simulation Mode), choose a Men's or Women's WorldTour squad, and battle across real GPX classics, cobbles, gravel sectors, multi-stage Grand Tours, and full seasons.
+Welcome to **Chasse Patate: World Tour Racing** — a WorldTour cycling simulator powered by a **Three.js 3D broadcast engine** (multi-tier real-world DEM mountain vistas, satellite imagery, live daytime weather, and procedural WorldTour cyclists). Pair your Bluetooth smart trainer (or roll out in AI Simulation Mode), choose a Men's or Women's WorldTour squad, and battle across real GPX classics, cobbles, gravel sectors, multi-stage Grand Tours, and full seasons.
 
 > **Why "Chasse Patate"?** In cycling slang, a *chasse patate* ("potato chase") is the painful purgatory of chasing solo in the wind between the breakaway up the road and the peloton behind. Learn to draft, time your efforts, fuel smartly, and use your teammates so you never get caught in no-man's-land!
 
@@ -19,7 +19,7 @@ Welcome to **Chasse Patate: World Tour Racing** — a WorldTour cycling simulato
 
 ## Quick Start: Your First Ride in 60 Seconds
 
-1. **Choose Your Division & Graphics Quality**: On the Title Screen, toggle between **Men's Tour** and **Women's Tour** to set the active WorldTour peloton, teams, and rider ratings. Use the top-left **3D Quality** selector (**`FULL`**, **`MED`**, **`LOW`**) if you want to tune visual fidelity for your hardware (defaults to **Full**, or auto-selects **Medium** on 4 or fewer CPU cores).
+1. **Choose Your Division & Graphics Quality**: On the Title Screen, toggle between **Men's Tour** and **Women's Tour** to set the active WorldTour peloton, teams, and rider ratings. Use the top-left **3D Quality** selector (**`HIGH`**, **`MED`**, **`LOW`**) if you want to tune visual fidelity for your hardware (defaults to **High**, or auto-selects **Medium** on 4 or fewer CPU cores).
 2. **Pick a Ride Mode**:
    - **Single Race** for a one-day classic or standalone stage.
    - **Stage Race** for a multi-day tour with GC, Sprint, and KOM jerseys.
@@ -112,9 +112,8 @@ If no Bluetooth trainer is connected, you can still play every mode:
 
 ## 3D Broadcast View, Cameras, Weather & Graphics
 
-### 3D Broadcast Engine & Style Presets
+### 3D Broadcast Engine
 - **3D Broadcast Renderer**: Features articulated WorldTour cyclists (ankling, out-of-saddle climbing, aero tucks, sit-up cooling, and spoke blur), smooth centripetal road curves with guardrails and retaining walls, OSM landcover scenery, real DEM mountain vistas, and a live Neutral Pace Car.
-- **Style Presets (`G`)**: Press **`G`** anytime to switch between **GameCube** (smooth shading, up to 2x DPR) and **N64** (retro 1.0x pixel texture look).
 
 ### Broadcast Cameras & Look-Back
 - **5 Camera Angles (`C` / `Shift + C`)**: Cycle forward or backward through **Chase**, **First Person**, **Rear Moto**, **Side (2.5D)**, and **Helicopter** views.
@@ -130,9 +129,9 @@ If no Bluetooth trainer is connected, you can still play every mode:
   - **`D`** (or HUD **`PL`** button): Toggle the **Paceline Debug** overlay showing rider rotation states, working lane anchors, and spacing.
   - **`F` / `Shift + F`**: Toggle the **FPS Counter** (`F`) or **Performance Profiler** (`Shift + F`).
 
-### 3D Graphics Quality Presets (`Full` / `Medium` / `Low`)
+### 3D Graphics Quality Presets (`High` / `Medium` / `Low`)
 Switch quality live from the Title Screen (top-left) or the **Pause Menu (`P` / `Esc`)** without resetting your race; your choice is saved in `localStorage` (and defaults automatically to **Medium** on systems with 4 or fewer CPU cores when no preference is saved):
-- **Full**: 2048px dynamic shadows, 100% instanced trees/buildings/clutter, full draw distance, atmospheric clouds, antialiasing on, up to `2.0x` DPR.
+- **High**: 2048px dynamic shadows, 100% instanced trees/buildings/clutter, full draw distance, atmospheric clouds, antialiasing on, up to `2.0x` DPR.
 - **Medium**: 1024px shadows, ~55% scenery density, ~70% draw distance with closer haze, simplified clouds, `1.25x` DPR cap (`1.0x` on HiDPI screens).
 - **Low**: Shadow maps and antialiasing off (flat contact shadows remain under every bike), ~22% sparse landmark scenery, ~48% draw distance, flat sky, `1.0x` DPR, and simplified distant wheel animation while keeping full HUD and physics fidelity.
 
@@ -192,7 +191,6 @@ Switch quality live from the Title Screen (top-left) or the **Pause Menu (`P` / 
 | | `Shift + F` | Toggle Performance Profiler overlay |
 | **3D View & Cameras** | `C` / `Shift + C` | Cycle 5 camera angles (**Chase**, **First Person**, **Rear Moto**, **Side**, **Helicopter**) |
 | | `Hold ↓` | Look Back over shoulder |
-| | `G` | Toggle **GameCube** / **N64** 3D visual style |
 | | `T` or `M` | Cycle **Satellite** / **Blended** / **Vertex** terrain colors |
 | | `W` | Cycle **Live** and 6 preset sky/weather conditions |
 | | `N` | Toggle 3D projected rider name & bib tags |

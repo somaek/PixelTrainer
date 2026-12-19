@@ -30,9 +30,11 @@ import {
   type OsmBuildingFootprint3D,
   type OsmSceneryDataset3D,
 } from './osmLandcover3d.ts';
-import type { PelotonGraphicsQualityTier } from './pelotonRenderer3d.ts';
-import { getGraphicsQualityPresetConfig } from './graphicsQuality3d.ts';
-import { ROAD_SURFACE_ELEV_M, type Render3DStylePreset } from './roadMeshBuilder.ts';
+import {
+  getGraphicsPresetConfig,
+  type GraphicsPresetTier,
+} from './graphicsPresets.ts';
+import { ROAD_SURFACE_ELEV_M } from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
   type SatelliteCoverSample,
@@ -483,7 +485,7 @@ export function createFarmTractorGeometry(): THREE.BufferGeometry {
 }
 
 // ============================================================================
-// Procedural Low-Poly N64 / GameCube Asset Geometries
+// Procedural Low-Poly 3D Asset Geometries
 // ============================================================================
 
 /**
@@ -789,19 +791,12 @@ function createBuildingRoofTexture(): THREE.CanvasTexture | null {
 
 function applyTextureFiltering(
   tex: THREE.CanvasTexture | null,
-  preset: Render3DStylePreset,
   maxAnisotropy: number
 ): void {
   if (!tex) return;
-  if (preset === 'n64') {
-    tex.magFilter = THREE.NearestFilter;
-    tex.minFilter = THREE.LinearMipmapNearestFilter;
-    tex.anisotropy = 1;
-  } else {
-    tex.magFilter = THREE.LinearFilter;
-    tex.minFilter = THREE.LinearMipmapLinearFilter;
-    tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
-  }
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
   tex.needsUpdate = true;
 }
 
@@ -919,8 +914,7 @@ export class SceneryInstancer3D {
   private readonly tmpSphere = new THREE.Sphere();
   private readonly tmpSwitchback = createSwitchbackSideSample3D();
 
-  private stylePreset: Render3DStylePreset = 'gamecube';
-  private graphicsQualityTier: PelotonGraphicsQualityTier = 'full';
+  private graphicsPreset: GraphicsPresetTier = 'high';
   private maxAnisotropy = 4;
   private disposed = false;
 
@@ -932,10 +926,10 @@ export class SceneryInstancer3D {
 
   private computeScaledInstanceCount(fullCount: number, slotKey?: string): number {
     if (fullCount <= 0) return 0;
-    if (this.graphicsQualityTier === 'full') return fullCount;
-    const density = getGraphicsQualityPresetConfig(this.graphicsQualityTier).sceneryDensityScale;
-    if (this.graphicsQualityTier === 'low' && slotKey) {
-      // On Low (Potato Mode), keep sparse landmark trees & buildings (~22%) and suppress dense roadside clutter props
+    if (this.graphicsPreset === 'high') return fullCount;
+    const density = getGraphicsPresetConfig(this.graphicsPreset).sceneryDensityScale;
+    if (this.graphicsPreset === 'low' && slotKey) {
+      // On Low, keep sparse landmark trees & buildings (~22%) and suppress dense roadside clutter props
       if (
         slotKey === 'prop:cafetable' ||
         slotKey === 'prop:spectator' ||
@@ -962,8 +956,8 @@ export class SceneryInstancer3D {
     }
   }
 
-  public setGraphicsQualityTier(tier: PelotonGraphicsQualityTier): void {
-    this.graphicsQualityTier = tier;
+  public setGraphicsPreset(tier: GraphicsPresetTier): void {
+    this.graphicsPreset = tier;
     const showFarmHero = tier !== 'low';
     for (let i = 0; i < this.segmentsList.length; i++) {
       const seg = this.segmentsList[i];
@@ -975,8 +969,8 @@ export class SceneryInstancer3D {
     }
   }
 
-  public getGraphicsQualityTier(): PelotonGraphicsQualityTier {
-    return this.graphicsQualityTier;
+  public getGraphicsPreset(): GraphicsPresetTier {
+    return this.graphicsPreset;
   }
 
   private initSharedAssets(): void {
@@ -1059,7 +1053,7 @@ export class SceneryInstancer3D {
 
     // 2B. Regional urban architectural archetypes (Haussmann, townhouse, commercial mid-rise, clean flat-top skyline towers)
     for (const urbanKind of ['haussmann', 'townhouse', 'commercial', 'tower', 'towerBroad'] as const) {
-      const facadeTex = createUrbanFacadeTexture(urbanKind, this.stylePreset, this.maxAnisotropy);
+      const facadeTex = createUrbanFacadeTexture(urbanKind, this.maxAnisotropy);
       if (facadeTex) this.textures.push(facadeTex);
       makeLambert(`buildingWall:${urbanKind}`, {
         color: 0xffffff,
@@ -1153,13 +1147,12 @@ export class SceneryInstancer3D {
     void createBushBoulderGeometry;
   }
 
-    public buildForCourse(
+  public buildForCourse(
     spline: CourseSpline3D,
     terrain: Terrain3D,
     osmData: OsmSceneryDataset3D,
     course: CourseRoute,
     biome: RouteTheme | string | undefined,
-    stylePreset: Render3DStylePreset,
     maxAnisotropy = 4,
     climateProfile?: RouteClimateProfile
   ): SceneryBuildStats3D {
@@ -1175,9 +1168,8 @@ export class SceneryInstancer3D {
     }
 
     this.clearSegments();
-    this.stylePreset = stylePreset;
     this.maxAnisotropy = Math.max(1, maxAnisotropy);
-    this.applyMaterialStylePreset();
+    this.applyTextureAnisotropy();
 
     let biomeId = resolveBiomeId(course, biome ?? course.theme);
     const isWesternNA = isWesternNorthAmerica(spline.meanLat, spline.originLon);
@@ -1340,12 +1332,11 @@ export class SceneryInstancer3D {
     return this.finishChuteGroup !== null && this.finishChuteGroup.visible;
   }
 
-  public setStylePreset(preset: Render3DStylePreset, maxAnisotropy?: number): void {
-    this.stylePreset = preset;
+  public setMaxAnisotropy(maxAnisotropy: number): void {
     if (typeof maxAnisotropy === 'number' && Number.isFinite(maxAnisotropy)) {
       this.maxAnisotropy = Math.max(1, maxAnisotropy);
     }
-    this.applyMaterialStylePreset();
+    this.applyTextureAnisotropy();
   }
 
   public getLiveSegmentIndices(): number[] {
@@ -1398,7 +1389,7 @@ export class SceneryInstancer3D {
     if (this.disposed) return;
     this.spectatorTimeUniform.value = Number.isFinite(raceTime) ? raceTime : 0;
 
-    const qualityCfg = getGraphicsQualityPresetConfig(this.graphicsQualityTier);
+    const qualityCfg = getGraphicsPresetConfig(this.graphicsPreset);
     const drawScale = qualityCfg.drawDistanceScale;
     const camX = cameraPos.x;
     const camZ = cameraPos.z;
@@ -1484,7 +1475,7 @@ export class SceneryInstancer3D {
         ? spline.mapToCanonicalCircuitDistance(cameraDistM)
         : cameraDistM;
       const camSeg = clamp(Math.floor(canonicalCamDistM / SEGMENT_LENGTH_M), 0, this.maxSegIdx);
-      const streamAheadSegs = this.graphicsQualityTier === 'low' ? 1 : STREAM_AHEAD_SEGMENTS;
+      const streamAheadSegs = this.graphicsPreset === 'low' ? 1 : STREAM_AHEAD_SEGMENTS;
       const winMin = Math.max(0, camSeg - STREAM_BEHIND_SEGMENTS);
       const winMax = Math.min(this.maxSegIdx, camSeg + streamAheadSegs);
 
@@ -1658,7 +1649,7 @@ export class SceneryInstancer3D {
     seg.forestGroup.visible = forestVis;
 
     let farmHeroVis = false;
-    if (this.graphicsQualityTier !== 'low' && seg.hasFarmHero) {
+    if (this.graphicsPreset !== 'low' && seg.hasFarmHero) {
       const dx = seg.farmHeroCenterX - camX;
       const dz = seg.farmHeroCenterZ - camZ;
       const lim = effTownDist + seg.farmHeroRadius;
@@ -3611,7 +3602,7 @@ export class SceneryInstancer3D {
 
     const farmHeroGroup = new THREE.Group();
     farmHeroGroup.name = `scenery-seg-${segIdx}-farmHero`;
-    farmHeroGroup.visible = this.graphicsQualityTier !== 'low';
+    farmHeroGroup.visible = this.graphicsPreset !== 'low';
     farmHeroGroup.matrixAutoUpdate = false;
     farmHeroGroup.updateMatrix();
     group.add(farmHeroGroup);
@@ -3751,17 +3742,9 @@ export class SceneryInstancer3D {
     return runtime;
   }
 
-  private applyMaterialStylePreset(): void {
-    const isN64 = this.stylePreset === 'n64';
-    for (let i = 0; i < this.lambertMaterials.length; i++) {
-      const mat = this.lambertMaterials[i];
-      if (mat.flatShading !== isN64) {
-        mat.flatShading = isN64;
-        mat.needsUpdate = true;
-      }
-    }
+  private applyTextureAnisotropy(): void {
     for (let i = 0; i < this.textures.length; i++) {
-      applyTextureFiltering(this.textures[i], this.stylePreset, this.maxAnisotropy);
+      applyTextureFiltering(this.textures[i], this.maxAnisotropy);
     }
   }
 }

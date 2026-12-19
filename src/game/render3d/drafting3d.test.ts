@@ -16,7 +16,6 @@ import { stepAiPowerRamp } from '../ai.ts';
 import {
   applyBlockedPowerGovernor,
   apply3DSoftWheelLockAndBlocking,
-  calculateRiderDraft,
   computeRealistic3DDraft,
   evalSingleRiderWake3D,
   REALISTIC_3D_MAX_GAP_M,
@@ -51,7 +50,7 @@ function makeRider(overrides: Partial<RiderState>): RiderState {
     posture: 'hoods',
     targetRole: 'draft',
     controlMode: 'tactical',
-    laneOffset: 0,
+    lane3dM: 0,
     jerseyColor: '#e11d48',
     accentColor: '#ffffff',
     helmetColor: '#111827',
@@ -212,21 +211,6 @@ test('computeRealistic3DDraft: smoothing responds decisively on step-out and sup
     cwEchelon.draftBenefit > cwDirect.draftBenefit + 0.08,
     `crosswind echelon wheel (${(cwEchelon.draftBenefit * 100).toFixed(1)}%) beats straight-behind (${(cwDirect.draftBenefit * 100).toFixed(1)}%)`
   );
-});
-
-test('2D fallback regression: updateAllRidersDraft(riders, { use3D: false }) preserves wide 2D cone untouched', () => {
-  const a = makeRider({ id: '2d-a', distance: 1002.5, laneOffset: 0.0 });
-  const b = makeRider({ id: '2d-b', distance: 1000.0, laneOffset: 0.8 }); // laneDiff = 0.8 <= FULL_DRAFT_LATERAL_CONE (0.90)
-
-  const expected = calculateRiderDraft(b, [a, b]).draftBenefit;
-  updateAllRidersDraft([a, b], { use3D: false });
-  assert.equal(b.draftBenefit, expected, 'use3D: false preserves exact 2D wide-cone result');
-  assert.ok(b.draftBenefit > 0.25, `2D wide cone still shields laneOffset=0.8 (${b.draftBenefit.toFixed(3)})`);
-
-  // Auto-dispatch without lane3dM also stays 2D
-  b.draftBenefit = 0;
-  updateAllRidersDraft([a, b]);
-  assert.equal(b.draftBenefit, expected);
 });
 
 test('evalSingleRiderWake3D matches extended ~20m wake tail with unchanged width and crosswind skew', () => {
@@ -562,7 +546,7 @@ test('Integration: Pass-First sprinter steers around wallCenter into open right 
   let everGovernedWithOpenRight = false;
 
   for (let f = 0; f < 150; f++) {
-    updateAllRidersDraft(riders, { use3D: true, dtSeconds: dt });
+    updateAllRidersDraft(riders, { dtSeconds: dt });
 
     sprinter.targetPower = 950;
     sprinter.desiredPowerWatts = 950;

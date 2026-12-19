@@ -293,13 +293,12 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
     geom.dispose();
   }
 
-  // Switching to gamecube preset must keep flatShading: true on sculpted cyclist & bike materials
-  renderer.setStylePreset('gamecube', 4);
+  // Sculpted cyclist & bike materials keep flatShading: true
   renderer.root.traverse((obj) => {
     if ((obj as THREE.InstancedMesh).isInstancedMesh) {
       const mat = (obj as THREE.InstancedMesh).material as THREE.MeshLambertMaterial;
       if (mat.isMeshLambertMaterial) {
-        assert.equal(mat.flatShading, true, `${obj.name} must keep flatShading: true in gamecube preset`);
+        assert.equal(mat.flatShading, true, `${obj.name} must keep flatShading: true`);
       }
     }
   });
@@ -322,7 +321,7 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
     criticalPower: 380,
     cadence: 92,
     pedalAngle: idx * 0.4,
-    laneOffset: ((idx % 5) - 2) * 0.35,
+    lane3dM: ((idx % 5) - 2) * 0.77,
     currentGradient: 0.01,
     posture: 'seated',
     wPrime: 20000,
@@ -540,7 +539,7 @@ test('PelotonRenderer3D scales bike frames, limbs, girths, and first-person eyeH
       criticalPower: 360,
       cadence: 90,
       pedalAngle: 0,
-      laneOffset: 0,
+      lane3dM: 0,
       currentGradient: 0,
       posture: 'seated',
     } as unknown as RiderState,
@@ -560,7 +559,7 @@ test('PelotonRenderer3D scales bike frames, limbs, girths, and first-person eyeH
       criticalPower: 410,
       cadence: 90,
       pedalAngle: 0,
-      laneOffset: 0,
+      lane3dM: 0,
       currentGradient: 0,
       posture: 'seated',
     } as unknown as RiderState,
@@ -777,7 +776,7 @@ test('PelotonRenderer3D anchors upper-arm shoulder sockets strictly inside the t
       criticalPower: 380,
       cadence: 92,
       pedalAngle: 0.4,
-      laneOffset: 0,
+      lane3dM: 0,
       currentGradient: cfg.gradient,
       posture: cfg.posture,
     } as unknown as RiderState;
@@ -847,7 +846,7 @@ test('PelotonRenderer3D keeps player seated at 85 rpm on steep climbs (no standi
     criticalPower: 350,
     cadence: 85,
     pedalAngle: 0.4,
-    laneOffset: 0,
+    lane3dM: 0,
     currentGradient: 0.09,
     posture: 'standing',
   } as unknown as RiderState;
@@ -931,7 +930,7 @@ function makeProTestRider(overrides: Partial<RiderState> = {}): RiderState {
     criticalPower: 380,
     cadence: 90,
     pedalAngle: 0,
-    laneOffset: 0,
+    lane3dM: 0,
     currentGradient: 0,
     posture: 'hoods',
     draftBenefit: 0,
@@ -1247,7 +1246,7 @@ test('PelotonRenderer3D adds seated cadence roll, out-of-phase standing bike roc
     speed: 9.0,
     power: 180,
     pacelinePhase: 'pulling',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const fastPasser = makeProTestRider({
     id: 'lane-glancer',
@@ -1257,7 +1256,7 @@ test('PelotonRenderer3D adds seated cadence roll, out-of-phase standing bike roc
     power: 460,
     targetRole: 'attack',
     attackCommitTimer: 5,
-    laneOffset: 0,
+    lane3dM: 0,
   });
   let maxAbsLaneVel = 0;
   let maxAbsHeadYaw = 0;
@@ -1377,10 +1376,10 @@ test('PelotonRenderer3D keeps tires cleanly above road & highlight ring, deepens
   renderer.dispose();
 });
 
-test('PelotonRenderer3D gates secondary motion and dynamic ankling by camera distance and graphics quality tier', () => {
-  assert.equal(resolveRiderAnimationDetailLevel(10 * 10, 'full', true, false), 2);
-  assert.equal(resolveRiderAnimationDetailLevel(50 * 50, 'full', true, false), 1);
-  assert.equal(resolveRiderAnimationDetailLevel(100 * 100, 'full', true, false), 0);
+test('PelotonRenderer3D gates secondary motion and dynamic ankling by camera distance and graphics preset', () => {
+  assert.equal(resolveRiderAnimationDetailLevel(10 * 10, 'high', true, false), 2);
+  assert.equal(resolveRiderAnimationDetailLevel(50 * 50, 'high', true, false), 1);
+  assert.equal(resolveRiderAnimationDetailLevel(100 * 100, 'high', true, false), 0);
   assert.equal(resolveRiderAnimationDetailLevel(10 * 10, 'medium', true, false), 1);
   assert.equal(resolveRiderAnimationDetailLevel(80 * 80, 'medium', true, false), 0);
   assert.equal(resolveRiderAnimationDetailLevel(30 * 30, 'low', true, false), 0);
@@ -1411,8 +1410,8 @@ test('PelotonRenderer3D gates secondary motion and dynamic ankling by camera dis
     pedalAngle: Math.PI,
   });
 
-  const measureFootPitchDeg = (tier: 'full' | 'low', distM: number) => {
-    renderer.setGraphicsQualityTier(tier);
+  const measureFootPitchDeg = (tier: 'high' | 'low', distM: number) => {
+    renderer.setGraphicsPreset(tier);
     distantRider.distance = distM;
     renderer.update(
       [distantRider],
@@ -1443,14 +1442,14 @@ test('PelotonRenderer3D gates secondary motion and dynamic ankling by camera dis
   };
 
   const lowFootDeg = measureFootPitchDeg('low', 600);
-  const fullNearFootDeg = measureFootPitchDeg('full', 530);
+  const highNearFootDeg = measureFootPitchDeg('high', 530);
   assert.ok(
     Math.abs(lowFootDeg - 12.0) < 0.5,
     `Low preset distant rider must use fixed 12° base foot angle (got ${lowFootDeg.toFixed(2)}°)`
   );
   assert.ok(
-    fullNearFootDeg >= 19.0 && fullNearFootDeg <= 24.0,
-    `Full preset nearby rider at BDC must use dynamic ~21.4° ankling (got ${fullNearFootDeg.toFixed(2)}°)`
+    highNearFootDeg >= 19.0 && highNearFootDeg <= 24.0,
+    `High preset nearby rider at BDC must use dynamic ~21.4° ankling (got ${highNearFootDeg.toFixed(2)}°)`
   );
 
   renderer.dispose();
@@ -2359,11 +2358,11 @@ test('PelotonRenderer3D tight-cornering rig: anticipation lookahead, crank lock,
     spline: CourseSpline3D,
     course: CourseRoute,
     turnSign: 1 | -1,
-    qualityTier: 'full' | 'low',
+    qualityTier: 'high' | 'low',
     useDistantCam: boolean
   ) => {
     renderer.resetState();
-    renderer.setGraphicsQualityTier(qualityTier);
+    renderer.setGraphicsPreset(qualityTier);
     const rider = makeProTestRider({
       id: `fast-${turnSign > 0 ? 'right' : 'left'}-${qualityTier}`,
       isPlayer: !useDistantCam,
@@ -2523,8 +2522,8 @@ test('PelotonRenderer3D tight-cornering rig: anticipation lookahead, crank lock,
     };
   };
 
-  // B. Full-quality RIGHT turn apex verification
-  const rightRes = inspectCornerApex(rightSpline, rightCourse, 1, 'full', false);
+  // B. High-quality RIGHT turn apex verification
+  const rightRes = inspectCornerApex(rightSpline, rightCourse, 1, 'high', false);
   assert.ok(
     rightRes.triggeredBeforeEntryM !== null && rightRes.triggeredBeforeEntryM < 142,
     `anticipation lookahead must trigger corner tuck before hitting 140m apex entry (triggered at ${rightRes.triggeredBeforeEntryM?.toFixed(1)}m)`
@@ -2586,8 +2585,8 @@ test('PelotonRenderer3D tight-cornering rig: anticipation lookahead, crank lock,
     `head must counter-roll 45-60% of bikeLeanAngle toward horizon (got ${(rightHeadRollRatio * 100).toFixed(1)}%)`
   );
 
-  // C. Full-quality LEFT turn symmetry check (right/outside 6 o'clock, left/inside 12 o'clock & +X knee flare)
-  const leftRes = inspectCornerApex(leftSpline, leftCourse, -1, 'full', false);
+  // C. High-quality LEFT turn symmetry check (right/outside 6 o'clock, left/inside 12 o'clock & +X knee flare)
+  const leftRes = inspectCornerApex(leftSpline, leftCourse, -1, 'high', false);
   assert.equal(leftRes.st.cornerTurnDir, -1);
   assert.ok(leftRes.st.currentLean < -0.65);
   assert.ok(leftRes.insideAnkleY - leftRes.outsideAnkleY > 0.30, 'left turn must park right/outside foot down and left/inside foot up');
@@ -2601,7 +2600,7 @@ test('PelotonRenderer3D tight-cornering rig: anticipation lookahead, crank lock,
   // D. Seamless exit onto exit straight: cornerTuckWeight decays to 0 and crank resumes smoothly without snapping
   const exitRider = rightRes.rider;
   // Re-run right apex briefly on rightSpline then continue through exit straight
-  const rightAgain = inspectCornerApex(rightSpline, rightCourse, 1, 'full', false);
+  const rightAgain = inspectCornerApex(rightSpline, rightCourse, 1, 'high', false);
   const rExit = rightAgain.rider;
   let prevVisualCrank = rightAgain.st.visualCrankAngle;
   let maxCrankStepRad = 0;
@@ -2647,7 +2646,7 @@ test('PelotonRenderer3D tight-cornering rig: anticipation lookahead, crank lock,
 
   // F. Frame-exact isCornerCoasting sync: true while cranks are parked (even for culled off-camera riders), false on straight exit
   renderer.resetState();
-  renderer.setGraphicsQualityTier('full');
+  renderer.setGraphicsPreset('high');
   const syncRiders = [
     makeProTestRider({
       id: 'visible-rider',
@@ -3219,7 +3218,7 @@ test('PelotonRenderer3D smoothly interpolates lateral yields and gutter-filterin
     distance: 604.0,
     speed: 12.2,
     power: 320,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
   });
@@ -3229,7 +3228,7 @@ test('PelotonRenderer3D smoothly interpolates lateral yields and gutter-filterin
     distance: 601.8,
     speed: 12.2,
     power: 240,
-    laneOffset: 0.0,
+    lane3dM: 0.0,
     pacelinePhase: 'following',
     targetRole: 'draft',
   });

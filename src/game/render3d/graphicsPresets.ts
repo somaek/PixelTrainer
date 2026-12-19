@@ -3,21 +3,36 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { GraphicsQualityTier3D } from './graphicsQuality3d.ts';
-
 export type GraphicsPresetTier = 'high' | 'medium' | 'low';
 
+export type SkyCloudQuality3D = 'full' | 'simplified' | 'flat';
+
 export const GRAPHICS_PRESET_STORAGE_KEY = 'velopixel_graphics_preset_v1';
+const LEGACY_GRAPHICS_QUALITY_STORAGE_KEY = 'velopixel_graphics_quality_v1';
 
 export interface GraphicsPresetConfig {
   readonly tier: GraphicsPresetTier;
-  readonly legacyQualityTier: GraphicsQualityTier3D;
   readonly label: string;
   readonly shortLabel: string;
   readonly description: string;
+  /** Device pixel ratio cap (`min(dpr, maxPixelRatio)`). */
   readonly maxPixelRatio: number;
   readonly sceneryDrawDistanceM: number;
+  /** Relative visibility / chunk draw-distance scale (`1.0` on High). */
   readonly drawDistanceScale: number;
+  /** Exponential fog density multiplier (`> 1` pulls fog closer to mask pop-in). */
+  readonly fogDensityScale: number;
+  /** Instanced trees/buildings/props retention (`0..1`). */
+  readonly sceneryDensityScale: number;
+  /** Near/midground roadside clutter retention (`0..1`). */
+  readonly clutterDensityScale: number;
+  readonly cloudQuality: SkyCloudQuality3D;
+  readonly terrainSatMaxResNear: number;
+  readonly terrainSatMaxResFar: number;
+  readonly terrainNearDetailEnabled: boolean;
+  readonly terrainMaxAnisotropy: number;
+  /** When true, skips continuous wheel spin / spoke blur updates on distant riders. */
+  readonly skipDistantWheelSpin: boolean;
   readonly shadowsEnabled: boolean;
   readonly shadowMapSize: number;
   readonly shadowFrustumHalfExtentM: number;
@@ -28,13 +43,21 @@ export interface GraphicsPresetConfig {
 export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> = {
   high: {
     tier: 'high',
-    legacyQualityTier: 'full',
     label: 'High',
     shortLabel: 'High',
     description: '1.5x DPR cap, 1024px shadows, full scenery & 24 name tags',
     maxPixelRatio: 1.5,
     sceneryDrawDistanceM: 5200,
     drawDistanceScale: 1.0,
+    fogDensityScale: 1.0,
+    sceneryDensityScale: 1.0,
+    clutterDensityScale: 1.0,
+    cloudQuality: 'full',
+    terrainSatMaxResNear: 512,
+    terrainSatMaxResFar: 768,
+    terrainNearDetailEnabled: true,
+    terrainMaxAnisotropy: 4,
+    skipDistantWheelSpin: false,
     shadowsEnabled: true,
     shadowMapSize: 1024,
     shadowFrustumHalfExtentM: 30,
@@ -43,13 +66,21 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
   },
   medium: {
     tier: 'medium',
-    legacyQualityTier: 'medium',
     label: 'Med',
     shortLabel: 'Med',
     description: '1.25x DPR cap, 512px shadows, 70% scenery & 14 name tags',
     maxPixelRatio: 1.25,
     sceneryDrawDistanceM: 3640,
     drawDistanceScale: 0.7,
+    fogDensityScale: 1.38,
+    sceneryDensityScale: 0.55,
+    clutterDensityScale: 0.55,
+    cloudQuality: 'simplified',
+    terrainSatMaxResNear: 256,
+    terrainSatMaxResFar: 512,
+    terrainNearDetailEnabled: true,
+    terrainMaxAnisotropy: 2,
+    skipDistantWheelSpin: false,
     shadowsEnabled: true,
     shadowMapSize: 512,
     shadowFrustumHalfExtentM: 24,
@@ -58,13 +89,21 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
   },
   low: {
     tier: 'low',
-    legacyQualityTier: 'low',
     label: 'Low',
     shortLabel: 'Low',
     description: '1.0x DPR cap, shadows off, 45% scenery & 8 name tags',
     maxPixelRatio: 1.0,
     sceneryDrawDistanceM: 2340,
     drawDistanceScale: 0.45,
+    fogDensityScale: 1.95,
+    sceneryDensityScale: 0.22,
+    clutterDensityScale: 0.22,
+    cloudQuality: 'flat',
+    terrainSatMaxResNear: 256,
+    terrainSatMaxResFar: 256,
+    terrainNearDetailEnabled: false,
+    terrainMaxAnisotropy: 1,
+    skipDistantWheelSpin: true,
     shadowsEnabled: false,
     shadowMapSize: 0,
     shadowFrustumHalfExtentM: 0,
@@ -123,6 +162,14 @@ export function loadGraphicsPresetPreference(
       return saved;
     }
     if (saved === 'full') {
+      return 'high';
+    }
+    // Transparent migration from legacy storage key
+    const legacySaved = target.getItem(LEGACY_GRAPHICS_QUALITY_STORAGE_KEY);
+    if (isValidGraphicsPresetTier(legacySaved)) {
+      return legacySaved;
+    }
+    if (legacySaved === 'full') {
       return 'high';
     }
   } catch {

@@ -446,7 +446,7 @@ test('Terrain3D clamps stacked switchback carving strictly to the lowest nearby 
 
   try {
     // Build terrain cleanly with satellite overlay disabled
-    const ok = await terrain.buildForCourse(spline, course, 'alpine', 'gamecube', undefined, {
+    const ok = await terrain.buildForCourse(spline, course, 'alpine', undefined, {
       satelliteOverlayEnabled: false,
     });
     assert.equal(ok, true);
@@ -488,16 +488,16 @@ test('RoadsideClutter3D and SceneryInstancer3D suppress trees, bushes, grass, an
   const scenery = new SceneryInstancer3D();
 
   try {
-    await terrain.buildForCourse(spline, course, 'alpine', 'gamecube', undefined, {
+    await terrain.buildForCourse(spline, course, 'alpine', undefined, {
       satelliteOverlayEnabled: false,
     });
     const osm = createFallbackOsmSceneryDataset(spline, terrain, course);
 
-    clutter.configureForCourse(spline, terrain, osm, course, 'alpine', 'gamecube');
+    clutter.configureForCourse(spline, terrain, osm, course, 'alpine');
     clutter.update(upperMidDistM, 0);
     clutter.update(lowerMidDistM, 0);
 
-    scenery.buildForCourse(spline, terrain, osm, course, 'alpine', 'gamecube', 1);
+    scenery.buildForCourse(spline, terrain, osm, course, 'alpine', 1);
     scenery.update(new THREE.Vector3(0, 20, -120), 0, 0.016, upperMidDistM);
 
     const lowerFrame = createRoadFrame3D();
@@ -616,7 +616,7 @@ test('Flat plains road triggers ZERO false cliffside retaining walls despite car
   const built = buildCourseRoadMeshes(spline, flatCourse);
 
   try {
-    await terrain.buildForCourse(spline, flatCourse, 'france', 'gamecube', undefined, {
+    await terrain.buildForCourse(spline, flatCourse, 'france', undefined, {
       satelliteOverlayEnabled: false,
     });
 
@@ -649,7 +649,7 @@ test('Real Alpe d Huez switchbacks (12.2 km to go) have continuous retaining wal
   const built = buildCourseRoadMeshes(spline, course);
 
   try {
-    const ok = await terrain.buildForCourse(spline, course, 'alpine', 'gamecube', undefined, {
+    const ok = await terrain.buildForCourse(spline, course, 'alpine', undefined, {
       satelliteOverlayEnabled: false,
     });
     assert.equal(ok, true);

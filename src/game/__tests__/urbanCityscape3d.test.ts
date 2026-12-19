@@ -75,7 +75,7 @@ test('Paris Champs-Elysees generates dense Haussmann streetwalls, tall skyline t
   const parisCourse = loadCourseJson('src/courses/stage-10-tour-de-france-paris.route.json');
   const spline = new CourseSpline3D(parisCourse);
   const terrain = new Terrain3D();
-  const ok = await terrain.buildForCourse(spline, parisCourse, 'city', 'gamecube', () => false, {
+  const ok = await terrain.buildForCourse(spline, parisCourse, 'city', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -102,7 +102,6 @@ test('Paris Champs-Elysees generates dense Haussmann streetwalls, tall skyline t
     fallbackOsm,
     parisCourse,
     'city',
-    'gamecube',
     1
   );
 
@@ -198,7 +197,7 @@ test('Paris Champs-Elysees generates dense Haussmann streetwalls, tall skyline t
 
   // Verify roadside clutter suppresses alpine boulders/outcrops on concrete city avenues
   const clutter = new RoadsideClutter3D();
-  clutter.configureForCourse(spline, terrain, fallbackOsm, parisCourse, 'city', 'gamecube');
+  clutter.configureForCourse(spline, terrain, fallbackOsm, parisCourse, 'city');
   clutter.update(400, 0);
   const clutterStats = clutter.getActiveStats();
   assert.equal(clutterStats.rocks, 0, 'Dense city avenues should not scatter rural boulders');
@@ -246,7 +245,7 @@ test('Terrain3D.applyUrbanGroundCover paints concrete city blocks neutral grey w
   const parisCourse = loadCourseJson('src/courses/stage-10-tour-de-france-paris.route.json');
   const spline = new CourseSpline3D(parisCourse);
   const terrain = new Terrain3D();
-  const ok = await terrain.buildForCourse(spline, parisCourse, 'city', 'gamecube', () => false, {
+  const ok = await terrain.buildForCourse(spline, parisCourse, 'city', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -343,7 +342,7 @@ test('Rural alpine route (Alpe d Huez) stays uncluttered with rural cottages ins
   const alpeCourse = loadCourseJson('src/courses/stage-9-tour-de-france-alpe-d-huez.route.json');
   const spline = new CourseSpline3D(alpeCourse);
   const terrain = new Terrain3D();
-  const ok = await terrain.buildForCourse(spline, alpeCourse, 'alpine', 'gamecube', () => false, {
+  const ok = await terrain.buildForCourse(spline, alpeCourse, 'alpine', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -357,7 +356,6 @@ test('Rural alpine route (Alpe d Huez) stays uncluttered with rural cottages ins
     fallbackOsm,
     alpeCourse,
     'alpine',
-    'gamecube',
     1
   );
 
@@ -385,7 +383,7 @@ test('Dense small European town (Oudenaarde-style) gets narrow sidewalks, close-
   const townCourse = loadCourseJson('src/courses/classic-fleche-wallone.route.json');
   const spline = new CourseSpline3D(townCourse);
   const terrain = new Terrain3D();
-  const ok = await terrain.buildForCourse(spline, townCourse, 'ardennes', 'gamecube', () => false, {
+  const ok = await terrain.buildForCourse(spline, townCourse, 'ardennes', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -473,7 +471,6 @@ test('Dense small European town (Oudenaarde-style) gets narrow sidewalks, close-
     townOsm,
     townCourse,
     'ardennes',
-    'gamecube',
     1
   );
 
@@ -619,7 +616,7 @@ test('Non-city route with explicit tall OSM buildings promotes that district to 
   const course = loadCourseJson('src/courses/classic-fleche-wallone.route.json');
   const spline = new CourseSpline3D(course);
   const terrain = new Terrain3D();
-  const ok = await terrain.buildForCourse(spline, course, 'ardennes', 'gamecube', () => false, {
+  const ok = await terrain.buildForCourse(spline, course, 'ardennes', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -680,7 +677,7 @@ test('Non-city route with explicit tall OSM buildings promotes that district to 
   );
 
   const scenery = new SceneryInstancer3D();
-  scenery.buildForCourse(spline, terrain, osmWithTallCore, course, 'ardennes', 'gamecube', 1);
+  scenery.buildForCourse(spline, terrain, osmWithTallCore, course, 'ardennes', 1);
 
   let promotedTowers = 0;
   let promotedHaussmann = 0;

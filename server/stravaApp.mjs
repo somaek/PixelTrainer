@@ -7,12 +7,15 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { getAppBaseUrl, normalizeVercelRewrittenUrl } from './intervalsApp.mjs';
 
-const DEFAULT_PORT = Number(process.env.PORT) || 3000;
+const DEFAULT_PORT = Number(process.env['PORT']) || 3000;
 const STRAVA_WWW_ORIGIN = 'https://www.strava.com';
+const STRAVA_OAUTH_TOKEN_URL = 'https://www.strava.com/oauth/token';
 const STRAVA_API_BASE = 'https://www.strava.com/api/v3';
 const STRAVA_OAUTH_SCOPES = 'activity:write';
 const SESSION_COOKIE_NAME = 'chasse_strava_session';
+const STATE_COOKIE_NAME = 'chasse_strava_oauth_state';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
+const OAUTH_STATE_TTL_SEC = 600;
 const OAUTH_STATE_FUTURE_SKEW_MS = 60 * 1000;
 const SESSION_MAX_AGE_SEC = 60 * 60 * 24 * 30; // 30 days
 const TOKEN_REFRESH_WINDOW_SEC = 300; // Refresh within 5 minutes of expiry
@@ -23,14 +26,15 @@ const MAX_FIT_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 const HOST_HEADER_PATTERN = /^[a-z0-9.-]+(?::\d{1,5})?$/i;
 const UPLOAD_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 
+// Warm-instance caches (OAuth state verification and encrypted sessions also work 100% statelessly across serverless cold starts)
 const sessionStore = new Map();
 const consumedOAuthNonces = new Map();
 const revokedSessionIds = new Map();
 const fallbackEphemeralSecret = crypto.randomBytes(32);
 
 export function getStravaConfig() {
-  const clientId = (process.env.STRAVA_CLIENT_ID || '').trim();
-  const clientSecret = (process.env.STRAVA_CLIENT_SECRET || '').trim();
+  const clientId = (process.env['STRAVA_CLIENT_ID'] || '').trim();
+  const clientSecret = (process.env['STRAVA_CLIENT_SECRET'] || '').trim();
   return {
     clientId,
     clientSecret,
@@ -56,7 +60,7 @@ function sanitizeHostHeader(rawHost) {
 }
 
 export function getStravaCallbackUrl(req) {
-  const explicit = (process.env.STRAVA_REDIRECT_URI || '').trim();
+  const explicit = (process.env['STRAVA_REDIRECT_URI'] || '').trim();
   if (explicit) {
     try {
       const parsed = new URL(explicit);
@@ -77,8 +81,8 @@ export function getStravaCallbackUrl(req) {
 
 function getSecretSeed() {
   return (
-    (process.env.STRAVA_SESSION_SECRET || '').trim() ||
-    (process.env.STRAVA_CLIENT_SECRET || '').trim()
+    (process.env['STRAVA_SESSION_SECRET'] || '').trim() ||
+    (process.env['STRAVA_CLIENT_SECRET'] || '').trim()
   );
 }
 
@@ -98,6 +102,10 @@ function getOAuthStateSigningKey() {
   return fallbackEphemeralSecret;
 }
 
+function sha256Hex(value) {
+  return crypto.createHash('sha256').update(String(value), 'utf8').digest('hex');
+}
+
 function pruneTimestampMap(map, ttlMs, maxSize, now = Date.now()) {
   for (const [k, ts] of map.entries()) {
     if (now - ts > ttlMs) {
@@ -115,23 +123,35 @@ function pruneTimestampMap(map, ttlMs, maxSize, now = Date.now()) {
   }
 }
 
-export function createStravaOAuthStateToken(nowMs = Date.now()) {
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const payload = `${nonce}.${Math.floor(nowMs)}`;
+/**
+ * Creates a stateless, browser-bound OAuth state token + cookie nonce.
+ * The `state` embeds `sha256(nonce)` and an HMAC signature, so verification works
+ * reliably across Vercel serverless cold starts while still preventing Login CSRF.
+ */
+export function createStravaOAuthState(nowMs = Date.now()) {
+  const nonce = crypto.randomBytes(32).toString('hex');
+  const nonceHash = sha256Hex(nonce);
+  const payload = `${nonceHash}.${Math.floor(nowMs)}`;
   const sig = crypto
     .createHmac('sha256', getOAuthStateSigningKey())
     .update(payload)
     .digest('base64url');
-  return `${payload}.${sig}`;
+  return {
+    state: `${payload}.${sig}`,
+    nonce,
+  };
 }
 
-export function verifyAndConsumeStravaOAuthState(rawState, nowMs = Date.now()) {
-  if (typeof rawState !== 'string') return false;
-  const trimmed = rawState.trim();
-  const parts = trimmed.split('.');
+export function verifyAndConsumeStravaOAuthState(rawState, cookieNonce, nowMs = Date.now()) {
+  if (typeof rawState !== 'string' || typeof cookieNonce !== 'string') return false;
+  const trimmedState = rawState.trim();
+  const trimmedNonce = cookieNonce.trim();
+  if (!trimmedNonce || !/^[a-f0-9]{64}$/i.test(trimmedNonce)) return false;
+
+  const parts = trimmedState.split('.');
   if (parts.length !== 3) return false;
-  const [nonce, tsStr, providedSig] = parts;
-  if (!/^[a-f0-9]{32}$/i.test(nonce) || !/^\d{10,16}$/.test(tsStr) || !providedSig) {
+  const [nonceHash, tsStr, providedSig] = parts;
+  if (!/^[a-f0-9]{64}$/i.test(nonceHash) || !/^\d{10,16}$/.test(tsStr) || !providedSig) {
     return false;
   }
 
@@ -143,24 +163,44 @@ export function verifyAndConsumeStravaOAuthState(rawState, nowMs = Date.now()) {
 
   const expectedSig = crypto
     .createHmac('sha256', getOAuthStateSigningKey())
-    .update(`${nonce}.${tsStr}`)
+    .update(`${nonceHash}.${tsStr}`)
     .digest('base64url');
 
-  const providedBuf = Buffer.from(providedSig, 'utf8');
-  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  const providedSigBuf = Buffer.from(providedSig, 'utf8');
+  const expectedSigBuf = Buffer.from(expectedSig, 'utf8');
   if (
-    providedBuf.length !== expectedBuf.length ||
-    !crypto.timingSafeEqual(providedBuf, expectedBuf)
+    providedSigBuf.length !== expectedSigBuf.length ||
+    !crypto.timingSafeEqual(providedSigBuf, expectedSigBuf)
+  ) {
+    return false;
+  }
+
+  const actualNonceHashBuf = Buffer.from(sha256Hex(trimmedNonce), 'utf8');
+  const expectedNonceHashBuf = Buffer.from(nonceHash.toLowerCase(), 'utf8');
+  if (
+    actualNonceHashBuf.length !== expectedNonceHashBuf.length ||
+    !crypto.timingSafeEqual(actualNonceHashBuf, expectedNonceHashBuf)
   ) {
     return false;
   }
 
   pruneTimestampMap(consumedOAuthNonces, OAUTH_STATE_TTL_MS, MAX_TRACKED_STATES, nowMs);
-  if (consumedOAuthNonces.has(nonce)) {
+  if (consumedOAuthNonces.has(nonceHash)) {
     return false;
   }
-  consumedOAuthNonces.set(nonce, nowMs);
+  consumedOAuthNonces.set(nonceHash, nowMs);
   return true;
+}
+
+export function hasRequiredStravaWriteScope(rawScope) {
+  if (typeof rawScope !== 'string' || !rawScope.trim()) {
+    return true;
+  }
+  const scopes = rawScope
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return scopes.includes('activity:write');
 }
 
 export function sealStravaSessionCookie(session) {
@@ -239,24 +279,53 @@ function isSecureContext(req) {
   return proto.includes('https');
 }
 
-function setSessionCookieHeader(res, req, value, maxAgeSec) {
+function appendSetCookieHeader(res, cookieStr) {
+  const existing = res.getHeader('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', cookieStr);
+    return;
+  }
+  if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookieStr]);
+    return;
+  }
+  res.setHeader('Set-Cookie', [String(existing), cookieStr]);
+}
+
+function buildCookieString(req, name, value, maxAgeSec, cookiePath = '/') {
   const secure = isSecureContext(req);
   const parts = [
-    `${SESSION_COOKIE_NAME}=${value}`,
-    'Path=/',
+    `${name}=${value}`,
+    `Path=${cookiePath}`,
     'HttpOnly',
     `Max-Age=${maxAgeSec}`,
   ];
   if (secure) {
-    parts.push('SameSite=None', 'Secure', 'Partitioned');
+    // Use SameSite=None; Secure without Partitioned so popup + iframe & top-level Vercel share cookies cleanly
+    parts.push('SameSite=None', 'Secure');
   } else {
     parts.push('SameSite=Lax');
   }
-  res.setHeader('Set-Cookie', parts.join('; '));
+  return parts.join('; ');
+}
+
+function setSessionCookieHeader(res, req, value, maxAgeSec) {
+  appendSetCookieHeader(res, buildCookieString(req, SESSION_COOKIE_NAME, value, maxAgeSec, '/'));
 }
 
 function clearSessionCookieHeader(res, req) {
   setSessionCookieHeader(res, req, '', 0);
+}
+
+function setStateCookieHeader(res, req, nonce) {
+  appendSetCookieHeader(
+    res,
+    buildCookieString(req, STATE_COOKIE_NAME, nonce, OAUTH_STATE_TTL_SEC, '/')
+  );
+}
+
+function clearStateCookieHeader(res, req) {
+  appendSetCookieHeader(res, buildCookieString(req, STATE_COOKIE_NAME, '', 0, '/'));
 }
 
 function revokeSession(session) {
@@ -267,22 +336,6 @@ function revokeSession(session) {
 }
 
 export function resolveStravaSessionFromRequest(req) {
-  const authHeader = getHeaderValue(req, 'authorization');
-  if (authHeader.toLowerCase().startsWith('bearer ')) {
-    const bearerToken = authHeader.slice(7).trim();
-    if (bearerToken) {
-      const unsealedBearer = unsealStravaSessionCookie(bearerToken);
-      if (unsealedBearer && !revokedSessionIds.has(unsealedBearer.sessionId)) {
-        const cached = sessionStore.get(unsealedBearer.sessionId);
-        if (cached && cached.expiresAt >= unsealedBearer.expiresAt) {
-          return cached;
-        }
-        sessionStore.set(unsealedBearer.sessionId, unsealedBearer);
-        return unsealedBearer;
-      }
-    }
-  }
-
   const cookies = parseCookies(getHeaderValue(req, 'cookie'));
   const sealed = cookies[SESSION_COOKIE_NAME];
   if (!sealed) return null;
@@ -319,9 +372,9 @@ function verifyCsrfAndOrigin(req, res, next) {
       if (reqHost) allowedHosts.add(reqHost);
       const fwdHost = sanitizeHostHeader(getHeaderValue(req, 'x-forwarded-host'));
       if (fwdHost) allowedHosts.add(fwdHost);
-      const vercelHost = sanitizeHostHeader(process.env.VERCEL_URL || '');
+      const vercelHost = sanitizeHostHeader(process.env['VERCEL_URL'] || '');
       if (vercelHost) allowedHosts.add(vercelHost);
-      const vercelProdHost = sanitizeHostHeader(process.env.VERCEL_PROJECT_PRODUCTION_URL || '');
+      const vercelProdHost = sanitizeHostHeader(process.env['VERCEL_PROJECT_PRODUCTION_URL'] || '');
       if (vercelProdHost) allowedHosts.add(vercelProdHost);
       allowedHosts.add(`localhost:${DEFAULT_PORT}`);
       allowedHosts.add(`127.0.0.1:${DEFAULT_PORT}`);
@@ -348,16 +401,21 @@ function escapeJsonForInlineScript(payload) {
     .replace(/\u2029/g, '\\u2029');
 }
 
-function renderOAuthCallbackHtml(payload) {
+export function renderStravaOAuthCallbackHtml(payload) {
   const safePayload = escapeJsonForInlineScript(payload);
-  const heading =
-    payload.type === 'STRAVA_OAUTH_SUCCESS'
-      ? 'Strava Connected'
-      : 'Strava Sign-In Incomplete';
-  const detail =
-    payload.type === 'STRAVA_OAUTH_SUCCESS'
-      ? 'Returning to Chasse Patate... You can close this window if it stays open.'
-      : 'Returning to Chasse Patate... You can close this window and try again.';
+  const isSuccess = payload.type === 'STRAVA_OAUTH_SUCCESS';
+  const heading = isSuccess ? 'Strava Connected' : 'Strava Sign-In Incomplete';
+  const detail = isSuccess
+    ? 'Returning to Chasse Patate...'
+    : 'Returning to Chasse Patate... You can close this window and try again.';
+
+  const redirectParams = new URLSearchParams();
+  redirectParams.set('strava_auth', isSuccess ? 'connected' : 'error');
+  if (!isSuccess && typeof payload.error === 'string' && payload.error.trim()) {
+    redirectParams.set('strava_error', sanitizeTextParam(payload.error, 200));
+  }
+  const fallbackHref = `/?${redirectParams.toString()}`;
+  const safeFallbackHref = escapeJsonForInlineScript(fallbackHref);
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -407,17 +465,21 @@ function renderOAuthCallbackHtml(payload) {
   <script>
     (function () {
       var message = ${safePayload};
+      var fallbackHref = ${safeFallbackHref};
+      var notifiedOpener = false;
       try {
-        if (window.opener && !window.opener.closed) {
-          var targetOrigin = window.location.origin && window.location.origin !== 'null'
-            ? window.location.origin
-            : '*';
-          window.opener.postMessage(message, targetOrigin);
+        if (window.opener && !window.opener.closed && window.location.origin && window.location.origin !== 'null') {
+          window.opener.postMessage(message, window.location.origin);
+          notifiedOpener = true;
         }
       } catch (e) {}
-      setTimeout(function () {
-        try { window.close(); } catch (e) {}
-      }, 200);
+      if (notifiedOpener) {
+        setTimeout(function () {
+          try { window.close(); } catch (e) {}
+        }, 150);
+      } else {
+        window.location.replace(fallbackHref);
+      }
     })();
   </script>
 </body>
@@ -479,7 +541,7 @@ function parseRawBinaryMiddleware(req, res, next) {
 }
 
 async function exchangeStravaAuthorizationCode(cfg, code) {
-  const tokenRes = await fetch(`${STRAVA_API_BASE}/oauth/token`, {
+  const tokenRes = await fetch(STRAVA_OAUTH_TOKEN_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -497,21 +559,47 @@ async function exchangeStravaAuthorizationCode(cfg, code) {
   return { ok: tokenRes.ok, status: tokenRes.status, data: tokenJson };
 }
 
+async function resolveAthleteAfterTokenExchange(tokenData) {
+  const fromToken = formatStravaAthlete(tokenData?.athlete);
+  if (fromToken) return fromToken;
+
+  if (typeof tokenData?.access_token === 'string' && tokenData.access_token) {
+    try {
+      const athleteRes = await fetch(`${STRAVA_API_BASE}/athlete`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${tokenData.access_token}`,
+          Accept: 'application/json',
+        },
+      });
+      if (athleteRes.ok) {
+        const athleteJson = await athleteRes.json().catch(() => null);
+        const fromApi = formatStravaAthlete(athleteJson);
+        if (fromApi) return fromApi;
+      }
+    } catch {
+      // Fall back to generic label below
+    }
+  }
+
+  return { id: 'strava', name: 'Strava Athlete' };
+}
+
 async function ensureValidStravaSession(session, res, req) {
   const nowSec = Math.floor(Date.now() / 1000);
   if (
     !session.refreshToken ||
     (session.expiresAt > 0 && session.expiresAt - nowSec > TOKEN_REFRESH_WINDOW_SEC)
   ) {
-    return { session, refreshedSessionToken: null, authExpired: false };
+    return { session, authExpired: false };
   }
 
   const cfg = getStravaConfig();
   if (!cfg.configured) {
-    return { session, refreshedSessionToken: null, authExpired: false };
+    return { session, authExpired: false };
   }
 
-  const refreshRes = await fetch(`${STRAVA_API_BASE}/oauth/token`, {
+  const refreshRes = await fetch(STRAVA_OAUTH_TOKEN_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -528,7 +616,7 @@ async function ensureValidStravaSession(session, res, req) {
   if (refreshRes.status === 400 || refreshRes.status === 401) {
     revokeSession(session);
     clearSessionCookieHeader(res, req);
-    return { session: null, refreshedSessionToken: null, authExpired: true };
+    return { session: null, authExpired: true };
   }
 
   const refreshJson = await refreshRes.json().catch(() => null);
@@ -550,7 +638,7 @@ async function ensureValidStravaSession(session, res, req) {
   sessionStore.set(updatedSession.sessionId, updatedSession);
   setSessionCookieHeader(res, req, sealed, SESSION_MAX_AGE_SEC);
 
-  return { session: updatedSession, refreshedSessionToken: sealed, authExpired: false };
+  return { session: updatedSession, authExpired: false };
 }
 
 function formatStravaUploadError(rawError) {
@@ -583,42 +671,41 @@ export function registerStravaRoutes(app) {
       connected: Boolean(session),
       athlete: session ? session.athlete : null,
       scope: session ? session.scope : null,
-      callbackUrl: getStravaCallbackUrl(req),
     });
   });
 
-  // 2. Generate Strava OAuth 2.0 authorization URL
+  // 2. Generate Strava OAuth 2.0 authorization URL + browser-bound state nonce cookie
   app.get('/api/strava/auth/url', (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const cfg = getStravaConfig();
     const callbackUrl = getStravaCallbackUrl(req);
 
     if (!cfg.configured) {
-      res.status(503).json({
+      // Avoid 502/503/504 so reverse proxies never replace this JSON with a generic error page
+      res.status(500).json({
         configured: false,
-        callbackUrl,
-        error:
-          'Strava OAuth is not configured on this server yet. Add STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET in environment settings.',
+        error: 'Strava sync is not enabled on this server yet.',
       });
       return;
     }
 
-    const state = createStravaOAuthStateToken();
+    const { state, nonce } = createStravaOAuthState();
+    setStateCookieHeader(res, req, nonce);
+
     const authUrl = new URL('/oauth/authorize', STRAVA_WWW_ORIGIN);
     authUrl.searchParams.set('client_id', cfg.clientId);
     authUrl.searchParams.set('response_type', 'code');
     authUrl.searchParams.set('redirect_uri', callbackUrl);
-    authUrl.searchParams.set('approval_prompt', 'force');
+    authUrl.searchParams.set('approval_prompt', 'auto');
     authUrl.searchParams.set('scope', STRAVA_OAUTH_SCOPES);
     authUrl.searchParams.set('state', state);
 
     res.json({
       url: authUrl.toString(),
-      callbackUrl,
     });
   });
 
-  // 3. Strava OAuth 2.0 callback
+  // 3. Strava OAuth 2.0 callback (supports both with and without trailing slash)
   app.get(
     [
       '/auth/strava/callback',
@@ -627,136 +714,90 @@ export function registerStravaRoutes(app) {
       '/api/strava/callback/',
     ],
     async (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
 
-    const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
-    if (oauthError) {
-      res.status(200).send(
-        renderOAuthCallbackHtml({
-          type: 'STRAVA_OAUTH_ERROR',
-          error: `Strava authorization declined: ${sanitizeTextParam(oauthError, 120)}`,
-        })
-      );
-      return;
-    }
+      const cookies = parseCookies(getHeaderValue(req, 'cookie'));
+      const stateNonce = cookies[STATE_COOKIE_NAME] || '';
+      clearStateCookieHeader(res, req);
 
-    const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
-    const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
-    const grantedScope = typeof req.query.scope === 'string' ? req.query.scope.trim() : STRAVA_OAUTH_SCOPES;
-
-    if (!verifyAndConsumeStravaOAuthState(state)) {
-      res.status(400).send(
-        renderOAuthCallbackHtml({
-          type: 'STRAVA_OAUTH_ERROR',
-          error: 'Strava OAuth sign-in state expired or was invalid. Please try connecting again.',
-        })
-      );
-      return;
-    }
-
-    if (!code) {
-      res.status(400).send(
-        renderOAuthCallbackHtml({
-          type: 'STRAVA_OAUTH_ERROR',
-          error: 'Strava did not return an authorization code.',
-        })
-      );
-      return;
-    }
-
-    const cfg = getStravaConfig();
-    if (!cfg.configured) {
-      res.status(503).send(
-        renderOAuthCallbackHtml({
-          type: 'STRAVA_OAUTH_ERROR',
-          error: 'Strava OAuth credentials are not configured on the server.',
-        })
-      );
-      return;
-    }
-
-    try {
-      const exchanged = await exchangeStravaAuthorizationCode(cfg, code);
-      const athlete = formatStravaAthlete(exchanged.data?.athlete);
-
-      if (!exchanged.ok || !exchanged.data?.access_token || !athlete) {
-        res.status(502).send(
-          renderOAuthCallbackHtml({
+      const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
+      if (oauthError) {
+        res.status(200).send(
+          renderStravaOAuthCallbackHtml({
             type: 'STRAVA_OAUTH_ERROR',
-            error: 'Could not complete Strava token exchange. Check OAuth credentials and Authorization Callback Domain.',
+            error: `Strava authorization was declined (${sanitizeTextParam(oauthError, 120)}).`,
           })
         );
         return;
       }
 
-      const sessionId = crypto.randomBytes(24).toString('hex');
-      const session = {
-        sessionId,
-        accessToken: String(exchanged.data.access_token),
-        refreshToken: String(exchanged.data.refresh_token || ''),
-        expiresAt:
-          typeof exchanged.data.expires_at === 'number' && Number.isFinite(exchanged.data.expires_at)
-            ? exchanged.data.expires_at
-            : Math.floor(Date.now() / 1000) + Number(exchanged.data.expires_in || 21600),
-        scope: grantedScope,
-        athlete,
-        createdAt: Date.now(),
-      };
+      const code = typeof req.query.code === 'string' ? req.query.code.trim() : '';
+      const state = typeof req.query.state === 'string' ? req.query.state.trim() : '';
+      const grantedScope =
+        typeof req.query.scope === 'string' ? req.query.scope.trim() : STRAVA_OAUTH_SCOPES;
 
-      const sealedToken = sealStravaSessionCookie(session);
-      sessionStore.set(sessionId, session);
-      setSessionCookieHeader(res, req, sealedToken, SESSION_MAX_AGE_SEC);
-
-      res.status(200).send(
-        renderOAuthCallbackHtml({
-          type: 'STRAVA_OAUTH_SUCCESS',
-          sessionToken: sealedToken,
-          athlete,
-        })
-      );
-    } catch (err) {
-      console.error('[Strava OAuth] Callback exception:', err);
-      res.status(500).send(
-        renderOAuthCallbackHtml({
-          type: 'STRAVA_OAUTH_ERROR',
-          error: 'Unexpected network error while connecting to Strava.',
-        })
-      );
-    }
-  });
-
-  // 4. Fallback code exchange for direct ?code= redirects
-  app.post(
-    '/api/strava/auth/exchange',
-    verifyCsrfAndOrigin,
-    express.json({ limit: '16kb' }),
-    async (req, res) => {
-      res.setHeader('Cache-Control', 'no-store');
-      const cfg = getStravaConfig();
-      if (!cfg.configured) {
-        res.status(503).json({
-          error: 'Strava OAuth credentials are not configured on the server.',
-        });
+      if (!verifyAndConsumeStravaOAuthState(state, stateNonce)) {
+        res.status(400).send(
+          renderStravaOAuthCallbackHtml({
+            type: 'STRAVA_OAUTH_ERROR',
+            error: 'Strava sign-in expired or could not be verified. Please click Connect Strava again.',
+          })
+        );
         return;
       }
 
-      const code = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-      if (!code || code.length > 256) {
-        res.status(400).json({ error: 'Missing or invalid Strava authorization code.' });
+      if (!code) {
+        res.status(400).send(
+          renderStravaOAuthCallbackHtml({
+            type: 'STRAVA_OAUTH_ERROR',
+            error: 'Strava did not return an authorization code.',
+          })
+        );
+        return;
+      }
+
+      if (!hasRequiredStravaWriteScope(grantedScope)) {
+        res.status(400).send(
+          renderStravaOAuthCallbackHtml({
+            type: 'STRAVA_OAUTH_ERROR',
+            error:
+              'Activity upload permission is required. Please keep "Upload your activities" checked on Strava and try again.',
+          })
+        );
+        return;
+      }
+
+      const cfg = getStravaConfig();
+      if (!cfg.configured) {
+        res.status(500).send(
+          renderStravaOAuthCallbackHtml({
+            type: 'STRAVA_OAUTH_ERROR',
+            error: 'Strava sync is not enabled on this server yet.',
+          })
+        );
         return;
       }
 
       try {
         const exchanged = await exchangeStravaAuthorizationCode(cfg, code);
-        const athlete = formatStravaAthlete(exchanged.data?.athlete);
-        if (!exchanged.ok || !exchanged.data?.access_token || !athlete) {
-          res.status(502).json({
-            error: 'Could not exchange Strava authorization code. Please try connecting again.',
+
+        if (!exchanged.ok || !exchanged.data?.access_token) {
+          console.error('[Strava OAuth] Token exchange failed:', {
+            status: exchanged.status,
+            message:
+              typeof exchanged.data?.message === 'string' ? exchanged.data.message.slice(0, 120) : '',
           });
+          res.status(500).send(
+            renderStravaOAuthCallbackHtml({
+              type: 'STRAVA_OAUTH_ERROR',
+              error: 'Could not complete Strava sign-in. Please try connecting again.',
+            })
+          );
           return;
         }
 
+        const athlete = await resolveAthleteAfterTokenExchange(exchanged.data);
         const sessionId = crypto.randomBytes(24).toString('hex');
         const session = {
           sessionId,
@@ -766,7 +807,7 @@ export function registerStravaRoutes(app) {
             typeof exchanged.data.expires_at === 'number' && Number.isFinite(exchanged.data.expires_at)
               ? exchanged.data.expires_at
               : Math.floor(Date.now() / 1000) + Number(exchanged.data.expires_in || 21600),
-          scope: STRAVA_OAUTH_SCOPES,
+          scope: grantedScope || STRAVA_OAUTH_SCOPES,
           athlete,
           createdAt: Date.now(),
         };
@@ -775,19 +816,25 @@ export function registerStravaRoutes(app) {
         sessionStore.set(sessionId, session);
         setSessionCookieHeader(res, req, sealedToken, SESSION_MAX_AGE_SEC);
 
-        res.json({
-          ok: true,
-          sessionToken: sealedToken,
-          athlete,
-        });
+        res.status(200).send(
+          renderStravaOAuthCallbackHtml({
+            type: 'STRAVA_OAUTH_SUCCESS',
+            athlete,
+          })
+        );
       } catch (err) {
-        console.error('[Strava OAuth] Code exchange exception:', err);
-        res.status(502).json({ error: 'Network error while completing Strava sign-in.' });
+        console.error('[Strava OAuth] Callback exception:', err);
+        res.status(500).send(
+          renderStravaOAuthCallbackHtml({
+            type: 'STRAVA_OAUTH_ERROR',
+            error: 'Unexpected network error while connecting to Strava.',
+          })
+        );
       }
     }
   );
 
-  // 5. Disconnect Strava session
+  // 4. Disconnect Strava session
   app.post('/api/strava/disconnect', verifyCsrfAndOrigin, (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const session = resolveStravaSessionFromRequest(req);
@@ -798,7 +845,7 @@ export function registerStravaRoutes(app) {
     res.json({ ok: true, connected: false });
   });
 
-  // 6. Upload a binary Garmin .FIT file to Strava as VirtualRide (without trainer=1)
+  // 5. Upload a binary Garmin .FIT file to Strava as VirtualRide (without trainer=1)
   app.post(
     '/api/strava/upload',
     verifyCsrfAndOrigin,
@@ -827,7 +874,6 @@ export function registerStravaRoutes(app) {
       }
 
       let validSession;
-      let refreshedSessionToken = null;
       try {
         const refreshed = await ensureValidStravaSession(existingSession, res, req);
         if (refreshed.authExpired || !refreshed.session) {
@@ -838,9 +884,8 @@ export function registerStravaRoutes(app) {
           return;
         }
         validSession = refreshed.session;
-        refreshedSessionToken = refreshed.refreshedSessionToken;
       } catch (err) {
-        res.status(502).json({
+        res.status(500).json({
           error: err instanceof Error ? err.message : 'Failed to refresh Strava authorization.',
         });
         return;
@@ -890,7 +935,7 @@ export function registerStravaRoutes(app) {
             parsed?.error || parsed?.message || `HTTP ${upstream.status}`
           );
           res
-            .status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502)
+            .status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 500)
             .json({
               error: `Strava upload failed: ${formattedErr?.message || `HTTP ${upstream.status}`}`,
               isDuplicate: Boolean(formattedErr?.isDuplicate),
@@ -912,7 +957,6 @@ export function registerStravaRoutes(app) {
             error: errInfo.message,
             isDuplicate: errInfo.isDuplicate,
             idStr,
-            refreshedSessionToken,
           });
           return;
         }
@@ -929,18 +973,18 @@ export function registerStravaRoutes(app) {
             ? `${STRAVA_WWW_ORIGIN}/activities/${encodeURIComponent(activityId)}`
             : null,
           name: activityName || filename,
-          refreshedSessionToken,
         });
       } catch (err) {
         console.error('[Strava Upload] Exception:', err);
-        res.status(502).json({
-          error: 'Network error while uploading FIT file to Strava. Your local backup is safe—retry anytime.',
+        res.status(500).json({
+          error:
+            'Network error while uploading FIT file to Strava. Your local backup is safe—retry anytime.',
         });
       }
     }
   );
 
-  // 7. Poll Strava upload status by id_str
+  // 6. Poll Strava upload status by id_str
   app.get('/api/strava/uploads/:idStr', async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     const existingSession = resolveStravaSessionFromRequest(req);
@@ -959,7 +1003,6 @@ export function registerStravaRoutes(app) {
     }
 
     let validSession;
-    let refreshedSessionToken = null;
     try {
       const refreshed = await ensureValidStravaSession(existingSession, res, req);
       if (refreshed.authExpired || !refreshed.session) {
@@ -970,9 +1013,8 @@ export function registerStravaRoutes(app) {
         return;
       }
       validSession = refreshed.session;
-      refreshedSessionToken = refreshed.refreshedSessionToken;
     } catch (err) {
-      res.status(502).json({
+      res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to refresh Strava token.',
       });
       return;
@@ -999,9 +1041,12 @@ export function registerStravaRoutes(app) {
 
       const parsed = await upstream.json().catch(() => null);
       if (!upstream.ok || !parsed) {
-        res.status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502).json({
-          error: parsed?.message || `Failed to check Strava upload status (HTTP ${upstream.status}).`,
-        });
+        res
+          .status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 500)
+          .json({
+            error:
+              parsed?.message || `Failed to check Strava upload status (HTTP ${upstream.status}).`,
+          });
         return;
       }
 
@@ -1020,14 +1065,28 @@ export function registerStravaRoutes(app) {
         activityUrl: activityId
           ? `${STRAVA_WWW_ORIGIN}/activities/${encodeURIComponent(activityId)}`
           : null,
-        refreshedSessionToken,
       });
     } catch (err) {
       console.error('[Strava Poll] Exception:', err);
-      res.status(502).json({
+      res.status(500).json({
         error: 'Network error while checking Strava upload status.',
       });
     }
+  });
+
+  // Express error handler (ensures Strava routes mounted after Intervals routes return JSON on 413/errors)
+  app.use((err, _req, res, next) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const status =
+      typeof err === 'object' && err !== null && typeof err.status === 'number' ? err.status : 500;
+    if (status === 413) {
+      res.status(413).json({ error: 'FIT file exceeds the 15 MB upload size limit.' });
+      return;
+    }
+    res.status(status).json({ error: 'Unexpected server error.' });
   });
 }
 

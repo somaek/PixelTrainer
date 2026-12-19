@@ -104,12 +104,27 @@ export type SprintTrainRiderStatus =
 
 export type SprintTrainPhase = 'ALIGNING' | 'PULLING';
 export type SprintTrainMode = 'sprint' | 'mountain';
+export type SprintTrainTargetKind = 'finish' | 'banner';
+
+export interface SprintTrainAutoDisbandEvent {
+  teamName: string;
+  targetKind: SprintTrainTargetKind;
+  bannerId: string | null;
+  bannerName: string | null;
+  reason: 'crossed' | 'points_claimed';
+  elapsedSec: number;
+  isPlayerTeam: boolean;
+}
 
 export interface TrainAnchor {
   teamName: string;
   trainMode?: SprintTrainMode; // 'sprint' (default, <= 3 riders) vs 'mountain' (climbs, <= 5 riders)
+  targetKind?: SprintTrainTargetKind; // 'finish' (default) vs 'banner' (mid-race intermediate Sprint Banner)
+  targetBannerId?: string | null;     // CourseBanner.id when targetKind === 'banner'
+  targetBannerName?: string | null;   // Display name of target Sprint Banner
+  targetDistanceM?: number;           // Exact course distance (m) of Sprint Banner or Finish Line
   laneIndex: number;       // 0..3 virtual corridor index (Far Left .. Far Right)
-  laneNormX: number;       // -1..+1 normalized road corridor coordinate (synced across 2D & 3D)
+  laneNormX: number;       // -1..+1 normalized road corridor coordinate
   laneLabel: string;       // Human-readable corridor label ('Far Left', 'Center-Left', 'Center-Right', 'Far Right')
   anchorZ: number;         // Longitudinal course distance (m) of the virtual train head
   targetSpeedMps: number;  // Anchor forward speed (peloton front speed during ALIGNING, active pull pace during PULLING)
@@ -130,7 +145,7 @@ export interface TrainAnchor {
   sprinterGapM: number;     // Latest wheel-to-wheel gap (m) between Protected Sprinter/Leader and rider directly ahead
   currentPullerId: string | null;        // Active slot 0 rider ID assigned to the current distance slice
   currentPullerSliceM: number;           // Assigned target pull length (m) for current slot 0 puller
-  currentPullerHandoffDistM: number;     // Distance-to-finish (m) at which current slot 0 hands off / peels off
+  currentPullerHandoffDistM: number;     // Distance-to-target (m) at which current slot 0 hands off / peels off
   packFrontGapM?: number;                // Distance (m) from slot 0 front puller to the head of the train's peloton group
   playerHipSurgeAccumSec?: number;       // Sustained seconds human anchor has surged past immediate wheel ahead (slot N-1)
 }
@@ -140,9 +155,11 @@ export interface SprintTrainCoordinatorState {
   laneOwners: Array<string | null>; // Length 3 or 4 virtual lanes -> owning teamName or null
   playerFormCommandActive: boolean;
   playerManuallyDisbanded?: boolean;
+  playerManuallyDisbandedTargetId?: string | null; // Target ID ('finish' or bannerId) manually disbanded by player
   playerFullGasRiderId: string | null;
   playerFullGasTimerSec: number;
   lastUpdateElapsedSec: number;
+  lastAutoDisbandEvent?: SprintTrainAutoDisbandEvent | null;
   lateAttackGapM?: number;
   lateAttackTargetSpeedMps?: number;
   lateAttackTeam?: string | null;
@@ -343,7 +360,7 @@ export interface RiderState {
   controlMode: 'tactical' | 'manual';
   targetRole: TacticalRole;
   targetPower: number;    // Desired wattage
-  draftBenefit: number;   // 0.0 - 0.78 (fraction of aero drag reduced; capped at 0.44 in 2D, 0.78 in 3D)
+  draftBenefit: number;   // 0.0 - 0.78 (fraction of aero drag reduced in 3D slipstream)
   currentGradient: number;// Grade (-0.12 to 0.15)
   isBonked: boolean;      // True if W' depleted or glycogen empty
   bonkTimer: number;      // Cooldown timer in seconds when blown up
@@ -421,12 +438,11 @@ export interface RiderState {
   finishRank?: number;     // 1 to N finish placing
   finishDeltaText?: string;// "+0:14", "s.t.", or "Winner"
 
-  // Visual sprite state
+  // Visual & spatial 3D state
   pedalAngle: number;     // 0 to 2*PI for leg animation
-  laneOffset: number;     // -1.0 to 1.0 (road lateral lane for visual depth)
-  lane3dM?: number;       // Physical 3D lateral position in meters from road center ([-3.15, +3.15]); undefined in 2D mode
+  lane3dM: number;        // Physical 3D lateral position in meters from road center ([-3.15, +3.15])
   laneVel3dMps?: number;  // Physical 3D lateral velocity (m/s) written back by PackPositioning3D
-  dist3dM?: number;       // Physical 3D longitudinal position in meters (smoothBaseDistM + visualDistOffsetM); undefined in 2D mode
+  dist3dM?: number;       // Physical 3D longitudinal position in meters (smoothBaseDistM + visualDistOffsetM)
   lastAccelMps2?: number; // Instantaneous longitudinal acceleration from last physics step (m/s^2)
   isCornerCoasting?: boolean; // True while 3D tight-cornering animation has parked cranks and paused pedaling (0W cutoff)
   isBraking?: boolean; // True when corner/traffic braking envelope is actively decelerating the rider
@@ -470,7 +486,6 @@ export interface RiderState {
   packEnvMinM?: number; // Synced 3D sheltered pack band minimum lateral bound (m)
   packEnvMaxM?: number; // Synced 3D sheltered pack band maximum lateral bound (m)
   isInOutsideWind?: boolean; // True when riding outside the sheltered pack band in the exposed passing lane
-  pacelineLaneTarget?: number; // Target lateral lane offset (-0.85 to 0.85)
   pacelineLaneTargetM?: number; // Authoritative still-air lateral lane target in meters from road center
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
   pacelineState?: RiderPacelineState; // Authoritative 7-state Still-Air Paceline Coordinator state
@@ -498,7 +513,7 @@ export interface RiderState {
   chaingangCruiseSpeedMps?: number;
   playerLaneSide?: PlayerLaneSide | null; // Tactical road-side bias ('left' | 'right' | null = center/normal AI steering)
   playerLaneSideTimer?: number; // Remaining seconds before playerLaneSide defaults back to center (45s max)
-  // WorldTour Sprint Train live tactical state (final 5-10km, synced across 2D & 3D)
+  // WorldTour Sprint Train live tactical state (final 5-10km)
   isProtectedSprinter?: boolean; // Designated team Protected Sprinter for sprint finishes
   leadOutOrder?: number; // 1 = final pilot fish directly ahead of sprinter, 2 = penultimate, etc.
   includeInSprintTrain?: boolean; // Pre-race tactical opt-in (false = excluded from sprint train even if in sprinter's group)
@@ -520,7 +535,7 @@ export interface RiderState {
   sprintTrainFilterSide?: -1 | 0 | 1; // Outside-gutter filtering direction during FORMING_TRAIN when blocked
   sprintTrainAnchorId?: string | null; // Rider ID of this train's anchor (human / Protected Sprinter / GC leader)
   sprintTrainPilotAvoiding?: boolean; // True while slot-0 dynamic snake pilot is actively steering around a blocker ahead
-  // Multi-Team Peloton Chase Coalition live tactical state (synced across 2D & 3D)
+  // Multi-Team Peloton Chase Coalition live tactical state
   chaseStatus?: ChaseRiderStatus;
   chaseSlotIndex?: number | null; // 0 = active front chaser, 1..N-1 = chase paceline draft rotation
   chaseLaneNormX?: number | null; // Normalized lateral anchor of active chase paceline
@@ -929,8 +944,8 @@ export interface MidStageRiderSnapshot {
   finishRank?: number;
   finishDeltaText?: string;
   pedalAngle: number;
-  laneOffset: number;
-  pacelineLaneTarget?: number;
+  lane3dM: number;
+  pacelineLaneTargetM?: number;
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
   pacelineRotationState?: PacelineRotationState;
   rotatingTimer?: number;
@@ -1225,7 +1240,7 @@ export interface NeutralPaceCarState {
   massKg: number; // 65 kg
   cdaBase: number; // 0.30 m^2
   neutralEndMeters: number; // min(2500, totalDistanceKm * 1000 * 0.05)
-  laneOffset: number; // lateral lane (-0.72 roadside during post-KM 0 exit)
+  laneM: number; // physical lateral lane in meters (-2.52m roadside during post-KM 0 exit)
   exitElapsedSec: number; // seconds elapsed since crossing KM 0
   visible: boolean; // visible during neutralized rollout and brief pull-off exit
 }

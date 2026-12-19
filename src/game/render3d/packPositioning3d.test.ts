@@ -21,6 +21,10 @@ import { CorneringPhysicsSolver } from '../corneringPhysics.ts';
 import { stepPhysics } from '../physics.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import {
+  AUTO_MOVING_UP_ACCEL_DELTA_MPS2,
+  AUTO_MOVING_UP_HOLD_SEC,
+  AUTO_MOVING_UP_SPEED_DELTA_MPS,
+  DRAFT_SEEK_MIN_THRESHOLD,
   HARD_CORE_LAT_M,
   MAX_LANE_VEL_MPS,
   MAX_LANE_VEL_SPRINT_OR_EVADE_MPS,
@@ -55,7 +59,7 @@ function makeTestRider(overrides: Partial<RiderState>): RiderState {
     posture: 'hoods',
     targetRole: 'draft',
     controlMode: 'tactical',
-    laneOffset: 0,
+    lane3dM: 0,
     jerseyColor: '#e11d48',
     accentColor: '#ffffff',
     helmetColor: '#111827',
@@ -187,7 +191,7 @@ test('Force A: Curvature apex line shifts strictly toward inside curb with outer
     distance: entryDist,
     speed: 15.0,
     pacelinePhase: 'pulling',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   solver.update([solo], spline, dt, spline.totalDistanceM);
   const stEntry = solver.getRiderSpatialState('leader-apex')!;
@@ -253,7 +257,7 @@ test('Force B: Wheel-seeking draft follower tracks displaced leader & neutralize
     speed: 13.5,
     power: 360,
     pacelinePhase: 'pulling',
-    laneOffset: 0.9,
+    lane3dM: (0.9) * 2.2,
   });
   const follower = makeTestRider({
     id: 'draft-follower',
@@ -262,7 +266,7 @@ test('Force B: Wheel-seeking draft follower tracks displaced leader & neutralize
     power: 230,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: -0.9,
+    lane3dM: (-0.9) * 2.2,
   });
   const riders = [leader, follower];
   const dt = 1 / 30;
@@ -292,7 +296,7 @@ test('Force B: Wheel-seeking draft follower tracks displaced leader & neutralize
           speed,
           power: speed > 14 ? 380 : 180,
           currentGradient: grade,
-          laneOffset: ((i % 7) - 3) / 3,
+          lane3dM: (((i % 7) - 3) / 3) * 2.2,
           pacelinePhase: i === 23 ? 'pulling' : 'following',
         })
       );
@@ -334,7 +338,7 @@ test('Force C: Clean overtaking locks one passSide until +1.8m past slow rider a
     speed: 9.0,
     power: 180,
     pacelinePhase: 'pulling',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const fast = makeTestRider({
     id: 'fast-attacker',
@@ -343,7 +347,7 @@ test('Force C: Clean overtaking locks one passSide until +1.8m past slow rider a
     power: 460,
     targetRole: 'attack',
     attackCommitTimer: 5,
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const riders = [slow, fast];
   const dt = 1 / 30;
@@ -396,7 +400,7 @@ test('Force D: 60-rider dense peloton maintains road bounds & solid bike clearan
         speed: 12.5,
         power: i >= 54 ? 360 : 250,
         pacelinePhase: i >= 54 ? 'pulling' : 'following',
-        laneOffset: 0, // intentionally force initial pile-up at road center!
+        lane3dM: 0, // intentionally force initial pile-up at road center!
       })
     );
   }
@@ -438,7 +442,7 @@ test('Force D: 60-rider dense peloton maintains road bounds & solid bike clearan
         speed: 17.5,
         power: 900,
         sprintElapsedSeconds: 2.0,
-        laneOffset: 0,
+        lane3dM: 0,
       })
     );
   }
@@ -470,7 +474,7 @@ test('150-rider ALPINE_ROUTE simulation stays finite, bounded, and fast', () => 
         speed: 11.0 + (i % 7) * 0.5,
         power: i > 140 ? 400 : 250,
         pacelinePhase: i > 144 ? 'pulling' : 'following',
-        laneOffset: (((i * 37) % 200) - 100) / 100,
+        lane3dM: ((((i * 37) % 200) - 100) / 100) * 2.2,
       })
     );
   }
@@ -511,7 +515,7 @@ test('Syncs physical lane3dM onto RiderState, tight-locks wheel for followers, a
     speed: 13.0,
     power: 350,
     pacelinePhase: 'pulling',
-    laneOffset: 0.25,
+    lane3dM: (0.25) * 2.2,
   });
   const conserver = makeTestRider({
     id: 'tight-follower',
@@ -520,7 +524,7 @@ test('Syncs physical lane3dM onto RiderState, tight-locks wheel for followers, a
     power: 210,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: -0.5,
+    lane3dM: (-0.5) * 2.2,
   });
 
   const riders = [leader, conserver];
@@ -573,7 +577,7 @@ test('9-rider Training Paceline (group-ride) organizes into tight 1-2 col train 
         groupPosition: i + 1,
         pacelinePhase: i === 0 ? 'pulling' : 'following',
         targetRole: 'pull',
-        laneOffset: (((i * 2) % 5) - 2) * 0.45,
+        lane3dM: ((((i * 2) % 5) - 2) * 0.45) * 2.2,
       })
     );
   }
@@ -634,7 +638,7 @@ test('Rotating-off rider uses single consistent drop-back lane and tucks cleanly
         groupPosition: i + 1,
         pacelinePhase: i === 0 ? 'pulling' : 'following',
         targetRole: 'pull',
-        laneOffset: 0,
+        lane3dM: 0,
       })
     );
   }
@@ -702,7 +706,7 @@ test('Peloton archetype forms narrow nose, wide sheltered belly, and tapering ta
         speed: 11.5,
         power: i < 2 ? 330 : 220,
         pacelinePhase: i < 2 ? 'pulling' : 'following',
-        laneOffset: ((col - 1.5) / 1.5) * 0.85,
+        lane3dM: (((col - 1.5) / 1.5) * 0.85) * 2.2,
       })
     );
   }
@@ -838,7 +842,7 @@ test('Soft wheel lock keeps follower tucked on mild speed ripples and swings out
     speed: 13.0,
     power: 350,
     pacelinePhase: 'pulling',
-    laneOffset: 0,
+    lane3dM: 0,
     lastAccelMps2: 0.0,
   });
   const follower = makeTestRider({
@@ -848,7 +852,7 @@ test('Soft wheel lock keeps follower tucked on mild speed ripples and swings out
     power: 280,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0,
+    lane3dM: 0,
     lastAccelMps2: 0.05,
     isWheelLocked3D: true,
     wheelLockLeaderId: 'lock-lead',
@@ -898,7 +902,7 @@ test('Rider moving up from behind passes on the outside without pushing a tight 
     speed: 12.5,
     power: 350,
     pacelinePhase: 'pulling',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const holder = makeTestRider({
     id: 'wheel-holder',
@@ -908,7 +912,7 @@ test('Rider moving up from behind passes on the outside without pushing a tight 
     power: 230,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0,
+    lane3dM: 0,
     isWheelLocked3D: true,
     wheelLockLeaderId: 'line-lead',
     wheelLockGapM: 0.4,
@@ -920,7 +924,7 @@ test('Rider moving up from behind passes on the outside without pushing a tight 
     power: 460,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0, // starts directly behind the wheel-holder
+    lane3dM: 0, // starts directly behind the wheel-holder
     lastAccelMps2: 0.25,
     wheelLockBreakoutTimer: 1.4,
   });
@@ -973,7 +977,7 @@ test('Overlapping rider with front wheel ahead can steal wheel when follower lea
     speed: 12.5,
     power: 350,
     pacelinePhase: 'pulling',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const gappedFollower = makeTestRider({
     id: 'gapped-follower',
@@ -983,7 +987,7 @@ test('Overlapping rider with front wheel ahead can steal wheel when follower lea
     power: 220,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0,
+    lane3dM: 0,
     isWheelLocked3D: true,
     wheelLockLeaderId: 'steal-lead',
     wheelLockGapM: 1.15,
@@ -995,7 +999,7 @@ test('Overlapping rider with front wheel ahead can steal wheel when follower lea
     power: 260,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0.42, // initially alongside on the right
+    lane3dM: (0.42) * 2.2, // initially alongside on the right
   });
 
   const ridersA = [leadA, gappedFollower, stealer];
@@ -1025,7 +1029,7 @@ test('Overlapping rider with front wheel ahead can steal wheel when follower lea
     speed: 12.5,
     power: 350,
     pacelinePhase: 'pulling',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const tightFollower = makeTestRider({
     id: 'tight-follower-b',
@@ -1035,7 +1039,7 @@ test('Overlapping rider with front wheel ahead can steal wheel when follower lea
     power: 240,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0,
+    lane3dM: 0,
     isWheelLocked3D: true,
     wheelLockLeaderId: 'tight-lead',
     wheelLockGapM: 0.40,
@@ -1047,7 +1051,7 @@ test('Overlapping rider with front wheel ahead can steal wheel when follower lea
     power: 260,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0.48,
+    lane3dM: (0.48) * 2.2,
   });
 
   const ridersB = [leadB, tightFollower, outsideRival];
@@ -1062,7 +1066,10 @@ test('Overlapping rider with front wheel ahead can steal wheel when follower lea
   const tightOff = Math.abs(tightFollower.lane3dM! - leadB.lane3dM!);
   const rivalOff = Math.abs(outsideRival.lane3dM! - leadB.lane3dM!);
   assert.ok(
-    tightOff < 0.30 && rivalOff > 0.70 && stTight.draftLeaderId === 'tight-lead',
+    tightOff < 0.30 &&
+      rivalOff > HARD_CORE_LAT_M &&
+      Math.abs(outsideRival.lane3dM! - tightFollower.lane3dM!) >= SOFT_BUFFER_LAT_M - 0.08 &&
+      stTight.draftLeaderId === 'tight-lead',
     `tight <0.9m wheel-holder resists being pushed off (holder=${tightOff.toFixed(2)}m leader=${stTight.draftLeaderId}, rival=${rivalOff.toFixed(2)}m)`
   );
 });
@@ -1084,7 +1091,7 @@ test('Followers immediately release wheel lock and do not steer into the drop-ba
         power: i === 0 ? 340 : 230,
         pacelinePhase: i === 0 ? 'pulling' : 'following',
         targetRole: i === 0 ? 'pull' : 'draft',
-        laneOffset: 0,
+        lane3dM: 0,
       })
     );
   }
@@ -1183,7 +1190,7 @@ test('Soft teammate wheel preference selects an equal-draft teammate wheel while
         power: 350,
         pacelinePhase: i < 2 ? 'pulling' : 'following',
         targetRole: i < 2 ? 'pull' : 'draft',
-        laneOffset: i % 2 === 0 ? -0.35 : 0.35,
+        lane3dM: (i % 2 === 0 ? -0.35 : 0.35) * 2.2,
       })
     );
   }
@@ -1195,7 +1202,7 @@ test('Soft teammate wheel preference selects an equal-draft teammate wheel while
     power: 330,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
-    laneOffset: -0.35,
+    lane3dM: (-0.35) * 2.2,
   });
   const teammateRight = makeTestRider({
     id: 'teammate-right',
@@ -1205,7 +1212,7 @@ test('Soft teammate wheel preference selects an equal-draft teammate wheel while
     power: 330,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
-    laneOffset: 0.35,
+    lane3dM: (0.35) * 2.2,
   });
   const follower = makeTestRider({
     id: 'team-follower',
@@ -1216,7 +1223,7 @@ test('Soft teammate wheel preference selects an equal-draft teammate wheel while
     power: 230,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   ridersEqual.push(rivalLeft, teammateRight, follower);
   // Trailing 9 riders behind so packSize === 16 (peloton archetype)
@@ -1230,7 +1237,7 @@ test('Soft teammate wheel preference selects an equal-draft teammate wheel while
         power: 220,
         pacelinePhase: 'following',
         targetRole: 'draft',
-        laneOffset: ((i % 3) - 1) * 0.45,
+        lane3dM: (((i % 3) - 1) * 0.45) * 2.2,
       })
     );
   }
@@ -1259,7 +1266,7 @@ test('Soft teammate wheel preference selects an equal-draft teammate wheel while
     power: 360,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
-    laneOffset: 0.75,
+    lane3dM: (0.75) * 2.2,
   });
   const closeRival = makeTestRider({
     id: 'close-rival',
@@ -1269,7 +1276,7 @@ test('Soft teammate wheel preference selects an equal-draft teammate wheel while
     power: 350,
     pacelinePhase: 'pulling',
     targetRole: 'pull',
-    laneOffset: -0.45,
+    lane3dM: (-0.45) * 2.2,
   });
   const pragmaticFollower = makeTestRider({
     id: 'pragmatic-follower',
@@ -1279,7 +1286,7 @@ test('Soft teammate wheel preference selects an equal-draft teammate wheel while
     power: 230,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0,
+    lane3dM: 0,
   });
 
   const ridersDraft = [farTeammate, closeRival, pragmaticFollower];
@@ -1330,7 +1337,7 @@ test('Non-pulling teammate starting nearly abreast in open wind drops behind pul
     groupPosition: 1,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
-    laneOffset: -0.2,
+    lane3dM: (-0.2) * 2.2,
   });
   const freeloader = makeTestRider({
     id: 'abreast-drafter',
@@ -1341,7 +1348,7 @@ test('Non-pulling teammate starting nearly abreast in open wind drops behind pul
     groupPosition: 2,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 1.0,
+    lane3dM: (1.0) * 2.2,
   });
   const thirdRider = makeTestRider({
     id: 'tail-drafter',
@@ -1352,7 +1359,7 @@ test('Non-pulling teammate starting nearly abreast in open wind drops behind pul
     groupPosition: 3,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0.4,
+    lane3dM: (0.4) * 2.2,
   });
 
   const riders = [puller, freeloader, thirdRider];
@@ -1413,7 +1420,7 @@ test('2-rider breakaway screenshot scenario: queued follower in pull role locks 
     groupPosition: 1,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
-    laneOffset: -0.35,
+    lane3dM: (-0.35) * 2.2,
   });
   const red61 = makeTestRider({
     id: 'red-61',
@@ -1425,7 +1432,7 @@ test('2-rider breakaway screenshot scenario: queued follower in pull role locks 
     groupPosition: 2,
     targetRole: 'pull',
     pacelinePhase: 'following',
-    laneOffset: 0.45,
+    lane3dM: (0.45) * 2.2,
   });
 
   const riders = [blue21, red61];
@@ -1493,7 +1500,7 @@ test('5-rider paceline holds strict single-file in calm air and forms gentle dia
         groupPosition: idx + 1,
         targetRole: 'pull',
         pacelinePhase: idx === 0 ? 'pulling' : 'following',
-        laneOffset: 0,
+        lane3dM: 0,
       })
     );
 
@@ -1564,7 +1571,7 @@ test('Rotating-off rider swings wide (>= 1.8m) away from crosswind and tucks ont
     pacelinePhase: 'rotating-off',
     rotateOffSide: -1,
     rotateOffTargetRiderId: 'work-3',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const w1 = makeTestRider({
     id: 'work-1',
@@ -1574,7 +1581,7 @@ test('Rotating-off rider swings wide (>= 1.8m) away from crosswind and tucks ont
     groupPosition: 1,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const w2 = makeTestRider({
     id: 'work-2',
@@ -1584,7 +1591,7 @@ test('Rotating-off rider swings wide (>= 1.8m) away from crosswind and tucks ont
     groupPosition: 2,
     targetRole: 'pull',
     pacelinePhase: 'following',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const w3 = makeTestRider({
     id: 'work-3',
@@ -1594,7 +1601,7 @@ test('Rotating-off rider swings wide (>= 1.8m) away from crosswind and tucks ont
     groupPosition: 3,
     targetRole: 'pull',
     pacelinePhase: 'following',
-    laneOffset: 0,
+    lane3dM: 0,
   });
   const riders = [rotRider, w1, w2, w3];
   const dt = 1 / 30;
@@ -1651,7 +1658,7 @@ test('Moving up in a group and transitioning to attack/pull smoothly glides long
         groupPosition: i + 1,
         targetRole: i === 0 ? 'pull' : 'draft',
         pacelinePhase: i === 0 ? 'pulling' : 'following',
-        laneOffset: 0,
+        lane3dM: 0,
       })
     );
   }
@@ -1749,7 +1756,6 @@ function runMultiRotationPacelineVerification(riderCount: number, playerStartInd
         targetRole: 'pull',
         pacelinePhase: i === 0 ? 'pulling' : 'following',
         pacelineRotationState: 'WORKING_LINE',
-        laneOffset: 0,
         lane3dM: 0,
         dist3dM: 2000 - i * 2.05,
         pacelineWorkingLane3dM: 0,
@@ -1893,7 +1899,7 @@ function runMultiRotationPacelineVerification(riderCount: number, playerStartInd
         r.speed = stepRes.nextSpeedMps;
       }
       r.lastAccelMps2 = stepRes.acceleration;
-      r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, 3.5 * dt);
+      r.lane3dM += ((r.pacelineLaneTargetM ?? 0) - r.lane3dM) * Math.min(1, 3.5 * dt);
     }
 
     computeRealistic3DDraft(riders, { dtSeconds: dt, crosswindSkew: 0 });
@@ -1970,7 +1976,6 @@ test('PackPositioning3D aligns eligible leader onto furthest-ahead same-group pr
     distance: 4994,
     speed: 12.0,
     power: 260,
-    laneOffset: 0.7,
     lane3dM: 1.0,
   });
   const nonProtectTeammate = makeTestRider({
@@ -1984,7 +1989,6 @@ test('PackPositioning3D aligns eligible leader onto furthest-ahead same-group pr
     distance: 4997,
     speed: 12.0,
     power: 260,
-    laneOffset: 0.7,
     lane3dM: 1.0,
   });
   const protCloser = makeTestRider({
@@ -1998,7 +2002,6 @@ test('PackPositioning3D aligns eligible leader onto furthest-ahead same-group pr
     distance: 4998,
     speed: 12.0,
     power: 260,
-    laneOffset: 0.2,
     lane3dM: 0.4,
   });
   const protFurthest = makeTestRider({
@@ -2012,7 +2015,6 @@ test('PackPositioning3D aligns eligible leader onto furthest-ahead same-group pr
     distance: 5002,
     speed: 12.0,
     power: 260,
-    laneOffset: -0.65,
     lane3dM: -1.1,
   });
   const frontRivalPuller = makeTestRider({
@@ -2026,7 +2028,6 @@ test('PackPositioning3D aligns eligible leader onto furthest-ahead same-group pr
     distance: 5005,
     speed: 12.0,
     power: 350,
-    laneOffset: 0.0,
     lane3dM: 0.0,
   });
   const separateGroupProtector = makeTestRider({
@@ -2041,7 +2042,6 @@ test('PackPositioning3D aligns eligible leader onto furthest-ahead same-group pr
     distance: 5055,
     speed: 12.4,
     power: 350,
-    laneOffset: 0.0,
     lane3dM: 0.0,
   });
 
@@ -2122,7 +2122,7 @@ test('Narrower ~60% pack envelope leaves ~20% open gutters on straights for MOVI
         targetPower: i < 2 ? 320 : 210,
         targetRole: i < 2 ? 'pull' : 'draft',
         pacelinePhase: i < 2 ? 'pulling' : 'following',
-        laneOffset: ((col - 1.5) / 1.5) * 0.85,
+        lane3dM: (((col - 1.5) / 1.5) * 0.85) * 2.2,
       })
     );
   }
@@ -2138,7 +2138,7 @@ test('Narrower ~60% pack envelope leaves ~20% open gutters on straights for MOVI
     targetPower: 520,
     targetRole: 'attack',
     pacelinePhase: 'following',
-    laneOffset: 1.0,
+    lane3dM: (1.0) * 2.2,
   });
   riders.push(attacker);
 
@@ -2208,7 +2208,7 @@ test('Apex clamping sweeps the 60% pack band to inside gutter through corners, o
         targetPower: i === 0 ? 330 : 210,
         targetRole: i === 0 ? 'pull' : 'draft',
         pacelinePhase: i === 0 ? 'pulling' : 'following',
-        laneOffset: (col - 1.5) * 0.35,
+        lane3dM: ((col - 1.5) * 0.35) * 2.2,
       })
     );
   }
@@ -2275,7 +2275,7 @@ test('30-50m corner lookahead biases MOVING_UP and FORMING_TRAIN passing side aw
     targetPower: 220,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0.08,
+    lane3dM: (0.08) * 2.2,
   });
   // Rider moving up from slightly right of center (+0.35m) where straight-road symmetry would normally tempt right gutter,
   // but 40m lookahead sees strong right bend ahead -> biases pass side to left outside arc (-1).
@@ -2289,7 +2289,7 @@ test('30-50m corner lookahead biases MOVING_UP and FORMING_TRAIN passing side aw
     targetRole: 'pull',
     pacelinePhase: 'following',
     lastAccelMps2: 0.30,
-    laneOffset: 0.16,
+    lane3dM: (0.16) * 2.2,
   });
   // FORMING_TRAIN rider whose stale 2D filterSide was +1 (right/inside), overridden toward outside (-1) by 30-50m lookahead
   const trainRider = makeTestRider({
@@ -2302,7 +2302,7 @@ test('30-50m corner lookahead biases MOVING_UP and FORMING_TRAIN passing side aw
     sprintTrainStatus: 'FORMING_TRAIN',
     sprintTrainLaneNormX: 0.25,
     sprintTrainFilterSide: 1,
-    laneOffset: 0.25,
+    lane3dM: (0.25) * 2.2,
   });
 
   for (let f = 0; f < 45; f++) {
@@ -2348,7 +2348,7 @@ test('Two-tier shoulder-rubbing enforces Hard Core non-overlap, avoids Soft Buff
     power: 350,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   });
   const hB = makeTestRider({
     id: 'hard-b',
@@ -2357,7 +2357,7 @@ test('Two-tier shoulder-rubbing enforces Hard Core non-overlap, avoids Soft Buff
     power: 350,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
-    laneOffset: 0.03,
+    lane3dM: (0.03) * 2.2,
   });
   for (let f = 0; f < 30; f++) {
     hA.distance += 12.0 * dt;
@@ -2377,7 +2377,6 @@ test('Two-tier shoulder-rubbing enforces Hard Core non-overlap, avoids Soft Buff
     speed: 11.4,
     power: 220,
     targetPower: 220,
-    laneOffset: 0,
     lane3dM: 0,
   });
   const softRubbingMover = makeTestRider({
@@ -2386,7 +2385,6 @@ test('Two-tier shoulder-rubbing enforces Hard Core non-overlap, avoids Soft Buff
     speed: 12.8,
     power: 420,
     targetPower: 420,
-    laneOffset: 0.2,
     lane3dM: 0.62, // strictly outside Hard Core (0.50m) but inside Soft Buffer (0.82m)
   });
   apply3DSoftWheelLockAndBlocking([softLead, softRubbingMover], dt);
@@ -2421,7 +2419,7 @@ test('Two-tier shoulder-rubbing enforces Hard Core non-overlap, avoids Soft Buff
           targetPower: k === 6 ? 320 : 220,
           targetRole: k === 6 ? 'pull' : 'draft',
           pacelinePhase: k === 6 ? 'pulling' : 'following',
-          laneOffset: 0.0,
+          lane3dM: 0.0,
         })
       );
     }
@@ -2433,7 +2431,7 @@ test('Two-tier shoulder-rubbing enforces Hard Core non-overlap, avoids Soft Buff
       targetPower: 230,
       targetRole: 'draft',
       pacelinePhase: 'following',
-      laneOffset: 0.25, // ~ +0.55m (inside Soft Buffer & inside 60% envelope)
+      lane3dM: (0.25) * 2.2, // ~ +0.55m (inside Soft Buffer & inside 60% envelope)
     });
     const priorityRider = makeTestRider({
       id: `prio-${label}`,
@@ -2446,11 +2444,11 @@ test('Two-tier shoulder-rubbing enforces Hard Core non-overlap, avoids Soft Buff
       lastAccelMps2: 0.35,
       sprintTrainStatus: label === 'FORMING_TRAIN' ? 'FORMING_TRAIN' : undefined,
       sprintTrainLaneNormX: label === 'FORMING_TRAIN' ? 0.0 : undefined,
-      laneOffset: 0.0, // center -> ~0.55m initial gap (inside [0.48, 0.82] Soft Buffer, outside Hard Core)
+      lane3dM: 0.0, // center -> ~0.55m initial gap (inside [0.48, 0.82] Soft Buffer, outside Hard Core)
     });
     const group = [...pelotonContext, cruiser, priorityRider];
 
-    // Initial pre-collision lanes (laneOffset * 2.2): cruiser at +0.55m, priorityRider at 0.0m
+    // Initial pre-collision lanes (lane3dM): cruiser at +0.55m, priorityRider at 0.0m
     const startCruiserLane = 0.25 * 2.2;
     const startPrioLane = 0.0;
 
@@ -2499,7 +2497,7 @@ test('Proactive go-around steering scans 3-4m ahead for MOVING_UP riders and pic
     power: 220,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0.34, // ~1.07m
+    lane3dM: (0.34) * 2.2, // ~1.07m
   });
   const moverA = makeTestRider({
     id: 'mover-a',
@@ -2510,7 +2508,7 @@ test('Proactive go-around steering scans 3-4m ahead for MOVING_UP riders and pic
     targetRole: 'pull',
     pacelinePhase: 'following',
     lastAccelMps2: 0.30,
-    laneOffset: 0.34, // ~1.07m (closer to right edge +3.15m than left edge -3.15m)
+    lane3dM: (0.34) * 2.2, // ~1.07m (closer to right edge +3.15m than left edge -3.15m)
   });
 
   // Step 30 frames (1.0s): mover closes from 3.8m -> 2.5m behind blocker (still clear of rear wheel)
@@ -2536,7 +2534,7 @@ test('Proactive go-around steering scans 3-4m ahead for MOVING_UP riders and pic
     power: 220,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0.43, // ~0.95m
+    lane3dM: (0.43) * 2.2, // ~0.95m
   });
   const rightObs = makeTestRider({
     id: 'right-obs',
@@ -2545,7 +2543,7 @@ test('Proactive go-around steering scans 3-4m ahead for MOVING_UP riders and pic
     power: 220,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0.92, // ~2.02m -> blocks right pass around blockerB (~2.03m)
+    lane3dM: (0.92) * 2.2, // ~2.02m -> blocks right pass around blockerB (~2.03m)
   });
   const moverB = makeTestRider({
     id: 'mover-b',
@@ -2556,7 +2554,7 @@ test('Proactive go-around steering scans 3-4m ahead for MOVING_UP riders and pic
     targetRole: 'pull',
     pacelinePhase: 'following',
     lastAccelMps2: 0.30,
-    laneOffset: 0.43,
+    lane3dM: (0.43) * 2.2,
   });
 
   for (let f = 0; f < 30; f++) {
@@ -2605,7 +2603,7 @@ test('Active ALIGNING/PULLING Sprint Train holds lateral collision priority and 
     power: 430,
     targetRole: 'pull',
     pacelinePhase: 'pulling',
-    laneOffset: 0.26,
+    lane3dM: (0.26) * 2.2,
     sprintTrainTeam: 'Train Squad',
     sprintTrainPhase: 'PULLING',
     sprintTrainStatus: 'IN_TRAIN',
@@ -2621,7 +2619,7 @@ test('Active ALIGNING/PULLING Sprint Train holds lateral collision priority and 
     targetRole: 'draft',
     pacelinePhase: 'following',
     followTargetId: 'trn-0',
-    laneOffset: 0.26,
+    lane3dM: (0.26) * 2.2,
     sprintTrainTeam: 'Train Squad',
     sprintTrainPhase: 'PULLING',
     sprintTrainStatus: 'IN_TRAIN',
@@ -2638,7 +2636,7 @@ test('Active ALIGNING/PULLING Sprint Train holds lateral collision priority and 
     targetPower: 440,
     targetRole: 'attack',
     attackCommitTimer: 3.0,
-    laneOffset: 0.34, // Initially just 0.2m to the right of trn-1, overlapping the hard/soft lateral core
+    lane3dM: (0.34) * 2.2, // Initially just 0.2m to the right of trn-1, overlapping the hard/soft lateral core
   });
 
   const riders = [trainLead, trainWheel, cuttingRival];
@@ -2676,7 +2674,7 @@ test('Chasers (bridge/follow-attack) and stealth isMovingUp riders bypass slow b
     power: 260,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   });
   const blockerB = makeTestRider({
     id: 'blk-b',
@@ -2686,7 +2684,7 @@ test('Chasers (bridge/follow-attack) and stealth isMovingUp riders bypass slow b
     power: 260,
     targetRole: 'draft',
     pacelinePhase: 'following',
-    laneOffset: 0.0,
+    lane3dM: 0.0,
   });
   const chaser = makeTestRider({
     id: 'chaser',
@@ -2697,7 +2695,7 @@ test('Chasers (bridge/follow-attack) and stealth isMovingUp riders bypass slow b
     targetPower: 450,
     targetRole: 'bridge',
     chaseCommitTimer: 8.0,
-    laneOffset: 0.02,
+    lane3dM: (0.02) * 2.2,
   });
   const stealthMover = makeTestRider({
     id: 'mover',
@@ -2710,7 +2708,7 @@ test('Chasers (bridge/follow-attack) and stealth isMovingUp riders bypass slow b
     targetRole: 'pull',
     isMovingUp: true,
     pacelinePhase: 'pulling',
-    laneOffset: -0.05,
+    lane3dM: (-0.05) * 2.2,
   });
 
   const riders = [blockerA, blockerB, chaser, stealthMover];
@@ -2796,7 +2794,7 @@ test('Loose and neutralized packs stay laterally steady over 10s on straight and
           targetPower: i < 2 ? 260 : 180,
           targetRole: i < 2 ? 'pull' : 'draft',
           pacelinePhase: i < 2 ? 'pulling' : 'following',
-          laneOffset: laneFrac,
+          lane3dM: (laneFrac) * 2.2,
         })
       );
     }
@@ -2880,4 +2878,243 @@ test('Loose and neutralized packs stay laterally steady over 10s on straight and
   );
 });
 
+test('Sitting-in/cruising peloton riders hold line when draft >= 25% and resume steering when draft drops below 25%', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-draft-threshold-test',
+    name: 'Straight Draft Threshold Test',
+    description: 'Flat straight course for 25% draft-threshold stability test',
+    totalDistanceKm: 10,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Flat Straight',
+        startKm: 0,
+        endKm: 10,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+  const speed = 13.5; // High tension (>12.6 m/s) so calm heuristics are OFF
 
+  // Front riders creating a moderate (>= 25%) wake on the left-center line (-0.5m)
+  // and a stronger multi-rider stacked wake pocket on the right (+0.95m).
+  const laneScale = ROAD_USABLE_HALF_WIDTH_M * 0.87;
+  const cruiser = makeTestRider({
+    id: 'cruiser',
+    team: 'Team Cruiser',
+    distance: 3200.0,
+    speed,
+    power: 230,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    lane3dM: -0.25 * laneScale,
+  });
+  const moderateAhead = makeTestRider({
+    id: 'moderate-ahead',
+    team: 'Team A',
+    distance: 3202.3,
+    speed,
+    power: 350,
+    pacelinePhase: 'following',
+    targetRole: 'draft',
+    lane3dM: -0.20 * laneScale,
+  });
+  const strongAhead1 = makeTestRider({
+    id: 'strong-ahead-1',
+    team: 'Team B',
+    distance: 3202.3,
+    speed,
+    power: 350,
+    pacelinePhase: 'following',
+    targetRole: 'draft',
+    lane3dM: 0.35 * laneScale,
+  });
+  const strongAhead2 = makeTestRider({
+    id: 'strong-ahead-2',
+    team: 'Team C',
+    distance: 3204.5,
+    speed,
+    power: 350,
+    pacelinePhase: 'following',
+    targetRole: 'draft',
+    lane3dM: 0.35 * laneScale,
+  });
+
+  const riders: RiderState[] = [cruiser, moderateAhead, strongAhead1, strongAhead2];
+  // Pad to 24 riders (>20) so archetype is peloton even at 13.5 m/s
+  for (let i = 0; i < 20; i++) {
+    const row = Math.floor(i / 4);
+    const col = (i % 4) - 1.5;
+    riders.push(
+      makeTestRider({
+        id: `tail-${i}`,
+        team: `Team T${i}`,
+        distance: 3196.5 - row * 2.2,
+        speed,
+        power: 220,
+        targetRole: 'draft',
+        pacelinePhase: 'following',
+        lane3dM: col * 0.25 * laneScale,
+      })
+    );
+  }
+
+  // Initial sync frame
+  solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  const startLane = solver.getPlacement('cruiser')!.laneM;
+
+  // Run 90 frames (3s) with moderateAhead holding its spot — cruiser already has >= 25% draft
+  // so it must NOT steer sideways toward the stronger stacked pocket on the right.
+  let holdTrueFrames = 0;
+  for (let f = 0; f < 90; f++) {
+    for (const r of riders) r.distance += speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    if (solver.getRiderSpatialState('cruiser')!.isHoldingDraftLine) {
+      holdTrueFrames++;
+    }
+  }
+
+  const laneAfterHold = solver.getPlacement('cruiser')!.laneM;
+  const stAfterHold = solver.getRiderSpatialState('cruiser')!;
+  assert.equal(
+    DRAFT_SEEK_MIN_THRESHOLD,
+    0.25,
+    'DRAFT_SEEK_MIN_THRESHOLD should be 0.25 (25%)'
+  );
+  assert.ok(
+    holdTrueFrames >= 80 && stAfterHold.isHoldingDraftLine,
+    `Expected cruiser to hold draft line while frontal draft >= 25% (holdFrames=${holdTrueFrames}/90)`
+  );
+  assert.ok(
+    Math.abs(laneAfterHold - startLane) < 0.08,
+    `Expected cruiser to stay steady instead of chasing higher draft (start=${startLane.toFixed(3)}, end=${laneAfterHold.toFixed(3)})`
+  );
+
+  // Now move moderateAhead out of the pack so cruiser's live draft falls below 25%.
+  moderateAhead.distance += 25.0;
+
+  let sawDraftSeek = false;
+  for (let f = 0; f < 100; f++) {
+    for (const r of riders) r.distance += speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    if (!solver.getRiderSpatialState('cruiser')!.isHoldingDraftLine) {
+      sawDraftSeek = true;
+    }
+  }
+
+  const laneAfterDrop = solver.getPlacement('cruiser')!.laneM;
+  assert.ok(sawDraftSeek, 'Expected cruiser to re-enable draft seeking once draft fell below 25%');
+  assert.ok(
+    laneAfterDrop > laneAfterHold + 0.15,
+    `Expected cruiser to steer into the sheltered pocket on the right after losing draft (before=${laneAfterHold.toFixed(3)}, after=${laneAfterDrop.toFixed(3)})`
+  );
+});
+
+test('Automatic isMovingUp ignores shared pack acceleration, mild gap-closing speed, and brief spikes, firing only on sustained relative surges', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-auto-move-up',
+    name: 'Straight Auto Move Up',
+    description: 'Flat straight road',
+    theme: 'alpine',
+    totalDistanceKm: 5,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Flat', startKm: 0, endKm: 5, description: 'Straight tarmac', avgGradient: 0, maxGradient: 0 },
+    ],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+  const baseSpeed = 12.0;
+
+  assert.equal(AUTO_MOVING_UP_SPEED_DELTA_MPS, 0.90);
+  assert.equal(AUTO_MOVING_UP_ACCEL_DELTA_MPS2, 0.25);
+  assert.equal(AUTO_MOVING_UP_HOLD_SEC, 0.40);
+
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 24; i++) {
+    const row = Math.floor(i / 4);
+    const col = (i % 4) - 1.5;
+    riders.push(
+      makeTestRider({
+        id: `pack-${i}`,
+        team: `Team ${i}`,
+        distance: 2020 - row * 2.3,
+        speed: baseSpeed,
+        power: 240,
+        targetRole: 'draft',
+        pacelinePhase: 'following',
+        lane3dM: col * 0.25 * ROAD_USABLE_HALF_WIDTH_M,
+        lastAccelMps2: 0.30, // Whole pack accelerating together (e.g., downhill or pace lift)
+      })
+    );
+  }
+  const target = riders[10]; // Middle of the pack
+
+  // 1. Shared pack acceleration of +0.30 m/s^2 must NOT trigger isMovingUp on anyone
+  for (let f = 0; f < 30; f++) {
+    for (const r of riders) r.distance += baseSpeed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    assert.equal(
+      solver.getRiderSpatialState(target.id)!.isMovingUp,
+      false,
+      `Shared pack acceleration must not trigger isMovingUp (frame ${f})`
+    );
+  }
+
+  // 2. Mild gap-closing speed (+0.55 m/s above avgSpeed, not wheel-locked) must NOT trigger isMovingUp
+  for (const r of riders) r.lastAccelMps2 = 0;
+  target.speed = baseSpeed + 0.55;
+  for (let f = 0; f < 30; f++) {
+    for (const r of riders) r.distance += baseSpeed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    assert.equal(
+      solver.getRiderSpatialState(target.id)!.isMovingUp,
+      false,
+      `Mild +0.55 m/s gap-closing speed must not trigger isMovingUp (frame ${f})`
+    );
+  }
+
+  // 3. Brief 0.20s relative accel spike (+0.35 m/s^2) must NOT trigger isMovingUp (below 0.40s sustain)
+  target.speed = baseSpeed;
+  target.lastAccelMps2 = 0.35;
+  for (let f = 0; f < 6; f++) {
+    for (const r of riders) r.distance += baseSpeed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    assert.equal(
+      solver.getRiderSpatialState(target.id)!.isMovingUp,
+      false,
+      `Brief 0.20s surge must not trigger isMovingUp (frame ${f})`
+    );
+  }
+
+  // Recover back to 0 so debounce drains
+  target.lastAccelMps2 = 0;
+  for (let f = 0; f < 10; f++) {
+    for (const r of riders) r.distance += baseSpeed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  // 4. Sustained relative accel surge (+0.35 m/s^2 for >0.40s) DOES trigger isMovingUp
+  target.lastAccelMps2 = 0.35;
+  let triggered = false;
+  for (let f = 0; f < 20; f++) {
+    for (const r of riders) r.distance += baseSpeed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    if (solver.getRiderSpatialState(target.id)!.isMovingUp) {
+      triggered = true;
+      break;
+    }
+  }
+  assert.ok(triggered, 'Sustained relative acceleration surge (>0.40s) should trigger isMovingUp');
+});

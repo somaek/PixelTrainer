@@ -78,22 +78,12 @@ export const MAX_CLIMB_ROTATE_DEPTH = 1;
 /** Emergency stuck-drop failsafe duration (seconds). */
 export const EMERGENCY_DROP_TIMEOUT_SEC = 18.0;
 
-/** Conversion factor from meters to legacy 2D normalized lane offset [-0.85, 0.85]. */
-const LANE_M_TO_2D_DIVISOR = 1.6;
-
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-export function laneMetersToNormalized2D(laneM: number): number {
-  return clamp(laneM / LANE_M_TO_2D_DIVISOR, -0.85, 0.85);
-}
-
 export function getRiderLateralM(rider: RiderState): number {
-  if (typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM)) {
-    return rider.lane3dM;
-  }
-  return clamp(rider.laneOffset || 0, -1, 1) * LANE_M_TO_2D_DIVISOR;
+  return typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM) ? rider.lane3dM : 0;
 }
 
 export function isCoordinatorDroppingState(state: RiderPacelineState | undefined): boolean {
@@ -133,9 +123,9 @@ export function isCoordinatorAttackingOrDetached(rider: RiderState): boolean {
 }
 
 /**
- * Syncs legacy `pacelinePhase`, `pacelineLaneTarget`, `rotateOffStage`, and `rotateOffTargetRiderId`
- * from the authoritative Still-Air Paceline Coordinator state so HUD components, target meters,
- * and legacy tests stay 100% consistent.
+ * Syncs `pacelinePhase`, `pacelineLaneTargetM`, `rotateOffStage`, and `rotateOffTargetRiderId`
+ * from the authoritative Still-Air Paceline Coordinator state so HUD components and target meters
+ * stay 100% consistent.
  */
 export function syncLegacyPacelineFields(
   rider: RiderState,
@@ -146,7 +136,6 @@ export function syncLegacyPacelineFields(
 ): void {
   rider.pacelineState = state;
   rider.pacelineLaneTargetM = laneTargetM;
-  rider.pacelineLaneTarget = laneMetersToNormalized2D(laneTargetM);
 
   switch (state) {
     case 'PULLING':

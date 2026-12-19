@@ -18,7 +18,7 @@ import { buildRouteFromSectors, setActiveRoute } from './track.ts';
 import {
   partitionPelotonGroups,
   updateGroupPacelines,
-  calculateRiderDraft,
+  updateAllRidersDraft,
   calculateTacticalWattage,
   updateTacticalLanes,
   applyPacelineCollisionAutoBrake,
@@ -167,8 +167,8 @@ test('Protector job drops back at Z1 when ahead of protected leader regardless o
   const decEscort = updateAiRiderDecisions(dom1, peloton, sameGroups, 0.2, 'sit-in', banners);
     assert.equal(decEscort.role, 'draft');
     assert.ok(
-      [-0.25, 0.25, -0.42].includes(dom1.pacelineLaneTarget ?? 0),
-      `Expected clear escort lane offset, got ${dom1.pacelineLaneTarget}`
+      [-0.55, 0.55, -0.95].includes(dom1.pacelineLaneTargetM ?? 0),
+      `Expected clear escort lane offset, got ${dom1.pacelineLaneTargetM}`
     );
 
   // Scenario D: Under explicit 'work' / 'control' Team Order in same group, unassigned/secondary domestique pulls
@@ -380,7 +380,7 @@ test('Domestique drop-back clears front riders of trailing group before pedaling
   const decStillAhead = updateAiRiderDecisions(dom1, peloton, gMergedAhead, 0.2, 'work', banners);
   assert.equal(decStillAhead.role, 'recover');
   assert.equal(decStillAhead.targetPower, Math.round(dom1.criticalPower * 0.60));
-  assert.equal(dom1.pacelineLaneTarget, 0.55);
+  assert.equal(dom1.pacelineLaneTargetM, 1.22);
 
   // Even dom2 (protect-third) at 10006.0m dropping back stays at Z1 recover until clearing front riders
   dom2.distance = 10006.0;
@@ -391,12 +391,12 @@ test('Domestique drop-back clears front riders of trailing group before pedaling
   // Once dom1 drops physically behind the front riders of the group (e.g., 9995m behind front at 10000m),
   // dom1 clears recover mode and resumes normal duty (pulling as last-resort worker when dom2 is unavailable).
   dom1.distance = 9995;
-  dom1.laneOffset = 0.0;
+  dom1.lane3dM = 0.0;
   dom2.isBonked = true;
   const gInsidePack = partitionPelotonGroups(peloton, []);
   const decInsideWork = updateAiRiderDecisions(dom1, peloton, gInsidePack, 0.2, 'work', banners);
   assert.equal(decInsideWork.role, 'pull');
-  assert.equal(dom1.pacelineLaneTarget, 0.0);
+  assert.equal(dom1.pacelineLaneTargetM, 0.0);
 });
 
 test('Pro peloton order: AI breakaway quota capped <= 2, controlling teams pace calmly without courtesy pulls or harmony panic', () => {
@@ -461,8 +461,8 @@ test('Pro peloton order: AI breakaway quota capped <= 2, controlling teams pace 
   const gentleEase = updateAiRiderDecisions(userProt, peloton, samePack, 0.2, 'sit-in', banners);
   assert.equal(gentleEase.role, 'draft');
   assert.ok(
-    [-0.25, 0.25, -0.42].includes(userProt.pacelineLaneTarget ?? 0),
-    `Expected clear escort lane offset, got ${userProt.pacelineLaneTarget}`
+    [-0.55, 0.55, -0.95].includes(userProt.pacelineLaneTargetM ?? 0),
+    `Expected clear escort lane offset, got ${userProt.pacelineLaneTargetM}`
   );
   assert.ok(gentleEase.targetPower < userProt.criticalPower * 0.90);
 });
@@ -529,7 +529,7 @@ test('Player Work command forms a leader-anchored train 2-8m ahead and feathers 
     r.power = 260;
     r.wPrimeBal = r.wPrimeMax;
   });
-  dom1.laneOffset = 0.0;
+  dom1.lane3dM = 0.0;
 
   // 1) Domestique behind focused leader slides smoothly past traffic into front train
   player.distance = 9998;
@@ -538,8 +538,8 @@ test('Player Work command forms a leader-anchored train 2-8m ahead and feathers 
   const decAdvance = updateAiRiderDecisions(dom1, peloton, g1, 0.2, 'work', banners);
   assert.equal(decAdvance.role, 'pull');
   assert.ok(
-    [-0.38, -0.62, -0.82].includes(dom1.pacelineLaneTarget ?? 0),
-    `Expected open passing lane offset, got ${dom1.pacelineLaneTarget}`
+    [-0.85, -1.38, -1.82].includes(dom1.pacelineLaneTargetM ?? 0),
+    `Expected open passing lane offset, got ${dom1.pacelineLaneTargetM}`
   );
 
   // 2) Once 4m ahead of focused leader (and cleanly clear of pack nose), dom1 holds center train line at steady sub-threshold pace
@@ -547,7 +547,7 @@ test('Player Work command forms a leader-anchored train 2-8m ahead and feathers 
   const g2 = partitionPelotonGroups(peloton, []);
   const decHoldTrain = updateAiRiderDecisions(dom1, peloton, g2, 0.2, 'work', banners);
   assert.equal(decHoldTrain.role, 'pull');
-  assert.equal(dom1.pacelineLaneTarget, 0.0);
+  assert.equal(dom1.pacelineLaneTargetM, 0.0);
   assert.ok(decHoldTrain.targetPower >= Math.round(dom1.criticalPower * 0.85));
   assert.ok(decHoldTrain.targetPower <= Math.round(dom1.criticalPower * 1.00));
 
@@ -581,8 +581,8 @@ test('60-second physics soak of 30-rider Team peloton stays cohesive with zero d
     for (let tick = 0; tick < 600; tick++) {
       const dt = 0.1;
       const prevDist = new Map(peloton.map((r) => [r.id, r.distance]));
+      updateAllRidersDraft(peloton, { instant: true });
       for (const r of peloton) {
-        r.draftBenefit = calculateRiderDraft(r, peloton).draftBenefit;
         r.currentGradient = getGradientAtDistance(r.distance);
       }
       groups = partitionPelotonGroups(peloton, groups);
@@ -623,7 +623,7 @@ test('60-second physics soak of 30-rider Team peloton stays cohesive with zero d
         });
         r.speed = phys.nextSpeedMps;
         r.distance += phys.distanceTraveledMeters;
-        r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 3);
+        r.lane3dM = (r.lane3dM ?? 0) + ((r.pacelineLaneTargetM ?? 0) - (r.lane3dM ?? 0)) * Math.min(1, dt * 3);
       }
       applyPacelineCollisionAutoBrake(peloton, dt);
 
@@ -743,8 +743,8 @@ test('Lead Out Team Order forms a max 2-rider short train prioritizing Lead-out 
   dom2.distance = 10004.2; // unassigned domestique pulls Panic Close
   dom3.distance = 10003.0;
   player.distance = 10000.0;
-  dom1.pacelineLaneTarget = 0;
-  dom2.pacelineLaneTarget = 0;
+  dom1.pacelineLaneTargetM = 0;
+  dom2.pacelineLaneTargetM = 0;
   groups = partitionPelotonGroups(peloton, []);
 
   // Under [3] Chase Panic Close, unassigned domestiques (dom2, dom3) pull hard (108-125% CP) while protect-leader (dom1) holds nose
@@ -1013,7 +1013,7 @@ test('Sit-in leader never rotates off with a pulling domestique and dom regulate
     r.wPrimeBal = r.wPrimeMax;
     r.pacelinePhase = r.id === dom.id ? 'pulling' : 'following';
     r.targetRole = r.id === dom.id ? 'pull' : 'draft';
-    r.laneOffset = 0;
+    r.lane3dM = 0;
   });
   // Put leader right behind dom inside draft zone
   dom.distance = 8000;
@@ -1063,13 +1063,13 @@ test('Sit-in leader never rotates off with a pulling domestique and dom regulate
     r.wPrimeBal = r.wPrimeMax;
     r.pacelinePhase = 'following';
     r.targetRole = 'draft';
-    r.laneOffset = 0;
+    r.lane3dM = 0;
   });
   let fullGroups = partitionPelotonGroups(peloton, []);
   for (let tick = 0; tick < 300; tick++) {
     const dt = 0.1;
+    updateAllRidersDraft(peloton, { instant: true });
     for (const r of peloton) {
-      r.draftBenefit = calculateRiderDraft(r, peloton).draftBenefit;
       r.currentGradient = getGradientAtDistance(r.distance);
     }
     fullGroups = partitionPelotonGroups(peloton, fullGroups);
@@ -1100,7 +1100,7 @@ test('Sit-in leader never rotates off with a pulling domestique and dom regulate
       });
       r.speed = phys.nextSpeedMps;
       r.distance += phys.distanceTraveledMeters;
-      r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 3);
+      r.lane3dM = (r.lane3dM ?? 0) + ((r.pacelineLaneTargetM ?? 0) - (r.lane3dM ?? 0)) * Math.min(1, dt * 3);
     }
     applyPacelineCollisionAutoBrake(peloton, dt);
     assert.notEqual(leader.pacelinePhase, 'rotating-off', 'Leader must never rotate off while dom pulls in peloton');
@@ -1700,7 +1700,7 @@ test('Final-kilometer leader deference: domestiques lead out or sit behind and N
       r.hasFinished = false;
       r.isBonked = false;
       r.currentGradient = 0;
-      r.laneOffset = 0;
+      r.lane3dM = 0;
     });
   };
 
@@ -1769,8 +1769,8 @@ test('Final-kilometer leader deference: domestiques lead out or sit behind and N
   let breakGroups = partitionPelotonGroups(twoManBreak, []);
   for (let tick = 0; tick < 180 && playerLeader.distance < 30000; tick++) {
     const dt = 0.1;
+    updateAllRidersDraft(twoManBreak, { instant: true });
     for (const r of twoManBreak) {
-      r.draftBenefit = calculateRiderDraft(r, twoManBreak).draftBenefit;
       r.currentGradient = 0;
     }
     breakGroups = partitionPelotonGroups(twoManBreak, breakGroups);

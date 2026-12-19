@@ -22,9 +22,9 @@ import {
   PLAYER_FRONT_ROW_TOLERANCE_METERS,
   PLAYER_SECOND_WHEEL_MAX_GAP_METERS,
   ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD,
-  ROTATE_OFF_CLIMB_LANE_2D,
+  ROTATE_OFF_CLIMB_LANE_M,
   ROTATE_OFF_EMERGENCY_TIMEOUT_SEC,
-  ROTATE_OFF_WIDE_LANE_2D,
+  ROTATE_OFF_WIDE_LANE_M,
   SLACKER_TOKEN_PULL_DURATION_SEC,
   calculateTacticalWattage,
   clearRotateOffState,
@@ -52,7 +52,7 @@ export {
 };
 
 export const PLAYER_ROTATE_OFF_DURATION_SEC = 5.0; // Legacy export kept for compatibility; rotation is now position-based
-export const PLAYER_ROTATE_OFF_BOTTOM_CHANNEL_LANE = ROTATE_OFF_WIDE_LANE_2D;
+export const PLAYER_ROTATE_OFF_BOTTOM_CHANNEL_LANE = ROTATE_OFF_WIDE_LANE_M;
 export const PLAYER_PULL_SWEET_SPOT_HALF_BAND_PCT = 0.06; // ±6% CP sweet spot window
 export const SMALL_BREAKAWAY_MAX_RIDERS = 6;
 export const SMALL_GROUP_PACELINE_STRIP_MAX_RIDERS = 8;
@@ -222,7 +222,7 @@ export function triggerPlayerRotateOff(params: {
   const isGroupRide = isGroupRideRider(player);
   const isClimbing = (player.currentGradient || 0) >= ROTATE_OFF_CLIMB_GRADIENT_THRESHOLD;
   const slotInfo = findRotateOffSlotTargetRider(player, groupRiders, isGroupRide);
-  const peelSide = resolveRotateOffSide(crosswindSkew, player.laneOffset ?? 0);
+  const peelSide = resolveRotateOffSide(crosswindSkew, player.lane3dM ?? 0);
 
   // Enter position-based peel-off rotation (tighter step-aside on climbs, wide peel-off on flats/descents)
   player.pacelinePhase = 'rotating-off';
@@ -237,8 +237,8 @@ export function triggerPlayerRotateOff(params: {
     : 0;
   player.playerPullInZoneSeconds = 0;
   player.playerPullTotalSeconds = 0;
-  player.pacelineLaneTarget =
-    peelSide * (isClimbing ? ROTATE_OFF_CLIMB_LANE_2D : ROTATE_OFF_WIDE_LANE_2D);
+  player.pacelineLaneTargetM =
+    peelSide * (isClimbing ? ROTATE_OFF_CLIMB_LANE_M : ROTATE_OFF_WIDE_LANE_M);
   player.recentSpeech = 'Rotating off!';
   player.recentSpeechTimer = 2.2;
   player.statusEmoji = '↩️';
@@ -270,7 +270,7 @@ export function triggerPlayerRotateOff(params: {
       }
       nextPuller.pacelinePhase = 'pulling';
       nextPuller.pacelineRotationState = 'WORKING_LINE';
-      nextPuller.pacelineLaneTarget = 0.0;
+      nextPuller.pacelineLaneTargetM = 0.0;
       nextPullerLabel = ` — ${getShortRiderName(nextPuller.name)} takes the front`;
     }
 

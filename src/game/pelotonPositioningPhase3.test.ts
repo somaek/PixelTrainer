@@ -59,7 +59,6 @@ function makeRider(overrides: Partial<RiderState>): RiderState {
     cdaBase: 0.30,
     posture: 'drops',
     draftBenefit: overrides.draftBenefit ?? 0.35,
-    laneOffset: overrides.laneOffset ?? 0,
     lane3dM: overrides.lane3dM ?? 0,
     dist3dM: overrides.dist3dM,
     currentGradient: overrides.currentGradient ?? 0,

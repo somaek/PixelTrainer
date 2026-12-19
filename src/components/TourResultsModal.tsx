@@ -55,6 +55,7 @@ interface TourResultsModalProps {
   onUploadActiveFitToIntervals?: () => void;
   onConnectIntervals?: () => void;
   stravaStatus?: StravaStatus;
+  stravaError?: string | null;
   isUploadingFitToStrava?: boolean;
   stravaUploadPhase?: StravaUploadStage | null;
   onUploadActiveFitToStrava?: () => void;
@@ -82,6 +83,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
   onUploadActiveFitToIntervals,
   onConnectIntervals,
   stravaStatus,
+  stravaError = null,
   isUploadingFitToStrava = false,
   stravaUploadPhase = null,
   onUploadActiveFitToStrava,
@@ -621,10 +623,10 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
           {/* Footer Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-[#2C3B59] flex-shrink-0">
             <div className="text-[13px] font-mono text-emerald-400 font-semibold flex flex-wrap items-center gap-2">
-              {isStravaError && activeFitBackup?.stravaLastError ? (
+              {((isStravaError && activeFitBackup?.stravaLastError) || stravaError) ? (
                 <span className="inline-flex items-center gap-1 text-rose-300">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                  <span>{activeFitBackup.stravaLastError}</span>
+                  <span>{activeFitBackup?.stravaLastError || stravaError}</span>
                 </span>
               ) : isIntervalsError && activeFitBackup?.intervalsLastError ? (
                 <span className="inline-flex items-center gap-1 text-rose-300">
@@ -763,6 +765,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
 
               {(fitSummary?.sampleCount ?? 0) > 0 &&
                 stravaStatus?.available &&
+                (stravaStatus.connected || stravaStatus.configured) &&
                 (onUploadActiveFitToStrava || onConnectStrava) && (
                   stravaStatus.connected ? (
                     <button
@@ -806,17 +809,14 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                     <button
                       type="button"
                       data-testid="tour-connect-strava-btn"
-                      disabled={!stravaStatus.configured}
                       onClick={() => {
                         soundManager.playClick();
                         onConnectStrava?.();
                       }}
-                      className="pixel-btn text-[13px] py-2 px-4 bg-[#1A2234] hover:bg-[#243049] text-[#FF8A5C] border border-[#FC4C02]/60 font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="pixel-btn text-[13px] py-2 px-4 bg-[#1A2234] hover:bg-[#243049] text-[#FF8A5C] border border-[#FC4C02]/60 font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1.5"
                     >
                       <Link2 className="w-3.5 h-3.5 shrink-0" />
-                      <span>
-                        {stravaStatus.configured ? 'CONNECT STRAVA' : 'STRAVA NOT CONFIGURED'}
-                      </span>
+                      <span>CONNECT STRAVA</span>
                     </button>
                   )
                 )}

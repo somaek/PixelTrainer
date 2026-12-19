@@ -218,7 +218,7 @@ test('OSM mask precedence keeps water, towns, parks, and forests above farmland;
   const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
   const roubaixSpline = new CourseSpline3D(roubaix);
   const roubaixTerrain = new Terrain3D();
-  await roubaixTerrain.buildForCourse(roubaixSpline, roubaix, 'northern-classics', 'gamecube', () => false, {
+  await roubaixTerrain.buildForCourse(roubaixSpline, roubaix, 'northern-classics', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -271,7 +271,7 @@ test('OSM mask precedence keeps water, towns, parks, and forests above farmland;
   const sedona = makeSyntheticAridSedonaCourse();
   const sedonaSpline = new CourseSpline3D(sedona);
   const sedonaTerrain = new Terrain3D();
-  await sedonaTerrain.buildForCourse(sedonaSpline, sedona, 'arid', 'gamecube', () => false, {
+  await sedonaTerrain.buildForCourse(sedonaSpline, sedona, 'arid', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -299,7 +299,7 @@ test('Terrain3D.applyUrbanGroundCover populates aFarmland and crop colors idempo
   const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
   const spline = new CourseSpline3D(roubaix);
   const terrain = new Terrain3D();
-  await terrain.buildForCourse(spline, roubaix, 'northern-classics', 'gamecube', () => false, {
+  await terrain.buildForCourse(spline, roubaix, 'northern-classics', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -407,7 +407,7 @@ test('Open farmland corridors drastically thin wilderness trees, eliminate wild 
   const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
   const spline = new CourseSpline3D(roubaix);
   const terrain = new Terrain3D();
-  await terrain.buildForCourse(spline, roubaix, 'northern-classics', 'gamecube', () => false, {
+  await terrain.buildForCourse(spline, roubaix, 'northern-classics', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -449,7 +449,6 @@ test('Open farmland corridors drastically thin wilderness trees, eliminate wild 
     farmlandOsm,
     roubaix,
     'northern-classics',
-    'gamecube',
     1
   );
 
@@ -460,7 +459,6 @@ test('Open farmland corridors drastically thin wilderness trees, eliminate wild 
     forestOsm,
     roubaix,
     'northern-classics',
-    'gamecube',
     1
   );
 
@@ -486,7 +484,7 @@ test('Open farmland corridors drastically thin wilderness trees, eliminate wild 
 
   // RoadsideClutter3D must suppress wild rocks and rock outcrops inside open farmland
   const farmClutter = new RoadsideClutter3D();
-  farmClutter.configureForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics', 'gamecube');
+  farmClutter.configureForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics');
   farmClutter.update(1200, 0);
   const clutterStats = farmClutter.getActiveStats();
   assert.equal(clutterStats.rocks, 0, 'Open farmland must suppress scattered wilderness boulders');
@@ -517,7 +515,7 @@ test('Farmland keeps immediate roadside corridor active while clearing field int
   const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
   const spline = new CourseSpline3D(roubaix);
   const terrain = new Terrain3D();
-  await terrain.buildForCourse(spline, roubaix, 'northern-classics', 'gamecube', () => false, {
+  await terrain.buildForCourse(spline, roubaix, 'northern-classics', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -548,9 +546,9 @@ test('Farmland keeps immediate roadside corridor active while clearing field int
   );
 
   const scenery = new SceneryInstancer3D();
-  scenery.buildForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics', 'gamecube', 1);
+  scenery.buildForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics', 1);
   const clutter = new RoadsideClutter3D();
-  clutter.configureForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics', 'gamecube');
+  clutter.configureForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics');
   clutter.update(1200, 0);
   clutter.update(2400, 0);
 
@@ -655,7 +653,7 @@ test('Sparse agricultural hero props (barns, silos, tractors) respect geometry/p
   const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
   const spline = new CourseSpline3D(roubaix);
   const terrain = new Terrain3D();
-  await terrain.buildForCourse(spline, roubaix, 'northern-classics', 'gamecube', () => false, {
+  await terrain.buildForCourse(spline, roubaix, 'northern-classics', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -686,7 +684,7 @@ test('Sparse agricultural hero props (barns, silos, tractors) respect geometry/p
   );
 
   const scenery = new SceneryInstancer3D();
-  scenery.buildForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics', 'gamecube', 1);
+  scenery.buildForCourse(spline, terrain, farmlandOsm, roubaix, 'northern-classics', 1);
 
   let barnCount = 0;
   let siloCount = 0;
@@ -715,14 +713,14 @@ test('Sparse agricultural hero props (barns, silos, tractors) respect geometry/p
   assert.ok(siloCount >= 1, `Expected at least 1 companion farm silo, got ${siloCount}`);
   assert.ok(tractorCount >= 1, `Expected sparse open-field tractors (>= 1), got ${tractorCount}`);
 
-  scenery.setGraphicsQualityTier('low');
+  scenery.setGraphicsPreset('low');
   assert.ok(farmHeroGroups.length > 0);
   for (const grp of farmHeroGroups) {
     assert.equal(grp.visible, false, 'Low graphics preset must hide all farmHeroGroup meshes');
   }
-  scenery.setGraphicsQualityTier('full');
-  const anyVisibleFull = farmHeroGroups.some((grp) => grp.visible);
-  assert.equal(anyVisibleFull, true, 'Full graphics preset must restore farmHeroGroup visibility');
+  scenery.setGraphicsPreset('high');
+  const anyVisibleHigh = farmHeroGroups.some((grp) => grp.visible);
+  assert.equal(anyVisibleHigh, true, 'High graphics preset must restore farmHeroGroup visibility');
 
   scenery.dispose();
   terrain.dispose();
@@ -732,7 +730,7 @@ test('Bodies of water and shoreline buffer exclude scenery/clutter, bridges keep
   const roubaix = loadCourseJson('src/courses/classic-paris-roubaix.route.json');
   const spline = new CourseSpline3D(roubaix);
   const terrain = new Terrain3D();
-  await terrain.buildForCourse(spline, roubaix, 'northern-classics', 'gamecube', () => false, {
+  await terrain.buildForCourse(spline, roubaix, 'northern-classics', () => false, {
     satelliteOverlayEnabled: false,
     terrainColorMode: 'vertex',
   });
@@ -779,9 +777,9 @@ test('Bodies of water and shoreline buffer exclude scenery/clutter, bridges keep
   );
 
   const scenery = new SceneryInstancer3D();
-  scenery.buildForCourse(spline, terrain, waterOsm, roubaix, 'northern-classics', 'gamecube', 1);
+  scenery.buildForCourse(spline, terrain, waterOsm, roubaix, 'northern-classics', 1);
   const clutter = new RoadsideClutter3D();
-  clutter.configureForCourse(spline, terrain, waterOsm, roubaix, 'northern-classics', 'gamecube');
+  clutter.configureForCourse(spline, terrain, waterOsm, roubaix, 'northern-classics');
 
   let bridgeGuardrailCount = 0;
   let bridgeRoadsideNonRailCount = 0;
@@ -864,13 +862,12 @@ test('Bodies of water and shoreline buffer exclude scenery/clutter, bridges keep
     coastalOsm,
     roubaix,
     'northern-classics',
-    'gamecube',
     1
   );
   assert.equal(coastStats.trees, 0, 'Coastal <= 0m elevation fallback must block ocean trees');
   assert.equal(coastStats.buildings, 0, 'Coastal <= 0m elevation fallback must block ocean buildings');
   const coastClutter = new RoadsideClutter3D();
-  coastClutter.configureForCourse(spline, terrain, coastalOsm, roubaix, 'northern-classics', 'gamecube');
+  coastClutter.configureForCourse(spline, terrain, coastalOsm, roubaix, 'northern-classics');
   coastClutter.update(1000, 0);
   const coastClutterStats = coastClutter.getActiveStats();
   assert.equal(coastClutterStats.trees, 0, 'Coastal <= 0m fallback must suppress ocean clutter trees');

@@ -276,7 +276,7 @@ export function applyPlayerBreakawayCoopChoice(params: {
         player.pacelinePhase = 'following';
         player.playerRotateOffTimer = 0;
         player.rotatingTimer = 0;
-        player.pacelineLaneTarget = 0.0;
+        player.pacelineLaneTargetM = 0.0;
         if (pState.activePullerId === player.id) {
           const nextCandidate = groupRiders
             .filter((r) => r.id !== player.id && r.pacelinePhase !== 'rotating-off' && !r.isBonked)
@@ -285,7 +285,7 @@ export function applyPlayerBreakawayCoopChoice(params: {
             pState.activePullerId = nextCandidate.id;
             pState.phaseTimer = 0;
             nextCandidate.pacelinePhase = 'pulling';
-            nextCandidate.pacelineLaneTarget = 0.0;
+            nextCandidate.pacelineLaneTargetM = 0.0;
           }
         }
       } else if (choice === 'pull') {

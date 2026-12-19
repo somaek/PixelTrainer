@@ -108,7 +108,7 @@ function makeMockRider(overrides: Partial<RiderState> = {}): RiderState {
     gelCooldown: 0,
     harmony: 100,
     pedalAngle: 0,
-    laneOffset: 0,
+    lane3dM: 0,
     statusEmoji: null,
     statusEmojiTimer: 0,
     recentSpeech: null,

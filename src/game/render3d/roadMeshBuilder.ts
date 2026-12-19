@@ -24,8 +24,6 @@ import {
 } from './roadIntersections3d.ts';
 import { mergePartGeometries } from './cyclistGeometry3d.ts';
 
-export type Render3DStylePreset = 'n64' | 'gamecube';
-
 export const ROAD_WIDTH_METERS = 7.5;
 export const ROAD_HALF_WIDTH_METERS = ROAD_WIDTH_METERS * 0.5; // 3.75m
 export const COBBLE_ROAD_WIDTH_METERS = 4.4;
@@ -296,8 +294,8 @@ export interface BuiltCourseMeshes {
     metroIntensitySampler?: (distM: number) => number,
     bridgeSpanChecker?: (distM: number) => boolean
   ) => void;
-  setGraphicsQualityTier: (tier: RoadSubdivisionQuality) => void;
-  getGraphicsQualityTier: () => RoadSubdivisionQuality;
+  setGraphicsPreset: (tier: RoadSubdivisionQuality) => void;
+  getGraphicsPreset: () => RoadSubdivisionQuality;
   getRoadStationCount: () => number;
   updateVisibility: (
     cameraPos: THREE.Vector3,
@@ -307,7 +305,7 @@ export interface BuiltCourseMeshes {
     camFwdZ?: number,
     sceneryDrawDistanceM?: number
   ) => void;
-  applyStylePreset: (preset: Render3DStylePreset, maxAnisotropy: number) => void;
+  applyMaxAnisotropy: (maxAnisotropy: number) => void;
   dispose: () => void;
 }
 
@@ -408,7 +406,7 @@ function createTarmacTexture(): THREE.CanvasTexture {
 
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      // Subtle 2x2 texel grain for crisp retro N64/GC readability
+      // Subtle 2x2 texel grain for crisp retro 3D readability
       const gx = x >> 1;
       const gy = y >> 1;
       const n = deterministicNoise(gx, gy, 11) - 0.5;
@@ -4559,7 +4557,7 @@ export function buildCourseRoadMeshes(
   // Split road ribbon, markings, verge apron, retaining walls, and guardrails into ~1.6km culled chunks
   const pinDists = collectCoursePinDistances(course);
   const isTuscanyDirt = biomeId === 'tuscany';
-  let currentQualityTier: RoadSubdivisionQuality = options?.qualityTier ?? 'full';
+  let currentQualityTier: RoadSubdivisionQuality = options?.qualityTier ?? 'high';
   let activeCarvedSampler = carvedTerrainSampler;
   let activeUncarvedSampler = uncarvedTerrainSampler;
   let activeUrbanSampler = options?.urbanIntensitySampler;
@@ -5230,20 +5228,13 @@ export function buildCourseRoadMeshes(
     }
   };
 
-  const applyStylePreset = (preset: Render3DStylePreset, maxAnisotropy: number) => {
-    const isN64 = preset === 'n64';
-    const aniso = isN64 ? 1 : Math.min(8, Math.max(1, maxAnisotropy));
+  const applyMaxAnisotropy = (maxAnisotropy: number) => {
+    const aniso = Math.min(8, Math.max(1, maxAnisotropy));
     for (let i = 0; i < textures.length; i++) {
       const tex = textures[i];
-      if (isN64) {
-        tex.magFilter = THREE.NearestFilter;
-        tex.minFilter = THREE.NearestFilter;
-        tex.generateMipmaps = false;
-      } else {
-        tex.magFilter = THREE.LinearFilter;
-        tex.minFilter = THREE.LinearMipmapLinearFilter;
-        tex.generateMipmaps = true;
-      }
+      tex.magFilter = THREE.LinearFilter;
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.generateMipmaps = true;
       tex.anisotropy = aniso;
       tex.needsUpdate = true;
     }
@@ -5297,19 +5288,19 @@ export function buildCourseRoadMeshes(
       }
       rebuildDynamicShoulderChunks();
     },
-    setGraphicsQualityTier(tier: RoadSubdivisionQuality) {
+    setGraphicsPreset(tier: RoadSubdivisionQuality) {
       if (tier === currentQualityTier) return;
       currentQualityTier = tier;
       rebuildAllRoadChunks();
     },
-    getGraphicsQualityTier() {
+    getGraphicsPreset() {
       return currentQualityTier;
     },
     getRoadStationCount() {
       return roadStations.count;
     },
     updateVisibility,
-    applyStylePreset,
+    applyMaxAnisotropy,
     dispose,
   };
   liveResult = result;

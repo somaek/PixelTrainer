@@ -119,7 +119,7 @@ test('resolvePendingLaunchSummary marks mid-stage saved tour resume with progres
             gelCooldown: 0,
             harmony: 1,
             pedalAngle: 0,
-            laneOffset: 0,
+            lane3dM: 0,
           },
         ],
       },

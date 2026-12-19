@@ -18,9 +18,9 @@ import {
 } from './ai.ts';
 import {
   applyPacelineCollisionAutoBrake,
-  calculateRiderDraft,
   calculateTacticalWattage,
   partitionPelotonGroups,
+  updateAllRidersDraft,
   updateGroupPacelines,
   updateTacticalLanes,
 } from './drafting.ts';
@@ -257,8 +257,8 @@ test('First 25% of Stage 1 / Team Race: only breakaway riders attack/follow non-
   // Simulate 120 seconds (1200 ticks at 0.1s) with default 'sit-in' player team order
   for (let tick = 0; tick < 1200; tick++) {
     const dt = 0.1;
+    updateAllRidersDraft(peloton, { instant: true });
     for (const r of peloton) {
-      r.draftBenefit = calculateRiderDraft(r, peloton).draftBenefit;
       r.currentGradient = getGradientAtDistance(r.distance);
     }
     groups = partitionPelotonGroups(peloton, groups);
@@ -300,7 +300,7 @@ test('First 25% of Stage 1 / Team Race: only breakaway riders attack/follow non-
       });
       r.speed = phys.nextSpeedMps;
       r.distance += phys.distanceTraveledMeters;
-      r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 3);
+      r.lane3dM += ((r.pacelineLaneTargetM ?? 0) - r.lane3dM) * Math.min(1, dt * 3);
       if (!r.isTrainerControlled) {
         const nextW = updateWPrimeBalance({
           currentWPrime: r.wPrimeBal,
@@ -652,8 +652,8 @@ test('Final 10km breakaway pursuit chases hard in both non-team and team races a
     let hardChaseObservations = 0;
     for (let tick = 0; tick < 600; tick++) {
       const dt = 0.1;
+      updateAllRidersDraft(peloton, { instant: true });
       for (const r of peloton) {
-        r.draftBenefit = calculateRiderDraft(r, peloton).draftBenefit;
         r.currentGradient = getGradientAtDistance(r.distance);
       }
       groups = partitionPelotonGroups(peloton, groups);
@@ -696,7 +696,7 @@ test('Final 10km breakaway pursuit chases hard in both non-team and team races a
         });
         r.speed = phys.nextSpeedMps;
         r.distance += phys.distanceTraveledMeters;
-        r.laneOffset += ((r.pacelineLaneTarget ?? 0) - r.laneOffset) * Math.min(1, dt * 3);
+        r.lane3dM += ((r.pacelineLaneTargetM ?? 0) - r.lane3dM) * Math.min(1, dt * 3);
         const nextW = updateWPrimeBalance({
           currentWPrime: r.wPrimeBal,
           wPrimeMax: r.wPrimeMax,

@@ -33,6 +33,7 @@ interface RecentFitBackupsListProps {
   onConnectIntervals: () => void;
   onDeleteBackup: (backupId: string) => void;
   stravaStatus?: StravaStatus;
+  stravaError?: string | null;
   uploadingStravaBackupId?: string | null;
   stravaUploadPhase?: StravaUploadStage | null;
   onUploadBackupToStrava?: (backupId: string) => void;
@@ -80,6 +81,7 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
   onConnectIntervals,
   onDeleteBackup,
   stravaStatus,
+  stravaError = null,
   uploadingStravaBackupId = null,
   stravaUploadPhase = null,
   onUploadBackupToStrava,
@@ -99,6 +101,13 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
           Rolling local vault · 5 newest rides
         </div>
       </div>
+
+      {stravaError && (
+        <div className="flex items-start gap-1.5 font-mono text-[11px] text-rose-200 bg-rose-950/60 border border-rose-600/70 px-2.5 py-1.5 leading-snug">
+          <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+          <span>{stravaError}</span>
+        </div>
+      )}
 
       {backups.length === 0 ? (
         <div className="bg-[#0B0F1A] border border-[#2C3B59] px-4 py-5 text-center space-y-1.5">
@@ -191,7 +200,7 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
                       <span className="text-slate-500">Intervals.icu: ready</span>
                     )}
 
-                    {stravaStatus?.available && (
+                    {stravaStatus?.available && (stravaStatus.connected || stravaStatus.configured) && (
                       <>
                         <span className="text-slate-700" aria-hidden="true">|</span>
                         {isUploadingStrava ? (
@@ -291,7 +300,9 @@ export const RecentFitBackupsList: React.FC<RecentFitBackupsListProps> = ({
                     )
                   )}
 
-                  {stravaStatus?.available && (onUploadBackupToStrava || onConnectStrava) && (
+                  {stravaStatus?.available &&
+                    (stravaStatus.connected || stravaStatus.configured) &&
+                    (onUploadBackupToStrava || onConnectStrava) && (
                     stravaStatus.connected ? (
                       <button
                         type="button"

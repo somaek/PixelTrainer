@@ -54,7 +54,7 @@ function makeRider(overrides: Partial<RiderState> = {}): RiderState {
     glycogenPercent: 80,
     posture: 'hoods',
     draftBenefit: 0.2,
-    laneOffset: 0,
+    lane3dM: 0,
     targetRole: 'draft',
     controlMode: 'manual',
     hasFinished: false,

@@ -66,7 +66,6 @@ import {
   ThreeSceneRenderer,
   type CameraMode3D,
   type GraphicsPresetTier,
-  type Render3DStylePreset,
   type WeatherMode3D,
 } from './game/render3d/sceneManager.ts';
 import {
@@ -98,9 +97,8 @@ import {
   type StravaStatus,
   type StravaUploadStage,
   connectStravaOAuth,
+  consumeStravaRedirectStatus,
   disconnectStrava,
-  exchangeStravaRedirectCode,
-  extractStravaAuthCode,
   fetchStravaStatus,
   uploadFitToStrava,
 } from './game/stravaService.ts';
@@ -611,15 +609,11 @@ export default function App() {
   });
   const [wizardFlow, setWizardFlow] = useState<WizardFlow>('none');
   const [wizardStep, setWizardStep] = useState<WizardStep>('none');
-  const [render3DStylePreset, setRender3DStylePreset] = useState<Render3DStylePreset>('gamecube');
-  const render3DStylePresetRef = useRef<Render3DStylePreset>('gamecube');
   const [graphicsPreset, setGraphicsPreset] = useState<GraphicsPresetTier>(() =>
     loadGraphicsPresetPreference()
   );
   const graphicsPresetRef = useRef<GraphicsPresetTier>(graphicsPreset);
-  const render3DAntialiasEnabled =
-    render3DStylePreset === 'gamecube' &&
-    GRAPHICS_PRESETS[graphicsPreset].antialias;
+  const render3DAntialiasEnabled = GRAPHICS_PRESETS[graphicsPreset].antialias;
   const handleChangeGraphicsPreset = useCallback(
     (nextPreset: GraphicsPresetTier) => {
       const prevPreset = graphicsPresetRef.current;
@@ -628,7 +622,7 @@ export default function App() {
       saveGraphicsPresetPreference(nextPreset);
       const prevAa = GRAPHICS_PRESETS[prevPreset].antialias;
       const nextAa = GRAPHICS_PRESETS[nextPreset].antialias;
-      if (prevAa !== nextAa && render3DStylePresetRef.current === 'gamecube') {
+      if (prevAa !== nextAa) {
         // Antialiasing is a WebGL context attribute: cleanly dispose & recreate renderer on new canvas key
         threeRendererRef.current?.dispose();
         threeRendererRef.current = null;
@@ -1024,7 +1018,6 @@ export default function App() {
     configured: false,
     connected: false,
     athlete: null,
-    callbackUrl: null,
   });
   const [stravaFeedback, setStravaFeedback] = useState<{ error?: string | null }>({});
   const [uploadingStravaBackupId, setUploadingStravaBackupId] = useState<string | null>(null);
@@ -1068,32 +1061,12 @@ export default function App() {
   useEffect(() => {
     void refreshIntervalsStatus();
     void (async () => {
-      if (typeof window !== 'undefined' && window.location.search) {
-        const params = new URLSearchParams(window.location.search);
-        const scope = params.get('scope') || '';
-        const hasStravaCode =
-          Boolean(params.get('code')) &&
-          (scope.includes('activity:write') || params.get('provider') === 'strava');
-        if (hasStravaCode) {
-          const code = extractStravaAuthCode(window.location.search);
-          if (code) {
-            try {
-              await exchangeStravaRedirectCode(code);
-              setStravaFeedback({});
-            } catch (err) {
-              const msg =
-                err instanceof Error ? err.message : 'Could not complete Strava sign-in.';
-              setStravaFeedback({ error: msg });
-            } finally {
-              params.delete('code');
-              params.delete('state');
-              params.delete('scope');
-              params.delete('provider');
-              const remaining = params.toString();
-              const cleanUrl = `${window.location.pathname}${remaining ? `?${remaining}` : ''}${window.location.hash}`;
-              window.history.replaceState(null, '', cleanUrl);
-            }
-          }
+      const redirectResult = consumeStravaRedirectStatus();
+      if (redirectResult.handled) {
+        if (redirectResult.error) {
+          setStravaFeedback({ error: redirectResult.error });
+        } else {
+          setStravaFeedback({});
         }
       }
       await refreshStravaStatus();
@@ -4610,7 +4583,10 @@ export default function App() {
   const handleConnectStrava = useCallback(async (): Promise<boolean> => {
     setStravaFeedback({});
     try {
-      await connectStravaOAuth();
+      const result = await connectStravaOAuth();
+      if (result.status === 'redirecting') {
+        return false;
+      }
       const status = await refreshStravaStatus();
       return status.connected;
     } catch (err) {
@@ -4793,17 +4769,21 @@ export default function App() {
     const liveRoute = getActiveRoute();
     const totalMeters = Math.max(1000, (liveRoute?.totalDistanceKm || 48.5) * 1000);
     const requestedMode = teamTacticsContextRef.current.trainContextMode;
+    const liveBanners = liveRoute ? resolveRouteBanners(liveRoute) : undefined;
     const res = commandPlayerFormSprintTrain(
       simRef.current.sprintTrainState,
       simRef.current.riders,
       simRef.current.groups,
       totalMeters,
-      requestedMode
+      requestedMode,
+      liveBanners
     );
     if (res.ok) {
       soundManager.playClick();
       const player = simRef.current.riders.find((r) => r.isPlayer);
       const isMountain = res.trainMode === 'mountain';
+      const isBannerSprint = !isMountain && res.targetKind === 'banner';
+      const bannerLabel = res.bannerName || 'Sprint Banner';
       const trainName = isMountain ? 'Mountain Train' : 'Sprint Train';
       const trainEmoji = isMountain ? '⛰️' : '🚂';
       if (player) {
@@ -4816,6 +4796,8 @@ export default function App() {
               ? `${trainEmoji} ${player.team || 'Your squad'} disbands the ${trainName} — riders return to independent racing.`
               : isMountain
               ? `${trainEmoji} ${player.team || 'Your squad'} forms a ${res.trainDepth}-rider Mountain Train and drives selection tempo!`
+              : isBannerSprint
+              ? `${trainEmoji} ${player.team || 'Your squad'} forms a ${res.trainDepth}-rider Sprint Train for ${bannerLabel} in the ${res.laneLabel} lane!`
               : `${trainEmoji} ${player.team || 'Your squad'} forms a ${res.trainDepth}-rider Sprint Train in the ${res.laneLabel} lane!`,
             importance: 'attack' as const,
           },
@@ -4829,6 +4811,8 @@ export default function App() {
       showHudActionToast(
         res.disbanded
           ? `${trainName} disbanded`
+          : isBannerSprint
+          ? `${trainName} (${bannerLabel}): ${res.laneLabel} (${res.trainDepth}R)`
           : `${trainName}: ${res.laneLabel} (${res.trainDepth} riders)`,
         2400
       );
@@ -4849,6 +4833,8 @@ export default function App() {
       soundManager.playAttackChime();
       const player = simRef.current.riders.find((r) => r.isPlayer);
       const isMountain = res.trainMode === 'mountain';
+      const isBannerSprint = !isMountain && res.targetKind === 'banner';
+      const bannerSuffix = isBannerSprint ? ` for ${res.bannerName || 'Sprint Banner'}` : '';
       const releasedNote =
         res.releasedStragglers && res.releasedStragglers > 0
           ? ` (${res.releasedStragglers} straggler${res.releasedStragglers === 1 ? '' : 's'} released)`
@@ -4862,8 +4848,8 @@ export default function App() {
             message: isMountain
               ? `🔥 DRILL IT! ${res.pullerName} burns to empty on the climb for the ${res.committedDepth}-rider Mountain Train${releasedNote}!`
               : res.lookBackWaiting
-              ? `⚡ FULL GAS ORDERED! ${res.pullerName} checks back for the ${res.committedDepth}-rider train${releasedNote}!`
-              : `⚡ FULL GAS! ${res.pullerName} drives the ${res.committedDepth}-rider Sprint Train${releasedNote}!`,
+              ? `⚡ FULL GAS ORDERED! ${res.pullerName} checks back for the ${res.committedDepth}-rider train${bannerSuffix}${releasedNote}!`
+              : `⚡ FULL GAS! ${res.pullerName} drives the ${res.committedDepth}-rider Sprint Train${bannerSuffix}${releasedNote}!`,
             importance: 'attack' as const,
           },
           ...simRef.current.commentary,
@@ -4876,7 +4862,7 @@ export default function App() {
       showHudActionToast(
         isMountain
           ? `🔥 Drill It: ${res.pullerName} (${res.committedDepth}R${releasedNote})!`
-          : `⚡ Pull: ${res.pullerName} (${res.committedDepth}R${releasedNote})!`,
+          : `⚡ Pull${bannerSuffix}: ${res.pullerName} (${res.committedDepth}R${releasedNote})!`,
         2400
       );
     } else if (res.reason) {
@@ -5152,20 +5138,6 @@ export default function App() {
         if (!e.repeat) {
           threeRendererRef.current?.setLookBack(true);
         }
-      } else if (
-        e.code === 'KeyG' &&
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey
-      ) {
-        e.preventDefault();
-        setRender3DStylePreset((prev) => {
-          const next: Render3DStylePreset = prev === 'gamecube' ? 'n64' : 'gamecube';
-          render3DStylePresetRef.current = next;
-          threeRendererRef.current?.setStylePreset(next);
-          showCornerToast(next === 'n64' ? 'View: 3D (N64)' : 'View: 3D (GameCube)', 2200);
-          return next;
-        });
       } else if (
         e.code === 'KeyT' &&
         !e.metaKey &&
@@ -5447,7 +5419,6 @@ export default function App() {
 
           // 1. Batch-calculate drafting benefits and peloton groups (Virtual Timing Mats + Hysteresis)
           updateAllRidersDraft(riders, {
-            use3D: true,
             dtSeconds: simDt,
             crosswindSkew: activeCrosswindSkew,
           });
@@ -5579,7 +5550,8 @@ export default function App() {
                 riders,
                 groups,
                 liveRoute.totalDistanceKm * 1000,
-                dsOrderStep.trainMode ?? 'sprint'
+                dsOrderStep.trainMode ?? 'sprint',
+                routeBanners
               );
             }
             if (dsOrderStep.changed) {
@@ -5641,6 +5613,31 @@ export default function App() {
               leadSector?.roadType === 'cobbles' || leadSector?.roadType === 'sterrato',
               sampleTrainLookaheadCurvature
             );
+            const autoDisband = simRef.current.sprintTrainState.lastAutoDisbandEvent;
+            if (autoDisband && autoDisband.isPlayerTeam) {
+              simRef.current.sprintTrainState.lastAutoDisbandEvent = null;
+              const bannerLabel = autoDisband.bannerName || 'Sprint Banner';
+              const disbandMsg =
+                autoDisband.reason === 'points_claimed'
+                  ? `🚂 ${autoDisband.teamName} stands down the Sprint Train — all points at ${bannerLabel} have been claimed.`
+                  : `🚂 ${bannerLabel} cleared! ${autoDisband.teamName} disbands the Sprint Train and eases back into the peloton.`;
+              pushSimCommentary(
+                {
+                  id: `sprint-train-autodisband-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: (simPlayerForCoop?.distance ?? 0) / 1000,
+                  message: disbandMsg,
+                  importance: 'normal',
+                },
+                true
+              );
+              showHudActionToast(
+                autoDisband.reason === 'points_claimed'
+                  ? `Sprint Train disbanded — ${bannerLabel} points claimed`
+                  : `${bannerLabel} cleared — Sprint Train easing back`,
+                2600
+              );
+            }
           }
           if (!isGroupRideNow && simPlayerForCoop && !simPlayerForCoop.hasFinished) {
             const activePlayerTrain = simPlayerForCoop.team
@@ -5871,7 +5868,7 @@ export default function App() {
               getRoadTypeAtDistance: (dM) => getSectorAtDistance(dM).roadType,
               isWetRoad: active3DRenderer.isRoadWet(),
               focusDistM: focusRiderForCorner?.distance,
-              lowQuality: active3DRenderer.getGraphicsQualityTier() === 'low',
+              lowQuality: active3DRenderer.getGraphicsPreset() === 'low',
             });
           } else {
             corneringSolver.clearRiders(riders);
@@ -6546,7 +6543,6 @@ export default function App() {
               draftReduction: rider.draftBenefit,
               posture: rider.posture,
               dtSeconds: simDt,
-              isHairpinZone: !activeCourseSpline && isHairpin,
               crr: roadCrr,
               brakeDecelMps2: cornerBrakeDecel,
               accordionDragMultiplier: rider.accordionSurgeDragMultiplier,
@@ -6610,10 +6606,12 @@ export default function App() {
               stepPlayerLaneSideTimer(rider, simDt);
             }
 
-            // Smooth lateral steering towards lane target (e.g. 0.70 shoulder on drop-back, -0.65 on attack)
-            const targetLane = rider.pacelineLaneTarget ?? 0;
-            const laneDelta = (targetLane - rider.laneOffset) * Math.min(1.0, 3.5 * simDt);
-            rider.laneOffset += laneDelta;
+            // Fallback lateral steering in meters only when 3D spatial solver is not mounted
+            if (!threeRendererRef.current) {
+              const targetLaneM = rider.pacelineLaneTargetM ?? 0;
+              const laneDeltaM = (targetLaneM - rider.lane3dM) * Math.min(1.0, 3.5 * simDt);
+              rider.lane3dM += laneDeltaM;
+            }
 
             // 1Hz FIT Activity Telemetry Recording (only when BLE trainer is actively controlling rider)
             if (isTrainerRiderNow && !rider.hasFinished && fitRecorderRef.current.isActive()) {
@@ -6997,7 +6995,6 @@ export default function App() {
     selectedRiderId,
     zoom,
     bleState.trainerStatus,
-    render3DStylePreset,
     is3DRendererReady,
     activeRoute,
     syncHudSnapshotFromSim,
@@ -7024,7 +7021,6 @@ export default function App() {
         renderer3D.resize(stage.clientWidth, stage.clientHeight);
       }
       renderer3D.setGraphicsPreset(graphicsPresetRef.current);
-      renderer3D.setStylePreset(render3DStylePresetRef.current);
       renderer3D.setTerrainColorMode(renderer3D.getTerrainColorMode());
       renderer3D.setWeatherMode(weather3DModeRef.current);
       renderer3D.setHudVisible(hudVisibleRef.current && gameStateRef.current !== 'title');
@@ -7069,7 +7065,7 @@ export default function App() {
         hudToastTimerRef.current = null;
       }, 3200);
     }
-  }, [activeRoute, render3DStylePreset, render3DAntialiasEnabled]);
+  }, [activeRoute, render3DAntialiasEnabled]);
 
   // Keep 3D projected rider tags hidden on the title screen backdrop and synced with [H] HUD toggle
   useEffect(() => {
@@ -7160,7 +7156,7 @@ export default function App() {
           key={render3DAntialiasEnabled ? 'canvas-3d-aa-on' : 'canvas-3d-aa-off'}
           ref={canvas3DRef}
           data-testid="race-canvas-3d"
-          className={`absolute inset-0 w-full h-full block ${render3DStylePreset === 'n64' ? 'pixelated' : ''}`}
+          className="absolute inset-0 w-full h-full block"
         />
         <canvas
           ref={canvas3DOverlayRef}
@@ -7891,7 +7887,8 @@ export default function App() {
                           simRef.current.sprintTrainState,
                           allRidersState,
                           Math.max(1000, activeRoute.totalDistanceKm * 1000),
-                          teamTacticsContextRef.current.trainContextMode
+                          teamTacticsContextRef.current.trainContextMode,
+                          resolveRouteBanners(activeRoute)
                         )}
                         teamTacticsHud={extractTeamTacticsHudSnapshot(
                           teamTacticsContextRef.current
@@ -8248,6 +8245,7 @@ export default function App() {
         }}
         onDeleteFitBackup={handleDeleteFitBackupById}
         stravaStatus={stravaStatus}
+        stravaError={stravaFeedback.error}
         uploadingStravaBackupId={uploadingStravaBackupId}
         stravaUploadPhase={stravaUploadPhase}
         onUploadFitBackupToStrava={(id) => {
@@ -8310,6 +8308,7 @@ export default function App() {
           }}
           onDeleteFitBackup={handleDeleteFitBackupById}
           stravaStatus={stravaStatus}
+          stravaError={stravaFeedback.error}
           uploadingStravaBackupId={uploadingStravaBackupId}
           stravaUploadPhase={stravaUploadPhase}
           onUploadFitBackupToStrava={(id) => {
@@ -9352,6 +9351,7 @@ export default function App() {
             void handleConnectIntervals();
           }}
           stravaStatus={stravaStatus}
+          stravaError={stravaFeedback.error}
           isUploadingFitToStrava={Boolean(
             uploadingStravaBackupId && activeFitBackupId && uploadingStravaBackupId === activeFitBackupId
           )}
@@ -9400,6 +9400,7 @@ export default function App() {
             void handleConnectIntervals();
           }}
           stravaStatus={stravaStatus}
+          stravaError={stravaFeedback.error}
           isUploadingFitToStrava={Boolean(
             uploadingStravaBackupId && activeFitBackupId && uploadingStravaBackupId === activeFitBackupId
           )}
@@ -9478,6 +9479,7 @@ export default function App() {
             void handleConnectIntervals();
           }}
           stravaStatus={stravaStatus}
+          stravaError={stravaFeedback.error}
           isUploadingFitToStrava={Boolean(
             uploadingStravaBackupId && activeFitBackupId && uploadingStravaBackupId === activeFitBackupId
           )}
