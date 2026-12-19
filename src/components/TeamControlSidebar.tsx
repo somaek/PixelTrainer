@@ -4,7 +4,7 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { RiderState } from '../game/types.ts';
+import { GroupChaingangState, RiderState } from '../game/types.ts';
 import { getRiderLastName } from '../game/riderNames.ts';
 import { getStageJobShortTag } from '../game/stageTactics.ts';
 import { DomestiqueDsOrder } from '../game/domestiqueOrders.ts';
@@ -14,7 +14,7 @@ import {
   GROUP_RIDE_PULL_DURATION_SEC,
   formatGroupRidePullDuration,
 } from '../game/groupRide.ts';
-import { isChaingangField } from '../game/chaingang.ts';
+import { isChaingangField, isChaingangRegroupMode } from '../game/chaingang.ts';
 import { PlayerPullMeterState } from '../game/playerPullRotation.ts';
 
 interface TeamControlSidebarProps {
@@ -25,6 +25,7 @@ interface TeamControlSidebarProps {
   pullDurationSec?: number;
   domestiqueDsOrder?: DomestiqueDsOrder | null;
   pullMeterState?: PlayerPullMeterState | null;
+  chaingangState?: GroupChaingangState | null;
   bottomOffsetPx?: number;
   embedded?: boolean;
   onSelectControlRider: (riderId: string) => void;
@@ -52,6 +53,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   pullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
   domestiqueDsOrder = null,
   pullMeterState = null,
+  chaingangState = null,
   bottomOffsetPx = 142,
   embedded = false,
   onSelectControlRider,
@@ -72,9 +74,26 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
     return map;
   }, [riders]);
 
-  // Deterministic squad sort: Player / L1 -> L2 -> L3 -> DOM sorted by bib
+  const regroupOrderIndexMap = useMemo(() => {
+    if (!isChaingangRegroupMode(chaingangState) || !chaingangState?.regroupOrderIds?.length) {
+      return null;
+    }
+    const map = new Map<string, number>();
+    chaingangState.regroupOrderIds.forEach((id, idx) => map.set(id, idx));
+    return map;
+  }, [chaingangState]);
+
+  // Deterministic squad sort: during Chaingang Regroup sort front-to-back by OVR slot; otherwise Player/L1 -> L2 -> L3 -> DOM
   const orderedSquad = useMemo(() => {
     const base = teamRiders.length > 0 ? teamRiders : riders.filter((r) => r.isPlayer);
+    if (regroupOrderIndexMap) {
+      return [...base].sort((a, b) => {
+        const ia = regroupOrderIndexMap.get(a.id) ?? 999;
+        const ib = regroupOrderIndexMap.get(b.id) ?? 999;
+        if (ia !== ib) return ia - ib;
+        return a.bib - b.bib;
+      });
+    }
     return [...base].sort((a, b) => {
       if (a.isPlayer !== b.isPlayer) return a.isPlayer ? -1 : 1;
       const ra = ROLE_ORDER[a.teamRole || 'domestique'] ?? 3;
@@ -82,13 +101,17 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
       if (ra !== rb) return ra - rb;
       return a.bib - b.bib;
     });
-  }, [teamRiders, riders]);
+  }, [teamRiders, riders, regroupOrderIndexMap]);
 
   if (orderedSquad.length === 0) return null;
 
   const teamTitle = orderedSquad[0]?.team || 'Squad';
   const isGroupRide = orderedSquad.some((r) => r.raceMode === 'group-ride');
   const isChaingang = isGroupRide && isChaingangField(orderedSquad);
+  const isChaingangRegroup = isChaingang && isChaingangRegroupMode(chaingangState);
+  const regroupTargetAheadId = isChaingangRegroup
+    ? chaingangState?.playerRegroupStatus?.aheadRiderId ?? null
+    : null;
   const slimWidthClass = embedded
     ? 'w-full'
     : 'w-[224px] sm:w-[234px] max-w-[calc(46vw-12px)]';
@@ -222,7 +245,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           </div>
           <div className="flex items-center gap-1.5 shrink-0 text-[10px] tabular-nums">
             <span className="text-slate-400">
-              {isChaingang
+              {isChaingangRegroup
+                ? `${orderedSquad.length} · SINGLE FILE`
+                : isChaingang
                 ? `${orderedSquad.length} · 2-LANE`
                 : isGroupRide
                 ? `${orderedSquad.length} · ${formatGroupRidePullDuration(pullDurationSec)}`
@@ -246,10 +271,22 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
             const surname = getRiderLastName(r.name);
             const roleShort = formatCompactRole(r);
             const jobTag = getStageJobShortTag(r.stageJob);
+            const regroupSlotIdx = regroupOrderIndexMap?.get(r.id);
+            const isRegroupTargetWheel = Boolean(
+              regroupTargetAheadId && r.id === regroupTargetAheadId
+            );
 
             const chaingangShortPhase =
               isChaingang && r.chaingangPhase
-                ? r.chaingangPhase === 'ADVANCING'
+                ? r.chaingangPhase === 'REGROUP'
+                  ? regroupSlotIdx !== undefined
+                    ? isRegroupTargetWheel
+                      ? `WHEEL #${regroupSlotIdx + 1}`
+                      : regroupSlotIdx === 0
+                      ? 'LEAD #1'
+                      : `R#${regroupSlotIdx + 1}`
+                    : 'REG'
+                  : r.chaingangPhase === 'ADVANCING'
                   ? 'ADV'
                   : r.chaingangPhase === 'CROSSING_TOP'
                   ? 'TOP'
@@ -348,6 +385,10 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                 ? 'text-emerald-300 font-bold'
                 : sprintRoleBadge?.startsWith('LO-')
                 ? 'text-[#00E5FF] font-bold'
+                : isChaingangRegroup && isRegroupTargetWheel
+                ? 'text-[#00E5FF] font-bold'
+                : isChaingangRegroup && regroupSlotIdx === 0
+                ? 'text-emerald-300 font-bold'
                 : isChaingang && (r.chaingangPhase === 'CROSSING_TOP' || r.chaingangPhase === 'CROSSING_BOTTOM')
                 ? 'text-[#00E5FF] font-bold'
                 : isChaingang && r.chaingangPhase === 'ADVANCING'
@@ -368,7 +409,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                 data-testid={isPlayerRider ? 'teammate-card-player' : `teammate-card-${r.id}`}
                 onClick={() => onSelectControlRider(r.id)}
                 title={
-                  isTrainerRider
+                  isRegroupTargetWheel
+                    ? `${r.name} — Follow this wheel in Regroup lineup`
+                    : isTrainerRider
                     ? `${r.name} (You — controlled by Smart Trainer watts)`
                     : isPlayerRider
                     ? `${r.name} (Selected rider — click to center camera)`
@@ -379,7 +422,10 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                     ? 'bg-[#00E5FF]/15 ring-1 ring-inset ring-[#00E5FF]/60'
                     : isPlayerRider
                     ? 'bg-[#FFD700]/12 ring-1 ring-inset ring-[#FFD700]/55'
+                    : isRegroupTargetWheel
+                    ? 'bg-[#00E5FF]/10 ring-1 ring-inset ring-[#00E5FF]/45 hover:bg-[#00E5FF]/18'
                     : ((isChaingang && r.chaingangPhase === 'ADVANCING' && r.chaingangSlot === 0) ||
+                        (isChaingangRegroup && regroupSlotIdx === 0) ||
                         (!isChaingang && r.pacelinePhase === 'pulling' && isGroupRide))
                     ? 'bg-emerald-500/12 hover:bg-emerald-500/20'
                     : 'hover:bg-white/8'

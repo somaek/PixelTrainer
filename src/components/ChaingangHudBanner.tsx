@@ -6,6 +6,7 @@
 import React from 'react';
 import {
   CHAINGANG_INTENSITY_PRESETS,
+  isChaingangRegroupMode,
 } from '../game/chaingang.ts';
 import {
   ChaingangIntensity,
@@ -15,13 +16,17 @@ import {
 interface ChaingangHudBannerProps {
   chaingangState: GroupChaingangState;
   onChangeIntensity: (next: ChaingangIntensity) => void;
+  onRoll?: () => void;
 }
 
 export const ChaingangHudBanner: React.FC<ChaingangHudBannerProps> = ({
   chaingangState,
   onChangeIntensity,
+  onRoll,
 }) => {
-  const { playerCue, smoothnessScore, intensity } = chaingangState;
+  const { playerCue, smoothnessScore, intensity, playerRegroupStatus, regroupAligned } =
+    chaingangState;
+  const isRegroup = isChaingangRegroupMode(chaingangState);
   const roundedScore = Math.max(0, Math.min(100, Math.round(smoothnessScore)));
 
   const cueColorClass =
@@ -43,6 +48,7 @@ export const ChaingangHudBanner: React.FC<ChaingangHudBannerProps> = ({
   return (
     <div
       data-testid="chaingang-hud-banner"
+      data-chaingang-mode={chaingangState.mode}
       className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 bg-slate-950/75 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1 text-slate-100 font-mono text-[11px] shadow-md whitespace-nowrap"
     >
       <span
@@ -54,16 +60,39 @@ export const ChaingangHudBanner: React.FC<ChaingangHudBannerProps> = ({
 
       <span className="text-white/20">|</span>
 
-      <div
-        data-testid="chaingang-hud-smoothness"
-        className="flex items-baseline gap-1 tabular-nums"
-        title="Live Chaingang rotation smoothness score (0–100%)"
-      >
-        <span className="text-[10px] text-slate-400 uppercase tracking-wider">Smooth</span>
-        <span className={`font-bold text-[12px] ${scoreColorClass}`}>
-          {roundedScore}%
-        </span>
-      </div>
+      {isRegroup ? (
+        <div
+          data-testid="chaingang-hud-regroup-meta"
+          className="flex items-baseline gap-1.5 tabular-nums text-[11px]"
+          title="Single-file Regroup ordered by overall rating (leader at 60% CP)"
+        >
+          {playerRegroupStatus ? (
+            <>
+              <span className="text-slate-400">Slot</span>
+              <span className="font-bold text-[#FFD700]">
+                #{playerRegroupStatus.slotNumber}/{playerRegroupStatus.totalRiders}
+              </span>
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <span className={regroupAligned ? 'text-emerald-300 font-bold' : 'text-[#00E5FF]'}>
+                {regroupAligned ? 'Lined Up' : '60% CP'}
+              </span>
+            </>
+          ) : (
+            <span className="text-[#00E5FF] font-bold">Single File · 60% CP</span>
+          )}
+        </div>
+      ) : (
+        <div
+          data-testid="chaingang-hud-smoothness"
+          className="flex items-baseline gap-1 tabular-nums"
+          title="Live Chaingang rotation smoothness score (0–100%)"
+        >
+          <span className="text-[10px] text-slate-400 uppercase tracking-wider">Smooth</span>
+          <span className={`font-bold text-[12px] ${scoreColorClass}`}>
+            {roundedScore}%
+          </span>
+        </div>
+      )}
 
       <span className="text-white/20">|</span>
 
@@ -91,6 +120,17 @@ export const ChaingangHudBanner: React.FC<ChaingangHudBannerProps> = ({
             </button>
           );
         })}
+        {isRegroup && onRoll && (
+          <button
+            type="button"
+            data-testid="chaingang-hud-roll-btn"
+            onClick={onRoll}
+            title="Shortcut [6] Roll: Start Chaingang rotation at selected tempo"
+            className="ml-0.5 px-2 py-0.5 rounded border border-amber-400/80 bg-amber-500/20 hover:bg-amber-500/35 text-amber-200 text-[10.5px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+          >
+            [6] Roll
+          </button>
+        )}
       </div>
     </div>
   );

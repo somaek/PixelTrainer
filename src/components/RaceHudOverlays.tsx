@@ -15,12 +15,15 @@ import {
   RaceCommentary,
   RiderState,
   TeamOrder,
+  TrainingStyle,
   UserPowerProfile,
 } from '../game/types.ts';
 import {
   CHAINGANG_INTENSITY_PRESETS,
+  CHAINGANG_MIN_RIDERS,
   getChaingangIntensityMeta,
   isChaingangField,
+  isChaingangRegroupMode,
 } from '../game/chaingang.ts';
 import { getEffectivePlayerLaneSide } from '../game/playerLaneSide.ts';
 import { PlayerSprintTrainHudStatus } from '../game/sprintTrain.ts';
@@ -98,6 +101,8 @@ interface RaceHudOverlaysProps {
   embedded?: boolean;
   chaingangState?: GroupChaingangState | null;
   onChangeChaingangIntensity?: (next: ChaingangIntensity) => void;
+  onChaingangRegroup?: () => void;
+  onChaingangRoll?: () => void;
 }
 
 export interface HudGroupGapsPanelProps {
@@ -105,7 +110,9 @@ export interface HudGroupGapsPanelProps {
   groups: PelotonGroup[];
   elapsedSeconds?: number;
   groupRidePullDurationSec?: number;
+  totalActiveRiders?: number;
   chaingangState?: GroupChaingangState | null;
+  onSwitchTrainingStyle?: (nextStyle: TrainingStyle) => void;
   onSelectRiderCamera: (riderId: string) => void;
 }
 
@@ -146,7 +153,9 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
   groups,
   elapsedSeconds = 0,
   groupRidePullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
+  totalActiveRiders = 0,
   chaingangState = null,
+  onSwitchTrainingStyle,
   onSelectRiderCamera,
 }) => {
   const ladder = React.useMemo(
@@ -156,6 +165,12 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
 
   const isGroupRide = isGroupRideRider(player);
   const isChaingang = Boolean(isGroupRide && chaingangState && isChaingangField([player]));
+  const isChaingangRegroup = isChaingang && isChaingangRegroupMode(chaingangState);
+  const effectiveSquadCount =
+    totalActiveRiders > 0
+      ? totalActiveRiders
+      : groups.reduce((sum, g) => sum + g.riderIds.length, 0);
+  const canSwitchToChaingang = effectiveSquadCount >= CHAINGANG_MIN_RIDERS;
   const pullDurationSec = clampGroupRidePullDuration(groupRidePullDurationSec);
   const pullDurationLabel = formatGroupRidePullDuration(pullDurationSec);
   const playerGroup = groups.find((g) => g.riderIds.includes(player.id));
@@ -170,19 +185,21 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
   return (
     <div
       data-testid="hud-group-gaps"
-      className="pointer-events-auto w-full max-h-[210px] min-h-[76px] shrink flex flex-col overflow-hidden bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 font-mono shadow-lg select-none"
+      className="pointer-events-auto w-full max-h-[236px] min-h-[76px] shrink flex flex-col overflow-hidden bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 font-mono shadow-lg select-none"
     >
-      <div className="shrink-0 border-b border-white/10 pb-1 mb-1">
+      <div className="shrink-0 border-b border-white/10 pb-1.5 mb-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold uppercase tracking-wider text-[#FFD700]">
+          <span className="text-xs font-bold uppercase tracking-wider text-[#FFD700] whitespace-nowrap">
             {isChaingang
               ? 'Chaingang'
               : isGroupRide
               ? 'Training Paceline'
               : 'Groups & Gaps'}
           </span>
-          <span className="text-[11px] text-[#00E5FF] shrink-0 tabular-nums">
-            {isChaingang
+          <span className="text-[11px] text-[#00E5FF] shrink-0 tabular-nums whitespace-nowrap">
+            {isChaingangRegroup
+              ? 'REGROUP · 60%'
+              : isChaingang
               ? `${Math.round((chaingangState?.cruiseSpeedMps ?? 11) * 3.6)} km/h`
               : isGroupRide
               ? activePullerSecsLeft !== null
@@ -202,6 +219,52 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
             {formatRaceElapsedTime(elapsedSeconds)}
           </span>
         </div>
+        {isGroupRide && onSwitchTrainingStyle && (
+          <div
+            data-testid="hud-training-style-switcher"
+            role="group"
+            aria-label="Training formation mode"
+            className="grid grid-cols-2 gap-1 mt-1.5 p-0.5 bg-slate-900/85 border border-white/10 rounded"
+          >
+            <button
+              type="button"
+              data-testid="hud-switch-paceline"
+              aria-pressed={!isChaingang}
+              onClick={() => {
+                if (isChaingang) onSwitchTrainingStyle('paceline');
+              }}
+              title="Switch to Training Paceline (enters Warmup pace)"
+              className={`px-1.5 py-0.5 text-[10.5px] font-bold rounded-[3px] transition-colors cursor-pointer whitespace-nowrap ${
+                !isChaingang
+                  ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] text-[#121824]'
+                  : 'text-slate-300 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              Paceline
+            </button>
+            <button
+              type="button"
+              data-testid="hud-switch-chaingang"
+              aria-pressed={isChaingang}
+              disabled={!isChaingang && !canSwitchToChaingang}
+              onClick={() => {
+                if (!isChaingang) onSwitchTrainingStyle('chaingang');
+              }}
+              title={
+                !isChaingang && !canSwitchToChaingang
+                  ? `Chaingang requires at least ${CHAINGANG_MIN_RIDERS} riders`
+                  : 'Switch to Chaingang (enters single-file Regroup at 60% CP until [6] Roll)'
+              }
+              className={`px-1.5 py-0.5 text-[10.5px] font-bold rounded-[3px] transition-colors cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                isChaingang
+                  ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] text-[#121824]'
+                  : 'text-slate-300 hover:text-[#00E5FF] hover:bg-white/5'
+              }`}
+            >
+              Chaingang
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto cp-scrollbar flex flex-col text-[12px] leading-tight pr-0.5">
@@ -331,12 +394,15 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   embedded = false,
   chaingangState = null,
   onChangeChaingangIntensity,
+  onChaingangRegroup,
+  onChaingangRoll,
 }) => {
   void groups;
 
   const isBleTrainerConnected = bleState.trainerStatus === 'connected';
   const isGroupRide = isGroupRideRider(player);
   const isChaingang = Boolean(isGroupRide && chaingangState && isChaingangField([player]));
+  const isChaingangRegroup = isChaingang && isChaingangRegroupMode(chaingangState);
   const chaingangMeta = isChaingang ? getChaingangIntensityMeta(chaingangState?.intensity) : null;
   const resolvedDomestiqueMode =
     isDomestiqueMode !== undefined ? isDomestiqueMode : isPlayerDomestiqueMode(player);
@@ -475,7 +541,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                 </span>
                 {isChaingang ? (
                   <span className="text-[10px] font-bold text-[#00E5FF] tabular-nums">
-                    {chaingangMeta?.zoneSummary || '2-LANE'}
+                    {isChaingangRegroup ? 'Regroup · 60% CP' : chaingangMeta?.zoneSummary || '2-LANE'}
                   </span>
                 ) : isGroupRide && onChangeGroupRidePullDuration ? (
                   <div
@@ -522,36 +588,95 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
               </div>
 
               {isChaingang && onChangeChaingangIntensity ? (
-                <div className="grid grid-cols-3 gap-1">
-                  {CHAINGANG_INTENSITY_PRESETS.map((preset) => {
-                    const isActive = chaingangState?.intensity === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        data-testid={`hud-chaingang-dock-preset-${preset.id}`}
-                        aria-pressed={isActive}
-                        onClick={() => onChangeChaingangIntensity(preset.id)}
-                        title={`Shortcut [${preset.shortcut}] ${preset.label}: ${preset.detailText}`}
-                        className={`px-1.5 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
-                          isActive
-                            ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
-                            : 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
-                        }`}
-                      >
-                        <span
-                          className={`text-[9.5px] font-bold ${
-                            isActive ? 'text-[#121824]/80' : 'text-[#FFD700]'
+                <div className="flex flex-col gap-1">
+                  <div className="grid grid-cols-3 gap-1">
+                    {CHAINGANG_INTENSITY_PRESETS.map((preset) => {
+                      const isActive = chaingangState?.intensity === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-testid={`hud-chaingang-dock-preset-${preset.id}`}
+                          aria-pressed={isActive}
+                          onClick={() => onChangeChaingangIntensity(preset.id)}
+                          title={`Shortcut [${preset.shortcut}] ${preset.label}: ${preset.detailText}`}
+                          className={`px-1.5 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap ${
+                            isActive
+                              ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                              : 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
                           }`}
                         >
-                          {preset.shortcut}
-                        </span>
-                        <span className="truncate">
-                          {preset.id === 'tempo' ? 'Tempo' : preset.label}
-                        </span>
-                      </button>
-                    );
-                  })}
+                          <span
+                            className={`text-[9.5px] font-bold ${
+                              isActive ? 'text-[#121824]/80' : 'text-[#FFD700]'
+                            }`}
+                          >
+                            {preset.shortcut}
+                          </span>
+                          <span className="truncate">
+                            {preset.id === 'tempo' ? 'Tempo' : preset.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* [5] Regroup / [6] Roll Chaingang Formation Controls */}
+                  {(onChaingangRegroup || onChaingangRoll) && (
+                    <div className="grid grid-cols-2 gap-1">
+                      {onChaingangRegroup && (
+                        <button
+                          type="button"
+                          data-testid="hud-chaingang-regroup"
+                          aria-pressed={isChaingangRegroup}
+                          onClick={onChaingangRegroup}
+                          title="Shortcut [5] Regroup: Line up single file from highest-rated to lowest-rated with leader at 60% CP until you hit [6] Roll"
+                          className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap ${
+                            isChaingangRegroup
+                              ? 'bg-sky-950/85 border-[#00E5FF]/80 text-[#00E5FF]'
+                              : 'bg-slate-900/80 border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/20'
+                          }`}
+                        >
+                          <span>{isChaingangRegroup ? 'Regrouping' : 'Regroup'}</span>
+                          <span
+                            className={`px-1 py-[1px] rounded border text-[9.5px] font-bold leading-none tabular-nums shrink-0 ${
+                              isChaingangRegroup
+                                ? 'bg-[#00E5FF]/15 border-[#00E5FF]/40 text-[#00E5FF]'
+                                : 'bg-black/30 border-white/15 text-slate-400'
+                            }`}
+                          >
+                            5
+                          </span>
+                        </button>
+                      )}
+                      {onChaingangRoll && (
+                        <button
+                          type="button"
+                          data-testid="hud-chaingang-roll"
+                          aria-pressed={!isChaingangRegroup}
+                          disabled={!isChaingangRegroup}
+                          onClick={onChaingangRoll}
+                          title={`Shortcut [6] Roll: Start Chaingang two-lane rotation at ${chaingangMeta?.label || 'selected'} tempo`}
+                          className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap disabled:cursor-default ${
+                            !isChaingangRegroup
+                              ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                              : 'bg-slate-900/80 border-amber-400/75 text-amber-300 hover:bg-amber-500/20'
+                          }`}
+                        >
+                          <span>{!isChaingangRegroup ? 'Rolling' : 'Roll'}</span>
+                          <span
+                            className={`px-1 py-[1px] rounded border text-[9.5px] font-bold leading-none tabular-nums shrink-0 ${
+                              !isChaingangRegroup
+                                ? 'bg-[#121824]/15 border-[#121824]/30 text-[#121824]'
+                                : 'bg-black/30 border-white/15 text-slate-400'
+                            }`}
+                          >
+                            6
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               ) : isGroupRide ? (
                 <div className="grid grid-cols-3 gap-1">

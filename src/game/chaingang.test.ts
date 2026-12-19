@@ -15,21 +15,34 @@ import {
   CHAINGANG_RECOVERING_LANE_M,
   CHAINGANG_REGROUP_CHASE_CP_RATIO,
   CHAINGANG_REGROUP_DELAY_SEC,
+  CHAINGANG_REGROUP_LEADER_CP_RATIO,
+  CHAINGANG_REGROUP_LINE_LANE_M,
   CHAINGANG_REGROUP_WAIT_CP_RATIO,
   CHAINGANG_SPEED_DELTA_MPS,
   CHAINGANG_TOP_CENTER_CLEARANCE_M,
   computeChaingangBottomGraceDraftFloor,
   computeChaingangCruiseSpeedMps,
+  computeChaingangRegroupOrderIds,
+  enterChaingangRegroup,
+  exitChaingangToPaceline,
   getChaingangIntensityForShortcut,
   getChaingangIntensityMeta,
   initChaingangState,
   isChaingangField,
+  isChaingangRegroupMode,
+  launchChaingangRoll,
   stepChaingangGroup,
 } from './chaingang.ts';
 import { createConfiguredPeloton, getRosterForDivision } from './roster.ts';
-import { partitionPelotonGroups, updateAllRidersDraft } from './drafting.ts';
-import { updateAiRiderDecisions } from './ai.ts';
+import {
+  apply3DSoftWheelLockAndBlocking,
+  applyBlockedPowerGovernor,
+  partitionPelotonGroups,
+  updateAllRidersDraft,
+} from './drafting.ts';
+import { stepAiPowerRamp, updateAiRiderDecisions } from './ai.ts';
 import { createInactiveNeutralPaceCar } from './paceCar.ts';
+import { stepPhysics } from './physics.ts';
 import { CourseSpline3D } from './render3d/courseSpline3d.ts';
 import { PackPositioning3D } from './render3d/packPositioning3d.ts';
 import type { CourseRoute, PelotonGroup, RiderState } from './types.ts';
@@ -446,3 +459,344 @@ test('PackPositioning3D steers ADVANCING riders right (+laneM) and RECOVERING ri
     assert.ok(placement && placement.laneM < -0.25, `Expected RECOVERING laneM < -0.25, got ${placement?.laneM}`);
   }
 });
+
+test('mid-ride switch Paceline -> Chaingang enters Regroup without teleporting and exit returns cleanly to Paceline', () => {
+  const riders = buildChaingangTestSquad(5);
+  // Assign explicit distinct OVR ratings in scrambled order
+  const ratings = [84.5, 92.0, 78.2, 88.4, 81.0];
+  riders.forEach((r, idx) => {
+    r.rating = ratings[idx];
+    r.distance = 1200 - idx * 2.5;
+    r.dist3dM = r.distance;
+    r.speed = 10.8;
+    r.pacelinePhase = idx === 0 ? 'pulling' : 'following';
+  });
+  const distSnapshot = riders.map((r) => r.distance);
+  const speedSnapshot = riders.map((r) => r.speed);
+  const groups = [makeSimpleGroup(riders)];
+
+  // Switch Paceline -> Chaingang enters Regroup mode preserving live positions
+  const cgState = enterChaingangRegroup({
+    riders,
+    groups,
+    intensity: 'tempo',
+  });
+
+  assert.equal(isChaingangField(riders), true);
+  assert.equal(isChaingangRegroupMode(cgState), true);
+  assert.equal(cgState.intensity, 'tempo');
+  riders.forEach((r, idx) => {
+    assert.equal(r.distance, distSnapshot[idx], 'Entering Regroup must not teleport distance');
+    assert.equal(r.speed, speedSnapshot[idx], 'Entering Regroup must not snap speed');
+    assert.equal(r.chaingangPhase, 'REGROUP');
+    assert.equal(r.pacelinePhase, undefined);
+  });
+
+  // Strict OVR descending order
+  const expectedOrder = computeChaingangRegroupOrderIds(riders);
+  assert.deepEqual(cgState.regroupOrderIds, expectedOrder);
+  const orderedRatings = expectedOrder.map(
+    (id) => riders.find((r) => r.id === id)!.rating!
+  );
+  assert.deepEqual(orderedRatings, [92.0, 88.4, 84.5, 81.0, 78.2]);
+
+  // Switch Chaingang -> Paceline clears all chaingang state cleanly
+  exitChaingangToPaceline(riders, groups);
+  assert.equal(isChaingangField(riders), false);
+  assert.equal(groups[0].chaingangState, undefined);
+  riders.forEach((r) => {
+    assert.equal(r.chaingangPhase, undefined);
+    assert.equal(r.chaingangLaneTargetM, undefined);
+  });
+});
+
+function advanceTestRider(r: RiderState, watts: number, dt: number): void {
+  const phys = stepPhysics({
+    speedMps: r.speed,
+    powerWatts: watts,
+    totalMassKg: (r.weightKg || 70) + (r.bikeWeightKg || 8),
+    gradient: r.currentGradient || 0,
+    cdaBase: r.cdaBase || 0.31,
+    draftReduction: r.draftBenefit || 0,
+    posture: r.posture || 'hoods',
+    dtSeconds: dt,
+  });
+  r.speed = phys.nextSpeedMps;
+  r.distance += phys.distanceTraveledMeters;
+  r.dist3dM = r.distance;
+}
+
+test('[5] Regroup lines up AI squad single-file in OVR order with #1 leader riding 60% CP and holds until [6] Roll', () => {
+  const riders = buildChaingangTestSquad(5);
+  const ratings = [82.0, 94.0, 79.0, 89.5, 85.0];
+  // Put riders in AI-auto control and reverse-ordered road positions (lowest rated at front)
+  riders.forEach((r, idx) => {
+    r.rating = ratings[idx];
+    r.isTrainerControlled = false;
+    r.distance = 2000 + (idx === 2 ? 12 : idx * 2.5);
+    r.dist3dM = r.distance;
+    r.speed = 11.0;
+    r.lane3dM = idx % 2 === 0 ? CHAINGANG_ADVANCING_LANE_M : CHAINGANG_RECOVERING_LANE_M;
+  });
+
+  let groups = [makeSimpleGroup(riders)];
+  let cgState = enterChaingangRegroup({
+    riders,
+    groups,
+    intensity: 'smashfest', // Primed tempo for later [6] Roll
+  });
+  const paceCar = createInactiveNeutralPaceCar();
+
+  // Simulate 30s of closed-loop physics in Regroup mode
+  const dt = 0.2;
+  for (let step = 0; step < 150; step++) {
+    groups = partitionPelotonGroups(riders, groups);
+    for (const g of groups) g.chaingangState = cgState;
+    updateAllRidersDraft(riders, { dtSeconds: dt });
+    const res = stepChaingangGroup({
+      riders,
+      groups,
+      prevState: cgState,
+      intensity: 'smashfest',
+      dtSeconds: dt,
+    });
+    cgState = res.state;
+    for (const g of groups) g.chaingangState = cgState;
+
+    const decisions = riders.map((r) =>
+      updateAiRiderDecisions(r, riders, groups, dt, undefined, undefined, paceCar)
+    );
+    riders.forEach((r, idx) => {
+      const dec = decisions[idx];
+      r.power = dec.targetPower;
+      r.posture = dec.posture;
+      advanceTestRider(r, dec.targetPower, dt);
+    });
+  }
+
+  // Must remain strictly in Regroup mode (never auto-rolls)
+  assert.equal(cgState.mode, 'regroup');
+  assert.equal(cgState.intensity, 'smashfest');
+
+  // Verify final road order matches strict OVR descending order
+  const expectedIds = computeChaingangRegroupOrderIds(riders);
+  const actualRoadOrderIds = [...riders]
+    .sort((a, b) => b.distance - a.distance)
+    .map((r) => r.id);
+  assert.deepEqual(
+    actualRoadOrderIds,
+    expectedIds,
+    'Riders must assemble single-file in strict descending OVR order'
+  );
+
+  // Verify #1 leader rides steady 60% CP and single-file centerline alignment
+  assert.equal(CHAINGANG_REGROUP_LEADER_CP_RATIO, 0.60);
+  const leader = riders.find((r) => r.id === expectedIds[0])!;
+  const expectedLeaderWatts = Math.round(leader.criticalPower * CHAINGANG_REGROUP_LEADER_CP_RATIO);
+  assert.ok(
+    Math.abs(leader.power - expectedLeaderWatts) <= 5,
+    `Expected leader #1 to ride 60% CP (~${expectedLeaderWatts}W), got ${leader.power}W`
+  );
+  for (const r of riders) {
+    assert.ok(
+      Math.abs((r.lane3dM ?? 0) - CHAINGANG_REGROUP_LINE_LANE_M) < 0.15,
+      `Expected single-file centerline ~0.0m, got ${r.lane3dM}`
+    );
+  }
+
+  // Now trigger [6] Roll -> transitions cleanly to rolling mode at primed 'smashfest' tempo without teleporting
+  const preRollDist = riders.map((r) => r.distance);
+  const rolledState = launchChaingangRoll({
+    riders,
+    groups,
+    intensity: 'smashfest',
+    prevState: cgState,
+  });
+  assert.equal(rolledState.mode, 'rolling');
+  assert.equal(rolledState.intensity, 'smashfest');
+  riders.forEach((r, idx) => {
+    assert.equal(r.distance, preRollDist[idx], '[6] Roll must not teleport rider positions');
+  });
+  const frontMost = [...riders].sort((a, b) => b.distance - a.distance)[0];
+  assert.equal(frontMost.chaingangPhase, 'CROSSING_TOP', 'Front rider peels left to initiate rotation');
+  const trailing = riders.filter((r) => r.id !== frontMost.id);
+  assert.ok(
+    trailing.every((r) => r.chaingangPhase === 'ADVANCING'),
+    'Trailing riders shift right into ADVANCING lane to roll through'
+  );
+});
+
+test('Smart trainer [5] Regroup provides explicit slot cue and yields lower-rated AI riders behind player', () => {
+  const riders = buildChaingangTestSquad(5);
+  // Make player 3rd highest rated (slot #3): 94, 90, 86 (player), 82, 78
+  const player = riders.find((r) => r.isPlayer)!;
+  const aiRiders = riders.filter((r) => !r.isPlayer);
+  aiRiders[0].rating = 94.0;
+  aiRiders[1].rating = 90.0;
+  player.rating = 86.0;
+  player.isTrainerControlled = true;
+  aiRiders[2].rating = 82.0;
+  aiRiders[3].rating = 78.0;
+
+  // Place lower-rated AI riders AHEAD of the player when Regroup is commanded
+  aiRiders[0].distance = 1520;
+  aiRiders[1].distance = 1517.5;
+  aiRiders[2].distance = 1514; // Lower-rated than player, currently 9m ahead of player
+  aiRiders[3].distance = 1511; // Lower-rated than player, currently 6m ahead of player
+  player.distance = 1505;
+  for (const r of riders) {
+    r.dist3dM = r.distance;
+    r.speed = 11.2;
+  }
+
+  let groups = [makeSimpleGroup(riders)];
+  let cgState = enterChaingangRegroup({
+    riders,
+    groups,
+    intensity: 'endurance',
+  });
+
+  // Immediately indicates player's exact slot (#3) and wheel ahead (aiRiders[1])
+  assert.ok(cgState.playerRegroupStatus);
+  assert.equal(cgState.playerRegroupStatus!.slotNumber, 3);
+  assert.equal(cgState.playerRegroupStatus!.aheadRiderId, aiRiders[1].id);
+  assert.equal(cgState.playerRegroupStatus!.alignment, 'move-up');
+  assert.equal(cgState.playerCue.id, 'regroup-move-up');
+  assert.ok(cgState.playerCue.text.includes('#3'));
+
+  // Simulate 12s while human trainer rides steady ~260W: lower-rated AI riders must drop behind player!
+  const paceCar = createInactiveNeutralPaceCar();
+  const dt = 0.2;
+  for (let step = 0; step < 60; step++) {
+    groups = partitionPelotonGroups(riders, groups);
+    for (const g of groups) g.chaingangState = cgState;
+    updateAllRidersDraft(riders, { dtSeconds: dt });
+    const res = stepChaingangGroup({
+      riders,
+      groups,
+      prevState: cgState,
+      intensity: 'endurance',
+      dtSeconds: dt,
+    });
+    cgState = res.state;
+    for (const g of groups) g.chaingangState = cgState;
+
+    const decisions = riders.map((r) =>
+      r.isPlayer
+        ? { targetPower: 260, posture: 'hoods' as const }
+        : updateAiRiderDecisions(r, riders, groups, dt, undefined, undefined, paceCar)
+    );
+    riders.forEach((r, idx) => {
+      const dec = decisions[idx];
+      r.power = dec.targetPower;
+      r.posture = dec.posture;
+      advanceTestRider(r, dec.targetPower, dt);
+    });
+  }
+
+  assert.ok(
+    aiRiders[2].distance < player.distance,
+    `Lower-rated AI #4 (${aiRiders[2].distance.toFixed(1)}m) must yield behind trainer player (${player.distance.toFixed(1)}m)`
+  );
+  assert.ok(
+    aiRiders[3].distance < player.distance,
+    `Lower-rated AI #5 (${aiRiders[3].distance.toFixed(1)}m) must yield behind trainer player (${player.distance.toFixed(1)}m)`
+  );
+});
+
+test('Rolling Chaingang right-side ADVANCING line holds tight wheel spacing without gaps or overlap over rolling hills', () => {
+  const riders = buildChaingangTestSquad(6);
+  riders.forEach((r, idx) => {
+    r.isTrainerControlled = false;
+    r.distance = 1000 - idx * 2.35;
+    r.dist3dM = r.distance;
+    r.speed = 10.5;
+    r.lane3dM = 0;
+  });
+
+  let groups = [makeSimpleGroup(riders)];
+  let cgState = enterChaingangRegroup({ riders, groups, intensity: 'endurance' });
+  cgState = launchChaingangRoll({ riders, groups, intensity: 'endurance', prevState: cgState });
+
+  const paceCar = createInactiveNeutralPaceCar();
+  const dt = 0.05;
+  const tireGaps: number[] = [];
+  let minTireGap = Infinity;
+  let maxTireGap = -Infinity;
+
+  for (let step = 0; step < 800; step++) {
+    const grad = 0.025 * Math.sin(step * dt * 0.25);
+    for (const r of riders) r.currentGradient = grad;
+    groups = partitionPelotonGroups(riders, groups);
+    for (const g of groups) g.chaingangState = cgState;
+    updateAllRidersDraft(riders, { dtSeconds: dt });
+    const res = stepChaingangGroup({
+      riders,
+      groups,
+      prevState: cgState,
+      intensity: 'endurance',
+      dtSeconds: dt,
+    });
+    cgState = res.state;
+    for (const g of groups) g.chaingangState = cgState;
+
+    const decisions = riders.map((r) =>
+      updateAiRiderDecisions(r, riders, groups, dt, undefined, undefined, paceCar)
+    );
+    riders.forEach((r, idx) => {
+      const dec = decisions[idx];
+      r.targetPower = dec.targetPower;
+      r.posture = dec.posture;
+      r.targetRole = dec.role;
+      r.power = stepAiPowerRamp({
+        currentPowerWatts: r.power || 200,
+        targetPowerWatts: dec.targetPower,
+        dtSeconds: dt,
+        criticalPowerWatts: r.criticalPower,
+        maxSprintPowerWatts: r.maxSprintPower,
+        targetRole: dec.role,
+        posture: dec.posture,
+      });
+      r.desiredPowerWatts = r.targetPower;
+    });
+    applyBlockedPowerGovernor(riders, { dtSeconds: dt });
+    for (const r of riders) {
+      const phys = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: Math.max(0, r.power - (r.trafficPushTaxWatts || 0)),
+        gradient: r.currentGradient,
+        totalMassKg: (r.weightKg || 70) + (r.bikeWeightKg || 8),
+        cdaBase: r.cdaBase || 0.3,
+        posture: r.posture || 'hoods',
+        draftReduction: r.draftBenefit || 0,
+        dtSeconds: dt,
+      });
+      r.lastAccelMps2 = phys.acceleration;
+      r.speed = phys.nextSpeedMps;
+      r.distance += phys.distanceTraveledMeters;
+      r.dist3dM = r.distance;
+    }
+    apply3DSoftWheelLockAndBlocking(riders, dt, { raceTension: 0 });
+
+    const adv = riders
+      .filter((r) => r.chaingangPhase === 'ADVANCING')
+      .sort((a, b) => b.distance - a.distance);
+    for (let i = 1; i < adv.length; i++) {
+      const gap = adv[i - 1].distance - adv[i].distance - CHAINGANG_BIKE_LENGTH_M;
+      tireGaps.push(gap);
+      if (gap < minTireGap) minTireGap = gap;
+      if (gap > maxTireGap) maxTireGap = gap;
+    }
+  }
+
+  tireGaps.sort((a, b) => a - b);
+  const p50 = tireGaps[Math.floor(tireGaps.length * 0.5)] ?? 0;
+  const p95 = tireGaps[Math.floor(tireGaps.length * 0.95)] ?? 0;
+
+  assert.ok(cgState.rotationCount >= 3, `Expected >= 3 smooth rotations, got ${cgState.rotationCount}`);
+  assert.ok(minTireGap >= 0.0, `Expected zero right-lane wheel overlap, got minTireGap=${minTireGap.toFixed(2)}m`);
+  assert.ok(p50 <= 0.85, `Expected median right-lane tire gap <= 0.85m, got ${p50.toFixed(2)}m`);
+  assert.ok(p95 <= 1.35, `Expected 95th-percentile right-lane tire gap <= 1.35m, got ${p95.toFixed(2)}m`);
+  assert.ok(maxTireGap <= 1.6, `Expected max right-lane tire gap <= 1.6m, got ${maxTireGap.toFixed(2)}m`);
+});
+

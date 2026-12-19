@@ -37,6 +37,7 @@ import {
   TourStageResult,
   TrainerHistoryReceipt,
   TrainerRaceMakeup,
+  TrainingStyle,
   ChaingangIntensity,
   GroupChaingangState,
   TrainerRaceRecord,
@@ -45,10 +46,14 @@ import {
 import {
   CHAINGANG_DEFAULT_INTENSITY,
   CHAINGANG_MIN_RIDERS,
+  enterChaingangRegroup,
+  exitChaingangToPaceline,
   getChaingangIntensityForShortcut,
   getChaingangIntensityMeta,
   initChaingangState,
   isChaingangField,
+  isChaingangRegroupMode,
+  launchChaingangRoll,
   stepChaingangGroup,
 } from './game/chaingang.ts';
 import { ChaingangHudBanner } from './components/ChaingangHudBanner.tsx';
@@ -811,17 +816,179 @@ export default function App() {
       }
       const meta = getChaingangIntensityMeta(nextIntensity);
       const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+      const inRegroup = isChaingangRegroupMode(simRef.current.chaingangState);
       pushSimCommentary(
         {
           id: `cg-intensity-${Date.now()}`,
           timestampSec: simRef.current.elapsedSeconds,
           distanceKm: (player?.distance ?? 0) / 1000,
-          message: `🔄 Chaingang Pace -> ${meta.label} (${meta.detailText})`,
+          message: inRegroup
+            ? `🔄 Chaingang Roll Tempo -> ${meta.label} (${meta.detailText}) — Hit [6] Roll when ready`
+            : `🔄 Chaingang Pace -> ${meta.label} (${meta.detailText})`,
           importance: 'normal',
         },
         true
       );
     }
+    syncHudSnapshotRef.current?.();
+  }, []);
+
+  const handleChaingangRegroup = useCallback(() => {
+    const riders = simRef.current.riders;
+    if (!isGroupRideField(riders) || !isChaingangField(riders)) {
+      return;
+    }
+    soundManager.playClick();
+    const nextState = enterChaingangRegroup({
+      riders,
+      groups: simRef.current.groups,
+      intensity: chaingangIntensityRef.current,
+      prevState: simRef.current.chaingangState,
+    });
+    simRef.current.chaingangState = nextState;
+    setChaingangHudState({ ...nextState });
+    updateTacticalLanes(riders, simRef.current.groups);
+    const player = riders.find((r) => r.isPlayer) || riders[0];
+    pushSimCommentary(
+      {
+        id: `cg-regroup-cmd-${Date.now()}`,
+        timestampSec: simRef.current.elapsedSeconds,
+        distanceKm: (player?.distance ?? 0) / 1000,
+        message: '🔄 Chaingang Regroup [5] — Lining up single file by OVR (leader 60% CP). Press [6] Roll to start.',
+        importance: 'normal',
+      },
+      true
+    );
+    syncHudSnapshotRef.current?.();
+  }, []);
+
+  const handleChaingangRoll = useCallback(() => {
+    const riders = simRef.current.riders;
+    if (!isGroupRideField(riders) || !isChaingangField(riders)) {
+      return;
+    }
+    if (!isChaingangRegroupMode(simRef.current.chaingangState)) {
+      return;
+    }
+    soundManager.playClick();
+    const nextIntensity = chaingangIntensityRef.current;
+    const nextState = launchChaingangRoll({
+      riders,
+      groups: simRef.current.groups,
+      intensity: nextIntensity,
+      prevState: simRef.current.chaingangState,
+    });
+    simRef.current.chaingangState = nextState;
+    setChaingangHudState({ ...nextState });
+    updateTacticalLanes(riders, simRef.current.groups);
+    const meta = getChaingangIntensityMeta(nextIntensity);
+    const player = riders.find((r) => r.isPlayer) || riders[0];
+    pushSimCommentary(
+      {
+        id: `cg-roll-cmd-${Date.now()}`,
+        timestampSec: simRef.current.elapsedSeconds,
+        distanceKm: (player?.distance ?? 0) / 1000,
+        message: `⚡ Chaingang Roll [6] — Starting ${meta.label} rotation (${meta.detailText})`,
+        importance: 'attack',
+      },
+      true
+    );
+    syncHudSnapshotRef.current?.();
+  }, []);
+
+  const handleSwitchTrainingStyle = useCallback((nextStyle: TrainingStyle) => {
+    const riders = simRef.current.riders;
+    if (!isGroupRideField(riders)) {
+      return;
+    }
+    const currentlyChaingang = isChaingangField(riders);
+    const player = riders.find((r) => r.isPlayer) || riders[0];
+
+    if (nextStyle === 'chaingang') {
+      if (currentlyChaingang) return;
+      const activeCount = riders.filter((r) => !r.hasFinished).length;
+      if (activeCount < CHAINGANG_MIN_RIDERS) {
+        pushSimCommentary(
+          {
+            id: `cg-min-riders-${Date.now()}`,
+            timestampSec: simRef.current.elapsedSeconds,
+            distanceKm: (player?.distance ?? 0) / 1000,
+            message: `Chaingang requires at least ${CHAINGANG_MIN_RIDERS} active riders.`,
+            importance: 'normal',
+          },
+          true
+        );
+        return;
+      }
+      soundManager.playClick();
+      const nextIntensity = chaingangIntensityRef.current || CHAINGANG_DEFAULT_INTENSITY;
+      const nextState = enterChaingangRegroup({
+        riders,
+        groups: simRef.current.groups,
+        intensity: nextIntensity,
+        prevState: simRef.current.chaingangState,
+      });
+      simRef.current.chaingangState = nextState;
+      setChaingangHudState({ ...nextState });
+      if (groupRideSelectionRef.current) {
+        const updatedSel = {
+          ...groupRideSelectionRef.current,
+          trainingStyle: 'chaingang' as TrainingStyle,
+          chaingangIntensity: nextIntensity,
+        };
+        groupRideSelectionRef.current = updatedSel;
+        setGroupRideSelection(updatedSel);
+      }
+      updateTacticalLanes(riders, simRef.current.groups);
+      pushSimCommentary(
+        {
+          id: `cg-switch-in-${Date.now()}`,
+          timestampSec: simRef.current.elapsedSeconds,
+          distanceKm: (player?.distance ?? 0) / 1000,
+          message: '🔄 Switched to Chaingang — Regroup single file by OVR (leader 60% CP). Hit [6] Roll when ready.',
+          importance: 'normal',
+        },
+        true
+      );
+      syncHudSnapshotRef.current?.();
+      return;
+    }
+
+    // Switching Chaingang -> Paceline (enters Warmup pace)
+    if (!currentlyChaingang) return;
+    soundManager.playClick();
+    exitChaingangToPaceline(riders, simRef.current.groups);
+    simRef.current.chaingangState = undefined;
+    setChaingangHudState(null);
+    setPlayerTeamOrder('warmup');
+    playerTeamOrderRef.current = 'warmup';
+    hasExplicitPlayerTeamOrderRef.current = true;
+    if (groupRideSelectionRef.current) {
+      const updatedSel = {
+        ...groupRideSelectionRef.current,
+        trainingStyle: 'paceline' as TrainingStyle,
+      };
+      groupRideSelectionRef.current = updatedSel;
+      setGroupRideSelection(updatedSel);
+    }
+    updateGroupPacelines(
+      simRef.current.groups,
+      riders,
+      0,
+      'warmup',
+      groupRidePullDurationRef.current
+    );
+    updateTacticalLanes(riders, simRef.current.groups);
+    pushSimCommentary(
+      {
+        id: `cg-switch-out-${Date.now()}`,
+        timestampSec: simRef.current.elapsedSeconds,
+        distanceKm: (player?.distance ?? 0) / 1000,
+        message: '🚴 Switched to Paceline — Warmup pace active (group matches your speed).',
+        importance: 'normal',
+      },
+      true
+    );
     syncHudSnapshotRef.current?.();
   }, []);
 
@@ -5087,9 +5254,15 @@ export default function App() {
       ) {
         const digit = e.code.slice('Digit'.length);
         if (isChaingangField(simRef.current.riders)) {
-          const cgIntensity = getChaingangIntensityForShortcut(digit);
-          if (cgIntensity) {
-            handleChangeChaingangIntensity(cgIntensity);
+          if (digit === '5') {
+            handleChaingangRegroup();
+          } else if (digit === '6') {
+            handleChaingangRoll();
+          } else {
+            const cgIntensity = getChaingangIntensityForShortcut(digit);
+            if (cgIntensity) {
+              handleChangeChaingangIntensity(cgIntensity);
+            }
           }
         } else if (isGroupRideField(simRef.current.riders)) {
           const groupOrder = getGroupRideOrderForShortcut(digit);
@@ -5309,6 +5482,9 @@ export default function App() {
     pauseGame,
     toggleHudVisibility,
     handleSetTeamOrder,
+    handleChangeChaingangIntensity,
+    handleChaingangRegroup,
+    handleChaingangRoll,
     handleNudgeSimWatts,
     handleTriggerManualLap,
     handleYellToPull,
@@ -7453,7 +7629,9 @@ export default function App() {
                       groups={groupsState}
                       elapsedSeconds={elapsedSecondsState}
                       groupRidePullDurationSec={groupRidePullDurationSec}
+                      totalActiveRiders={allRidersState.filter((r) => !r.hasFinished).length}
                       chaingangState={chaingangHudState}
+                      onSwitchTrainingStyle={handleSwitchTrainingStyle}
                       onSelectRiderCamera={handleFocusRiderCamera}
                     />
 
@@ -7490,6 +7668,7 @@ export default function App() {
                       pullDurationSec={groupRidePullDurationSec}
                       domestiqueDsOrder={domestiqueDsOrder}
                       pullMeterState={pullMeterState}
+                      chaingangState={chaingangHudState}
                       onSelectControlRider={handleFocusRiderCamera}
                     />
                   </div>
@@ -7651,7 +7830,9 @@ export default function App() {
                           >
                             {isGroupRideHud
                               ? isChaingangField(allRidersState)
-                                ? chaingangHudState?.regroupActive
+                                ? isChaingangRegroupMode(chaingangHudState)
+                                  ? 'REGROUP · 60%'
+                                  : chaingangHudState?.regroupActive
                                   ? 'REGROUP'
                                   : getChaingangIntensityMeta(chaingangIntensity).shortLabel
                                 : playerState.groupRideRegroupActive
@@ -7671,6 +7852,7 @@ export default function App() {
                       <ChaingangHudBanner
                         chaingangState={chaingangHudState}
                         onChangeIntensity={handleChangeChaingangIntensity}
+                        onRoll={handleChaingangRoll}
                       />
                     )}
 
@@ -7899,6 +8081,8 @@ export default function App() {
                         onChangeGroupRidePullDuration={handleChangeGroupRidePullDuration}
                         chaingangState={chaingangHudState}
                         onChangeChaingangIntensity={handleChangeChaingangIntensity}
+                        onChaingangRegroup={handleChaingangRegroup}
+                        onChaingangRoll={handleChaingangRoll}
                         pullMeterState={pullMeterState}
                         onRotateOff={handleTriggerPlayerRotateOff}
                         onSetPlayerLaneSide={handleSetPlayerLaneSide}

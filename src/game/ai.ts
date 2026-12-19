@@ -97,8 +97,10 @@ import {
   CHAINGANG_ADVANCING_GAP_M,
   CHAINGANG_HALF_WHEEL_HOLD_SEC,
   CHAINGANG_REGROUP_CHASE_CP_RATIO,
+  CHAINGANG_REGROUP_LEADER_CP_RATIO,
   CHAINGANG_REGROUP_WAIT_CP_RATIO,
   CHAINGANG_SPEED_DELTA_MPS,
+  computeChaingangRegroupOrderIds,
   getChaingangIntensityMeta,
 } from './chaingang.ts';
 
@@ -1732,6 +1734,169 @@ export function updateAiRiderDecisions(
       const cdaBase = rider.cdaBase || 0.31;
       const draftBenefit = rider.draftBenefit || 0;
 
+      // Commanded [5] Regroup: Strict OVR descending single-file lineup with #1 riding 60% CP.
+      // When a human trainer player is active, lower-rated AI riders yield and anchor behind the player.
+      if (phase === 'REGROUP' || cgState?.mode === 'regroup') {
+        const regroupOrderIds =
+          cgState?.regroupOrderIds && cgState.regroupOrderIds.length > 0
+            ? cgState.regroupOrderIds
+            : computeChaingangRegroupOrderIds(allRiders);
+        const riderById = new Map(allRiders.map((r) => [r.id, r]));
+        const slotIdx = regroupOrderIds.indexOf(rider.id);
+        const effSlot = slotIdx >= 0 ? slotIdx : rider.chaingangSlot ?? 0;
+        const targetGapM = BIKE_LENGTH + CHAINGANG_ADVANCING_GAP_M;
+        const regroupPosture: AeroPosture =
+          gradient < -0.045 && rider.speed > 15.0 ? 'super-tuck' : 'hoods';
+
+        // Slot #0 (Highest-rated rider): Lead single file at steady 60% CP
+        if (effSlot === 0) {
+          const nonHumanAhead = allRiders.some(
+            (o) =>
+              !o.hasFinished &&
+              o.id !== rider.id &&
+              !isHumanControlledRider(o) &&
+              o.distance > rider.distance + 0.25
+          );
+          if (nonHumanAhead) {
+            const frontMoveUpSpeed = Math.max(cruiseSpeedMps + 1.5, rider.speed + 0.6);
+            const moveUpWatts = calculateRequiredPowerForSpeed({
+              currentSpeedMps: rider.speed,
+              targetSpeedMps: frontMoveUpSpeed,
+              totalMassKg,
+              gradient,
+              cdaBase,
+              draftReduction: draftBenefit,
+              posture: gradient > 0.04 ? 'hoods' : 'drops',
+            });
+            const capMoveUp = Math.min(
+              rider.maxSprintPower || Infinity,
+              Math.round(rider.criticalPower * 1.15)
+            );
+            return {
+              targetPower: Math.max(
+                Math.round(rider.criticalPower * CHAINGANG_REGROUP_LEADER_CP_RATIO),
+                Math.min(capMoveUp, Math.round(moveUpWatts))
+              ),
+              posture: gradient > 0.04 ? 'hoods' : 'drops',
+              role: 'pull',
+            };
+          }
+          const regroupLeaderWatts = Math.min(
+            rider.maxSprintPower || Infinity,
+            Math.round(rider.criticalPower * CHAINGANG_REGROUP_LEADER_CP_RATIO)
+          );
+          return {
+            targetPower: Math.max(80, regroupLeaderWatts),
+            posture: regroupPosture,
+            role: 'pull',
+          };
+        }
+
+        // Slot #1..#N: Draft directly behind higher-rated rider, respecting human player's live road position
+        const targetAheadRider =
+          effSlot > 0 ? riderById.get(regroupOrderIds[effSlot - 1]) : undefined;
+        const playerRider = allRiders.find((r) => r.isPlayer && !r.hasFinished);
+        const isPlayerHuman = Boolean(playerRider && isHumanControlledRider(playerRider));
+        const playerSlotIdx = playerRider ? regroupOrderIds.indexOf(playerRider.id) : -1;
+        const isBehindHumanPlayer = Boolean(
+          isPlayerHuman && playerRider && playerSlotIdx >= 0 && effSlot > playerSlotIdx
+        );
+
+        let effectiveIdealDist = targetAheadRider
+          ? targetAheadRider.distance - targetGapM
+          : rider.distance;
+        let referenceSpeed = targetAheadRider?.speed ?? cruiseSpeedMps;
+
+        if (isBehindHumanPlayer && playerRider) {
+          const slotsBehindPlayer = effSlot - playerSlotIdx;
+          const playerBoundDist = playerRider.distance - slotsBehindPlayer * targetGapM;
+          if (playerBoundDist < effectiveIdealDist) {
+            effectiveIdealDist = playerBoundDist;
+            referenceSpeed = playerRider.speed;
+          }
+        }
+
+        const overshootM = rider.distance - effectiveIdealDist;
+        if (overshootM > 0.55) {
+          // Currently ahead of assigned slot (or ahead of human player we must sit behind): ease cleanly
+          const safeRefSpeed = Math.max(5.0, referenceSpeed);
+          const yieldDropMps = Math.min(3.0, 0.75 + overshootM * 0.30);
+          const yieldTargetSpeed = Math.max(4.5, safeRefSpeed - yieldDropMps);
+          if (overshootM > 0.95 && rider.speed > yieldTargetSpeed + 0.2) {
+            return {
+              targetPower: 0,
+              posture: 'hoods',
+              role: 'recover',
+            };
+          }
+          const yieldWatts = calculateRequiredPowerForSpeed({
+            currentSpeedMps: rider.speed,
+            targetSpeedMps: yieldTargetSpeed,
+            totalMassKg,
+            gradient,
+            cdaBase,
+            draftReduction: draftBenefit,
+            posture: 'hoods',
+          });
+          const yieldCap = Math.round(rider.criticalPower * 0.25);
+          return {
+            targetPower: Math.max(0, Math.min(yieldCap, Math.round(yieldWatts))),
+            posture: 'hoods',
+            role: 'recover',
+          };
+        }
+
+        const virtualGapM = Math.max(0.4, effectiveIdealDist + targetGapM - rider.distance);
+        const closingMps = rider.speed - referenceSpeed;
+        if (virtualGapM < targetGapM + 2.0 && closingMps > 0.35) {
+          // Approaching assigned wheel with excess closing speed -> ease early to avoid half-wheeling overshoot
+          const brakeTargetSpeed = Math.max(4.5, referenceSpeed - Math.min(0.8, closingMps * 0.5));
+          const easeWatts = calculateRequiredPowerForSpeed({
+            currentSpeedMps: rider.speed,
+            targetSpeedMps: brakeTargetSpeed,
+            totalMassKg,
+            gradient,
+            cdaBase,
+            draftReduction: draftBenefit,
+            posture: 'hoods',
+          });
+          return {
+            targetPower: Math.max(0, Math.min(Math.round(rider.criticalPower * 0.65), Math.round(easeWatts))),
+            posture: 'hoods',
+            role: 'draft',
+          };
+        }
+        const followEval = calculateDraftFollowWattage({
+          followerSpeedMps: rider.speed,
+          leaderSpeedMps: referenceSpeed,
+          leaderAvgSpeedMps: referenceSpeed,
+          groupAvgSpeedMps: cruiseSpeedMps,
+          isPackDraftMode: false,
+          gapMeters: virtualGapM,
+          totalMassKg,
+          gradient,
+          cdaBase,
+          draftReduction: draftBenefit,
+          posture: regroupPosture,
+          criticalPower: rider.criticalPower,
+          wPrimeBal: rider.wPrimeBal,
+          isBonked: rider.isBonked,
+          targetGapMeters: targetGapM,
+        });
+        const maxCatchCap = Math.min(
+          rider.maxSprintPower || Infinity,
+          Math.round(
+            rider.criticalPower *
+              (virtualGapM > targetGapM + 3.0 ? 1.18 : virtualGapM > targetGapM + 1.0 ? 1.05 : 0.95)
+          )
+        );
+        return {
+          targetPower: Math.max(0, Math.min(maxCatchCap, Math.round(followEval.targetWatts))),
+          posture: virtualGapM > targetGapM + 2.5 && gradient <= 0.04 ? 'drops' : regroupPosture,
+          role: 'draft',
+        };
+      }
+
       // Gentle regroup if separated >20s
       if (rider.groupRideRegroupActive) {
         const activePeers = allRiders.filter((r) => !r.hasFinished);
@@ -1775,7 +1940,15 @@ export function updateAiRiderDecisions(
       let role: TacticalRole = 'draft';
 
       if (phase === 'CROSSING_TOP' || phase === 'RECOVERING') {
-        targetSpeedMps = slowTargetSpeed;
+        // Keep the slow recovering lane consistently ~3 km/h slower than the live advancing line
+        // across flat, climbs, descents, and post-[6]-Roll accelerations.
+        const advLead = allRiders
+          .filter((o) => !o.hasFinished && o.chaingangPhase === 'ADVANCING')
+          .sort((a, b) => b.distance - a.distance)[0];
+        const liveSlowTarget = advLead
+          ? Math.max(2.5, advLead.speed - 2 * CHAINGANG_SPEED_DELTA_MPS)
+          : slowTargetSpeed;
+        targetSpeedMps = liveSlowTarget;
         posture =
           gradient < -0.045 && rider.speed > 15.0 ? 'super-tuck' : 'hoods';
         role = 'recover';
@@ -1798,8 +1971,14 @@ export function updateAiRiderDecisions(
             targetSpeedMps = Math.min(targetSpeedMps, recAhead.speed);
           }
         }
+        // Smooth deceleration/acceleration over gradient changes in the slow lane
+        targetSpeedMps = Math.max(
+          2.5,
+          rider.speed + Math.max(-0.65, Math.min(0.45, targetSpeedMps - rider.speed))
+        );
       } else if (phase === 'CROSSING_BOTTOM') {
-        // Proactively ramp power early to match fast lane before advancing tail passes
+        // Progressive tail speed-match: begin spinning up smoothly across the full -1.5m -> +1.75m pass
+        // while staying strictly slower (-0.55 -> -0.13 m/s) until advTail's rear wheel clears, then lock on.
         const advPeers = allRiders
           .filter(
             (o) =>
@@ -1809,18 +1988,42 @@ export function updateAiRiderDecisions(
           )
           .sort((a, b) => a.distance - b.distance);
         const advTail = advPeers[0];
-        const behindAdvTail =
-          advTail && !halfWheelHold
-            ? Math.max(0, advTail.distance - rider.distance - (BIKE_LENGTH + CHAINGANG_ADVANCING_GAP_M))
-            : 0;
-        const catchBoost = Math.min(0.85, behindAdvTail * 0.45);
-        targetSpeedMps = fastTargetSpeed + catchBoost;
+        if (advTail && !halfWheelHold) {
+          const targetGapM = BIKE_LENGTH + CHAINGANG_ADVANCING_GAP_M; // 2.35m
+          const distBehindTail = advTail.distance - rider.distance;
+          const tailAccel =
+            typeof advTail.lastAccelMps2 === 'number' && Number.isFinite(advTail.lastAccelMps2)
+              ? Math.max(-0.8, Math.min(0.8, advTail.lastAccelMps2))
+              : 0;
+          const tailRefSpeed = Math.max(2.5, advTail.speed + tailAccel * 0.35);
+
+          if (distBehindTail < -1.5) {
+            targetSpeedMps = Math.max(2.5, tailRefSpeed - 0.65);
+          } else if (distBehindTail < BIKE_LENGTH) {
+            const passFrac = Math.max(0, Math.min(1, (distBehindTail + 1.5) / (BIKE_LENGTH + 1.5)));
+            const speedOffset = -0.55 + passFrac * 0.42;
+            targetSpeedMps = Math.max(2.5, tailRefSpeed + speedOffset);
+          } else {
+            // Clear behind advTail's rear wheel: glide cleanly onto exact 0.60m tire spacing
+            const gapErrorM = distBehindTail - targetGapM;
+            const relSpeedMps = rider.speed - advTail.speed;
+            const pTerm = gapErrorM >= 0 ? gapErrorM * 0.68 : Math.min(0, gapErrorM + 0.20) * 0.80;
+            const gapCorr = Math.max(-0.8, Math.min(1.05, pTerm - relSpeedMps * 0.30));
+            targetSpeedMps = Math.max(2.5, tailRefSpeed + gapCorr);
+          }
+        } else {
+          targetSpeedMps = fastTargetSpeed;
+        }
         role = 'draft';
       } else {
-        // ADVANCING
+        // ADVANCING (Right-hand fast conveyor lane)
         const slot = rider.chaingangSlot ?? 0;
         role = slot === 0 ? 'pull' : 'draft';
-        if (slot > 0 && !halfWheelHold) {
+        if (slot === 0) {
+          // Front puller adjusts smoothly toward fastTargetSpeed without abrupt roller surges/drops
+          const speedDelta = Math.max(-0.40, Math.min(0.45, fastTargetSpeed - rider.speed));
+          targetSpeedMps = Math.max(2.5, rider.speed + speedDelta);
+        } else if (!halfWheelHold) {
           const advAhead = allRiders
             .filter(
               (o) =>
@@ -1831,42 +2034,49 @@ export function updateAiRiderDecisions(
             )
             .sort((a, b) => a.distance - b.distance)[0];
           if (advAhead) {
+            const targetGapM = BIKE_LENGTH + CHAINGANG_ADVANCING_GAP_M; // 2.35m (0.60m tire gap)
             const gapM = advAhead.distance - rider.distance;
-            const followEval = calculateDraftFollowWattage({
-              followerSpeedMps: rider.speed,
-              leaderSpeedMps: advAhead.speed,
-              leaderAvgSpeedMps: advAhead.speed,
-              groupAvgSpeedMps: fastTargetSpeed,
-              isPackDraftMode: false,
-              gapMeters: gapM,
-              totalMassKg,
-              gradient,
-              cdaBase,
-              draftReduction: draftBenefit,
-              posture,
-              criticalPower: rider.criticalPower,
-              wPrimeBal: rider.wPrimeBal,
-              isBonked: rider.isBonked,
-              targetGapMeters: BIKE_LENGTH + CHAINGANG_ADVANCING_GAP_M,
-            });
-            const minSteady = Math.round(
-              rider.criticalPower * Math.max(0.45, meta.advanceCpRatio * 0.65)
-            );
-            const maxCap = Math.round(
-              rider.criticalPower *
-                (gapM > BIKE_LENGTH + 1.4 ? 1.25 : 1.15)
-            );
-            return {
-              targetPower: Math.max(
-                0,
-                Math.min(maxCap, Math.max(minSteady, followEval.targetWatts))
-              ),
-              posture,
-              role,
-            };
+            const gapErrorM = gapM - targetGapM;
+            const relSpeedMps = rider.speed - advAhead.speed;
+
+            if (gapM < BIKE_LENGTH + 0.12 && relSpeedMps > 0.15) {
+              return {
+                targetPower: 0,
+                posture: 'hoods',
+                role: 'draft',
+              };
+            }
+
+            // Anticipate wheel-ahead acceleration/deceleration so zero gap opens on rollers or launches
+            const aheadAccel =
+              typeof advAhead.lastAccelMps2 === 'number' && Number.isFinite(advAhead.lastAccelMps2)
+                ? Math.max(-0.8, Math.min(0.8, advAhead.lastAccelMps2))
+                : 0;
+            const refSpeedMps = Math.max(2.5, advAhead.speed + aheadAccel * 0.45);
+
+            // Critically damped PD headway controller with small inner deadband (-0.22m..0m)
+            // so riders stay glued at ~0.4-0.7m tire spacing without cutting watts to 0W on rollers
+            const pTerm =
+              gapErrorM >= 0
+                ? gapErrorM * 0.72
+                : gapErrorM < -0.22
+                ? (gapErrorM + 0.22) * 0.85
+                : 0;
+            const dTerm = -relSpeedMps * 0.35;
+            const gapCorr = Math.max(-1.1, Math.min(1.15, pTerm + dTerm));
+            targetSpeedMps = Math.max(2.5, refSpeedMps + gapCorr);
           }
         }
       }
+
+      const accelTimeConstantSec =
+        phase === 'CROSSING_BOTTOM'
+          ? 1.0
+          : phase === 'ADVANCING' && (rider.chaingangSlot ?? 0) > 0
+          ? 1.15
+          : phase === 'ADVANCING'
+          ? 2.4
+          : 2.8;
 
       const reqWatts = calculateRequiredPowerForSpeed({
         currentSpeedMps: rider.speed,
@@ -1876,11 +2086,14 @@ export function updateAiRiderDecisions(
         cdaBase,
         draftReduction: draftBenefit,
         posture,
+        accelTimeConstantSec,
       });
       const effortCapRatio =
         phase === 'RECOVERING' || phase === 'CROSSING_TOP'
           ? Math.max(0.85, meta.recoverCpRatio + 0.15)
-          : Math.max(1.18, meta.frontCpRatio + 0.18);
+          : phase === 'ADVANCING' && (rider.chaingangSlot ?? 0) === 0
+          ? Math.max(1.05, meta.frontCpRatio + 0.15)
+          : Math.max(1.15, meta.frontCpRatio + 0.18);
       const maxWatts = Math.min(
         rider.maxSprintPower || Infinity,
         Math.round(rider.criticalPower * effortCapRatio)

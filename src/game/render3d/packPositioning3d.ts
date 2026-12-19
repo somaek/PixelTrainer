@@ -2192,17 +2192,37 @@ export class PackPositioning3D {
       }
 
       if (st.isChaingang) {
-        // Two-lane Chaingang conveyor belt: Right (+0.55m) ADVANCING, Left (-0.55m) RECOVERING
-        const rawCgLane = st.corridorCenterM + st.chaingangLaneTargetM;
+        // Two-lane Chaingang conveyor belt (+0.55m ADV / -0.55m REC) or single-file REGROUP (0.0m / ±0.85m pass)
+        let cgTargetOffsetM = st.chaingangLaneTargetM;
+        if (st.chaingangPhase === 'CROSSING_BOTTOM') {
+          // Stay cleanly in the left lane until the rearmost ADVANCING bike clears our nose
+          let advTailDistM = Infinity;
+          for (let rIdx = 0; rIdx < count; rIdx++) {
+            const cand = this.activeStates[this.sortedIndices[rIdx]]!;
+            if (cand.isChaingang && cand.chaingangPhase === 'ADVANCING' && cand.visualDistM < advTailDistM) {
+              advTailDistM = cand.visualDistM;
+            }
+          }
+          if (Number.isFinite(advTailDistM) && advTailDistM - st.visualDistM < 1.75) {
+            cgTargetOffsetM = -Math.abs(st.chaingangLaneTargetM || 0.55);
+          }
+        }
+        const rawCgLane = st.corridorCenterM + cgTargetOffsetM;
         desiredLane = clamp(rawCgLane, edgeSafeMin, edgeSafeMax);
         st.passTargetId = null;
         st.passSide = 0;
-        if (st.chaingangPhase === 'ADVANCING') {
+        if (st.chaingangPhase === 'ADVANCING' || st.chaingangPhase === 'REGROUP') {
           let bestAhead: PackRiderSpatialState | null = null;
           let bestGap = Infinity;
           for (let rAhead = rank + 1; rAhead < count; rAhead++) {
             const cand = this.activeStates[this.sortedIndices[rAhead]]!;
-            if (!cand.isChaingang || cand.chaingangPhase !== 'ADVANCING') continue;
+            if (!cand.isChaingang || cand.chaingangPhase !== st.chaingangPhase) continue;
+            if (
+              st.chaingangPhase === 'REGROUP' &&
+              Math.abs(cand.laneM - st.laneM) > 0.75
+            ) {
+              continue;
+            }
             const gDist = cand.visualDistM - st.visualDistM;
             if (gDist > 0.25 && gDist < bestGap) {
               bestGap = gDist;

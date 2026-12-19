@@ -207,11 +207,14 @@ export type TrainingStyle = 'paceline' | 'chaingang';
 
 export type ChaingangIntensity = 'endurance' | 'tempo' | 'smashfest';
 
+export type ChaingangMode = 'rolling' | 'regroup';
+
 export type ChaingangPhase =
   | 'ADVANCING'
   | 'CROSSING_TOP'
   | 'RECOVERING'
-  | 'CROSSING_BOTTOM';
+  | 'CROSSING_BOTTOM'
+  | 'REGROUP';
 
 export type ChaingangCueId =
   | 'roll-through'
@@ -219,7 +222,11 @@ export type ChaingangCueId =
   | 'jump-on'
   | 'half-wheeling'
   | 'hold-wheel'
-  | 'regrouping';
+  | 'regrouping'
+  | 'regroup-lead'
+  | 'regroup-in-slot'
+  | 'regroup-move-up'
+  | 'regroup-ease-back';
 
 export interface ChaingangCue {
   id: ChaingangCueId;
@@ -227,7 +234,21 @@ export interface ChaingangCue {
   tone: 'neutral' | 'action' | 'warning' | 'urgent';
 }
 
+export interface ChaingangPlayerRegroupStatus {
+  slotNumber: number; // 1-based target slot in OVR order (1 = front)
+  totalRiders: number;
+  aheadRiderId: string | null;
+  aheadRiderName: string | null;
+  behindRiderId: string | null;
+  behindRiderName: string | null;
+  gapErrorM: number; // >0 means behind target slot (move up), <0 means ahead (ease back)
+  leaderTargetWatts: number;
+  alignment: 'lead-front' | 'in-slot' | 'move-up' | 'ease-back';
+  isTrainerControlled: boolean;
+}
+
 export interface GroupChaingangState {
+  mode: ChaingangMode;
   intensity: ChaingangIntensity;
   cruiseSpeedMps: number;
   halfWheelTimerSec: number;
@@ -237,6 +258,9 @@ export interface GroupChaingangState {
   rotationCount: number;
   regroupActive: boolean;
   splitTimerSec: number;
+  regroupOrderIds?: string[];
+  regroupAligned?: boolean;
+  playerRegroupStatus?: ChaingangPlayerRegroupStatus | null;
 }
 
 export interface GroupRideSelection {
