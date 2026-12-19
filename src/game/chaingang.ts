@@ -6,6 +6,13 @@
 import { estimateSteadyStateSpeedMps } from './physics.ts';
 import { getRiderLastName } from './riderNames.ts';
 import {
+  GROUP_RIDE_DEFAULT_ORDER,
+  GROUP_RIDE_PULL_DURATION_SEC,
+  clampGroupRidePullDuration,
+  getGroupRideOrderMeta,
+  getGroupRidePullMultiplier,
+} from './groupRide.ts';
+import {
   ChaingangCue,
   ChaingangIntensity,
   ChaingangMode,
@@ -14,6 +21,8 @@ import {
   GroupChaingangState,
   PelotonGroup,
   RiderState,
+  TeamOrder,
+  TrainingStyle,
 } from './types.ts';
 
 export const CHAINGANG_MIN_RIDERS = 3;
@@ -36,9 +45,9 @@ export const CHAINGANG_SPEED_DELTA_MPS = CHAINGANG_SPEED_DELTA_KPH / 3.6; // ~0.
 export const CHAINGANG_ADVANCING_GAP_M = 0.6; // ~0.6m tire-to-tire
 export const CHAINGANG_ADVANCING_CENTER_SPACING_M =
   CHAINGANG_BIKE_LENGTH_M + CHAINGANG_ADVANCING_GAP_M; // 2.35m
-export const CHAINGANG_TOP_CLEARANCE_M = 0.5; // rear wheel clears leading recovering front wheel by 0.5m
+export const CHAINGANG_TOP_CLEARANCE_M = 0.0; // rear wheel clears leading recovering front wheel (0.0m extra gap)
 export const CHAINGANG_TOP_CENTER_CLEARANCE_M =
-  CHAINGANG_BIKE_LENGTH_M + CHAINGANG_TOP_CLEARANCE_M; // 2.25m
+  CHAINGANG_BIKE_LENGTH_M + CHAINGANG_TOP_CLEARANCE_M; // 1.75m
 
 export const CHAINGANG_BOTTOM_TRIGGER_M = 1.5; // last recovering rider jumps when adv tail within 1.5m
 export const CHAINGANG_EARLY_JUMP_CUE_SEC = 1.5; // ~1.5s early HUD pre-cue before tail overlap
@@ -160,6 +169,12 @@ export function isChaingangRegroupMode(
   return state?.mode === 'regroup';
 }
 
+export function isTrainingPacelineState(
+  state?: Pick<GroupChaingangState, 'style'> | null
+): boolean {
+  return state?.style === 'paceline';
+}
+
 export function isChaingangField(
   riders: ReadonlyArray<Pick<RiderState, 'raceMode' | 'chaingangPhase'>>
 ): boolean {
@@ -183,22 +198,32 @@ export function getChaingangRiderOverallRating(
 }
 
 /**
- * Deterministic descending OVR order for [5] Regroup single-file lineup:
- * Highest rated rider at index 0 (front), descending down to lowest rated at the tail.
+ * Live road-order single-file sequence for [5] Regroup:
+ * Whoever is currently out front stays at index 0 (riding 60% CP), and everyone behind
+ * lines up in whatever place they are currently in (with a small 0.35m hysteresis band
+ * using prevOrderIds to avoid flickering when two riders are nearly side-by-side).
  */
 export function computeChaingangRegroupOrderIds(
-  riders: ReadonlyArray<Pick<RiderState, 'id' | 'rating' | 'criticalPower' | 'bib' | 'hasFinished'>>
+  riders: ReadonlyArray<Pick<RiderState, 'id' | 'distance' | 'bib' | 'hasFinished'>>,
+  prevOrderIds?: ReadonlyArray<string>
 ): string[] {
+  const prevRank = prevOrderIds
+    ? new Map<string, number>(prevOrderIds.map((id, idx) => [id, idx]))
+    : null;
   return riders
     .filter((r) => !r.hasFinished)
     .slice()
     .sort((a, b) => {
-      const ra = getChaingangRiderOverallRating(a);
-      const rb = getChaingangRiderOverallRating(b);
-      if (Math.abs(rb - ra) > 1e-6) return rb - ra;
-      if (Math.abs((b.criticalPower || 0) - (a.criticalPower || 0)) > 1e-6) {
-        return (b.criticalPower || 0) - (a.criticalPower || 0);
+      const da = Number.isFinite(a.distance) ? a.distance : 0;
+      const db = Number.isFinite(b.distance) ? b.distance : 0;
+      const diff = db - da;
+      if (Math.abs(diff) > 0.35) return diff;
+      if (prevRank) {
+        const pa = prevRank.get(a.id);
+        const pb = prevRank.get(b.id);
+        if (pa !== undefined && pb !== undefined && pa !== pb) return pa - pb;
       }
+      if (Math.abs(diff) > 1e-6) return diff;
       if ((a.bib || 0) !== (b.bib || 0)) return (a.bib || 0) - (b.bib || 0);
       return a.id.localeCompare(b.id);
     })
@@ -206,7 +231,7 @@ export function computeChaingangRegroupOrderIds(
 }
 
 /**
- * Computes the steady 60% CP speed for the #1 highest-rated leader during [5] Regroup.
+ * Computes the steady 60% CP speed for whoever is currently #1 out front during [5] Regroup.
  */
 export function computeChaingangRegroupLeaderSpeedMps(
   leader: Pick<
@@ -294,6 +319,56 @@ export function computeChaingangCruiseSpeedMps(
   return Math.max(3.2, Math.min(20.5, steadyMps));
 }
 
+/**
+ * Computes the dynamic terrain-adjusted conveyor cruiseSpeed (m/s) for Training Paceline mode
+ * anchored directly to the selected effort preset's pullMultiplier (60%..115% CP) at draft=0,
+ * minus CHAINGANG_SPEED_DELTA_MPS so fastTargetSpeed matches the puller's steady speed on flats & climbs.
+ */
+export function computePacelineCruiseSpeedMps(
+  riders: ReadonlyArray<
+    Pick<RiderState, 'criticalPower' | 'weightKg' | 'bikeWeightKg' | 'cdaBase' | 'currentGradient' | 'hasFinished'>
+  >,
+  order?: TeamOrder,
+  gradientOverride?: number
+): number {
+  const active = riders.filter((r) => !r.hasFinished);
+  const sample = active.length > 0 ? active : riders;
+  if (sample.length === 0) return 10.5;
+
+  let cpSum = 0;
+  let massSum = 0;
+  let cdaSum = 0;
+  let gradSum = 0;
+  for (let i = 0; i < sample.length; i++) {
+    const r = sample[i];
+    cpSum += Number.isFinite(r.criticalPower) && r.criticalPower > 0 ? r.criticalPower : 360;
+    massSum += (r.weightKg || 70) + (r.bikeWeightKg || 8);
+    cdaSum += r.cdaBase || 0.30;
+    gradSum += Number.isFinite(r.currentGradient) ? r.currentGradient : 0;
+  }
+
+  const avgCp = cpSum / sample.length;
+  const avgMass = massSum / sample.length;
+  const avgCda = cdaSum / sample.length;
+  const grad =
+    typeof gradientOverride === 'number' && Number.isFinite(gradientOverride)
+      ? gradientOverride
+      : gradSum / sample.length;
+
+  const mult = getGroupRidePullMultiplier(order);
+  const pullPower = Math.max(80, avgCp * mult);
+  const pullSteadyMps = estimateSteadyStateSpeedMps({
+    powerWatts: pullPower,
+    totalMassKg: avgMass,
+    gradient: grad,
+    cdaBase: avgCda,
+    posture: grad > 0.035 ? 'standing' : mult >= 0.90 ? 'drops' : 'hoods',
+    draftReduction: 0,
+  });
+
+  return Math.max(3.0, Math.min(20.5, pullSteadyMps - CHAINGANG_SPEED_DELTA_MPS));
+}
+
 function makeCue(
   id: ChaingangCue['id'],
   text: string,
@@ -377,6 +452,7 @@ export function initChaingangState(
   }
 
   return {
+    style: 'chaingang',
     mode: 'rolling',
     intensity,
     cruiseSpeedMps,
@@ -394,7 +470,241 @@ export function initChaingangState(
 }
 
 /**
- * Transitions the group into Chaingang [5] Regroup (single-file OVR descending order, leader at Z3)
+ * Initializes Training Paceline mode on the exact same two-lane conveyor engine as Chaingang,
+ * starting cleanly lined up on the advancing right rail (+0.55m) with an adjustable pull timer
+ * and the selected effort preset ('warmup' | 'work' | 'sit-in' | 'chase' | 'break').
+ */
+export function initTrainingPacelineState(
+  riders: RiderState[],
+  pullDurationSec: number = GROUP_RIDE_PULL_DURATION_SEC,
+  order: TeamOrder = GROUP_RIDE_DEFAULT_ORDER,
+  gradient: number = 0
+): GroupChaingangState {
+  const resolvedPullSec = clampGroupRidePullDuration(pullDurationSec);
+  const cruiseSpeedMps = computePacelineCruiseSpeedMps(riders, order, gradient);
+  const fastSpeedMps = cruiseSpeedMps + CHAINGANG_SPEED_DELTA_MPS;
+
+  // Order riders cleanly so player starts ~2nd wheel behind the initial puller
+  const playerIdx = riders.findIndex((r) => r.isPlayer);
+  const ordered = [...riders];
+  if (playerIdx >= 0 && ordered.length >= 2) {
+    const [player] = ordered.splice(playerIdx, 1);
+    const targetPos = Math.min(1, ordered.length);
+    ordered.splice(targetPos, 0, player);
+  }
+
+  const minAnchorDistM = ordered.length * CHAINGANG_ADVANCING_CENTER_SPACING_M;
+  const frontAnchorDist = Math.max(...riders.map((r) => r.distance || 0), minAnchorDistM);
+
+  for (let i = 0; i < ordered.length; i++) {
+    const r = ordered[i];
+    r.chaingangPhase = 'ADVANCING';
+    r.chaingangSlot = i;
+    r.chaingangLaneTargetM = CHAINGANG_ADVANCING_LANE_M;
+    r.chaingangBottomGraceTimerSec = 0;
+    r.chaingangHalfWheelWarned = false;
+    r.chaingangCruiseSpeedMps = cruiseSpeedMps;
+    r.lane3dM = CHAINGANG_ADVANCING_LANE_M;
+    r.pacelineLaneTargetM = CHAINGANG_ADVANCING_LANE_M;
+    r.pacelinePhase = undefined;
+    r.pacelineState = undefined;
+    r.pacelineQueueType = undefined;
+    r.pacelineQueueIndex = undefined;
+    r.pacelineFollowRiderId = undefined;
+    r.pacelineRotationState = undefined;
+    r.rotateOffStage = null;
+    r.rotateOffTargetRiderId = null;
+    r.rotatingTimer = 0;
+    r.playerRotateOffTimer = 0;
+    r.distance = Math.max(0, frontAnchorDist - i * CHAINGANG_ADVANCING_CENTER_SPACING_M);
+    r.dist3dM = r.distance;
+    r.speed = fastSpeedMps;
+    r.posture = order === 'warmup' || order === 'work' ? 'hoods' : 'drops';
+    r.targetRole = i === 0 ? 'pull' : 'draft';
+    r.groupRideSplitTimerSec = 0;
+    r.groupRideRegroupActive = false;
+  }
+
+  const pullLeader = ordered[0];
+  const orderMeta = getGroupRideOrderMeta(order);
+  const secsLeft = Math.ceil(resolvedPullSec);
+
+  return {
+    style: 'paceline',
+    mode: 'rolling',
+    intensity: CHAINGANG_DEFAULT_INTENSITY,
+    pacelineOrder: order,
+    pullTimerSec: 0,
+    pullDurationSec: resolvedPullSec,
+    pullLeaderId: pullLeader?.id,
+    cruiseSpeedMps,
+    halfWheelTimerSec: 0,
+    halfWheelActive: false,
+    playerCue:
+      pullLeader?.isPlayer
+        ? makeCue('roll-through', `Pulling — ${secsLeft}s left (${orderMeta.shortLabel})`, 'action')
+        : makeCue('hold-wheel', `Drafting — Hold Wheel (${orderMeta.shortLabel})`, 'neutral'),
+    smoothnessScore: 100,
+    rotationCount: 0,
+    regroupActive: false,
+    splitTimerSec: 0,
+    regroupOrderIds: undefined,
+    regroupAligned: false,
+    playerRegroupStatus: null,
+  };
+}
+
+/**
+ * Transitions smoothly into Training Paceline conveyor mode from Chaingang (rolling or Regroup)
+ * or from a legacy saved Paceline ride without snapping any rider's distance or speed.
+ */
+export function switchConveyorToPaceline(params: {
+  riders: RiderState[];
+  groups: PelotonGroup[];
+  order?: TeamOrder;
+  pullDurationSec?: number;
+  prevState?: GroupChaingangState | null;
+}): GroupChaingangState {
+  const {
+    riders,
+    groups,
+    order = GROUP_RIDE_DEFAULT_ORDER,
+    pullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
+    prevState,
+  } = params;
+  const resolvedPullSec = clampGroupRidePullDuration(pullDurationSec);
+  const activeRiders = riders.filter((r) => !r.hasFinished);
+  const cruiseSpeedMps = computePacelineCruiseSpeedMps(activeRiders, order);
+  const wasRegroupOrLegacy =
+    !prevState ||
+    prevState.mode === 'regroup' ||
+    activeRiders.some((r) => !r.chaingangPhase || r.chaingangPhase === 'REGROUP');
+
+  const frontToBack = [...activeRiders].sort((a, b) => b.distance - a.distance);
+  for (let i = 0; i < riders.length; i++) {
+    const r = riders[i];
+    r.pacelineState = undefined;
+    r.pacelinePhase = undefined;
+    r.pacelineQueueType = undefined;
+    r.pacelineQueueIndex = undefined;
+    r.pacelineFollowRiderId = undefined;
+    r.pacelineRotationState = undefined;
+    r.rotateOffStage = null;
+    r.rotateOffTargetRiderId = null;
+    r.rotatingTimer = 0;
+    r.playerRotateOffTimer = 0;
+    r.chaingangBottomGraceTimerSec = 0;
+    r.chaingangHalfWheelWarned = false;
+    r.chaingangCruiseSpeedMps = cruiseSpeedMps;
+    r.groupRideRegroupActive = false;
+    r.groupRideSplitTimerSec = 0;
+
+    if (wasRegroupOrLegacy || !r.chaingangPhase || r.chaingangPhase === 'REGROUP') {
+      r.chaingangPhase = 'ADVANCING';
+      r.chaingangLaneTargetM = CHAINGANG_ADVANCING_LANE_M;
+      r.pacelineLaneTargetM = CHAINGANG_ADVANCING_LANE_M;
+    } else {
+      const targetLane = getDefaultLaneForPhase(r.chaingangPhase);
+      r.chaingangLaneTargetM = targetLane;
+      r.pacelineLaneTargetM = targetLane;
+    }
+  }
+
+  const advList = frontToBack.filter((r) => r.chaingangPhase === 'ADVANCING');
+  for (let i = 0; i < advList.length; i++) {
+    advList[i].chaingangSlot = i;
+    advList[i].targetRole = i === 0 ? 'pull' : 'draft';
+  }
+  const recList = frontToBack.filter((r) => r.chaingangPhase === 'RECOVERING');
+  for (let i = 0; i < recList.length; i++) {
+    recList[i].chaingangSlot = i;
+    recList[i].targetRole = 'recover';
+  }
+
+  const nextState: GroupChaingangState = {
+    style: 'paceline',
+    mode: 'rolling',
+    intensity: prevState?.intensity ?? CHAINGANG_DEFAULT_INTENSITY,
+    pacelineOrder: order,
+    pullTimerSec: 0,
+    pullDurationSec: resolvedPullSec,
+    pullLeaderId: advList[0]?.id,
+    cruiseSpeedMps,
+    halfWheelTimerSec: 0,
+    halfWheelActive: false,
+    playerCue: makeCue(
+      'hold-wheel',
+      `Drafting — ${getGroupRideOrderMeta(order).shortLabel}`,
+      'neutral'
+    ),
+    smoothnessScore: prevState?.smoothnessScore ?? 100,
+    rotationCount: prevState?.rotationCount ?? 0,
+    regroupActive: false,
+    splitTimerSec: 0,
+    regroupOrderIds: undefined,
+    regroupAligned: false,
+    playerRegroupStatus: null,
+  };
+
+  for (let i = 0; i < groups.length; i++) {
+    groups[i].pacelineState = undefined;
+    groups[i].chaingangState = nextState;
+  }
+
+  return nextState;
+}
+
+/**
+ * Allows the human player at the front of Training Paceline conveyor mode to peel off early
+ * into CROSSING_TOP (resetting the pull timer for the next rider).
+ */
+export function triggerConveyorRotateOff(params: {
+  riders: RiderState[];
+  groups: PelotonGroup[];
+  state?: GroupChaingangState;
+}): { rotated: boolean; message: string; state?: GroupChaingangState } {
+  const { riders, groups, state } = params;
+  const activeRiders = riders.filter((r) => !r.hasFinished);
+  const player = activeRiders.find((r) => r.isPlayer);
+  if (!player) {
+    return { rotated: false, message: 'No active player rider.' };
+  }
+  const advList = activeRiders
+    .filter((r) => r.chaingangPhase === 'ADVANCING')
+    .sort((a, b) => b.distance - a.distance);
+  if (advList.length < 2 || advList[0]?.id !== player.id) {
+    return { rotated: false, message: 'Wait until you are on the front to rotate off.' };
+  }
+
+  player.chaingangPhase = 'CROSSING_TOP';
+  player.chaingangLaneTargetM = CHAINGANG_RECOVERING_LANE_M;
+  player.pacelineLaneTargetM = CHAINGANG_RECOVERING_LANE_M;
+  player.chaingangSlot = 0;
+  player.targetRole = 'recover';
+
+  const nextLeader = advList[1];
+  const updatedState: GroupChaingangState | undefined = state
+    ? {
+        ...state,
+        pullTimerSec: 0,
+        pullLeaderId: nextLeader?.id,
+        playerCue: makeCue('ease-off', 'Rotate Off — Drop Left', 'action'),
+      }
+    : undefined;
+  if (updatedState) {
+    for (let i = 0; i < groups.length; i++) {
+      groups[i].chaingangState = updatedState;
+    }
+  }
+  return {
+    rotated: true,
+    message: '🔄 Rotating off left — ease up and slot onto the back wheel.',
+    state: updatedState,
+  };
+}
+
+/**
+ * Transitions the group into Chaingang [5] Regroup (single-file in current road order, front rider at 60% CP)
  * from either Paceline mode or rolling Chaingang mode without snapping any rider's distance or speed.
  */
 export function enterChaingangRegroup(params: {
@@ -438,6 +748,7 @@ export function enterChaingangRegroup(params: {
   }
 
   const seedState: GroupChaingangState = {
+    style: 'chaingang',
     mode: 'regroup',
     intensity,
     cruiseSpeedMps: prevState?.cruiseSpeedMps ?? computeChaingangCruiseSpeedMps(riders, intensity),
@@ -515,6 +826,7 @@ export function launchChaingangRoll(params: {
       : makeCue('roll-through', 'Roll Through — Match Fast Line', 'action');
 
   const nextState: GroupChaingangState = {
+    style: 'chaingang',
     mode: 'rolling',
     intensity,
     cruiseSpeedMps,
@@ -591,22 +903,57 @@ export function stepChaingangGroup(params: {
   prevState?: GroupChaingangState;
   intensity: ChaingangIntensity;
   dtSeconds: number;
+  style?: TrainingStyle;
+  pacelineOrder?: TeamOrder;
+  pullDurationSec?: number;
 }): ChaingangStepResult {
-  const { riders, groups, prevState, intensity, dtSeconds } = params;
+  const {
+    riders,
+    groups,
+    prevState,
+    intensity,
+    dtSeconds,
+    style: styleOverride,
+    pacelineOrder: pacelineOrderOverride,
+    pullDurationSec: pullDurationOverride,
+  } = params;
   const dt = Math.max(0, Math.min(0.25, Number.isFinite(dtSeconds) ? dtSeconds : 0));
+
+  const resolvedStyle: TrainingStyle =
+    styleOverride ?? prevState?.style ?? 'chaingang';
+  const isPaceline = resolvedStyle === 'paceline';
+  const resolvedPacelineOrder: TeamOrder =
+    pacelineOrderOverride ?? prevState?.pacelineOrder ?? GROUP_RIDE_DEFAULT_ORDER;
+  const resolvedPullDurationSec = clampGroupRidePullDuration(
+    pullDurationOverride ?? prevState?.pullDurationSec ?? GROUP_RIDE_PULL_DURATION_SEC
+  );
 
   const resolvedMode: ChaingangMode =
     prevState?.mode ??
-    (riders.some((r) => !r.hasFinished && r.chaingangPhase === 'REGROUP')
+    (!isPaceline && riders.some((r) => !r.hasFinished && r.chaingangPhase === 'REGROUP')
       ? 'regroup'
       : 'rolling');
 
   const baseState: GroupChaingangState = prevState
-    ? { ...prevState, mode: resolvedMode, intensity }
-    : {
+    ? {
+        ...prevState,
+        style: resolvedStyle,
         mode: resolvedMode,
         intensity,
-        cruiseSpeedMps: computeChaingangCruiseSpeedMps(riders, intensity),
+        pacelineOrder: isPaceline ? resolvedPacelineOrder : prevState.pacelineOrder,
+        pullDurationSec: isPaceline ? resolvedPullDurationSec : prevState.pullDurationSec,
+      }
+    : {
+        style: resolvedStyle,
+        mode: resolvedMode,
+        intensity,
+        pacelineOrder: isPaceline ? resolvedPacelineOrder : undefined,
+        pullTimerSec: isPaceline ? 0 : undefined,
+        pullDurationSec: isPaceline ? resolvedPullDurationSec : undefined,
+        pullLeaderId: undefined,
+        cruiseSpeedMps: isPaceline
+          ? computePacelineCruiseSpeedMps(riders, resolvedPacelineOrder)
+          : computeChaingangCruiseSpeedMps(riders, intensity),
         halfWheelTimerSec: 0,
         halfWheelActive: false,
         playerCue: makeCue('hold-wheel', 'Hold Wheel — Smooth Tempo', 'neutral'),
@@ -631,11 +978,14 @@ export function stepChaingangGroup(params: {
   }
 
   // =========================================================================
-  // COMMANDED [5] REGROUP MODE: Strict OVR descending single-file line at 60% CP
+  // COMMANDED [5] REGROUP MODE: Single-file line in current road order at 60% CP
   // Holds indefinitely until player explicitly triggers [6] Roll.
   // =========================================================================
   if (baseState.mode === 'regroup') {
-    const regroupOrderIds = computeChaingangRegroupOrderIds(activeRiders);
+    const regroupOrderIds = computeChaingangRegroupOrderIds(
+      activeRiders,
+      baseState.regroupOrderIds
+    );
     const riderById = new Map(activeRiders.map((r) => [r.id, r]));
     const slotById = new Map<string, number>(regroupOrderIds.map((id, idx) => [id, idx]));
 
@@ -647,7 +997,7 @@ export function stepChaingangGroup(params: {
         ? baseState.cruiseSpeedMps + (targetLeaderSpeed - baseState.cruiseSpeedMps) * cruiseAlpha
         : targetLeaderSpeed;
 
-    // Assign single-file centerline (0.0m) with smooth temporary lateral passing/yielding offsets
+    // Merge cleanly onto single-file centerline (0.0m), holding gentle side clearance only while overlapping
     for (let i = 0; i < activeRiders.length; i++) {
       const r = activeRiders[i];
       const mySlot = slotById.get(r.id) ?? i;
@@ -661,27 +1011,18 @@ export function stepChaingangGroup(params: {
       r.targetRole = mySlot === 0 ? 'pull' : 'draft';
 
       let targetLaneM = CHAINGANG_REGROUP_LINE_LANE_M;
-      let needsPassRight = false;
-      let needsYieldLeft = false;
-
-      for (let j = 0; j < activeRiders.length; j++) {
-        const other = activeRiders[j];
-        if (other.id === r.id) continue;
-        const otherSlot = slotById.get(other.id) ?? j;
-        const dx = other.distance - r.distance; // >0 means other is ahead of r
-        if (otherSlot > mySlot && dx >= -0.25 && dx <= 6.0) {
-          // Lower-rated rider is currently ahead of us -> step right to overtake cleanly
-          needsPassRight = true;
-        } else if (otherSlot < mySlot && dx <= 0.25 && dx >= -7.0) {
-          // Higher-rated rider is behind us and coming through -> yield left cleanly
-          needsYieldLeft = true;
+      if (mySlot > 0) {
+        const ahead = riderById.get(regroupOrderIds[mySlot - 1]);
+        if (ahead) {
+          const dx = ahead.distance - r.distance;
+          if (dx >= -0.25 && dx < CHAINGANG_BIKE_LENGTH_M + 0.1) {
+            // Still overlapping longitudinally from two-lane formation -> hold side until clear
+            const curM = Number.isFinite(r.lane3dM) ? r.lane3dM : 0;
+            const otherM = Number.isFinite(ahead.lane3dM) ? ahead.lane3dM : 0;
+            const side = curM - otherM >= 0 ? 1 : -1;
+            targetLaneM = side * Math.min(CHAINGANG_REGROUP_PASS_LANE_M, 0.65);
+          }
         }
-      }
-
-      if (needsPassRight) {
-        targetLaneM = CHAINGANG_REGROUP_PASS_LANE_M;
-      } else if (needsYieldLeft) {
-        targetLaneM = -CHAINGANG_REGROUP_PASS_LANE_M;
       }
 
       r.chaingangLaneTargetM = targetLaneM;
@@ -693,7 +1034,7 @@ export function stepChaingangGroup(params: {
       }
     }
 
-    // Check whether the single-file OVR lineup is cleanly aligned from front to back
+    // Check whether the single-file lineup is cleanly aligned from front to back
     let regroupAligned = regroupOrderIds.length > 0;
     for (let i = 1; i < regroupOrderIds.length; i++) {
       const ahead = riderById.get(regroupOrderIds[i - 1]);
@@ -711,7 +1052,7 @@ export function stepChaingangGroup(params: {
     let playerRegroupStatus: ChaingangPlayerRegroupStatus | null = null;
     let playerCue: ChaingangCue = regroupAligned
       ? makeCue('regroup-in-slot', 'Regroup Lined Up (60% CP) — Press [6] Roll', 'action')
-      : makeCue('regroup-in-slot', 'Regrouping Single File (OVR Order · 60% CP)', 'neutral');
+      : makeCue('regroup-in-slot', 'Regrouping Single File (60% CP)', 'neutral');
 
     if (player) {
       const playerSlotIdx = slotById.get(player.id) ?? 0;
@@ -841,7 +1182,9 @@ export function stepChaingangGroup(params: {
   // =========================================================================
 
   // Compute live terrain-adjusted cruise speed smoothed gently so gradient ripples stay buttery
-  const targetCruise = computeChaingangCruiseSpeedMps(activeRiders, intensity);
+  const targetCruise = isPaceline
+    ? computePacelineCruiseSpeedMps(activeRiders, resolvedPacelineOrder)
+    : computeChaingangCruiseSpeedMps(activeRiders, intensity);
   const cruiseAlpha = dt > 0 ? 1 - Math.exp(-dt * 0.45) : 1;
   const cruiseSpeedMps =
     baseState.cruiseSpeedMps > 0
@@ -969,17 +1312,57 @@ export function stepChaingangGroup(params: {
     .filter((r) => r.chaingangPhase === 'RECOVERING')
     .sort((a, b) => b.distance - a.distance);
 
-  // 2c. ADVANCING[0] -> CROSSING_TOP when rear wheel clears leading recovering front wheel by 0.5m
+  // 2c. ADVANCING[0] -> CROSSING_TOP
+  // - Chaingang: immediate roll-off when rear wheel clears leading recovering front wheel (0.0m extra gap)
+  // - Training Paceline: hold front pull for adjustable pullDurationSec before peeling off left
+  let pullTimerSec = isPaceline ? (baseState.pullTimerSec ?? 0) : 0;
+  let pullLeaderId = isPaceline ? advNow[0]?.id : undefined;
+
+  if (isPaceline) {
+    const pacelineOrderMeta = getGroupRideOrderMeta(resolvedPacelineOrder);
+    const activePlayerForPause = activeRiders.find((r) => r.isPlayer);
+    const warmupPlayerStopped = Boolean(
+      pacelineOrderMeta.matchPlayerSpeed &&
+        activePlayerForPause &&
+        isChaingangRiderHumanControlled(activePlayerForPause) &&
+        activePlayerForPause.speed <= 1.85 &&
+        (activePlayerForPause.power ?? 0) < 10
+    );
+    if (!advNow[0]) {
+      pullTimerSec = 0;
+      pullLeaderId = undefined;
+    } else if (baseState.pullLeaderId && baseState.pullLeaderId !== advNow[0].id) {
+      pullTimerSec = 0;
+      pullLeaderId = advNow[0].id;
+    } else if (!warmupPlayerStopped && !regroupActive && dt > 0) {
+      pullTimerSec += dt;
+      pullLeaderId = advNow[0].id;
+    }
+  }
+
   if (advNow.length >= 2) {
     const advLead = advNow[0];
     const recLead = recAndTopNow[0];
-    const shouldPeel = recLead
-      ? advLead.distance - recLead.distance >= CHAINGANG_TOP_CENTER_CLEARANCE_M
-      : advLead.distance - advNow[1].distance >= CHAINGANG_BIKE_LENGTH_M;
-    if (shouldPeel) {
-      advLead.chaingangPhase = 'CROSSING_TOP';
-      advLead.chaingangLaneTargetM = CHAINGANG_RECOVERING_LANE_M;
-      advLead.chaingangSlot = 0;
+    if (isPaceline) {
+      const leftLaneClear = recLead
+        ? advLead.distance - recLead.distance >= CHAINGANG_BIKE_LENGTH_M
+        : true;
+      if (pullTimerSec >= resolvedPullDurationSec && leftLaneClear) {
+        advLead.chaingangPhase = 'CROSSING_TOP';
+        advLead.chaingangLaneTargetM = CHAINGANG_RECOVERING_LANE_M;
+        advLead.chaingangSlot = 0;
+        pullTimerSec = 0;
+        pullLeaderId = advNow[1]?.id;
+      }
+    } else {
+      const shouldPeel = recLead
+        ? advLead.distance - recLead.distance >= CHAINGANG_TOP_CENTER_CLEARANCE_M
+        : advLead.distance - advNow[1].distance >= CHAINGANG_BIKE_LENGTH_M;
+      if (shouldPeel) {
+        advLead.chaingangPhase = 'CROSSING_TOP';
+        advLead.chaingangLaneTargetM = CHAINGANG_RECOVERING_LANE_M;
+        advLead.chaingangSlot = 0;
+      }
     }
   }
 
@@ -1075,7 +1458,11 @@ export function stepChaingangGroup(params: {
   } else if (player) {
     const phase = player.chaingangPhase || 'ADVANCING';
     if (phase === 'CROSSING_TOP') {
-      playerCue = makeCue('ease-off', 'Ease Off — Drop Left', 'action');
+      playerCue = makeCue(
+        'ease-off',
+        isPaceline ? 'Rotate Off — Drop Left' : 'Ease Off — Drop Left',
+        'action'
+      );
     } else if (phase === 'CROSSING_BOTTOM') {
       playerCue = makeCue('jump-on', 'Jump On — Match Fast Line', 'action');
     } else if (phase === 'RECOVERING') {
@@ -1095,9 +1482,25 @@ export function stepChaingangGroup(params: {
     } else {
       // ADVANCING
       if ((player.chaingangSlot ?? 99) === 0) {
-        playerCue = makeCue('roll-through', 'Roll Through — Clear Nose', 'action');
+        if (isPaceline) {
+          const secsLeft = Math.max(0, Math.ceil(resolvedPullDurationSec - pullTimerSec));
+          const orderMeta = getGroupRideOrderMeta(resolvedPacelineOrder);
+          playerCue = makeCue(
+            'roll-through',
+            `Pulling — ${secsLeft}s left (${orderMeta.shortLabel})`,
+            'action'
+          );
+        } else {
+          playerCue = makeCue('roll-through', 'Roll Through — Clear Nose', 'action');
+        }
       } else {
-        playerCue = makeCue('roll-through', 'Roll Through — Fast Line', 'neutral');
+        playerCue = isPaceline
+          ? makeCue(
+              'hold-wheel',
+              `Drafting — Hold Wheel (${getGroupRideOrderMeta(resolvedPacelineOrder).shortLabel})`,
+              'neutral'
+            )
+          : makeCue('roll-through', 'Roll Through — Fast Line', 'neutral');
       }
     }
   }
@@ -1145,8 +1548,13 @@ export function stepChaingangGroup(params: {
 
   return {
     state: {
+      style: resolvedStyle,
       mode: 'rolling',
       intensity,
+      pacelineOrder: isPaceline ? resolvedPacelineOrder : undefined,
+      pullTimerSec: isPaceline ? pullTimerSec : undefined,
+      pullDurationSec: isPaceline ? resolvedPullDurationSec : undefined,
+      pullLeaderId: isPaceline ? pullLeaderId : undefined,
       cruiseSpeedMps,
       halfWheelTimerSec,
       halfWheelActive,

@@ -64,7 +64,7 @@ export const ChaingangHudBanner: React.FC<ChaingangHudBannerProps> = ({
         <div
           data-testid="chaingang-hud-regroup-meta"
           className="flex items-baseline gap-1.5 tabular-nums text-[11px]"
-          title="Single-file Regroup ordered by overall rating (leader at 60% CP)"
+          title="Single-file Regroup in current road order (front rider at 60% CP)"
         >
           {playerRegroupStatus ? (
             <>

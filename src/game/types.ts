@@ -235,7 +235,7 @@ export interface ChaingangCue {
 }
 
 export interface ChaingangPlayerRegroupStatus {
-  slotNumber: number; // 1-based target slot in OVR order (1 = front)
+  slotNumber: number; // 1-based target slot in current road order (1 = front)
   totalRiders: number;
   aheadRiderId: string | null;
   aheadRiderName: string | null;
@@ -248,8 +248,13 @@ export interface ChaingangPlayerRegroupStatus {
 }
 
 export interface GroupChaingangState {
+  style?: TrainingStyle; // 'chaingang' (default) | 'paceline'
   mode: ChaingangMode;
   intensity: ChaingangIntensity;
+  pacelineOrder?: TeamOrder; // Active Training Paceline effort preset ('warmup' | 'work' | 'sit-in' | 'chase' | 'break')
+  pullTimerSec?: number; // Seconds current front rider has pulled in Training Paceline mode
+  pullDurationSec?: number; // Adjustable pull duration target (15s..120s) in Training Paceline mode
+  pullLeaderId?: string; // Current front rider ID tracked for pullTimerSec resets
   cruiseSpeedMps: number;
   halfWheelTimerSec: number;
   halfWheelActive: boolean;

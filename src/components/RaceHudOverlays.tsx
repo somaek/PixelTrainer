@@ -24,6 +24,7 @@ import {
   getChaingangIntensityMeta,
   isChaingangField,
   isChaingangRegroupMode,
+  isTrainingPacelineState,
 } from '../game/chaingang.ts';
 import { getEffectivePlayerLaneSide } from '../game/playerLaneSide.ts';
 import { PlayerSprintTrainHudStatus } from '../game/sprintTrain.ts';
@@ -164,18 +165,26 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
   );
 
   const isGroupRide = isGroupRideRider(player);
-  const isChaingang = Boolean(isGroupRide && chaingangState && isChaingangField([player]));
+  const isConveyor = Boolean(isGroupRide && chaingangState && isChaingangField([player]));
+  const isPacelineConveyor = isConveyor && isTrainingPacelineState(chaingangState);
+  const isChaingang = isConveyor && !isPacelineConveyor;
   const isChaingangRegroup = isChaingang && isChaingangRegroupMode(chaingangState);
   const effectiveSquadCount =
     totalActiveRiders > 0
       ? totalActiveRiders
       : groups.reduce((sum, g) => sum + g.riderIds.length, 0);
   const canSwitchToChaingang = effectiveSquadCount >= CHAINGANG_MIN_RIDERS;
-  const pullDurationSec = clampGroupRidePullDuration(groupRidePullDurationSec);
+  const pullDurationSec = clampGroupRidePullDuration(
+    isPacelineConveyor && typeof chaingangState?.pullDurationSec === 'number'
+      ? chaingangState.pullDurationSec
+      : groupRidePullDurationSec
+  );
   const pullDurationLabel = formatGroupRidePullDuration(pullDurationSec);
   const playerGroup = groups.find((g) => g.riderIds.includes(player.id));
   const activePullerSecsLeft =
-    isGroupRide && !isChaingang && playerGroup?.pacelineState
+    isPacelineConveyor
+      ? Math.max(0, Math.ceil(pullDurationSec - (chaingangState?.pullTimerSec ?? 0)))
+      : isGroupRide && !isChaingang && playerGroup?.pacelineState
       ? Math.max(
           0,
           Math.ceil(playerGroup.pacelineState.pullDuration - playerGroup.pacelineState.phaseTimer)
@@ -401,7 +410,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
 
   const isBleTrainerConnected = bleState.trainerStatus === 'connected';
   const isGroupRide = isGroupRideRider(player);
-  const isChaingang = Boolean(isGroupRide && chaingangState && isChaingangField([player]));
+  const isConveyor = Boolean(isGroupRide && chaingangState && isChaingangField([player]));
+  const isPacelineConveyor = isConveyor && isTrainingPacelineState(chaingangState);
+  const isChaingang = isConveyor && !isPacelineConveyor;
   const isChaingangRegroup = isChaingang && isChaingangRegroupMode(chaingangState);
   const chaingangMeta = isChaingang ? getChaingangIntensityMeta(chaingangState?.intensity) : null;
   const resolvedDomestiqueMode =
@@ -478,10 +489,15 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       (pullMeterState.visible || pullMeterState.pacelineStripVisible) &&
       pullMeterState.canRotateOffNow
   );
+  const isConveyorFrontPuller = Boolean(
+    isPacelineConveyor &&
+      player.chaingangPhase === 'ADVANCING' &&
+      (player.chaingangSlot ?? 99) === 0
+  );
   const showRotateOffButton = Boolean(
     !isChaingang &&
       onRotateOff &&
-      pullMeterState?.canRotateOffNow &&
+      (pullMeterState?.canRotateOffNow || isConveyorFrontPuller) &&
       !isPacelineCardShowingRotate
   );
   const showLapButton = Boolean(isBleTrainerConnected && onTriggerLap);
@@ -630,7 +646,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                           data-testid="hud-chaingang-regroup"
                           aria-pressed={isChaingangRegroup}
                           onClick={onChaingangRegroup}
-                          title="Shortcut [5] Regroup: Line up single file from highest-rated to lowest-rated with leader at 60% CP until you hit [6] Roll"
+                          title="Shortcut [5] Regroup: Line up single file in current order with the front rider at 60% CP until you hit [6] Roll"
                           className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap ${
                             isChaingangRegroup
                               ? 'bg-sky-950/85 border-[#00E5FF]/80 text-[#00E5FF]'

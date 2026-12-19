@@ -47,14 +47,17 @@ import {
   CHAINGANG_DEFAULT_INTENSITY,
   CHAINGANG_MIN_RIDERS,
   enterChaingangRegroup,
-  exitChaingangToPaceline,
   getChaingangIntensityForShortcut,
   getChaingangIntensityMeta,
   initChaingangState,
+  initTrainingPacelineState,
   isChaingangField,
   isChaingangRegroupMode,
+  isTrainingPacelineState,
   launchChaingangRoll,
   stepChaingangGroup,
+  switchConveyorToPaceline,
+  triggerConveyorRotateOff,
 } from './game/chaingang.ts';
 import { ChaingangHudBanner } from './components/ChaingangHudBanner.tsx';
 import {
@@ -732,6 +735,17 @@ export default function App() {
     const clamped = clampGroupRidePullDuration(nextSec);
     setGroupRidePullDurationSec(clamped);
     groupRidePullDurationRef.current = clamped;
+    if (simRef.current.chaingangState && isTrainingPacelineState(simRef.current.chaingangState)) {
+      const updated = {
+        ...simRef.current.chaingangState,
+        pullDurationSec: clamped,
+      };
+      simRef.current.chaingangState = updated;
+      for (const g of simRef.current.groups) {
+        g.chaingangState = updated;
+      }
+      setChaingangHudState({ ...updated });
+    }
     if (isGroupRideField(simRef.current.riders)) {
       const pullLabel = formatGroupRidePullDuration(clamped);
       const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
@@ -746,6 +760,7 @@ export default function App() {
         true
       );
     }
+    syncHudSnapshotRef.current?.();
   }, []);
   const throttledUiTimerRef = useRef<number>(0);
   const syncHudSnapshotRef = useRef<(() => void) | null>(null);
@@ -769,6 +784,17 @@ export default function App() {
       }
     }
     if (isGroupRide) {
+      if (simRef.current.chaingangState && isTrainingPacelineState(simRef.current.chaingangState)) {
+        const updated = {
+          ...simRef.current.chaingangState,
+          pacelineOrder: order,
+        };
+        simRef.current.chaingangState = updated;
+        for (const g of simRef.current.groups) {
+          g.chaingangState = updated;
+        }
+        setChaingangHudState({ ...updated });
+      }
       const meta = getGroupRideOrderMeta(order);
       const pullLabel = formatGroupRidePullDuration(groupRidePullDurationRef.current);
       const player = simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
@@ -835,7 +861,11 @@ export default function App() {
 
   const handleChaingangRegroup = useCallback(() => {
     const riders = simRef.current.riders;
-    if (!isGroupRideField(riders) || !isChaingangField(riders)) {
+    if (
+      !isGroupRideField(riders) ||
+      !isChaingangField(riders) ||
+      isTrainingPacelineState(simRef.current.chaingangState)
+    ) {
       return;
     }
     soundManager.playClick();
@@ -854,7 +884,7 @@ export default function App() {
         id: `cg-regroup-cmd-${Date.now()}`,
         timestampSec: simRef.current.elapsedSeconds,
         distanceKm: (player?.distance ?? 0) / 1000,
-        message: '🔄 Chaingang Regroup [5] — Lining up single file by OVR (leader 60% CP). Press [6] Roll to start.',
+        message: '🔄 Chaingang Regroup [5] — Lining up single file in place (front rider 60% CP). Press [6] Roll to start.',
         importance: 'normal',
       },
       true
@@ -864,7 +894,11 @@ export default function App() {
 
   const handleChaingangRoll = useCallback(() => {
     const riders = simRef.current.riders;
-    if (!isGroupRideField(riders) || !isChaingangField(riders)) {
+    if (
+      !isGroupRideField(riders) ||
+      !isChaingangField(riders) ||
+      isTrainingPacelineState(simRef.current.chaingangState)
+    ) {
       return;
     }
     if (!isChaingangRegroupMode(simRef.current.chaingangState)) {
@@ -901,7 +935,8 @@ export default function App() {
     if (!isGroupRideField(riders)) {
       return;
     }
-    const currentlyChaingang = isChaingangField(riders);
+    const currentlyChaingang =
+      isChaingangField(riders) && !isTrainingPacelineState(simRef.current.chaingangState);
     const player = riders.find((r) => r.isPlayer) || riders[0];
 
     if (nextStyle === 'chaingang') {
@@ -945,7 +980,7 @@ export default function App() {
           id: `cg-switch-in-${Date.now()}`,
           timestampSec: simRef.current.elapsedSeconds,
           distanceKm: (player?.distance ?? 0) / 1000,
-          message: '🔄 Switched to Chaingang — Regroup single file by OVR (leader 60% CP). Hit [6] Roll when ready.',
+          message: '🔄 Switched to Chaingang — Regroup single file in place (front rider 60% CP). Hit [6] Roll when ready.',
           importance: 'normal',
         },
         true
@@ -954,15 +989,21 @@ export default function App() {
       return;
     }
 
-    // Switching Chaingang -> Paceline (enters Warmup pace)
+    // Switching Chaingang -> Training Paceline (stays on the smooth conveyor engine, enters Warmup pace with adjustable pull timer)
     if (!currentlyChaingang) return;
     soundManager.playClick();
-    exitChaingangToPaceline(riders, simRef.current.groups);
-    simRef.current.chaingangState = undefined;
-    setChaingangHudState(null);
     setPlayerTeamOrder('warmup');
     playerTeamOrderRef.current = 'warmup';
     hasExplicitPlayerTeamOrderRef.current = true;
+    const nextPacelineState = switchConveyorToPaceline({
+      riders,
+      groups: simRef.current.groups,
+      order: 'warmup',
+      pullDurationSec: groupRidePullDurationRef.current,
+      prevState: simRef.current.chaingangState,
+    });
+    simRef.current.chaingangState = nextPacelineState;
+    setChaingangHudState({ ...nextPacelineState });
     if (groupRideSelectionRef.current) {
       const updatedSel = {
         ...groupRideSelectionRef.current,
@@ -971,20 +1012,13 @@ export default function App() {
       groupRideSelectionRef.current = updatedSel;
       setGroupRideSelection(updatedSel);
     }
-    updateGroupPacelines(
-      simRef.current.groups,
-      riders,
-      0,
-      'warmup',
-      groupRidePullDurationRef.current
-    );
     updateTacticalLanes(riders, simRef.current.groups);
     pushSimCommentary(
       {
         id: `cg-switch-out-${Date.now()}`,
         timestampSec: simRef.current.elapsedSeconds,
         distanceKm: (player?.distance ?? 0) / 1000,
-        message: '🚴 Switched to Paceline — Warmup pace active (group matches your speed).',
+        message: '🚴 Switched to Paceline — Warmup pace active with timed pulls.',
         importance: 'normal',
       },
       true
@@ -2543,6 +2577,14 @@ export default function App() {
           route.sectors[0]?.avgGradient ?? 0
         );
         setChaingangHudState({ ...initialChaingangState });
+      } else if (isGroupRideStart && initial.length >= 2) {
+        initialChaingangState = initTrainingPacelineState(
+          initial,
+          groupRidePullDurationRef.current,
+          playerTeamOrderRef.current,
+          route.sectors[0]?.avgGradient ?? 0
+        );
+        setChaingangHudState({ ...initialChaingangState });
       } else {
         setChaingangHudState(null);
       }
@@ -4059,7 +4101,10 @@ export default function App() {
         groupRidePullDurationRef.current
       );
       updateTacticalLanes(restoredRiders, restoredGroups);
-      const isResumedChaingang = isTraining && isChaingangField(restoredRiders);
+      const isResumedChaingang =
+        isTraining &&
+        groupRideSelection.trainingStyle === 'chaingang' &&
+        isChaingangField(restoredRiders);
       let resumedChaingangState: GroupChaingangState | undefined;
       if (isResumedChaingang) {
         const resumeIntensity =
@@ -4073,10 +4118,19 @@ export default function App() {
           groups: restoredGroups,
           intensity: resumeIntensity,
           dtSeconds: 0,
+          style: 'chaingang',
         }).state;
         for (const g of restoredGroups) {
           g.chaingangState = resumedChaingangState;
         }
+        setChaingangHudState({ ...resumedChaingangState });
+      } else if (isTraining && restoredRiders.length >= 2) {
+        resumedChaingangState = switchConveyorToPaceline({
+          riders: restoredRiders,
+          groups: restoredGroups,
+          order: migratedRideOrder,
+          pullDurationSec: groupRidePullDurationRef.current,
+        });
         setChaingangHudState({ ...resumedChaingangState });
       } else {
         setChaingangHudState(null);
@@ -4872,6 +4926,40 @@ export default function App() {
     const player = simRef.current.riders.find((r) => r.isPlayer);
     if (!player || player.hasFinished) return;
 
+    const isPacelineConveyorNow =
+      isGroupRideField(simRef.current.riders) &&
+      isChaingangField(simRef.current.riders) &&
+      isTrainingPacelineState(simRef.current.chaingangState);
+    if (isPacelineConveyorNow) {
+      const cgRot = triggerConveyorRotateOff({
+        riders: simRef.current.riders,
+        groups: simRef.current.groups,
+        state: simRef.current.chaingangState,
+      });
+      if (cgRot.state) {
+        simRef.current.chaingangState = cgRot.state;
+        setChaingangHudState({ ...cgRot.state });
+      }
+      soundManager.playClick();
+      pushSimCommentary(
+        {
+          id: `rotate-off-${Date.now()}`,
+          timestampSec: simRef.current.elapsedSeconds,
+          distanceKm: player.distance / 1000,
+          message: cgRot.message,
+          importance: 'normal',
+        },
+        true
+      );
+      throttledUiTimerRef.current = 0;
+      setPlayerState({ ...player });
+      setAllRidersState([...simRef.current.riders]);
+      setGroupsState([...simRef.current.groups]);
+      setCommentaryState([...simRef.current.commentary]);
+      setActiveRadioState([...simRef.current.activeRadioAnnouncements]);
+      return;
+    }
+
     const result = triggerPlayerRotateOff({
       player,
       allRiders: simRef.current.riders,
@@ -5253,7 +5341,10 @@ export default function App() {
         gameState === 'playing'
       ) {
         const digit = e.code.slice('Digit'.length);
-        if (isChaingangField(simRef.current.riders)) {
+        if (
+          isChaingangField(simRef.current.riders) &&
+          !isTrainingPacelineState(simRef.current.chaingangState)
+        ) {
           if (digit === '5') {
             handleChaingangRegroup();
           } else if (digit === '6') {
@@ -5907,14 +5998,18 @@ export default function App() {
             });
             stepPlayerPullInZoneStats(simPlayerForPull, simMeter, simDt);
           }
-          const isChaingangNow = isGroupRideNow && isChaingangField(riders);
-          if (isChaingangNow) {
+          const isConveyorNow = isGroupRideNow && isChaingangField(riders);
+          if (isConveyorNow) {
+            const isPacelineConveyorNow = isTrainingPacelineState(simRef.current.chaingangState);
             const cgStep = stepChaingangGroup({
               riders,
               groups,
               prevState: simRef.current.chaingangState,
               intensity: chaingangIntensityRef.current,
               dtSeconds: simDt,
+              style: isPacelineConveyorNow ? 'paceline' : 'chaingang',
+              pacelineOrder: playerTeamOrderRef.current,
+              pullDurationSec: groupRidePullDurationRef.current,
             });
             simRef.current.chaingangState = cgStep.state;
             for (const g of groups) {
@@ -5933,7 +6028,9 @@ export default function App() {
                 id: `cg-regroup-done-${Math.round(simRef.current.elapsedSeconds)}`,
                 timestampSec: simRef.current.elapsedSeconds,
                 distanceKm: riders[0].distance / 1000,
-                message: '✅ Group reunited — Resuming Chaingang rotation!',
+                message: isPacelineConveyorNow
+                  ? '✅ Group reunited — Resuming Paceline rotation!'
+                  : '✅ Group reunited — Resuming Chaingang rotation!',
                 importance: 'normal',
               });
             }
@@ -7829,7 +7926,7 @@ export default function App() {
                             }`}
                           >
                             {isGroupRideHud
-                              ? isChaingangField(allRidersState)
+                              ? isChaingangField(allRidersState) && !isTrainingPacelineState(chaingangHudState)
                                 ? isChaingangRegroupMode(chaingangHudState)
                                   ? 'REGROUP · 60%'
                                   : chaingangHudState?.regroupActive
@@ -7848,7 +7945,10 @@ export default function App() {
                       </div>
                     </div>
 
-                    {isGroupRideHud && chaingangHudState && isChaingangField(allRidersState) && (
+                    {isGroupRideHud &&
+                      chaingangHudState &&
+                      isChaingangField(allRidersState) &&
+                      !isTrainingPacelineState(chaingangHudState) && (
                       <ChaingangHudBanner
                         chaingangState={chaingangHudState}
                         onChangeIntensity={handleChangeChaingangIntensity}
@@ -9634,12 +9734,14 @@ export default function App() {
           allRiders={allRidersState}
           elapsedSeconds={simRef.current.elapsedSeconds}
           chaingangSmoothnessScore={
-            isChaingangField(allRidersState)
+            isChaingangField(allRidersState) && !isTrainingPacelineState(chaingangHudState)
               ? simRef.current.chaingangState?.smoothnessScore ?? chaingangHudState?.smoothnessScore ?? null
               : null
           }
           chaingangIntensity={
-            isChaingangField(allRidersState) ? chaingangIntensity : undefined
+            isChaingangField(allRidersState) && !isTrainingPacelineState(chaingangHudState)
+              ? chaingangIntensity
+              : undefined
           }
           seasonResultLog={latestSeasonResultLog}
           onReturnToSeasonHub={

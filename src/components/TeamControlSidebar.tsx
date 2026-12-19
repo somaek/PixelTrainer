@@ -14,7 +14,11 @@ import {
   GROUP_RIDE_PULL_DURATION_SEC,
   formatGroupRidePullDuration,
 } from '../game/groupRide.ts';
-import { isChaingangField, isChaingangRegroupMode } from '../game/chaingang.ts';
+import {
+  isChaingangField,
+  isChaingangRegroupMode,
+  isTrainingPacelineState,
+} from '../game/chaingang.ts';
 import { PlayerPullMeterState } from '../game/playerPullRotation.ts';
 
 interface TeamControlSidebarProps {
@@ -83,7 +87,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
     return map;
   }, [chaingangState]);
 
-  // Deterministic squad sort: during Chaingang Regroup sort front-to-back by OVR slot; otherwise Player/L1 -> L2 -> L3 -> DOM
+  // Deterministic squad sort: during Chaingang Regroup sort front-to-back in current road order; otherwise Player/L1 -> L2 -> L3 -> DOM
   const orderedSquad = useMemo(() => {
     const base = teamRiders.length > 0 ? teamRiders : riders.filter((r) => r.isPlayer);
     if (regroupOrderIndexMap) {
@@ -107,7 +111,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
   const teamTitle = orderedSquad[0]?.team || 'Squad';
   const isGroupRide = orderedSquad.some((r) => r.raceMode === 'group-ride');
-  const isChaingang = isGroupRide && isChaingangField(orderedSquad);
+  const isConveyor = isGroupRide && isChaingangField(orderedSquad);
+  const isPacelineConveyor = isConveyor && isTrainingPacelineState(chaingangState);
+  const isChaingang = isConveyor && !isPacelineConveyor;
   const isChaingangRegroup = isChaingang && isChaingangRegroupMode(chaingangState);
   const regroupTargetAheadId = isChaingangRegroup
     ? chaingangState?.playerRegroupStatus?.aheadRiderId ?? null
@@ -276,9 +282,17 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
               regroupTargetAheadId && r.id === regroupTargetAheadId
             );
 
-            const chaingangShortPhase =
-              isChaingang && r.chaingangPhase
-                ? r.chaingangPhase === 'REGROUP'
+            const conveyorPhaseLabel =
+              isConveyor && r.chaingangPhase
+                ? isPacelineConveyor
+                  ? r.chaingangPhase === 'ADVANCING'
+                    ? (r.chaingangSlot ?? 99) === 0
+                      ? 'PULL'
+                      : 'DRAFT'
+                    : r.chaingangPhase === 'CROSSING_TOP'
+                    ? 'ROT'
+                    : 'REC'
+                  : r.chaingangPhase === 'REGROUP'
                   ? regroupSlotIdx !== undefined
                     ? isRegroupTargetWheel
                       ? `WHEEL #${regroupSlotIdx + 1}`
@@ -297,8 +311,8 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
             const trainingPhaseLabel = r.hasFinished
               ? 'DONE'
-              : chaingangShortPhase
-              ? chaingangShortPhase
+              : conveyorPhaseLabel
+              ? conveyorPhaseLabel
               : r.pacelinePhase === 'pulling'
               ? 'PULL'
               : r.pacelinePhase === 'rotating-off'

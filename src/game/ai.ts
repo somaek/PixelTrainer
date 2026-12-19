@@ -1719,6 +1719,9 @@ export function updateAiRiderDecisions(
       const cgState =
         myGroup?.chaingangState ||
         groups.find((g) => g.chaingangState)?.chaingangState;
+      const isPacelineStyle = cgState?.style === 'paceline';
+      const pacelineOrder = cgState?.pacelineOrder ?? playerTeamOrder;
+      const pacelineOrderMeta = isPacelineStyle ? getGroupRideOrderMeta(pacelineOrder) : null;
       const intensity = cgState?.intensity ?? 'endurance';
       const meta = getChaingangIntensityMeta(intensity);
       const cruiseSpeedMps =
@@ -1734,8 +1737,7 @@ export function updateAiRiderDecisions(
       const cdaBase = rider.cdaBase || 0.31;
       const draftBenefit = rider.draftBenefit || 0;
 
-      // Commanded [5] Regroup: Strict OVR descending single-file lineup with #1 riding 60% CP.
-      // When a human trainer player is active, lower-rated AI riders yield and anchor behind the player.
+      // Commanded [5] Regroup: Single-file lineup in current road order with whoever is out front riding 60% CP.
       if (phase === 'REGROUP' || cgState?.mode === 'regroup') {
         const regroupOrderIds =
           cgState?.regroupOrderIds && cgState.regroupOrderIds.length > 0
@@ -1748,39 +1750,8 @@ export function updateAiRiderDecisions(
         const regroupPosture: AeroPosture =
           gradient < -0.045 && rider.speed > 15.0 ? 'super-tuck' : 'hoods';
 
-        // Slot #0 (Highest-rated rider): Lead single file at steady 60% CP
+        // Slot #0 (Whoever is currently out front): Lead single file at steady 60% CP
         if (effSlot === 0) {
-          const nonHumanAhead = allRiders.some(
-            (o) =>
-              !o.hasFinished &&
-              o.id !== rider.id &&
-              !isHumanControlledRider(o) &&
-              o.distance > rider.distance + 0.25
-          );
-          if (nonHumanAhead) {
-            const frontMoveUpSpeed = Math.max(cruiseSpeedMps + 1.5, rider.speed + 0.6);
-            const moveUpWatts = calculateRequiredPowerForSpeed({
-              currentSpeedMps: rider.speed,
-              targetSpeedMps: frontMoveUpSpeed,
-              totalMassKg,
-              gradient,
-              cdaBase,
-              draftReduction: draftBenefit,
-              posture: gradient > 0.04 ? 'hoods' : 'drops',
-            });
-            const capMoveUp = Math.min(
-              rider.maxSprintPower || Infinity,
-              Math.round(rider.criticalPower * 1.15)
-            );
-            return {
-              targetPower: Math.max(
-                Math.round(rider.criticalPower * CHAINGANG_REGROUP_LEADER_CP_RATIO),
-                Math.min(capMoveUp, Math.round(moveUpWatts))
-              ),
-              posture: gradient > 0.04 ? 'hoods' : 'drops',
-              role: 'pull',
-            };
-          }
           const regroupLeaderWatts = Math.min(
             rider.maxSprintPower || Infinity,
             Math.round(rider.criticalPower * CHAINGANG_REGROUP_LEADER_CP_RATIO)
@@ -1792,7 +1763,7 @@ export function updateAiRiderDecisions(
           };
         }
 
-        // Slot #1..#N: Draft directly behind higher-rated rider, respecting human player's live road position
+        // Slot #1..#N: Draft directly behind the rider ahead in current road order
         const targetAheadRider =
           effSlot > 0 ? riderById.get(regroupOrderIds[effSlot - 1]) : undefined;
         const playerRider = allRiders.find((r) => r.isPlayer && !r.hasFinished);
@@ -1848,50 +1819,53 @@ export function updateAiRiderDecisions(
 
         const virtualGapM = Math.max(0.4, effectiveIdealDist + targetGapM - rider.distance);
         const closingMps = rider.speed - referenceSpeed;
-        if (virtualGapM < targetGapM + 2.0 && closingMps > 0.35) {
-          // Approaching assigned wheel with excess closing speed -> ease early to avoid half-wheeling overshoot
-          const brakeTargetSpeed = Math.max(4.5, referenceSpeed - Math.min(0.8, closingMps * 0.5));
-          const easeWatts = calculateRequiredPowerForSpeed({
-            currentSpeedMps: rider.speed,
-            targetSpeedMps: brakeTargetSpeed,
-            totalMassKg,
-            gradient,
-            cdaBase,
-            draftReduction: draftBenefit,
-            posture: 'hoods',
-          });
+        const gapErrorM = virtualGapM - targetGapM;
+        const refAccel =
+          typeof targetAheadRider?.lastAccelMps2 === 'number' &&
+          Number.isFinite(targetAheadRider.lastAccelMps2)
+            ? Math.max(-0.8, Math.min(0.8, targetAheadRider.lastAccelMps2))
+            : 0;
+        const refSpeedMps = Math.max(2.5, referenceSpeed + refAccel * 0.35);
+
+        if (virtualGapM < BIKE_LENGTH + 0.12 && closingMps > 0.15) {
           return {
-            targetPower: Math.max(0, Math.min(Math.round(rider.criticalPower * 0.65), Math.round(easeWatts))),
+            targetPower: 0,
             posture: 'hoods',
             role: 'draft',
           };
         }
-        const followEval = calculateDraftFollowWattage({
-          followerSpeedMps: rider.speed,
-          leaderSpeedMps: referenceSpeed,
-          leaderAvgSpeedMps: referenceSpeed,
-          groupAvgSpeedMps: cruiseSpeedMps,
-          isPackDraftMode: false,
-          gapMeters: virtualGapM,
+
+        // Smooth critically-damped PD headway controller keeps riders calmly on the exact 0.60m tire gap
+        // so single-file Regroup settles cleanly on the centerline (0.0m) without surging or clipping.
+        const pTerm =
+          gapErrorM >= 0
+            ? gapErrorM * 0.55
+            : gapErrorM < -0.15
+            ? (gapErrorM + 0.15) * 0.85
+            : 0;
+        const dTerm = -closingMps * 0.38;
+        const gapCorr = Math.max(-1.1, Math.min(1.15, pTerm + dTerm));
+        const followTargetSpeedMps = Math.max(2.5, refSpeedMps + gapCorr);
+
+        const reqFollowWatts = calculateRequiredPowerForSpeed({
+          currentSpeedMps: rider.speed,
+          targetSpeedMps: followTargetSpeedMps,
           totalMassKg,
           gradient,
           cdaBase,
           draftReduction: draftBenefit,
-          posture: regroupPosture,
-          criticalPower: rider.criticalPower,
-          wPrimeBal: rider.wPrimeBal,
-          isBonked: rider.isBonked,
-          targetGapMeters: targetGapM,
+          posture: virtualGapM > targetGapM + 2.5 && gradient <= 0.04 ? 'drops' : regroupPosture,
+          accelTimeConstantSec: 1.25,
         });
         const maxCatchCap = Math.min(
           rider.maxSprintPower || Infinity,
           Math.round(
             rider.criticalPower *
-              (virtualGapM > targetGapM + 3.0 ? 1.18 : virtualGapM > targetGapM + 1.0 ? 1.05 : 0.95)
+              (virtualGapM > targetGapM + 3.0 ? 1.15 : virtualGapM > targetGapM + 1.0 ? 1.02 : 0.92)
           )
         );
         return {
-          targetPower: Math.max(0, Math.min(maxCatchCap, Math.round(followEval.targetWatts))),
+          targetPower: Math.max(0, Math.min(maxCatchCap, Math.round(reqFollowWatts))),
           posture: virtualGapM > targetGapM + 2.5 && gradient <= 0.04 ? 'drops' : regroupPosture,
           role: 'draft',
         };
@@ -2020,6 +1994,41 @@ export function updateAiRiderDecisions(
         const slot = rider.chaingangSlot ?? 0;
         role = slot === 0 ? 'pull' : 'draft';
         if (slot === 0) {
+          if (isPacelineStyle) {
+            const pullPosture: AeroPosture =
+              gradient < -0.045 && rider.speed > 15.0
+                ? 'super-tuck'
+                : gradient > 0.04
+                ? 'hoods'
+                : pacelineOrder === 'warmup' || pacelineOrder === 'work'
+                ? 'hoods'
+                : 'drops';
+            const playerRider = allRiders.find((r) => r.isPlayer && !r.hasFinished);
+            if (
+              pacelineOrderMeta?.matchPlayerSpeed &&
+              !rider.isPlayer &&
+              playerRider &&
+              isHumanControlledRider(playerRider)
+            ) {
+              const warmupWatts = computeGroupRideWarmupMatchWatts({
+                rider,
+                player: playerRider,
+                groupSize: Math.max(1, allRiders.filter((r) => !r.hasFinished).length),
+                posture: pullPosture,
+              });
+              return {
+                targetPower: warmupWatts,
+                posture: pullPosture,
+                role: 'pull',
+              };
+            }
+            const exactPullWatts = computeGroupRidePullWatts(rider, pacelineOrder);
+            return {
+              targetPower: exactPullWatts,
+              posture: pullPosture,
+              role: 'pull',
+            };
+          }
           // Front puller adjusts smoothly toward fastTargetSpeed without abrupt roller surges/drops
           const speedDelta = Math.max(-0.40, Math.min(0.45, fastTargetSpeed - rider.speed));
           targetSpeedMps = Math.max(2.5, rider.speed + speedDelta);
@@ -2088,18 +2097,36 @@ export function updateAiRiderDecisions(
         posture,
         accelTimeConstantSec,
       });
+      const baseEffortRatio =
+        isPacelineStyle && pacelineOrderMeta
+          ? pacelineOrderMeta.pullMultiplier
+          : meta.frontCpRatio;
       const effortCapRatio =
         phase === 'RECOVERING' || phase === 'CROSSING_TOP'
-          ? Math.max(0.85, meta.recoverCpRatio + 0.15)
+          ? isPacelineStyle
+            ? Math.max(0.65, Math.min(0.90, baseEffortRatio - 0.12))
+            : Math.max(0.85, meta.recoverCpRatio + 0.15)
           : phase === 'ADVANCING' && (rider.chaingangSlot ?? 0) === 0
-          ? Math.max(1.05, meta.frontCpRatio + 0.15)
-          : Math.max(1.15, meta.frontCpRatio + 0.18);
+          ? Math.max(1.05, baseEffortRatio + 0.15)
+          : Math.max(1.15, baseEffortRatio + 0.18);
       const maxWatts = Math.min(
         rider.maxSprintPower || Infinity,
         Math.round(rider.criticalPower * effortCapRatio)
       );
+      let finalTargetWatts = Math.max(0, Math.min(maxWatts, Math.round(reqWatts)));
+      if (isPacelineStyle && pacelineOrderMeta?.matchPlayerSpeed && !rider.isPlayer) {
+        const playerRider = allRiders.find((r) => r.isPlayer && !r.hasFinished);
+        if (
+          playerRider &&
+          isHumanControlledRider(playerRider) &&
+          playerRider.speed <= 1.85 &&
+          (playerRider.power ?? 0) < 10
+        ) {
+          finalTargetWatts = 0;
+        }
+      }
       return {
-        targetPower: Math.max(0, Math.min(maxWatts, Math.round(reqWatts))),
+        targetPower: finalTargetWatts,
         posture,
         role,
       };
