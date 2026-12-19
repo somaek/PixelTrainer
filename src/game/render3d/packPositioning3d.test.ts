@@ -2729,4 +2729,155 @@ test('Chasers (bridge/follow-attack) and stealth isMovingUp riders bypass slow b
   assert.ok(stealthMover.distance > blockerA.distance, 'Stealth moving-up rider cleanly bypassed slower blockers');
 });
 
+test('Loose and neutralized packs stay laterally steady over 10s on straight and gentle-bend roads', () => {
+  // Build a gentle S-curve road (peak curvature ~0.0028 rad/m, ~357m radius, below the 0.0045 onset)
+  const gpxPoints: GpxTrackPoint[] = [];
+  const totalLenM = 1200;
+  let x = 0;
+  let z = 0;
+  let heading = 0;
+  for (let d = 0; d <= totalLenM; d += 10) {
+    const curv =
+      d < 200
+        ? 0
+        : d < 700
+        ? 0.0028 * Math.sin(((d - 200) / 500) * Math.PI)
+        : -0.0022 * Math.sin(((d - 700) / 500) * Math.PI);
+    gpxPoints.push({
+      lat: 45 + z / 111320,
+      lon: 6 + x / (111320 * Math.cos((45 * Math.PI) / 180)),
+      ele: 100,
+      cumulativeDistanceMeters: d,
+    });
+    heading += curv * 10;
+    x += Math.sin(heading) * 10;
+    z += Math.cos(heading) * 10;
+  }
+  const gentleCourse: CourseRoute = {
+    id: 'gentle-sway-regression',
+    name: 'Gentle Sway Regression',
+    description: 'Straight lead-in followed by gentle bends for sway testing',
+    theme: 'alpine',
+    totalDistanceKm: totalLenM / 1000,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Flat', startKm: 0, endKm: totalLenM / 1000, description: 'Gentle bends', avgGradient: 0, maxGradient: 0 },
+    ],
+    gpxTrackPoints: gpxPoints,
+  };
+
+  const runScenario = (isNeutralized: boolean, speedMps: number) => {
+    const spline = new CourseSpline3D(gentleCourse);
+    const solver = new PackPositioning3D();
+    const dt = 1 / 30;
+    const totalFrames = 300; // 10 seconds
+    const settleFrames = 30; // ignore initial 1s settle
+    const riderCount = 18;
+    const riders: RiderState[] = [];
+
+    for (let i = 0; i < riderCount; i++) {
+      const row = Math.floor(i / 4);
+      const col = i % 4;
+      const rowWidth = row === 4 ? 2 : 4;
+      const colInRow = row === 4 ? i - 16 : col;
+      const laneFrac =
+        rowWidth === 2
+          ? (colInRow === 0 ? -0.45 : 0.45)
+          : ((colInRow - 1.5) / 1.5) * 0.78;
+      riders.push(
+        makeTestRider({
+          id: `${isNeutralized ? 'neut' : 'loose'}-${i}`,
+          bib: i + 1,
+          team: `Team-${i % 6}`,
+          distance: 150 + (4 - row) * 2.4 + colInRow * 0.08,
+          speed: speedMps,
+          power: i < 2 ? 260 : 180,
+          targetPower: i < 2 ? 260 : 180,
+          targetRole: i < 2 ? 'pull' : 'draft',
+          pacelinePhase: i < 2 ? 'pulling' : 'following',
+          laneOffset: laneFrac,
+        })
+      );
+    }
+
+    const prevSign = new Int8Array(riderCount);
+    const reversals = new Int32Array(riderCount);
+    let velSqSum = 0;
+    let velSamples = 0;
+    let maxAbsVel = 0;
+    let totalTravel = 0;
+    const prevLane = new Float64Array(riderCount);
+
+    for (let f = 0; f < totalFrames; f++) {
+      for (let i = 0; i < riderCount; i++) {
+        riders[i].distance += speedMps * dt;
+      }
+      solver.update(riders, spline, dt, spline.totalDistanceM, isNeutralized);
+
+      for (let i = 0; i < riderCount; i++) {
+        const p = solver.getPlacement(riders[i].id)!;
+        assert.ok(Number.isFinite(p.laneM), 'laneM remains finite');
+        if (f >= settleFrames) {
+          const v = p.laneVelMps;
+          const absV = Math.abs(v);
+          velSqSum += v * v;
+          velSamples++;
+          if (absV > maxAbsVel) maxAbsVel = absV;
+          if (f > settleFrames) {
+            totalTravel += Math.abs(p.laneM - prevLane[i]);
+          }
+          if (absV > 0.04) {
+            const s: -1 | 1 = v > 0 ? 1 : -1;
+            if (prevSign[i] !== 0 && prevSign[i] !== s) {
+              reversals[i]++;
+            }
+            prevSign[i] = s;
+          }
+        }
+        prevLane[i] = p.laneM;
+      }
+    }
+
+    let totalReversals = 0;
+    let maxReversals = 0;
+    for (let i = 0; i < riderCount; i++) {
+      totalReversals += reversals[i];
+      if (reversals[i] > maxReversals) maxReversals = reversals[i];
+    }
+    return {
+      rmsVel: Math.sqrt(velSqSum / Math.max(1, velSamples)),
+      maxAbsVel,
+      avgReversals: totalReversals / riderCount,
+      maxReversals,
+      avgTravel: totalTravel / riderCount,
+    };
+  };
+
+  const neut = runScenario(true, 9.0);
+  const loose = runScenario(false, 10.5);
+
+  assert.ok(
+    neut.rmsVel <= 0.12,
+    `Neutralized pack rms lateral vel should stay very low (got ${neut.rmsVel.toFixed(3)} m/s)`
+  );
+  assert.ok(
+    neut.maxAbsVel <= 0.70,
+    `Neutralized pack peak lateral vel should stay calm (got ${neut.maxAbsVel.toFixed(3)} m/s)`
+  );
+  assert.ok(
+    neut.avgReversals <= 1.0 && neut.maxReversals <= 3,
+    `Neutralized pack should have minimal direction reversals (avg=${neut.avgReversals.toFixed(2)}, max=${neut.maxReversals})`
+  );
+
+  assert.ok(
+    loose.rmsVel <= 0.18,
+    `Loose cruising pack rms lateral vel should stay low (got ${loose.rmsVel.toFixed(3)} m/s)`
+  );
+  assert.ok(
+    loose.avgReversals <= 1.5 && loose.maxReversals <= 4,
+    `Loose cruising pack should have minimal direction reversals (avg=${loose.avgReversals.toFixed(2)}, max=${loose.maxReversals})`
+  );
+});
+
 
