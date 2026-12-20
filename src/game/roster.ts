@@ -243,7 +243,29 @@ export function inferDivisionFromRiderId(riderId?: string): TourDivision {
   return "mens";
 }
 
+const ephemeralRosterOverrideByDivision: Record<TourDivision, ProRiderDefinition[] | null> = {
+  mens: null,
+  womens: null,
+};
+
+export function setEphemeralRosterOverride(
+  division: TourDivision,
+  riders: ProRiderDefinition[] | null
+): void {
+  ephemeralRosterOverrideByDivision[division] =
+    riders && riders.length > 0 ? riders.map((r) => ({ ...r })) : null;
+}
+
+export function clearEphemeralRosterOverrides(): void {
+  ephemeralRosterOverrideByDivision.mens = null;
+  ephemeralRosterOverrideByDivision.womens = null;
+}
+
 export function getRosterForDivision(division: TourDivision = "mens"): ProRiderDefinition[] {
+  const ephemeral = ephemeralRosterOverrideByDivision[division];
+  if (ephemeral && ephemeral.length > 0) {
+    return ephemeral;
+  }
   ensureCustomDatabasesHydrated();
   const custom = customRosterByDivision[division];
   if (custom && custom.length > 0) {

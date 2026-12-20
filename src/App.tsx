@@ -317,6 +317,71 @@ import { RiderDatabaseModal } from './components/RiderDatabaseModal.tsx';
 import { TrainerRaceHistoryModal } from './components/TrainerRaceHistoryModal.tsx';
 import { SeasonSetupModal } from './components/SeasonSetupModal.tsx';
 import { SeasonHubModal } from './components/SeasonHubModal.tsx';
+import { CareerSetupModal } from './components/CareerSetupModal.tsx';
+import {
+  CareerHubModal,
+  type CareerTrainingLaunchRequest,
+} from './components/CareerHubModal.tsx';
+import { CareerTrainingHud } from './components/CareerTrainingHud.tsx';
+import {
+  CareerDsHud,
+  type CareerDsHudSnapshot,
+} from './components/CareerDsHud.tsx';
+import type {
+  CareerRaceDebriefData,
+  CareerTrainingDebriefData,
+} from './components/CareerDebriefCard.tsx';
+import {
+  getTrainingTargetStat,
+  toTourDivision,
+  type TrainingSessionType,
+} from './career/careerProgression.ts';
+import {
+  materializeWorldRoster,
+  type CareerSaveState,
+  type CareerScheduleItem,
+  type CareerSeasonSummary,
+} from './career/careerState.ts';
+import {
+  deleteCareerSlot,
+  getCareerSlotSummary,
+  loadCareerSlots,
+  saveCareerSlot,
+  type CareerSaveSlots,
+  type CareerSlotIndex,
+} from './career/careerStorage.ts';
+import {
+  buildCareerSeasonSchedule,
+  refreshWorldsEligibility,
+} from './career/careerCalendarAndFastSim.ts';
+import {
+  createTrainingTrackerState,
+  finalizeTrainingSession,
+  getTrainingHudSnapshot,
+  getTrainingZoneBand,
+  resolveReferenceCpWatts,
+  stepTrainingTracker,
+  type TrainingHudSnapshot,
+  type TrainingTrackerState,
+} from './career/trainingDisciplineTracker.ts';
+import {
+  computeExpectedRank,
+  createDsExecutionTracker,
+  gradeRaceExecution,
+  stepDsExecutionTracker,
+  type DsExecutionTrackerState,
+} from './career/dsExecutionGrader.ts';
+import { runOffSeasonWorldTick } from './career/worldEvolution.ts';
+import { generateOffSeasonOffers } from './career/contractEngine.ts';
+import {
+  clearEphemeralRosterOverrides,
+  getDefaultRosterForDivision,
+  setEphemeralRosterOverride,
+} from './game/roster.ts';
+import {
+  buildDefaultSeasonCalendar,
+  createNewSeasonSaveData,
+} from './game/season.ts';
 import { SeasonSquadSelectModal } from './components/SeasonSquadSelectModal.tsx';
 import {
   applySeasonFatigueToLockedRoster,
@@ -511,6 +576,7 @@ const PROFILE_HEIGHT_MIN_PX = 76;
 const HUD_SYNC_INTERVAL_SEC = 0.09; // ~11.1 Hz (90 ms) React HUD snapshot cadence
 const HUD_SYNC_FAST_FWD_INTERVAL_SEC = 0.12; // ~8.3 Hz (120 ms) at 4x–8x sim speed
 const HUD_SYNC_HIDDEN_INTERVAL_SEC = 0.4; // ~2.5 Hz while HUD is hidden via [H]
+const CAREER_HUD_SYNC_INTERVAL_SEC = 0.22; // ~4.5 Hz (220 ms) Career HUD snapshot cadence
 
 function clampProfileHeightPx(rawPx: number): number {
   const maxPx =
@@ -1395,6 +1461,54 @@ export default function App() {
     null
   );
 
+  // Career Mode State & Persistence (3 Save Slots)
+  const [careerSlots, setCareerSlots] = useState<CareerSaveSlots>(() => loadCareerSlots());
+  const careerSlotsRef = useRef<CareerSaveSlots>(careerSlots);
+  useEffect(() => {
+    careerSlotsRef.current = careerSlots;
+  }, [careerSlots]);
+  const [activeCareerSlotIndex, setActiveCareerSlotIndex] = useState<CareerSlotIndex | null>(null);
+  const activeCareerSlotIndexRef = useRef<CareerSlotIndex | null>(null);
+  const [isCareerSetupOpen, setIsCareerSetupOpen] = useState<boolean>(false);
+  const [careerSetupSlotIndex, setCareerSetupSlotIndex] = useState<CareerSlotIndex>(0);
+  const [isCareerHubOpen, setIsCareerHubOpen] = useState<boolean>(false);
+  const activeCareerSessionRef = useRef<
+    | null
+    | {
+        kind: 'training';
+        slotIndex: CareerSlotIndex;
+        eventId: string;
+        type: TrainingSessionType;
+        targetDurationMin: number;
+        rodeWithTeamLeader: boolean;
+        referenceCpWatts: number;
+        targetMinW: number;
+        targetMaxW: number;
+      }
+    | {
+        kind: 'race';
+        slotIndex: CareerSlotIndex;
+        scheduleItem: CareerScheduleItem;
+        competitionMultiplier: 1 | 1.5 | 2 | 4;
+        preRaceRatingRank: number;
+        fieldSize: number;
+        expectedRank: number;
+        isStageRace: boolean;
+      }
+  >(null);
+  const careerTrainingTrackerRef = useRef<TrainingTrackerState | null>(null);
+  const careerDsTrackerRef = useRef<DsExecutionTrackerState | null>(null);
+  const careerHudTimerRef = useRef<number>(0);
+  const careerSettledForSessionRef = useRef<boolean>(false);
+  const [careerTrainingHudSnapshot, setCareerTrainingHudSnapshot] =
+    useState<TrainingHudSnapshot | null>(null);
+  const [careerDsHudSnapshot, setCareerDsHudSnapshot] =
+    useState<CareerDsHudSnapshot | null>(null);
+  const [latestCareerTrainingDebrief, setLatestCareerTrainingDebrief] =
+    useState<CareerTrainingDebriefData | null>(null);
+  const [latestCareerRaceDebrief, setLatestCareerRaceDebrief] =
+    useState<CareerRaceDebriefData | null>(null);
+
   const handleSaveCustomTour = useCallback((customTour: StageRaceDefinition): string | undefined => {
     const res = upsertSavedStageRace(customTour);
     setSavedCustomTours(res.tours);
@@ -1415,6 +1529,9 @@ export default function App() {
       const nextSeasonSlots = loadSeasonSlots();
       seasonSlotsRef.current = nextSeasonSlots;
       setSeasonSlots(nextSeasonSlots);
+      const nextCareerSlots = loadCareerSlots();
+      careerSlotsRef.current = nextCareerSlots;
+      setCareerSlots(nextCareerSlots);
       setSavedSingleRides(loadSavedSingleRides());
       setTrainerRaceHistory(loadTrainerRaceHistory());
       invalidateSavedRoutesCache();
@@ -2555,6 +2672,25 @@ export default function App() {
       }
       classicSeasonSettledForSessionRef.current = false;
       setLatestSeasonResultLog(null);
+      careerSettledForSessionRef.current = false;
+      careerHudTimerRef.current = 0;
+      setLatestCareerTrainingDebrief(null);
+      setLatestCareerRaceDebrief(null);
+      if (activeCareerSessionRef.current) {
+        const cSlot = careerSlotsRef.current[activeCareerSessionRef.current.slotIndex];
+        const pInit = initial.find((r) => r.isPlayer);
+        if (cSlot && pInit && cSlot.activeJerseys.length > 0 && activeCareerSessionRef.current.kind === 'race') {
+          const activeWorld = cSlot.activeJerseys.find((j) => j.type === 'world');
+          const activeNat = cSlot.activeJerseys.find((j) => j.type === 'national');
+          if (activeWorld) {
+            pInit.jerseyColor = '#FFFFFF';
+            pInit.accentColor = '#00E5FF';
+          } else if (activeNat) {
+            pInit.jerseyColor = '#FFD700';
+            pInit.accentColor = '#121824';
+          }
+        }
+      }
 
       const player = initial.find((r) => r.isPlayer) || initial[0];
       const isGroupRideStart = makeup === 'group-ride';
@@ -3464,6 +3600,73 @@ export default function App() {
       }
     }
 
+    // Settle Career Mode Stage Race execution
+    if (
+      activeCareerSessionRef.current?.kind === 'race' &&
+      careerDsTrackerRef.current &&
+      !careerSettledForSessionRef.current
+    ) {
+      const cSess = activeCareerSessionRef.current;
+      const cState = careerSlotsRef.current[cSess.slotIndex];
+      if (cState) {
+        careerSettledForSessionRef.current = true;
+        const pFin = stageResult.finishers.find((f) => f.isPlayer);
+        const pRank = pFin?.rank ?? stageResult.finishers.length;
+        const leaderFin = stageResult.finishers.find(
+          (f) => f.team === cState.currentTeam && !f.isPlayer
+        );
+        const graded = gradeRaceExecution(careerDsTrackerRef.current, {
+          finishRank: pRank,
+          fieldSize: Math.max(1, stageResult.finishers.length),
+          competitionMultiplier: cSess.competitionMultiplier,
+          preRaceRatingRank: cSess.preRaceRatingRank,
+          expectedRank: cSess.expectedRank,
+          protectedLeaderFinishRank: leaderFin?.rank,
+          protectedLeaderTargetRank: 10,
+        });
+        const targetStat = graded.raceReward.targetStat;
+        let nextSchedule = cState.schedule;
+        if (isFinalTourStage) {
+          nextSchedule = nextSchedule.map((s) =>
+            s.eventId === cSess.scheduleItem.eventId
+              ? { ...s, status: 'completed' as const, playerDecision: 'enter' as const, reconBuffActive: false }
+              : s
+          );
+        }
+        const updatedCareer: CareerSaveState = {
+          ...cState,
+          dsTrust: Math.max(0, Math.min(100, cState.dsTrust + graded.dsTrustDelta)),
+          reputation: Math.max(0, cState.reputation + graded.reputationDelta),
+          xpBank: cState.xpBank + graded.raceReward.flexXp,
+          specificXpPools: {
+            ...cState.specificXpPools,
+            [targetStat]: (cState.specificXpPools[targetStat] ?? 0) + graded.raceReward.specificXp,
+          },
+          playerFatigue: Math.max(0, Math.min(100, cState.playerFatigue + 10)),
+          schedule: nextSchedule,
+          updatedAt: Date.now(),
+        };
+        const nextCareerSlots = saveCareerSlot(cSess.slotIndex, updatedCareer);
+        careerSlotsRef.current = nextCareerSlots;
+        setCareerSlots(nextCareerSlots);
+        void flushAppStorageWrites();
+        setLatestCareerRaceDebrief({
+          eventName: `${cSess.scheduleItem.eventName} · Stage ${stageResult.stageNumber}`,
+          dsGrade: graded.dsGrade,
+          compliancePct: graded.compliancePct,
+          dsTrustDelta: graded.dsTrustDelta,
+          reputationDelta: graded.reputationDelta,
+          targetStat,
+          specificXp: graded.raceReward.specificXp,
+          flexXp: graded.raceReward.flexXp,
+          totalXp: graded.raceReward.totalXp,
+          debriefNotes: graded.debriefNotes,
+          offSeasonReady:
+            isFinalTourStage && nextSchedule.every((s) => s.status !== 'upcoming'),
+        });
+      }
+    }
+
     activeTourSaveRef.current = finalSavedTour;
     setActiveTourSave(finalSavedTour);
     setPendingTourStageResult(stageResult);
@@ -3758,6 +3961,244 @@ export default function App() {
       }
     }
 
+    // Settle Career Mode Training Ride or 1-day Race
+    if (activeCareerSessionRef.current && !careerSettledForSessionRef.current) {
+      const cSess = activeCareerSessionRef.current;
+      const cState = careerSlotsRef.current[cSess.slotIndex];
+      if (cState) {
+        if (cSess.kind === 'training' && careerTrainingTrackerRef.current) {
+          careerSettledForSessionRef.current = true;
+          const nextEvent = cState.schedule.find((s) => s.eventId === cSess.eventId) ?? cState.schedule.find((s) => s.status === 'upcoming');
+          const finalized = finalizeTrainingSession(careerTrainingTrackerRef.current, {
+            sessionsAlreadyInBlock: nextEvent?.trainingSessionsUsedInBlock ?? 0,
+            rodeWithTeamLeader: cSess.rodeWithTeamLeader,
+          });
+          const targetStat = getTrainingTargetStat(cSess.type);
+          const updatedSchedule = cState.schedule.map((s) => {
+            if (nextEvent && s.eventId === nextEvent.eventId) {
+              return {
+                ...s,
+                trainingSessionsUsedInBlock: s.trainingSessionsUsedInBlock + 1,
+                reconBuffActive: s.reconBuffActive || finalized.reconBuffEarned,
+              };
+            }
+            return s;
+          });
+          const updatedCareer: CareerSaveState = {
+            ...cState,
+            xpBank: cState.xpBank + finalized.reward.flexXp,
+            specificXpPools: {
+              ...cState.specificXpPools,
+              [targetStat]:
+                (cState.specificXpPools[targetStat] ?? 0) + finalized.reward.specificXp,
+            },
+            playerFatigue: Math.max(
+              0,
+              Math.min(100, cState.playerFatigue + finalized.reward.fatigueDelta)
+            ),
+            dsTrust: Math.max(
+              0,
+              Math.min(100, cState.dsTrust + finalized.reward.dsTrustDelta)
+            ),
+            schedule: updatedSchedule,
+            updatedAt: Date.now(),
+          };
+          const nextCareerSlots = saveCareerSlot(cSess.slotIndex, updatedCareer);
+          careerSlotsRef.current = nextCareerSlots;
+          setCareerSlots(nextCareerSlots);
+          void flushAppStorageWrites();
+          setCareerTrainingHudSnapshot(null);
+          setLatestCareerTrainingDebrief({
+            sessionLabel: cSess.type.replace(/_/g, ' ').toUpperCase(),
+            inZoneRatio: finalized.metrics.inZoneRatio,
+            activeMinutes: finalized.metrics.activeMinutes,
+            completedGoals: finalized.completedGoals,
+            targetStat,
+            specificXp: finalized.reward.specificXp,
+            flexXp: finalized.reward.flexXp,
+            totalXp: finalized.reward.totalXp,
+            fatigueDelta: finalized.reward.fatigueDelta,
+            dsTrustDelta: finalized.reward.dsTrustDelta,
+            reconBuffEarned: finalized.reconBuffEarned,
+          });
+        } else if (cSess.kind === 'race' && careerDsTrackerRef.current) {
+          careerSettledForSessionRef.current = true;
+          const pFin = simRef.current.finishers.find((f) => f.isPlayer);
+          const pRank = pFin?.rank ?? simRef.current.finishers.length;
+          const leaderFin = simRef.current.finishers.find(
+            (f) => f.team === cState.currentTeam && !f.isPlayer
+          );
+          const graded = gradeRaceExecution(careerDsTrackerRef.current, {
+            finishRank: Math.max(1, pRank),
+            fieldSize: Math.max(1, riders.length),
+            competitionMultiplier: cSess.competitionMultiplier,
+            preRaceRatingRank: cSess.preRaceRatingRank,
+            expectedRank: cSess.expectedRank,
+            protectedLeaderFinishRank: leaderFin?.rank,
+            protectedLeaderTargetRank: 10,
+          });
+          const targetStat = graded.raceReward.targetStat;
+          let newJerseyEarned: 'national' | 'world' | null = null;
+          let nextJerseys = [...cState.activeJerseys];
+          if (pRank === 1 && cSess.scheduleItem.kind === 'nationals') {
+            newJerseyEarned = 'national';
+            nextJerseys = [
+              ...nextJerseys.filter((j) => j.type !== 'national'),
+              {
+                type: 'national',
+                nationality: cState.nationality,
+                earnedSeasonYear: cState.seasonYear,
+                expiresAfterSeasonYear: cState.seasonYear + 1,
+              },
+            ];
+          } else if (pRank === 1 && cSess.scheduleItem.kind === 'worlds') {
+            newJerseyEarned = 'world';
+            nextJerseys = [
+              ...nextJerseys.filter((j) => j.type !== 'world'),
+              {
+                type: 'world',
+                nationality: cState.nationality,
+                earnedSeasonYear: cState.seasonYear,
+                expiresAfterSeasonYear: cState.seasonYear + 1,
+              },
+            ];
+          }
+
+          // Update UCI standings inside activeSeasonState
+          let nextSeasonState = cState.activeSeasonState;
+          const riderPtsLookup: Record<string, number> = {};
+          if (nextSeasonState) {
+            const nextRiderStandings = { ...nextSeasonState.riderStandings };
+            const nextTeamStandings = { ...nextSeasonState.teamStandings };
+            const ptsTable = [100, 65, 50, 40, 32, 26, 22, 18, 15, 13, 12, 11, 10, 9, 8];
+            const mult = cSess.competitionMultiplier;
+            simRef.current.finishers.slice(0, ptsTable.length).forEach((fin, idx) => {
+              const pts = Math.round(ptsTable[idx] * mult);
+              const prevR = nextRiderStandings[fin.riderId];
+              const isWin = idx === 0;
+              const isPod = idx < 3;
+              nextRiderStandings[fin.riderId] = prevR
+                ? {
+                    ...prevR,
+                    points: prevR.points + pts,
+                    classicWins: prevR.classicWins + (isWin ? 1 : 0),
+                    podiums: prevR.podiums + (isPod ? 1 : 0),
+                    eventsEntered: prevR.eventsEntered + 1,
+                  }
+                : {
+                    riderId: fin.riderId,
+                    riderName: fin.name,
+                    teamName: fin.team,
+                    nationality: fin.nationality || 'USA',
+                    jerseyColor: fin.jerseyColor,
+                    rating: 75,
+                    phenotype: 'All-Rounder',
+                    points: pts,
+                    stageWins: 0,
+                    classicWins: isWin ? 1 : 0,
+                    monumentWins: 0,
+                    gcWins: 0,
+                    sprintJerseys: 0,
+                    komJerseys: 0,
+                    podiums: isPod ? 1 : 0,
+                    eventsEntered: 1,
+                    isUserTeam: fin.team === cState.currentTeam,
+                  };
+              const prevT = nextTeamStandings[fin.team];
+              nextTeamStandings[fin.team] = prevT
+                ? { ...prevT, points: prevT.points + pts }
+                : {
+                    teamName: fin.team,
+                    jerseyColor: fin.jerseyColor,
+                    accentColor: '#FFD700',
+                    points: pts,
+                    stageWins: 0,
+                    classicWins: isWin ? 1 : 0,
+                    monumentWins: 0,
+                    gcWins: 0,
+                    sprintJerseys: 0,
+                    komJerseys: 0,
+                    podiums: isPod ? 1 : 0,
+                    isUserTeam: fin.team === cState.currentTeam,
+                  };
+            });
+            for (const [rid, st] of Object.entries(nextRiderStandings)) {
+              riderPtsLookup[rid] = st.points;
+            }
+            nextSeasonState = {
+              ...nextSeasonState,
+              riderStandings: nextRiderStandings,
+              teamStandings: nextTeamStandings,
+              updatedAt: Date.now(),
+            };
+          }
+
+          const tourDiv = toTourDivision(cState.division);
+          const liveRoster = materializeWorldRoster(
+            getDefaultRosterForDivision(tourDiv),
+            cState.worldRosterOverlay,
+            cState
+          );
+          const updatedSchedule = refreshWorldsEligibility(
+            cState.schedule.map((s) =>
+              s.eventId === cSess.scheduleItem.eventId
+                ? {
+                    ...s,
+                    status: 'completed' as const,
+                    playerDecision: 'enter' as const,
+                    reconBuffActive: false,
+                  }
+                : s
+            ),
+            cState,
+            liveRoster,
+            riderPtsLookup
+          );
+
+          const updatedCareer: CareerSaveState = {
+            ...cState,
+            dsTrust: Math.max(0, Math.min(100, cState.dsTrust + graded.dsTrustDelta)),
+            reputation: Math.max(0, cState.reputation + graded.reputationDelta),
+            xpBank: cState.xpBank + graded.raceReward.flexXp,
+            specificXpPools: {
+              ...cState.specificXpPools,
+              [targetStat]:
+                (cState.specificXpPools[targetStat] ?? 0) + graded.raceReward.specificXp,
+            },
+            playerFatigue: Math.max(
+              0,
+              Math.min(100, cState.playerFatigue + (cSess.scheduleItem.tier === 1 ? 18 : 13))
+            ),
+            activeJerseys: nextJerseys,
+            schedule: updatedSchedule,
+            activeSeasonState: nextSeasonState,
+            updatedAt: Date.now(),
+          };
+
+          const allDone = updatedSchedule.every((s) => s.status !== 'upcoming');
+          const nextCareerSlots = saveCareerSlot(cSess.slotIndex, updatedCareer);
+          careerSlotsRef.current = nextCareerSlots;
+          setCareerSlots(nextCareerSlots);
+          void flushAppStorageWrites();
+          setCareerDsHudSnapshot(null);
+          setLatestCareerRaceDebrief({
+            eventName: cSess.scheduleItem.eventName,
+            dsGrade: graded.dsGrade,
+            compliancePct: graded.compliancePct,
+            dsTrustDelta: graded.dsTrustDelta,
+            reputationDelta: graded.reputationDelta,
+            targetStat,
+            specificXp: graded.raceReward.specificXp,
+            flexXp: graded.raceReward.flexXp,
+            totalXp: graded.raceReward.totalXp,
+            debriefNotes: graded.debriefNotes,
+            newJerseyEarned,
+            offSeasonReady: allDone,
+          });
+        }
+      }
+    }
+
     setGameState('gameover');
   }, [
     flushFitBackupToStorage,
@@ -3808,6 +4249,295 @@ export default function App() {
   }, []);
 
   // Season Mode Handlers
+  const handleOpenCareerHub = useCallback((slotIndex: CareerSlotIndex) => {
+    const fresh = loadCareerSlots();
+    careerSlotsRef.current = fresh;
+    setCareerSlots(fresh);
+    if (!fresh[slotIndex]) {
+      setCareerSetupSlotIndex(slotIndex);
+      setIsCareerSetupOpen(true);
+      return;
+    }
+    activeCareerSlotIndexRef.current = slotIndex;
+    setActiveCareerSlotIndex(slotIndex);
+    activeSeasonSlotIndexRef.current = null;
+    setActiveSeasonSlotIndex(null);
+    setIsCareerHubOpen(true);
+  }, []);
+
+  const handleStartNewCareerInSlot = useCallback((slotIndex: CareerSlotIndex) => {
+    setCareerSetupSlotIndex(slotIndex);
+    setIsCareerSetupOpen(true);
+  }, []);
+
+  const handleConfirmNewCareer = useCallback(
+    (slotIndex: CareerSlotIndex, state: CareerSaveState) => {
+      const next = saveCareerSlot(slotIndex, state);
+      careerSlotsRef.current = next;
+      setCareerSlots(next);
+      void flushAppStorageWrites();
+      activeCareerSlotIndexRef.current = slotIndex;
+      setActiveCareerSlotIndex(slotIndex);
+      setIsCareerSetupOpen(false);
+      setIsCareerHubOpen(true);
+    },
+    []
+  );
+
+  const handleDeleteCareerSlot = useCallback((slotIndex: CareerSlotIndex) => {
+    const next = deleteCareerSlot(slotIndex);
+    careerSlotsRef.current = next;
+    setCareerSlots(next);
+    void flushAppStorageWrites();
+    if (activeCareerSlotIndexRef.current === slotIndex) {
+      activeCareerSlotIndexRef.current = null;
+      setActiveCareerSlotIndex(null);
+      setIsCareerHubOpen(false);
+      clearEphemeralRosterOverrides();
+    }
+  }, []);
+
+  const handleUpdateCareer = useCallback((nextCareer: CareerSaveState) => {
+    const slotIdx = activeCareerSlotIndexRef.current;
+    if (slotIdx === null) return;
+    const nextSlots = saveCareerSlot(slotIdx, nextCareer);
+    careerSlotsRef.current = nextSlots;
+    setCareerSlots(nextSlots);
+    void flushAppStorageWrites();
+  }, []);
+
+  const handleReturnToCareerHub = useCallback(() => {
+    activeCareerSessionRef.current = null;
+    careerTrainingTrackerRef.current = null;
+    careerDsTrackerRef.current = null;
+    setCareerTrainingHudSnapshot(null);
+    setCareerDsHudSnapshot(null);
+    setLatestCareerTrainingDebrief(null);
+    setLatestCareerRaceDebrief(null);
+    clearEphemeralRosterOverrides();
+    setGameState('title');
+    if (activeCareerSlotIndexRef.current !== null) {
+      const fresh = loadCareerSlots();
+      careerSlotsRef.current = fresh;
+      setCareerSlots(fresh);
+      setIsCareerHubOpen(true);
+    }
+  }, []);
+
+  const handleLaunchCareerTraining = useCallback(
+    (req: CareerTrainingLaunchRequest) => {
+      const slotIdx = activeCareerSlotIndexRef.current;
+      if (slotIdx === null) return;
+      const career = careerSlotsRef.current[slotIdx];
+      if (!career) return;
+
+      const tourDiv = toTourDivision(career.division);
+      const baseRoster = getDefaultRosterForDivision(tourDiv);
+      const liveRoster = materializeWorldRoster(baseRoster, career.worldRosterOverlay, career);
+      setEphemeralRosterOverride(tourDiv, liveRoster);
+
+      const refCp = resolveReferenceCpWatts({
+        smartTrainerMode: bleStateRef.current.trainerStatus === 'connected',
+        userPowerProfile: userPowerProfileRef.current,
+        riderCriticalPower: career.playerStats.criticalPower,
+      });
+      const band = getTrainingZoneBand(req.type);
+      const targetMinW = Math.round(refCp * band.minPctCp);
+      const targetMaxW = Math.round(refCp * band.maxPctCp);
+
+      careerTrainingTrackerRef.current = createTrainingTrackerState(req.type, refCp);
+      careerDsTrackerRef.current = null;
+      activeCareerSessionRef.current = {
+        kind: 'training',
+        slotIndex: slotIdx,
+        eventId: req.targetEventId,
+        type: req.type,
+        targetDurationMin: req.durationMinutes,
+        rodeWithTeamLeader: req.rodeWithTeamLeader,
+        referenceCpWatts: refCp,
+        targetMinW,
+        targetMaxW,
+      };
+      setCareerTrainingHudSnapshot(getTrainingHudSnapshot(careerTrainingTrackerRef.current));
+      setCareerDsHudSnapshot(null);
+
+      const teammates = liveRoster
+        .filter((r) => r.team === career.currentTeam && r.id !== career.playerRiderId)
+        .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+      const pickedMates = req.rodeWithTeamLeader
+        ? teammates.slice(0, 5)
+        : teammates.slice(1, 6);
+      const riderIds = [career.playerRiderId, ...pickedMates.map((r) => r.id)];
+
+      const routeToUse = req.reconRoute || activeRoute;
+      const groupSel: GroupRideSelection = {
+        division: tourDiv,
+        teamName: career.currentTeam,
+        playerRiderId: career.playerRiderId,
+        riderIds,
+        trainingStyle: req.type === 'chaingang' ? 'chaingang' : 'paceline',
+      };
+
+      setIsCareerHubOpen(false);
+      startGame({
+        playerRiderId: career.playerRiderId,
+        route: routeToUse,
+        pelotonSize: riderIds.length,
+        makeup: 'group-ride',
+        difficulty,
+        groupRideSelection: groupSel,
+      });
+    },
+    [activeRoute, difficulty, startGame]
+  );
+
+  const handleLaunchCareerRace = useCallback(
+    (item: CareerScheduleItem) => {
+      const slotIdx = activeCareerSlotIndexRef.current;
+      if (slotIdx === null) return;
+      const career = careerSlotsRef.current[slotIdx];
+      if (!career) return;
+
+      const tourDiv = toTourDivision(career.division);
+      const baseRoster = getDefaultRosterForDivision(tourDiv);
+      const effectiveCareer: CareerSaveState = item.reconBuffActive
+        ? {
+            ...career,
+            playerStats: {
+              ...career.playerStats,
+              personalCda: Math.max(0.245, career.playerStats.personalCda - 0.002),
+            },
+          }
+        : career;
+      const liveRoster = materializeWorldRoster(
+        baseRoster,
+        effectiveCareer.worldRosterOverlay,
+        effectiveCareer
+      );
+      setEphemeralRosterOverride(tourDiv, liveRoster);
+
+      const cal = buildDefaultSeasonCalendar(tourDiv);
+      const matchedEvent = cal.find(
+        (ev) => ev.title === item.eventName || item.eventId.startsWith(`season-${ev.eventIndex}-`)
+      );
+      const routeToUse =
+        matchedEvent?.route ?? matchedEvent?.tour?.stages?.[0]?.route ?? activeRoute;
+
+      const refCp = resolveReferenceCpWatts({
+        smartTrainerMode: bleStateRef.current.trainerStatus === 'connected',
+        userPowerProfile: userPowerProfileRef.current,
+        riderCriticalPower: effectiveCareer.playerStats.criticalPower,
+      });
+
+      const rankedRoster = [...liveRoster].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+      const preRaceRatingRank =
+        Math.max(
+          0,
+          rankedRoster.findIndex((r) => r.id === career.playerRiderId)
+        ) + 1;
+      const fieldSize = Math.min(72, liveRoster.length);
+      const expectedRank = computeExpectedRank({
+        preRaceRatingRank: Math.min(fieldSize, preRaceRatingRank),
+        fieldSize,
+      });
+      const stageJob =
+        item.assignedRole === 'domestique' ? 'protect-leader' : 'win-stage';
+
+      careerTrainingTrackerRef.current = null;
+      careerDsTrackerRef.current = createDsExecutionTracker({
+        role: item.assignedRole,
+        stageJob,
+        referenceCpWatts: refCp,
+        referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
+      });
+      activeCareerSessionRef.current = {
+        kind: 'race',
+        slotIndex: slotIdx,
+        scheduleItem: item,
+        competitionMultiplier: item.tier === 1 ? 2 : 1.5,
+        preRaceRatingRank: Math.min(fieldSize, preRaceRatingRank),
+        fieldSize,
+        expectedRank,
+        isStageRace: item.stageCount > 1,
+      };
+      setCareerTrainingHudSnapshot(null);
+      setCareerDsHudSnapshot({
+        role: item.assignedRole,
+        stageJob,
+        compliancePct: 100,
+        freeRoleUnlocked: false,
+        wentRogue: false,
+        rogueSeconds: 0,
+        protectedLeaderLabel: 'L1',
+      });
+
+      const teammates = liveRoster
+        .filter((r) => r.team === career.currentTeam && r.id !== career.playerRiderId)
+        .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+      const squadIds = [career.playerRiderId, ...teammates.slice(0, 3).map((r) => r.id)];
+
+      setIsCareerHubOpen(false);
+      if (item.kind === 'nationals') {
+        startGame({
+          playerRiderId: career.playerRiderId,
+          route: routeToUse,
+          pelotonSize: Math.min(36, liveRoster.length),
+          makeup: 'national-championships',
+          difficulty,
+        });
+      } else if (item.kind === 'worlds') {
+        const wSel = buildDefaultWorldChampionshipsTeamSelection(
+          career.playerRiderId,
+          tourDiv,
+          60
+        );
+        startGame({
+          playerRiderId: career.playerRiderId,
+          route: routeToUse,
+          pelotonSize: 60,
+          makeup: 'world-championships',
+          difficulty,
+          customTeamSelection: wSel,
+        });
+      } else {
+        const orderedSquadIds =
+          item.assignedRole === 'leader'
+            ? [career.playerRiderId, ...teammates.slice(0, 3).map((r) => r.id)]
+            : item.assignedRole === 'secondary-leader' && teammates.length > 0
+              ? [teammates[0].id, career.playerRiderId, ...teammates.slice(1, 3).map((r) => r.id)]
+              : [...teammates.slice(0, 3).map((r) => r.id), career.playerRiderId];
+        const tSel: StageRaceTeamSelection = {
+          division: tourDiv,
+          teamName: career.currentTeam,
+          playerRiderId: career.playerRiderId,
+          riderIds: orderedSquadIds,
+          ridersPerTeam: Math.max(3, orderedSquadIds.length),
+          leaderCount: item.assignedRole === 'domestique' ? 1 : 2,
+          teamCount: 18,
+          leaderTarget: 'gc',
+          secondaryLeaderTarget: 'sprint',
+          opponentMode: item.tier === 1 ? 'grand-tour-top5' : 'rival-match',
+        };
+        const jobs: Record<string, StageJob> = {};
+        if (item.assignedRole === 'domestique') {
+          jobs[career.playerRiderId] = 'protect-leader';
+        } else {
+          jobs[career.playerRiderId] = 'win-stage';
+        }
+        startGame({
+          playerRiderId: career.playerRiderId,
+          route: routeToUse,
+          pelotonSize: 72,
+          makeup: 'team',
+          difficulty,
+          customTeamSelection: tSel,
+          stageJobs: jobs,
+        });
+      }
+    },
+    [activeRoute, difficulty, startGame]
+  );
+
   const handleSelectSeasonSlot = useCallback(
     (slotIndex: SeasonSlotIndex) => {
       const latestSlots = loadSeasonSlots();
@@ -5997,6 +6727,99 @@ export default function App() {
               timestampMs: performance.now(),
             });
             stepPlayerPullInZoneStats(simPlayerForPull, simMeter, simDt);
+            const activeCareerSess = activeCareerSessionRef.current;
+            if (activeCareerSess?.kind === 'training' && careerTrainingTrackerRef.current) {
+              const playerGroup = groups.find((g) => g.riderIds.includes(simPlayerForPull.id));
+              const pGap = Math.max(
+                0,
+                (playerGroup?.leadDistance ?? simPlayerForPull.distance) -
+                  simPlayerForPull.distance
+              );
+              const isFront =
+                simPlayerForPull.targetRole === 'pull' ||
+                (playerGroup !== undefined &&
+                  Math.abs(simPlayerForPull.distance - playerGroup.leadDistance) <= 1.2);
+              const draftEff = Math.max(0, Math.min(1, simPlayerForPull.draftBenefit || 0));
+              careerTrainingTrackerRef.current = stepTrainingTracker(
+                careerTrainingTrackerRef.current,
+                {
+                  powerWatts: simPlayerForPull.power || 0,
+                  isOnFront: Boolean(isFront),
+                  isDrafting: Boolean(draftEff > 0.15),
+                  draftEfficiency: draftEff,
+                  gapToGroupMeters: pGap,
+                  gradePct: activeSector?.avgGradient ?? 0,
+                  targetPullWatts: simMeter?.targetProWatts,
+                },
+                simDt
+              );
+            } else if (activeCareerSess?.kind === 'race' && careerDsTrackerRef.current) {
+              const playerGroupIdx = groups.findIndex((g) =>
+                g.riderIds.includes(simPlayerForPull.id)
+              );
+              const leaderRider = riders.find(
+                (r) =>
+                  r.team === simPlayerForPull.team &&
+                  !r.isPlayer &&
+                  (r.teamRole === 'leader' || r.teamRole === 'secondary-leader')
+              );
+              const distRemainingKm = Math.max(
+                0,
+                (liveRoute.totalDistanceKm * 1000 - simPlayerForPull.distance) / 1000
+              );
+              const gapToLeader = leaderRider
+                ? Math.abs(simPlayerForPull.distance - leaderRider.distance)
+                : undefined;
+              const leaderCracked = Boolean(
+                leaderRider &&
+                  distRemainingKm <= 15 &&
+                  leaderRider.distance < simPlayerForPull.distance - 220
+              );
+              const activePlayerTrain = simPlayerForPull.team
+                ? simRef.current.sprintTrainState.activeTrains[simPlayerForPull.team]
+                : undefined;
+              careerDsTrackerRef.current = stepDsExecutionTracker(
+                careerDsTrackerRef.current,
+                {
+                  powerWatts: simPlayerForPull.power || 0,
+                  distanceRemainingKm: distRemainingKm,
+                  wPrimeFraction:
+                    simPlayerForPull.wPrimeMax && simPlayerForPull.wPrimeMax > 0
+                      ? simPlayerForPull.wPrimeBal / simPlayerForPull.wPrimeMax
+                      : 1,
+                  draftEfficiency: Math.max(0, Math.min(1, simPlayerForPull.draftBenefit || 0)),
+                  gradePct: activeSector?.avgGradient ?? 0,
+                  isNeutralized: isNeutralizedNow,
+                  activeTeamOrder: playerTeamOrderRef.current,
+                  activeDsOrder: simDomestiqueDsOrder
+                    ? {
+                        id: simDomestiqueDsOrder.id,
+                        targetRole: simDomestiqueDsOrder.targetRole,
+                        showWattMeter: simDomestiqueDsOrder.showWattMeter,
+                        targetWatts: simDomestiqueDsOrder.targetWatts,
+                        pctCp: simDomestiqueDsOrder.pctCp,
+                        urgency: simDomestiqueDsOrder.urgency,
+                      }
+                    : null,
+                  activeTrainMode: activePlayerTrain?.trainMode ?? null,
+                  inTrain: Boolean(
+                    simPlayerForPull.sprintTrainStatus &&
+                      simPlayerForPull.sprintTrainStatus !== 'IDLE'
+                  ),
+                  inBreakaway: playerGroupIdx === 0 && groups.length > 1,
+                  isAttackingOrOffFront:
+                    simPlayerForPull.targetRole === 'attack' ||
+                    simPlayerForPull.targetRole === 'bridge',
+                  gapToProtectedLeaderMeters: gapToLeader,
+                  aheadOfProtectedLeader: Boolean(
+                    leaderRider && simPlayerForPull.distance >= leaderRider.distance
+                  ),
+                  protectedLeaderActive: Boolean(leaderRider && !leaderRider.hasFinished),
+                  protectedLeaderCracked: leaderCracked,
+                },
+                simDt
+              );
+            }
           }
           const isConveyorNow = isGroupRideNow && isChaingangField(riders);
           if (isConveyorNow) {
@@ -7214,6 +8037,40 @@ export default function App() {
         if (throttledUiTimerRef.current >= uiSyncInterval) {
           syncHudSnapshotFromSim();
         }
+        // Throttled Career Mode HUD snapshots (~4.5 Hz / 220 ms) to keep Three.js at 60 FPS
+        if (activeCareerSessionRef.current) {
+          careerHudTimerRef.current += rawDt;
+          if (careerHudTimerRef.current >= CAREER_HUD_SYNC_INTERVAL_SEC) {
+            careerHudTimerRef.current = 0;
+            if (
+              activeCareerSessionRef.current.kind === 'training' &&
+              careerTrainingTrackerRef.current
+            ) {
+              setCareerTrainingHudSnapshot(
+                getTrainingHudSnapshot(careerTrainingTrackerRef.current)
+              );
+            } else if (
+              activeCareerSessionRef.current.kind === 'race' &&
+              careerDsTrackerRef.current
+            ) {
+              const ds = careerDsTrackerRef.current;
+              const winSec = ds.protectWindowSeconds || ds.directiveWindowSeconds;
+              const compSec =
+                ds.protectWindowSeconds > 0
+                  ? ds.protectCompliantSeconds
+                  : ds.directiveCompliantSeconds;
+              setCareerDsHudSnapshot({
+                role: ds.role,
+                stageJob: ds.stageJob,
+                compliancePct: winSec > 0 ? Math.round((compSec / winSec) * 100) : 100,
+                freeRoleUnlocked: ds.freeRoleUnlocked,
+                wentRogue: ds.wentRogue,
+                rogueSeconds: ds.rogueSeconds,
+                protectedLeaderLabel: ds.protectedLeaderLabel,
+              });
+            }
+          }
+        }
       }
 
       // 7. Render 3D WebGL Scene every frame
@@ -8048,6 +8905,25 @@ export default function App() {
                     )}
 
                     {/* Center Radio Announcements Stack (below top center HUD, 10s independent countdowns) */}
+                    {activeCareerSessionRef.current?.kind === 'training' &&
+                      careerTrainingHudSnapshot && (
+                        <div className="mt-1">
+                          <CareerTrainingHud
+                            snapshot={careerTrainingHudSnapshot}
+                            sessionType={activeCareerSessionRef.current.type}
+                            targetWattsMin={activeCareerSessionRef.current.targetMinW}
+                            targetWattsMax={activeCareerSessionRef.current.targetMaxW}
+                            targetDurationMin={activeCareerSessionRef.current.targetDurationMin}
+                            onFinishTrainingEarly={handleFinalizeCurrentSingleRace}
+                          />
+                        </div>
+                      )}
+                    {activeCareerSessionRef.current?.kind === 'race' &&
+                      careerDsHudSnapshot && (
+                        <div className="mt-1">
+                          <CareerDsHud snapshot={careerDsHudSnapshot} />
+                        </div>
+                      )}
                     {activeRadioState.length > 0 && (
                       <div
                         data-testid="hud-radio-announcements"
@@ -8355,6 +9231,8 @@ export default function App() {
         !isSeasonSetupOpen &&
         !isSeasonHubOpen &&
         !isSeasonSquadSelectOpen &&
+        !isCareerSetupOpen &&
+        !isCareerHubOpen &&
         !isRaceHistoryOpen &&
         !isRouteEditorOpen &&
         !isStandaloneRosterOpen &&
@@ -8363,6 +9241,9 @@ export default function App() {
           const activeSavedToursCount = countActiveStageRaceSlots(savedTourSlots);
           const activeSeasonsCount = countActiveSeasonSlots(seasonSlots);
           const careerSummary = computeCareerPalmares(trainerRaceHistory);
+          const careerSlotSummaries = careerSlots.map((slot, idx) =>
+            slot ? getCareerSlotSummary(slot, idx as CareerSlotIndex) : null
+          );
           return (
             <TitleHomeScreen
               tourDivision={tourDivision}
@@ -8370,6 +9251,10 @@ export default function App() {
               onStartSingleRace={() => {
                 activeSeasonSlotIndexRef.current = null;
                 setActiveSeasonSlotIndex(null);
+                activeCareerSlotIndexRef.current = null;
+                setActiveCareerSlotIndex(null);
+                activeCareerSessionRef.current = null;
+                clearEphemeralRosterOverrides();
                 setLatestSeasonResultLog(null);
                 setWizardFlow('single-race');
                 if (competitorMakeup === 'group-ride') {
@@ -8380,11 +9265,19 @@ export default function App() {
               onStartStageRace={() => {
                 activeSeasonSlotIndexRef.current = null;
                 setActiveSeasonSlotIndex(null);
+                activeCareerSlotIndexRef.current = null;
+                setActiveCareerSlotIndex(null);
+                activeCareerSessionRef.current = null;
+                clearEphemeralRosterOverrides();
                 setLatestSeasonResultLog(null);
                 setWizardFlow('stage-race');
                 setWizardStep('stage-race-stages');
               }}
               onStartSeason={() => {
+                activeCareerSlotIndexRef.current = null;
+                setActiveCareerSlotIndex(null);
+                activeCareerSessionRef.current = null;
+                clearEphemeralRosterOverrides();
                 const fresh = loadSeasonSlots();
                 seasonSlotsRef.current = fresh;
                 setSeasonSlots(fresh);
@@ -8392,9 +9285,17 @@ export default function App() {
                 setIsSeasonSetupOpen(true);
               }}
               activeSeasonsCount={activeSeasonsCount}
+              careerSlotSummaries={careerSlotSummaries}
+              onOpenCareerHub={handleOpenCareerHub}
+              onStartNewCareerInSlot={handleStartNewCareerInSlot}
+              onDeleteCareerSlot={handleDeleteCareerSlot}
               onStartTrainingRide={() => {
                 activeSeasonSlotIndexRef.current = null;
                 setActiveSeasonSlotIndex(null);
+                activeCareerSlotIndexRef.current = null;
+                setActiveCareerSlotIndex(null);
+                activeCareerSessionRef.current = null;
+                clearEphemeralRosterOverrides();
                 setLatestSeasonResultLog(null);
                 setWizardFlow('training-ride');
                 setWizardStep('route');
@@ -8462,6 +9363,29 @@ export default function App() {
           }}
           onReturnToTitle={() => {
             setIsSeasonHubOpen(false);
+          }}
+        />
+      )}
+
+      {/* Career Mode: New Rider Setup & Hub Modals */}
+      <CareerSetupModal
+        isOpen={isCareerSetupOpen}
+        slotIndex={careerSetupSlotIndex}
+        initialDivision={tourDivision === 'womens' ? 'women' : 'men'}
+        onConfirmNewCareer={handleConfirmNewCareer}
+        onClose={() => setIsCareerSetupOpen(false)}
+      />
+
+      {isCareerHubOpen && activeCareerSlotIndex !== null && careerSlots[activeCareerSlotIndex] && (
+        <CareerHubModal
+          isOpen={true}
+          career={careerSlots[activeCareerSlotIndex]!}
+          onUpdateCareer={handleUpdateCareer}
+          onLaunchCareerRace={handleLaunchCareerRace}
+          onLaunchCareerTraining={handleLaunchCareerTraining}
+          onReturnToTitle={() => {
+            setIsCareerHubOpen(false);
+            clearEphemeralRosterOverrides();
           }}
         />
       )}
@@ -9694,6 +10618,10 @@ export default function App() {
               ? handleReturnToSeasonHub
               : undefined
           }
+          careerRaceDebrief={latestCareerRaceDebrief}
+          onReturnToCareerHub={
+            activeCareerSessionRef.current ? handleReturnToCareerHub : undefined
+          }
           fitSummary={fitSummary}
           onDownloadFit={handleDownloadActiveFit}
           intervalsStatus={intervalsStatus}
@@ -9746,6 +10674,11 @@ export default function App() {
           seasonResultLog={latestSeasonResultLog}
           onReturnToSeasonHub={
             activeSeasonSlotIndex !== null ? handleReturnToSeasonHub : undefined
+          }
+          careerTrainingDebrief={latestCareerTrainingDebrief}
+          careerRaceDebrief={latestCareerRaceDebrief}
+          onReturnToCareerHub={
+            activeCareerSessionRef.current ? handleReturnToCareerHub : undefined
           }
           onRestartRace={() => {
             const restartMakeup: PelotonMakeup = isGroupRideRider(playerState)

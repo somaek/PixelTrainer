@@ -1,0 +1,1252 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import React, { useMemo, useState } from 'react';
+import {
+  Activity,
+  Award,
+  Calendar,
+  CheckCircle2,
+  Crown,
+  Dumbbell,
+  Play,
+  Shield,
+  SkipForward,
+  Trophy,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  applyBulkUp,
+  applyStatUpgrade,
+  BULK_UP_XP_COST,
+  computeCareerRiderRating,
+  getEffectiveCda,
+  getMaxWeightKg,
+  getMinHealthyWeightKg,
+  getStatUpgradeCost,
+  toTourDivision,
+  type StatKey,
+  type TrainingSessionType,
+} from '../career/careerProgression.ts';
+import {
+  materializeWorldRoster,
+  type CareerSaveState,
+  type CareerScheduleItem,
+  type CareerSeasonSummary,
+  type ContractOffer,
+} from '../career/careerState.ts';
+import {
+  buildCareerSeasonSchedule,
+  evaluateScheduleAction,
+  fastSimEvent,
+  refreshWorldsEligibility,
+} from '../career/careerCalendarAndFastSim.ts';
+import { runOffSeasonWorldTick } from '../career/worldEvolution.ts';
+import {
+  acceptContractOffer,
+  generateOffSeasonOffers,
+} from '../career/contractEngine.ts';
+import {
+  getCountryFlag,
+  getDefaultRosterForDivision,
+  getTeamPalette,
+} from '../game/roster.ts';
+import {
+  buildDefaultSeasonCalendar,
+  createNewSeasonSaveData,
+  getSortedSeasonRiderStandings,
+  getSortedSeasonTeamStandings,
+} from '../game/season.ts';
+import type { CourseRoute, SeasonCalendarEvent } from '../game/types.ts';
+import { soundManager } from '../game/audio.ts';
+
+export interface CareerTrainingLaunchRequest {
+  type: TrainingSessionType;
+  durationMinutes: number;
+  rodeWithTeamLeader: boolean;
+  targetEventId: string;
+  reconRoute?: CourseRoute;
+}
+
+interface CareerHubModalProps {
+  isOpen: boolean;
+  career: CareerSaveState | null;
+  onUpdateCareer: (next: CareerSaveState) => void;
+  onLaunchCareerRace: (item: CareerScheduleItem) => void;
+  onLaunchCareerTraining: (req: CareerTrainingLaunchRequest) => void;
+  onReturnToTitle: () => void;
+}
+
+type HubTab = 'rider' | 'calendar' | 'training' | 'standings';
+
+const STAT_META: Array<{ key: StatKey; label: string; unit: string }> = [
+  { key: 'criticalPower', label: 'Critical Power (CP)', unit: 'W' },
+  { key: 'wPrimeJoules', label: "W' Capacity", unit: 'J' },
+  { key: 'maxSprintPower', label: 'Max Sprint Power', unit: 'W' },
+  { key: 'personalCda', label: 'Personal Aero (CdA)', unit: 'm²' },
+  { key: 'weightKg', label: 'Race Weight', unit: 'kg' },
+];
+
+export const CareerHubModal: React.FC<CareerHubModalProps> = ({
+  isOpen,
+  career,
+  onUpdateCareer,
+  onLaunchCareerRace,
+  onLaunchCareerTraining,
+  onReturnToTitle,
+}) => {
+  const [activeTab, setActiveTab] = useState<HubTab>('rider');
+  const [skipPreviewId, setSkipPreviewId] = useState<string | null>(null);
+  const [lobbyMessage, setLobbyMessage] = useState<{ eventId: string; text: string; approved: boolean } | null>(null);
+  const [trainingDurationMin, setTrainingDurationMin] = useState<number>(45);
+  const [rideWithLeader, setRideWithLeader] = useState<boolean>(true);
+  const [workoutType, setWorkoutType] = useState<
+    'intervals_threshold' | 'intervals_vo2' | 'intervals_sprint'
+  >('intervals_threshold');
+  const [showHofConfirm, setShowHofConfirm] = useState<boolean>(false);
+
+  const tourDiv = career ? toTourDivision(career.division) : 'mens';
+  const baseRoster = useMemo(
+    () => getDefaultRosterForDivision(tourDiv),
+    [tourDiv]
+  );
+
+  const liveRoster = useMemo(() => {
+    if (!career) return [];
+    return materializeWorldRoster(baseRoster, career.worldRosterOverlay, career);
+  }, [baseRoster, career]);
+
+  const seasonCalendar = useMemo(
+    () => buildDefaultSeasonCalendar(tourDiv),
+    [tourDiv]
+  );
+
+  if (!isOpen || !career) return null;
+
+  const derived = computeCareerRiderRating(career.playerStats);
+  const effectiveCda = getEffectiveCda(career.playerStats);
+  const minHealthyKg = getMinHealthyWeightKg(career.playerStats);
+  const maxWeightKg = getMaxWeightKg(career.playerStats);
+  const palette = getTeamPalette(career.currentTeam, tourDiv);
+
+  const nextUpcomingEvent = career.schedule.find((s) => s.status === 'upcoming') ?? null;
+  const allEventsFinished =
+    career.schedule.length > 0 && career.schedule.every((s) => s.status !== 'upcoming');
+
+  const currentBlockUsed = nextUpcomingEvent?.trainingSessionsUsedInBlock ?? 0;
+  const dimReturnLabel =
+    currentBlockUsed < 2
+      ? '100% XP & Trust'
+      : currentBlockUsed < 4
+        ? '50% XP · No Trust'
+        : '20% XP · Recovery Capped';
+
+  const roleStandingLabel =
+    career.dsTrust >= 70
+      ? 'TEAM CAPTAIN'
+      : career.dsTrust >= 40
+        ? 'CO-LEADER'
+        : 'DOMESTIQUE';
+
+  const teammates = liveRoster
+    .filter((r) => r.team === career.currentTeam && r.id !== career.playerRiderId)
+    .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+  const squadLeaderName = teammates[0]?.name ?? 'Squad Leader';
+
+  const teamStandings = career.activeSeasonState
+    ? getSortedSeasonTeamStandings(career.activeSeasonState)
+    : [];
+  const riderStandings = career.activeSeasonState
+    ? getSortedSeasonRiderStandings(career.activeSeasonState)
+    : [];
+
+  const handleUpgrade = (stat: StatKey) => {
+    const res = applyStatUpgrade(
+      career.playerStats,
+      career.xpBank,
+      stat,
+      career.specificXpPools[stat] ?? 0
+    );
+    if (!res.applied) return;
+    soundManager.playClick();
+    onUpdateCareer({
+      ...career,
+      playerStats: res.stats,
+      xpBank: res.xpBank,
+      specificXpPools: {
+        ...career.specificXpPools,
+        [stat]: res.specificXpPool,
+      },
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleBulkUp = () => {
+    const res = applyBulkUp(career.playerStats, career.xpBank);
+    if (!res.applied) return;
+    soundManager.playClick();
+    onUpdateCareer({
+      ...career,
+      playerStats: res.stats,
+      xpBank: res.xpBank,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const findMatchingSeasonEvent = (item: CareerScheduleItem): SeasonCalendarEvent | undefined => {
+    return seasonCalendar.find(
+      (ev) => ev.title === item.eventName || item.eventId.startsWith(`season-${ev.eventIndex}-`)
+    );
+  };
+
+  const handleConfirmSkip = (item: CareerScheduleItem) => {
+    soundManager.playClick();
+    const evalRes = evaluateScheduleAction(career, item.eventId, 'skip', liveRoster, seasonCalendar);
+    const matchingCal = findMatchingSeasonEvent(item);
+    const simResult = fastSimEvent(
+      matchingCal ?? {
+        eventId: item.eventId,
+        eventName: item.eventName,
+        slotType: item.stageCount >= 8 ? 'grand-tour' : item.stageCount >= 3 ? 'stage-race' : item.tier === 1 ? 'monument' : 'classic',
+        stageCount: item.stageCount,
+        division: tourDiv,
+      },
+      liveRoster.filter((r) => r.id !== career.playerRiderId),
+      career.activeSeasonState?.fatiguedRiderIds ?? {},
+      career.seasonYear * 1009 + career.schedule.indexOf(item) * 37
+    );
+
+    // Apply fast-sim UCI points to activeSeasonState standings
+    let nextSeasonState = career.activeSeasonState;
+    const riderPtsLookup: Record<string, number> = {};
+    if (nextSeasonState) {
+      const nextRiderStandings = { ...nextSeasonState.riderStandings };
+      const nextTeamStandings = { ...nextSeasonState.teamStandings };
+
+      for (const [rid, pts] of Object.entries(simResult.riderPointsDelta)) {
+        const riderDef = liveRoster.find((r) => r.id === rid);
+        if (!riderDef) continue;
+        const prev = nextRiderStandings[rid];
+        nextRiderStandings[rid] = prev
+          ? { ...prev, points: prev.points + pts, eventsEntered: prev.eventsEntered + 1 }
+          : {
+              riderId: rid,
+              riderName: riderDef.name,
+              teamName: riderDef.team,
+              nationality: riderDef.nationality,
+              jerseyColor: getTeamPalette(riderDef.team, tourDiv).jersey,
+              rating: riderDef.rating ?? 70,
+              phenotype: riderDef.phenotype,
+              points: pts,
+              stageWins: 0,
+              classicWins: 0,
+              monumentWins: 0,
+              gcWins: 0,
+              sprintJerseys: 0,
+              komJerseys: 0,
+              podiums: 0,
+              eventsEntered: 1,
+              isUserTeam: riderDef.team === career.currentTeam,
+            };
+      }
+      for (const [team, pts] of Object.entries(simResult.teamPointsDelta)) {
+        const prev = nextTeamStandings[team];
+        const pal = getTeamPalette(team, tourDiv);
+        nextTeamStandings[team] = prev
+          ? { ...prev, points: prev.points + pts }
+          : {
+              teamName: team,
+              jerseyColor: pal.jersey,
+              accentColor: pal.accent,
+              points: pts,
+              stageWins: 0,
+              classicWins: 0,
+              monumentWins: 0,
+              gcWins: 0,
+              sprintJerseys: 0,
+              komJerseys: 0,
+              podiums: 0,
+              isUserTeam: team === career.currentTeam,
+            };
+      }
+      for (const [rid, st] of Object.entries(nextRiderStandings)) {
+        riderPtsLookup[rid] = st.points;
+      }
+      nextSeasonState = {
+        ...nextSeasonState,
+        riderStandings: nextRiderStandings,
+        teamStandings: nextTeamStandings,
+        updatedAt: Date.now(),
+      };
+    }
+
+    const updatedSchedule = refreshWorldsEligibility(
+      career.schedule.map((s) =>
+        s.eventId === item.eventId
+          ? { ...s, playerDecision: 'skip' as const, status: 'fast-simmed' as const }
+          : s
+      ),
+      career,
+      liveRoster,
+      riderPtsLookup
+    );
+
+    const nextFatigue = Math.max(0, Math.min(100, career.playerFatigue + (evalRes.fatigueDelta ?? -20)));
+    const nextTrust = Math.max(0, Math.min(100, career.dsTrust + (evalRes.dsTrustDelta ?? 0)));
+
+    setSkipPreviewId(null);
+    onUpdateCareer({
+      ...career,
+      schedule: updatedSchedule,
+      activeSeasonState: nextSeasonState,
+      playerFatigue: nextFatigue,
+      dsTrust: nextTrust,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleLobbyEnter = (item: CareerScheduleItem) => {
+    soundManager.playClick();
+    const res = evaluateScheduleAction(career, item.eventId, 'lobby-enter', liveRoster, seasonCalendar);
+    setLobbyMessage({ eventId: item.eventId, text: res.reason, approved: res.approved });
+    if (!res.approved) return;
+
+    const updatedSchedule = career.schedule.map((s) =>
+      s.eventId === item.eventId
+        ? {
+            ...s,
+            nominated: true,
+            inviteEligible: true,
+            playerDecision: 'pending' as const,
+            assignedRole: res.assignedRole ?? s.assignedRole,
+          }
+        : s
+    );
+    onUpdateCareer({
+      ...career,
+      schedule: updatedSchedule,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleTriggerOffSeason = () => {
+    soundManager.playClick();
+    const playerStanding = career.activeSeasonState?.riderStandings[career.playerRiderId];
+    const summary: CareerSeasonSummary = {
+      seasonYear: career.seasonYear,
+      team: career.currentTeam,
+      teamTier: career.currentTeamTier,
+      endRating: derived.rating,
+      uciPoints: playerStanding?.points ?? 0,
+      wins:
+        (playerStanding?.classicWins ?? 0) +
+        (playerStanding?.monumentWins ?? 0) +
+        (playerStanding?.gcWins ?? 0) +
+        (playerStanding?.stageWins ?? 0),
+      podiums: playerStanding?.podiums ?? 0,
+      jerseyWins: career.activeJerseys
+        .filter((j) => j.earnedSeasonYear === career.seasonYear)
+        .map((j) => j.type),
+      endDsTrust: career.dsTrust,
+      endReputation: career.reputation,
+    };
+
+    const nextYear = career.seasonYear + 1;
+    const tick = runOffSeasonWorldTick(
+      baseRoster,
+      career.worldRosterOverlay,
+      career.playerRiderId,
+      nextYear,
+      nextYear * 4099 + career.slotId.length * 17
+    );
+    const nextRoster = materializeWorldRoster(baseRoster, tick.nextOverlay, career);
+    const offers = generateOffSeasonOffers(career, nextRoster, summary, nextYear * 7919);
+
+    const headlines: string[] = [
+      ...tick.news.retired.slice(0, 3).map((r) => `${r.name} (${r.team}, age ${r.age}) retired.`),
+      ...tick.news.transfers
+        .slice(0, 4)
+        .map((t) => `${t.name}: ${t.fromTeam} → ${t.toTeam}`),
+    ];
+
+    onUpdateCareer({
+      ...career,
+      worldRosterOverlay: tick.nextOverlay,
+      careerHistory: [...career.careerHistory, summary],
+      pendingContractOffers: offers,
+      lastOffSeasonNews: {
+        seasonYear: nextYear,
+        retiredCount: tick.news.retired.length,
+        regensCount: tick.news.regens.length,
+        transfersCount: tick.news.transfers.length,
+        headlines,
+      },
+      updatedAt: Date.now(),
+    });
+    setActiveTab('standings');
+  };
+
+  const handleAcceptOffer = (offer: ContractOffer) => {
+    soundManager.playClick();
+    const nextYear = career.seasonYear + 1;
+    const accepted = acceptContractOffer(career, offer, nextYear, career.worldRosterOverlay);
+    const nextLiveRoster = materializeWorldRoster(baseRoster, accepted.worldRosterOverlay, accepted);
+    const nextCalendar = buildDefaultSeasonCalendar(tourDiv);
+    const nextSchedule = buildCareerSeasonSchedule(accepted, nextLiveRoster, nextCalendar);
+    const nextSeasonState = createNewSeasonSaveData({
+      slotIndex: 0,
+      seasonName: `${nextYear} ${accepted.playerName} Career`,
+      division: tourDiv,
+      userTeamName: accepted.currentTeam,
+      difficulty: 'normal',
+      calendar: nextCalendar,
+    });
+    onUpdateCareer({
+      ...accepted,
+      schedule: nextSchedule,
+      activeSeasonState: nextSeasonState,
+      updatedAt: Date.now(),
+    });
+    setActiveTab('calendar');
+  };
+
+  const handleRetireToHallOfFame = () => {
+    soundManager.playClick();
+    setShowHofConfirm(false);
+    onUpdateCareer({
+      ...career,
+      retired: true,
+      pendingContractOffers: null,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const totalCareerWins = career.careerHistory.reduce((s, h) => s + h.wins, 0);
+  const totalCareerPodiums = career.careerHistory.reduce((s, h) => s + h.podiums, 0);
+  const totalCareerUciPts = career.careerHistory.reduce((s, h) => s + h.uciPoints, 0);
+  const peakRating = Math.max(
+    derived.rating,
+    ...career.careerHistory.map((h) => h.endRating)
+  );
+
+  return (
+    <div
+      data-testid="career-hub-modal"
+      className="fixed inset-0 z-50 bg-[#070B14]/94 flex items-center justify-center p-2 sm:p-4 overflow-y-auto"
+    >
+      <div className="max-w-6xl w-full bg-[#121824] border-3 border-[#A855F7] shadow-[6px_6px_0px_#070B14] my-auto overflow-hidden flex flex-col max-h-[95vh]">
+        <div className="racing-stripe-bar" />
+
+        {/* Header */}
+        <div className="px-4 py-3 bg-[#1A2234] border-b-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-3 font-mono">
+          <div className="flex items-center gap-3 min-w-0">
+            <span
+              className="w-6 h-6 border-2 border-white shrink-0"
+              style={{ backgroundColor: palette.jersey }}
+            />
+            <div className="min-w-0">
+              <div className="font-pixel text-[10px] text-[#D8B4FE] uppercase tracking-wider flex flex-wrap items-center gap-1.5">
+                <span>{career.seasonYear} SEASON</span>
+                <span>·</span>
+                <span>{career.division === 'women' ? "WOMEN'S WT" : "MEN'S WT"}</span>
+                <span>·</span>
+                <span>TIER {career.currentTeamTier}</span>
+                {career.activeJerseys.map((j, idx) => (
+                  <span
+                    key={idx}
+                    className="px-1.5 py-0.5 bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700] text-[9px]"
+                  >
+                    {j.type === 'world' ? '🌈 WORLD CHAMP' : `${getCountryFlag(j.nationality)} NAT CHAMP`}
+                  </span>
+                ))}
+              </div>
+              <h2 className="font-pixel text-base sm:text-lg text-[#FFD700] truncate">
+                {getCountryFlag(career.nationality)} {career.playerName} · {career.currentTeam}
+              </h2>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="px-2.5 py-1 bg-[#121824] border border-[#FFD700]/70 font-pixel text-xs text-[#FFD700]">
+              {derived.rating.toFixed(1)} ★
+            </div>
+            <div className="px-2.5 py-1 bg-[#121824] border border-[#00E5FF]/60 text-xs font-bold text-[#00E5FF] tabular-nums">
+              {career.xpBank} FLEX XP
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                soundManager.playClick();
+                onReturnToTitle();
+              }}
+              className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#2C3B59] text-slate-200 hover:text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" /> TITLE
+            </button>
+          </div>
+        </div>
+
+        {/* Navigation Tabs */}
+        <div className="px-4 py-2 bg-[#141C2B] border-b-2 border-[#2C3B59] flex flex-wrap gap-2 font-pixel text-[10px]">
+          {([
+            { id: 'rider', label: 'RIDER & UPGRADE LAB', icon: Dumbbell },
+            { id: 'calendar', label: 'CALENDAR & NEXT EVENT', icon: Calendar },
+            { id: 'training', label: 'TEAM TRAINING & Z2', icon: Activity },
+            { id: 'standings', label: 'STANDINGS & CONTRACTS', icon: Trophy },
+          ] as const).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              data-testid={`career-tab-${id}`}
+              onClick={() => {
+                soundManager.playClick();
+                setActiveTab(id);
+              }}
+              className={`px-3 py-1.5 border-2 flex items-center gap-1.5 cursor-pointer transition-colors ${
+                activeTab === id
+                  ? 'bg-[#A855F7]/25 border-[#D8B4FE] text-white'
+                  : 'bg-[#1A2234] border-[#2C3B59] text-slate-400 hover:text-white'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{label}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Main Content */}
+        <div className="p-4 overflow-y-auto cp-scrollbar flex-1 font-mono space-y-4">
+          {career.retired && (
+            <div className="p-4 bg-[#FFD700]/15 border-2 border-[#FFD700] text-center space-y-2">
+              <div className="font-pixel text-base text-[#FFD700] flex items-center justify-center gap-2">
+                <Crown className="w-5 h-5" /> HALL OF FAME CAREER COMPLETE
+              </div>
+              <div className="text-xs text-slate-200">
+                {career.careerHistory.length} Seasons · Peak Rating {peakRating.toFixed(1)} · {totalCareerWins} Wins · {totalCareerPodiums} Podiums · {totalCareerUciPts} UCI Pts
+              </div>
+            </div>
+          )}
+
+          {/* TAB 1: RIDER & UPGRADE LAB */}
+          {activeTab === 'rider' && (
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* Rider Bio, Fatigue & DS Trust */}
+              <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">AGE / PHENOTYPE</span>
+                  <span className="text-white font-bold">
+                    {career.age} · {career.phenotype}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">EFFECTIVE CdA</span>
+                  <span className="text-emerald-300 font-bold tabular-nums">
+                    {effectiveCda.toFixed(3)} m² ({career.playerStats.personalCda.toFixed(3)} − {career.playerStats.teamAeroBonus.toFixed(3)})
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">REPUTATION</span>
+                  <span className="text-[#00E5FF] font-bold tabular-nums">{career.reputation}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-400">CONTRACT LEFT</span>
+                  <span className="text-white font-bold">{career.contractYearsRemaining} yr</span>
+                </div>
+
+                {/* Fatigue */}
+                <div>
+                  <div className="flex justify-between text-[11px] mb-1">
+                    <span className="text-slate-400 font-bold">FATIGUE</span>
+                    <span className="text-white font-bold tabular-nums">
+                      {Math.round(career.playerFatigue)} / 100
+                    </span>
+                  </div>
+                  <div className="h-2.5 bg-[#121824] border border-[#2C3B59] overflow-hidden">
+                    <div
+                      className={`h-full ${
+                        career.playerFatigue >= 75
+                          ? 'bg-red-400'
+                          : career.playerFatigue >= 40
+                            ? 'bg-amber-400'
+                            : 'bg-emerald-400'
+                      }`}
+                      style={{ width: `${Math.min(100, career.playerFatigue)}%` }}
+                    />
+                  </div>
+                </div>
+
+                {/* DS Trust Meter */}
+                <div className="pt-2 border-t border-[#2C3B59]">
+                  <div className="flex justify-between text-[11px] mb-1">
+                    <span className="text-[#FFD700] font-bold flex items-center gap-1">
+                      <Shield className="w-3.5 h-3.5" /> DS TRUST
+                    </span>
+                    <span className="text-white font-bold tabular-nums">
+                      {career.dsTrust} / 100 · {roleStandingLabel}
+                    </span>
+                  </div>
+                  <div className="relative h-3 bg-[#121824] border border-[#2C3B59] overflow-hidden flex">
+                    <div className="w-[40%] h-full border-r border-slate-500/70 bg-slate-700/20" />
+                    <div className="w-[30%] h-full border-r border-slate-500/70 bg-cyan-700/15" />
+                    <div className="w-[30%] h-full bg-amber-500/15" />
+                    <div
+                      className="absolute inset-y-0 left-0 bg-[#FFD700]/80"
+                      style={{ width: `${Math.min(100, Math.max(0, career.dsTrust))}%` }}
+                    />
+                  </div>
+                  <div className="flex justify-between text-[9px] text-slate-400 mt-1">
+                    <span>0–39 Dom</span>
+                    <span>40–69 Co-Ldr</span>
+                    <span>70–100 Capt</span>
+                  </div>
+                </div>
+
+                {/* Training Focus */}
+                <div className="pt-2 border-t border-[#2C3B59]">
+                  <label className="block text-[10px] text-slate-400 uppercase font-bold mb-1">
+                    Training Focus
+                  </label>
+                  <select
+                    value={career.trainingFocus}
+                    onChange={(e) => {
+                      soundManager.playClick();
+                      onUpdateCareer({
+                        ...career,
+                        trainingFocus: e.target.value as StatKey,
+                        updatedAt: Date.now(),
+                      });
+                    }}
+                    className="w-full px-2.5 py-1.5 bg-[#121824] border-2 border-[#2C3B59] text-white text-xs outline-none"
+                  >
+                    {STAT_META.map((m) => (
+                      <option key={m.key} value={m.key}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {career.hallOfFameEligible && !career.retired && (
+                  <button
+                    type="button"
+                    onClick={() => setShowHofConfirm(true)}
+                    className="w-full py-2 bg-[#FFD700]/20 hover:bg-[#FFD700]/30 border-2 border-[#FFD700] text-[#FFD700] text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <Crown className="w-4 h-4" /> RETIRE TO HALL OF FAME
+                  </button>
+                )}
+              </div>
+
+              {/* Upgrade Lab (2 cols) */}
+              <div className="lg:col-span-2 bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2C3B59]">
+                  <div className="font-pixel text-xs text-[#FFD700]">STAT UPGRADE LAB</div>
+                  <div className="text-xs text-[#00E5FF] font-bold">
+                    Flex Bank: {career.xpBank} XP
+                  </div>
+                </div>
+
+                {STAT_META.map(({ key, label, unit }) => {
+                  const info = getStatUpgradeCost(career.playerStats, key);
+                  const specific = career.specificXpPools[key] ?? 0;
+                  const canAfford = !info.maxed && specific + career.xpBank >= info.cost;
+                  const curVal =
+                    key === 'personalCda'
+                      ? career.playerStats.personalCda.toFixed(3)
+                      : key === 'weightKg'
+                        ? career.playerStats.weightKg.toFixed(1)
+                        : career.playerStats[key];
+                  const stepLabel =
+                    info.step > 0 ? `+${info.step} ${unit}` : `${info.step} ${unit}`;
+
+                  return (
+                    <div
+                      key={key}
+                      className="p-2.5 bg-[#121824] border border-[#2C3B59] flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="min-w-[170px]">
+                        <div className="text-xs font-bold text-white">{label}</div>
+                        <div className="text-[10px] text-slate-400">
+                          Specific Pool: <b className="text-[#00E5FF]">{specific} XP</b>
+                          {key === 'weightKg' && ` · Floor ${minHealthyKg} kg`}
+                        </div>
+                      </div>
+                      <div className="font-bold text-sm text-[#FFD700] tabular-nums">
+                        {curVal} {unit}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {key === 'weightKg' && career.playerStats.weightKg < maxWeightKg && (
+                          <button
+                            type="button"
+                            disabled={career.xpBank < BULK_UP_XP_COST || career.retired}
+                            onClick={handleBulkUp}
+                            className={`px-2 py-1.5 border text-[10px] font-bold cursor-pointer ${
+                              career.xpBank >= BULK_UP_XP_COST && !career.retired
+                                ? 'bg-[#1A2234] border-[#00E5FF]/70 text-[#00E5FF] hover:bg-[#222D44]'
+                                : 'bg-[#1A2234]/50 border-[#2C3B59] text-slate-500 cursor-not-allowed'
+                            }`}
+                          >
+                            Bulk +0.2kg ({BULK_UP_XP_COST})
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!canAfford || career.retired}
+                          onClick={() => handleUpgrade(key)}
+                          className={`px-3 py-1.5 border-2 text-[11px] font-bold min-w-[130px] cursor-pointer ${
+                            info.maxed
+                              ? 'bg-[#1A2234] border-[#2C3B59] text-slate-500 cursor-not-allowed'
+                              : canAfford && !career.retired
+                                ? 'bg-[#00E5FF] border-[#7DF9FF] text-[#121824] hover:bg-[#33ecff]'
+                                : 'bg-[#1A2234] border-[#2C3B59] text-slate-400 cursor-not-allowed'
+                          }`}
+                        >
+                          {info.maxed ? 'MAXED' : `${stepLabel} · ${info.cost} XP`}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: CALENDAR & NEXT EVENT */}
+          {activeTab === 'calendar' && (
+            <div className="space-y-2.5">
+              {allEventsFinished && !career.retired && (
+                <div className="p-3 bg-[#FFD700]/15 border-2 border-[#FFD700] flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[#FFD700]">
+                    All {career.seasonYear} events complete! Ready for Off-Season Aging, Transfers &amp; Contract Offers.
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="career-start-offseason-btn"
+                    onClick={handleTriggerOffSeason}
+                    className="px-4 py-1.5 bg-[#FFD700] text-[#121824] font-pixel text-[10px] font-bold border-2 border-[#FFF3A0] cursor-pointer"
+                  >
+                    ENTER OFF-SEASON →
+                  </button>
+                </div>
+              )}
+
+              {career.schedule.map((item) => {
+                const isNext = nextUpcomingEvent?.eventId === item.eventId;
+                const skipPreview =
+                  skipPreviewId === item.eventId
+                    ? evaluateScheduleAction(career, item.eventId, 'skip', liveRoster, seasonCalendar)
+                    : null;
+                const lobbyFeedback =
+                  lobbyMessage?.eventId === item.eventId ? lobbyMessage : null;
+
+                return (
+                  <div
+                    key={item.eventId}
+                    className={`p-3 border-2 flex flex-col gap-2 ${
+                      isNext
+                        ? 'bg-[#1E2940] border-[#FFD700]'
+                        : item.status !== 'upcoming'
+                          ? 'bg-[#121824]/70 border-[#2C3B59]/70 opacity-80'
+                          : 'bg-[#1A2234] border-[#2C3B59]'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5 mb-0.5 text-[10px] font-bold">
+                          <span className="px-1.5 py-0.5 bg-[#121824] border border-[#2C3B59] text-[#00E5FF]">
+                            {item.kind === 'nationals'
+                              ? 'NATIONALS'
+                              : item.kind === 'worlds'
+                                ? 'WORLDS'
+                                : `TIER ${item.tier}`}
+                          </span>
+                          <span className="px-1.5 py-0.5 bg-[#121824] border border-[#2C3B59] text-slate-300">
+                            {item.stageCount} {item.stageCount === 1 ? 'DAY' : 'STAGES'}
+                          </span>
+                          {item.nominated ? (
+                            <span className="px-1.5 py-0.5 bg-emerald-500/20 border border-emerald-400/70 text-emerald-200">
+                              {item.mandatoryByDs ? 'DS MANDATORY' : 'NOMINATED'} · {item.assignedRole.toUpperCase()}
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 bg-slate-700/40 border border-slate-500 text-slate-300">
+                              {item.kind === 'worlds' && !item.inviteEligible ? 'NOT QUALIFIED' : 'NOT SELECTED'}
+                            </span>
+                          )}
+                          {item.reconBuffActive && (
+                            <span className="px-1.5 py-0.5 bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700]">
+                              <Award className="w-3 h-3 inline mr-0.5" /> -0.002 m² RECON
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-bold text-sm text-white truncate">
+                          {item.eventName}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {item.status !== 'upcoming' ? (
+                          <span className="px-2 py-1 bg-[#121824] border border-emerald-400/60 text-emerald-300 text-[10px] font-bold flex items-center gap-1 uppercase">
+                            <CheckCircle2 className="w-3 h-3" /> {item.status}
+                          </span>
+                        ) : (
+                          <>
+                            {item.nominated && item.inviteEligible && !career.retired && (
+                              <button
+                                type="button"
+                                disabled={!isNext}
+                                onClick={() => {
+                                  soundManager.playClick();
+                                  onLaunchCareerRace(item);
+                                }}
+                                className={`px-3 py-1.5 border-2 text-[11px] font-bold flex items-center gap-1 cursor-pointer ${
+                                  isNext
+                                    ? 'bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d]'
+                                    : 'bg-[#121824] border-[#2C3B59] text-slate-500 cursor-not-allowed'
+                                }`}
+                              >
+                                <Play className="w-3.5 h-3.5" /> ENTER RACE
+                              </button>
+                            )}
+                            {!item.nominated && item.status === 'upcoming' && !career.retired && (
+                              <button
+                                type="button"
+                                onClick={() => handleLobbyEnter(item)}
+                                className="px-2.5 py-1.5 bg-[#00E5FF]/20 hover:bg-[#00E5FF]/35 border border-[#00E5FF] text-[#00E5FF] text-[10px] font-bold cursor-pointer"
+                              >
+                                LOBBY DS
+                              </button>
+                            )}
+                            {isNext && !career.retired && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  soundManager.playClick();
+                                  setSkipPreviewId(skipPreviewId === item.eventId ? null : item.eventId);
+                                }}
+                                className="px-2.5 py-1.5 bg-[#121824] hover:bg-[#243049] border border-[#2C3B59] text-slate-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                              >
+                                <SkipForward className="w-3 h-3" /> SKIP / REST
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    {skipPreview && (
+                      <div className="p-2 bg-[#121824] border border-amber-400/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-200">
+                          {skipPreview.reason} Fatigue <b className="text-emerald-300">{skipPreview.fatigueDelta}</b> · DS Trust{' '}
+                          <b className={(skipPreview.dsTrustDelta ?? 0) < 0 ? 'text-red-300' : 'text-emerald-300'}>
+                            {skipPreview.dsTrustDelta}
+                          </b>
+                        </span>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmSkip(item)}
+                            className="px-2.5 py-1 bg-amber-500 text-[#121824] font-bold text-[10px] cursor-pointer"
+                          >
+                            CONFIRM SKIP &amp; FAST-SIM
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSkipPreviewId(null)}
+                            className="px-2 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[10px] cursor-pointer"
+                          >
+                            CANCEL
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {lobbyFeedback && (
+                      <div
+                        className={`px-2 py-1 border text-[11px] ${
+                          lobbyFeedback.approved
+                            ? 'bg-emerald-500/15 border-emerald-400/70 text-emerald-200'
+                            : 'bg-red-500/15 border-red-400/70 text-red-200'
+                        }`}
+                      >
+                        {lobbyFeedback.text}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* TAB 3: TEAM TRAINING & Z2 LAB */}
+          {activeTab === 'training' && (
+            <div className="space-y-4">
+              <div className="p-3 bg-[#1A2234] border-2 border-[#00E5FF]/60 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div>
+                  <div className="font-pixel text-[10px] text-[#00E5FF]">
+                    CURRENT BLOCK · {currentBlockUsed} SESSION{currentBlockUsed === 1 ? '' : 'S'} USED
+                  </div>
+                  <div className="text-slate-200 mt-0.5">
+                    Return Tier: <b className="text-[#FFD700]">{dimReturnLabel}</b> (resets after each race)
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1">
+                    {[20, 30, 45, 60].map((min) => (
+                      <button
+                        key={min}
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setTrainingDurationMin(min);
+                        }}
+                        className={`px-2 py-1 border text-[11px] font-bold cursor-pointer ${
+                          trainingDurationMin === min
+                            ? 'bg-[#00E5FF] border-[#7DF9FF] text-[#121824]'
+                            : 'bg-[#121824] border-[#2C3B59] text-slate-300'
+                        }`}
+                      >
+                        {min}m
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rideWithLeader}
+                      onChange={(e) => setRideWithLeader(e.target.checked)}
+                    />
+                    <Users className="w-3.5 h-3.5 text-[#FFD700]" />
+                    <span>Ride w/ {squadLeaderName} (+Trust)</span>
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {/* Z2 Base */}
+                <div className="p-4 bg-[#1A2234] border-2 border-emerald-400/70 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="font-pixel text-xs text-emerald-300 mb-1">
+                      TEAM Z2 BASE / COFFEE RIDE
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      Steady 55–75% CP endurance ride. Recovers fatigue when disciplined, awards CP XP + Team Chemistry Trust.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!nextUpcomingEvent || career.retired}
+                    onClick={() => {
+                      soundManager.playClick();
+                      onLaunchCareerTraining({
+                        type: 'z2_group',
+                        durationMinutes: trainingDurationMin,
+                        rodeWithTeamLeader: rideWithLeader,
+                        targetEventId: nextUpcomingEvent?.eventId ?? '',
+                      });
+                    }}
+                    className="w-full py-2 bg-emerald-400 hover:bg-emerald-300 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    LAUNCH Z2 RIDE ({trainingDurationMin}m) →
+                  </button>
+                </div>
+
+                {/* Chaingang */}
+                <div className="p-4 bg-[#1A2234] border-2 border-[#00E5FF]/70 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="font-pixel text-xs text-[#00E5FF] mb-1">
+                      TEAM CHAINGANG
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      High-tempo rotating paceline. Earn W&apos; &amp; Flex XP plus Through-and-Off rotation micro-objectives.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!nextUpcomingEvent || career.retired}
+                    onClick={() => {
+                      soundManager.playClick();
+                      onLaunchCareerTraining({
+                        type: 'chaingang',
+                        durationMinutes: trainingDurationMin,
+                        rodeWithTeamLeader: rideWithLeader,
+                        targetEventId: nextUpcomingEvent?.eventId ?? '',
+                      });
+                    }}
+                    className="w-full py-2 bg-[#00E5FF] hover:bg-[#33ecff] text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    LAUNCH CHAINGANG ({trainingDurationMin}m) →
+                  </button>
+                </div>
+
+                {/* Structured Workout */}
+                <div className="p-4 bg-[#1A2234] border-2 border-orange-400/70 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="font-pixel text-xs text-orange-300 mb-1.5">
+                      STRUCTURED WORKOUT
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 mb-2">
+                      {([
+                        { id: 'intervals_threshold', label: 'Threshold (CP)' },
+                        { id: 'intervals_vo2', label: "VO2 (W')" },
+                        { id: 'intervals_sprint', label: 'Sprint' },
+                      ] as const).map((w) => (
+                        <button
+                          key={w.id}
+                          type="button"
+                          onClick={() => setWorkoutType(w.id)}
+                          className={`px-2 py-1 border text-[10px] font-bold cursor-pointer ${
+                            workoutType === w.id
+                              ? 'bg-orange-400 text-[#121824] border-orange-200'
+                              : 'bg-[#121824] text-slate-300 border-[#2C3B59]'
+                          }`}
+                        >
+                          {w.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      Focused interval target earning high specific XP into your selected energy system.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!nextUpcomingEvent || career.retired}
+                    onClick={() => {
+                      soundManager.playClick();
+                      onLaunchCareerTraining({
+                        type: workoutType,
+                        durationMinutes: trainingDurationMin,
+                        rodeWithTeamLeader: false,
+                        targetEventId: nextUpcomingEvent?.eventId ?? '',
+                      });
+                    }}
+                    className="w-full py-2 bg-orange-400 hover:bg-orange-300 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    LAUNCH WORKOUT ({trainingDurationMin}m) →
+                  </button>
+                </div>
+
+                {/* Course Recon */}
+                <div className="p-4 bg-[#1A2234] border-2 border-[#FFD700]/75 flex flex-col justify-between gap-3">
+                  <div>
+                    <div className="font-pixel text-xs text-[#FFD700] mb-1">
+                      COURSE RECON RIDE
+                    </div>
+                    <p className="text-xs text-slate-300">
+                      Preview <b>{nextUpcomingEvent?.eventName ?? 'Next Event'}</b>. Hold 60–80% CP for ≥15m to earn a{' '}
+                      <b className="text-[#FFD700]">-0.002 m² CdA Recon Buff</b> for the race.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!nextUpcomingEvent || career.retired}
+                    onClick={() => {
+                      soundManager.playClick();
+                      const cal = nextUpcomingEvent ? findMatchingSeasonEvent(nextUpcomingEvent) : undefined;
+                      onLaunchCareerTraining({
+                        type: 'recon',
+                        durationMinutes: trainingDurationMin,
+                        rodeWithTeamLeader: rideWithLeader,
+                        targetEventId: nextUpcomingEvent?.eventId ?? '',
+                        reconRoute: cal?.route ?? cal?.tour?.stages?.[0]?.route ?? undefined,
+                      });
+                    }}
+                    className="w-full py-2 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    LAUNCH RECON ({trainingDurationMin}m) →
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 4: STANDINGS, WORLD NEWS & OFF-SEASON CONTRACTS */}
+          {activeTab === 'standings' && (
+            <div className="space-y-4">
+              {/* Off-Season Contracts */}
+              {career.pendingContractOffers && career.pendingContractOffers.length > 0 && !career.retired && (
+                <div className="p-3 bg-[#1A2234] border-2 border-[#FFD700] space-y-2.5">
+                  <div className="font-pixel text-xs text-[#FFD700] flex items-center gap-1.5">
+                    <Zap className="w-4 h-4" />
+                    {career.seasonYear + 1} OFF-SEASON CONTRACT OFFERS
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {career.pendingContractOffers.map((offer) => (
+                      <div
+                        key={offer.id}
+                        className="p-3 bg-[#121824] border-2 border-[#2C3B59] hover:border-[#00E5FF] flex flex-col justify-between gap-2"
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2 text-[10px] font-bold mb-1">
+                            <span className="px-1.5 py-0.5 bg-[#A855F7]/20 border border-[#D8B4FE]/60 text-[#E9D5FF] uppercase">
+                              {offer.offerType}
+                            </span>
+                            <span className="text-[#00E5FF]">
+                              Tier {offer.teamTier} · -{offer.aeroBonus.toFixed(3)} m²
+                            </span>
+                          </div>
+                          <div className="font-bold text-sm text-white">{offer.team}</div>
+                          <div className="text-[11px] text-[#FFD700] mt-0.5">
+                            {offer.promisedRole.toUpperCase()} · Start Trust {offer.startingDsTrust} · {offer.years} yr
+                          </div>
+                          <p className="text-[11px] text-slate-300 mt-1">{offer.pitch}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleAcceptOffer(offer)}
+                          className="w-full py-1.5 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-pixel text-[10px] font-bold cursor-pointer"
+                        >
+                          SIGN WITH {offer.team.toUpperCase()}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Standings */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3">
+                  <div className="font-pixel text-[10px] text-[#FFD700] mb-2">
+                    INDIVIDUAL UCI STANDINGS (TOP 15)
+                  </div>
+                  <div className="space-y-1 text-xs max-h-[260px] overflow-y-auto cp-scrollbar">
+                    {riderStandings.slice(0, 15).map((r, i) => (
+                      <div
+                        key={r.riderId}
+                        className={`px-2 py-1 flex items-center justify-between gap-2 ${
+                          r.riderId === career.playerRiderId
+                            ? 'bg-[#A855F7]/25 border border-[#D8B4FE]'
+                            : 'bg-[#121824]'
+                        }`}
+                      >
+                        <span className="truncate">
+                          <b className="text-slate-400 mr-1.5">#{i + 1}</b>
+                          {getCountryFlag(r.nationality)} {r.riderName}
+                        </span>
+                        <span className="text-[#00E5FF] font-bold tabular-nums shrink-0">
+                          {r.points} pts
+                        </span>
+                      </div>
+                    ))}
+                    {riderStandings.length === 0 && (
+                      <div className="text-slate-400 text-xs py-4 text-center">
+                        Complete or skip your first race to populate UCI standings.
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3">
+                  <div className="font-pixel text-[10px] text-[#00E5FF] mb-2">
+                    TEAM UCI STANDINGS (TOP 12)
+                  </div>
+                  <div className="space-y-1 text-xs max-h-[260px] overflow-y-auto cp-scrollbar">
+                    {teamStandings.slice(0, 12).map((t, i) => (
+                      <div
+                        key={t.teamName}
+                        className={`px-2 py-1 flex items-center justify-between gap-2 ${
+                          t.teamName === career.currentTeam
+                            ? 'bg-[#FFD700]/15 border border-[#FFD700]'
+                            : 'bg-[#121824]'
+                        }`}
+                      >
+                        <span className="truncate">
+                          <b className="text-slate-400 mr-1.5">#{i + 1}</b>
+                          {t.teamName}
+                        </span>
+                        <span className="text-[#FFD700] font-bold tabular-nums shrink-0">
+                          {t.points} pts
+                        </span>
+                      </div>
+                    ))}
+                    {teamStandings.length === 0 && (
+                      <div className="text-slate-400 text-xs py-4 text-center">
+                        No team points recorded yet this season.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* World News & History */}
+              {(career.lastOffSeasonNews || career.careerHistory.length > 0) && (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {career.lastOffSeasonNews && (
+                    <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3 text-xs space-y-1.5">
+                      <div className="font-pixel text-[10px] text-[#D8B4FE]">
+                        {career.lastOffSeasonNews.seasonYear} WORLD NEWS
+                      </div>
+                      <div className="text-slate-300">
+                        {career.lastOffSeasonNews.retiredCount} Retirements · {career.lastOffSeasonNews.regensCount} Neo-Pro Regens · {career.lastOffSeasonNews.transfersCount} Transfers
+                      </div>
+                      <ul className="list-disc list-inside text-[11px] text-slate-300 space-y-0.5">
+                        {career.lastOffSeasonNews.headlines.map((h, i) => (
+                          <li key={i}>{h}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {career.careerHistory.length > 0 && (
+                    <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3 text-xs space-y-1.5">
+                      <div className="font-pixel text-[10px] text-[#FFD700]">
+                        CAREER HISTORY
+                      </div>
+                      {career.careerHistory.map((h) => (
+                        <div
+                          key={h.seasonYear}
+                          className="px-2 py-1 bg-[#121824] flex flex-wrap justify-between gap-2"
+                        >
+                          <span>
+                            <b>{h.seasonYear}</b> · {h.team} (T{h.teamTier})
+                          </span>
+                          <span className="text-[#FFD700] tabular-nums">
+                            {h.endRating.toFixed(1)}★ · {h.wins}W · {h.uciPoints}pts
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Hall of Fame confirmation overlay */}
+      {showHofConfirm && (
+        <div className="fixed inset-0 z-60 bg-[#070B14]/85 flex items-center justify-center p-4 font-mono">
+          <div className="max-w-md w-full bg-[#121824] border-3 border-[#FFD700] p-5 space-y-3 text-center shadow-[6px_6px_0px_#070B14]">
+            <Crown className="w-8 h-8 text-[#FFD700] mx-auto" />
+            <h3 className="font-pixel text-sm text-[#FFD700]">RETIRE TO HALL OF FAME?</h3>
+            <p className="text-xs text-slate-300">
+              Lock in your legacy: {career.careerHistory.length} Seasons, Peak Rating {peakRating.toFixed(1)}, {totalCareerWins} Wins, {totalCareerPodiums} Podiums, {totalCareerUciPts} UCI Pts.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleRetireToHallOfFame}
+                className="flex-1 py-2 bg-[#FFD700] text-[#121824] font-pixel text-[10px] font-bold cursor-pointer"
+              >
+                CONFIRM RETIRE
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowHofConfirm(false)}
+                className="flex-1 py-2 bg-[#1A2234] border border-[#2C3B59] text-slate-200 font-pixel text-[10px] cursor-pointer"
+              >
+                CANCEL
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

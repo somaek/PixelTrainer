@@ -109,6 +109,14 @@ export interface ContractOffer {
   pitch: string;
 }
 
+export interface CareerOffSeasonNewsSummary {
+  seasonYear: number;
+  retiredCount: number;
+  regensCount: number;
+  transfersCount: number;
+  headlines: string[];
+}
+
 export interface CareerSaveState {
   version: 1;
   slotId: string;
@@ -138,6 +146,8 @@ export interface CareerSaveState {
   pendingContractOffers: ContractOffer[] | null;
   hallOfFameEligible: boolean;
   retired: boolean;
+  updatedAt?: number;
+  lastOffSeasonNews?: CareerOffSeasonNewsSummary | null;
 }
 
 export interface CreateNewCareerInput {
@@ -517,6 +527,8 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
     pendingContractOffers: null,
     hallOfFameEligible: originCfg.startingAge >= 33,
     retired: false,
+    updatedAt: Date.now(),
+    lastOffSeasonNews: null,
   };
 }
 

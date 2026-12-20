@@ -5,6 +5,11 @@
 
 import React from 'react';
 import {
+  CareerDebriefCard,
+  type CareerRaceDebriefData,
+  type CareerTrainingDebriefData,
+} from './CareerDebriefCard.tsx';
+import {
   ChaingangIntensity,
   DifficultyLevel,
   RiderState,
@@ -689,6 +694,9 @@ interface VictoryModalProps {
   onConnectStrava?: () => void;
   seasonResultLog?: SeasonEventResultLog | null;
   onReturnToSeasonHub?: () => void;
+  careerTrainingDebrief?: CareerTrainingDebriefData | null;
+  careerRaceDebrief?: CareerRaceDebriefData | null;
+  onReturnToCareerHub?: () => void;
   chaingangSmoothnessScore?: number | null;
   chaingangIntensity?: ChaingangIntensity;
 }
@@ -720,6 +728,9 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   onConnectStrava,
   seasonResultLog,
   onReturnToSeasonHub,
+  careerTrainingDebrief = null,
+  careerRaceDebrief = null,
+  onReturnToCareerHub,
   chaingangSmoothnessScore = null,
   chaingangIntensity,
 }) => {
@@ -967,6 +978,14 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
           )}
 
           {/* Season Mode Points & Fatigue Summary Banner */}
+          {(careerTrainingDebrief || careerRaceDebrief) && (
+            <CareerDebriefCard
+              training={careerTrainingDebrief}
+              race={careerRaceDebrief}
+              onReturnToCareerHub={onReturnToCareerHub}
+            />
+          )}
+
           {seasonResultLog && (
             <div
               data-testid="victory-season-result-banner"

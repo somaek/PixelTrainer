@@ -38,6 +38,11 @@ import {
   RefreshCw,
 } from 'lucide-react';
 
+import {
+  CareerDebriefCard,
+  type CareerRaceDebriefData,
+} from './CareerDebriefCard.tsx';
+
 interface TourResultsModalProps {
   saveData: StageRaceSaveData;
   stageResult: TourStageResult;
@@ -62,6 +67,8 @@ interface TourResultsModalProps {
   onConnectStrava?: () => void;
   seasonResultLog?: SeasonEventResultLog | null;
   onReturnToSeasonHub?: () => void;
+  careerRaceDebrief?: CareerRaceDebriefData | null;
+  onReturnToCareerHub?: () => void;
 }
 
 type ResultsTab = 'stage' | 'gc' | 'kom' | 'sprint' | 'teams';
@@ -90,6 +97,8 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
   onConnectStrava,
   seasonResultLog = null,
   onReturnToSeasonHub,
+  careerRaceDebrief = null,
+  onReturnToCareerHub,
 }) => {
   const [activeTab, setActiveTab] = useState<ResultsTab>(isFinalTourStage ? 'gc' : 'stage');
   const [downloadedFilename, setDownloadedFilename] = useState<string | null>(null);
@@ -531,6 +540,13 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
           </div>
 
           {/* Season Mode Points & Fatigue Summary Strip */}
+          {careerRaceDebrief && (
+            <CareerDebriefCard
+              race={careerRaceDebrief}
+              onReturnToCareerHub={isFinalTourStage ? onReturnToCareerHub : undefined}
+            />
+          )}
+
           {seasonResultLog && (
             <div
               data-testid="tour-season-points-banner"

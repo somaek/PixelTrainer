@@ -37,6 +37,7 @@ export const HEAVY_STORAGE_KEYS = [
   'velopixel_saved_stage_races_v1',
   'velopixel_stage_race_slots_v1',
   'velopixel_season_slots_v1',
+  'velopixel_career_slots_v1',
   'velopixel_saved_rides_v1',
   'velopixel_trainer_race_history_v1',
   'velopixel_fit_backup_v1',
@@ -637,6 +638,7 @@ export function createAppStorageController(options?: {
     const careerSavesBytes =
       measureHeavyKeyBytes('velopixel_stage_race_slots_v1') +
       measureHeavyKeyBytes('velopixel_season_slots_v1') +
+      measureHeavyKeyBytes('velopixel_career_slots_v1') +
       measureHeavyKeyBytes('velopixel_stage_race_save_v1') +
       measureHeavyKeyBytes('velopixel_stage_race_womens_v1');
 
@@ -690,7 +692,7 @@ export function createAppStorageController(options?: {
       },
       {
         id: 'career-saves',
-        label: 'Stage Race & Season Saves',
+        label: 'Stage Race, Season & Career Saves',
         bytes: careerSavesBytes,
         clearable: false,
       },

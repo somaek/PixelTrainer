@@ -84,6 +84,14 @@ import {
 } from './roster.ts';
 import { ProRiderDefinition } from './rosterData.ts';
 import { appHybridStorage, flushAppStorageWrites } from './appStorage.ts';
+import {
+  CAREER_SLOT_COUNT,
+  CAREER_SLOTS_STORAGE_KEY,
+  countActiveCareerSlots,
+  createEmptyCareerSlots,
+  isValidCareerSaveState,
+  type CareerSaveSlots,
+} from '../career/careerStorage.ts';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata'];
 
@@ -124,6 +132,7 @@ export interface CloudSaveBundle {
   stageRaceSaves: Record<TourDivision, StageRaceSaveData | null>;
   stageRaceSlots?: StageRaceSaveSlots;
   seasonSlots?: SeasonSaveSlots;
+  careerSlots?: CareerSaveSlots;
   savedSingleRides: SavedSingleRideData[];
   trainerRaceHistory: TrainerRaceRecord[];
   customRoutes: CourseRoute[];
@@ -138,6 +147,7 @@ export interface CloudSaveSummary {
   revisionHash: string;
   activeStageRacesCount: number;
   activeSeasonsCount?: number;
+  activeCareersCount?: number;
   savedSingleRidesCount: number;
   raceHistoryCount: number;
   customRoutesCount: number;
@@ -295,6 +305,20 @@ export function extractSeasonSlotsFromBundle(
   return result;
 }
 
+export function extractCareerSlotsFromBundle(
+  bundle: Pick<CloudSaveBundle, 'careerSlots'> | null | undefined
+): CareerSaveSlots {
+  const result = createEmptyCareerSlots();
+  if (!bundle || !Array.isArray(bundle.careerSlots)) return result;
+  for (let i = 0; i < CAREER_SLOT_COUNT; i++) {
+    const item = bundle.careerSlots[i];
+    if (isValidCareerSaveState(item)) {
+      result[i] = item;
+    }
+  }
+  return result;
+}
+
 /**
  * Computes a deterministic fingerprint hash of the meaningful save content
  * (ignoring outer envelope timestamps) so we can reliably detect whether
@@ -305,7 +329,9 @@ export function computeCloudBundleRevisionHash(
 ): string {
   const slots = extractStageRaceSlotsFromBundle(bundle);
   const seasonSlots = extractSeasonSlotsFromBundle(bundle);
-  const canonical = JSON.stringify({
+  const careerSlots = extractCareerSlotsFromBundle(bundle);
+  const hasAnyCareer = careerSlots.some((c) => c !== null);
+  const hashPayload: Record<string, unknown> = {
     stageRaceSlots: slots.map((slot) =>
       slot
         ? {
@@ -364,7 +390,27 @@ export function computeCloudBundleRevisionHash(
         womens: bundle.preferences.customRosters?.womens?.length ?? 0,
       },
     },
-  });
+  };
+  if (hasAnyCareer) {
+    hashPayload.careerSlots = careerSlots.map((c) =>
+      c
+        ? {
+            id: c.slotId,
+            div: c.division,
+            year: c.seasonYear,
+            team: c.currentTeam,
+            cp: c.playerStats.criticalPower,
+            wp: c.playerStats.wPrimeJoules,
+            xp: c.xpBank,
+            trust: c.dsTrust,
+            rep: c.reputation,
+            retired: c.retired,
+            updatedAt: c.updatedAt ?? 0,
+          }
+        : null
+    );
+  }
+  const canonical = JSON.stringify(hashPayload);
 
   // FNV-1a 32-bit hash formatted as hex
   let hash = 0x811c9dc5;
@@ -384,6 +430,7 @@ export function summarizeCloudSaveBundle(
       deviceLabel: 'None',
       revisionHash: 'empty',
       activeStageRacesCount: 0,
+      activeCareersCount: 0,
       savedSingleRidesCount: 0,
       raceHistoryCount: 0,
       customRoutesCount: 0,
@@ -398,6 +445,8 @@ export function summarizeCloudSaveBundle(
   const activeStageRacesCount = countActiveStageRaceSlots(stageRaceSlots);
   const seasonSlots = extractSeasonSlotsFromBundle(bundle);
   const activeSeasonsCount = countActiveSeasonSlots(seasonSlots);
+  const careerSlots = extractCareerSlotsFromBundle(bundle);
+  const activeCareersCount = countActiveCareerSlots(careerSlots);
 
   const savedSingleRidesCount = Array.isArray(bundle.savedSingleRides)
     ? bundle.savedSingleRides.length
@@ -428,6 +477,7 @@ export function summarizeCloudSaveBundle(
   const isEmpty =
     activeStageRacesCount === 0 &&
     activeSeasonsCount === 0 &&
+    activeCareersCount === 0 &&
     savedSingleRidesCount === 0 &&
     raceHistoryCount === 0 &&
     customRoutesCount === 0 &&
@@ -441,6 +491,7 @@ export function summarizeCloudSaveBundle(
     revisionHash: bundle.revisionHash || 'empty',
     activeStageRacesCount,
     activeSeasonsCount,
+    activeCareersCount,
     savedSingleRidesCount,
     raceHistoryCount,
     customRoutesCount,
@@ -459,6 +510,7 @@ export function collectLocalCloudSaveBundle(
   const stageRaceSlots = loadStageRaceSlots(storage);
   const legacyStageRaceSaves = deriveLegacyStageRaceSavesFromSlots(stageRaceSlots);
   const seasonSlots = createEmptySeasonSlots();
+  const careerSlots = createEmptyCareerSlots();
   if (storage) {
     try {
       const rawSeasons = storage.getItem(SEASON_SLOTS_STORAGE_KEY);
@@ -468,6 +520,19 @@ export function collectLocalCloudSaveBundle(
           for (let i = 0; i < SEASON_SLOT_COUNT; i++) {
             if (isValidSeasonSaveData(parsedSeasons[i])) {
               seasonSlots[i] = { ...parsedSeasons[i], slotIndex: i as SeasonSlotIndex };
+            }
+          }
+        }
+      }
+    } catch {}
+    try {
+      const rawCareers = storage.getItem(CAREER_SLOTS_STORAGE_KEY);
+      if (rawCareers) {
+        const parsedCareers = JSON.parse(rawCareers);
+        if (Array.isArray(parsedCareers)) {
+          for (let i = 0; i < CAREER_SLOT_COUNT; i++) {
+            if (isValidCareerSaveState(parsedCareers[i])) {
+              careerSlots[i] = parsedCareers[i];
             }
           }
         }
@@ -554,6 +619,9 @@ export function collectLocalCloudSaveBundle(
   for (const sSlot of seasonSlots) {
     if (sSlot?.updatedAt) timestamps.push(sSlot.updatedAt);
   }
+  for (const cSlot of careerSlots) {
+    if (cSlot?.updatedAt) timestamps.push(cSlot.updatedAt);
+  }
   for (const r of savedSingleRides) {
     if (r.updatedAt) timestamps.push(r.updatedAt);
   }
@@ -579,6 +647,7 @@ export function collectLocalCloudSaveBundle(
     stageRaceSaves: legacyStageRaceSaves,
     stageRaceSlots,
     seasonSlots,
+    careerSlots,
     savedSingleRides,
     trainerRaceHistory,
     customRoutes,
@@ -619,6 +688,16 @@ export function applyCloudSaveBundleToLocalStorage(
   try {
     const seasonsToApply = extractSeasonSlotsFromBundle(bundle);
     storage.setItem(SEASON_SLOTS_STORAGE_KEY, JSON.stringify(seasonsToApply));
+  } catch {}
+
+  // 1c. Career Save Slots (backward-compatible with legacy cloud bundles lacking careerSlots)
+  try {
+    const careersToApply = extractCareerSlotsFromBundle(bundle);
+    if (bundle.careerSlots !== undefined) {
+      storage.setItem(CAREER_SLOTS_STORAGE_KEY, JSON.stringify(careersToApply));
+    } else if (!storage.getItem(CAREER_SLOTS_STORAGE_KEY)) {
+      storage.setItem(CAREER_SLOTS_STORAGE_KEY, JSON.stringify(careersToApply));
+    }
   } catch {}
 
   // 2. Saved Single & Training Rides
@@ -901,6 +980,20 @@ export function mergeCloudSaveBundles(
     }
   }
 
+  // 8. Career Slots (pick newer per slot index, safe when omitted in legacy bundles)
+  const localCareers = extractCareerSlotsFromBundle(local);
+  const remoteCareers = extractCareerSlotsFromBundle(remote);
+  const mergedCareerSlots: CareerSaveSlots = [null, null, null];
+  for (let i = 0; i < CAREER_SLOT_COUNT; i++) {
+    const lC = localCareers[i];
+    const rC = remoteCareers[i];
+    if (lC && rC) {
+      mergedCareerSlots[i] = (lC.updatedAt || 0) >= (rC.updatedAt || 0) ? lC : rC;
+    } else {
+      mergedCareerSlots[i] = lC || rC;
+    }
+  }
+
   const now = Date.now();
   const baseMerged: Omit<
     CloudSaveBundle,
@@ -911,6 +1004,7 @@ export function mergeCloudSaveBundles(
     stageRaceSaves: mergedLegacyStageRaceSaves,
     stageRaceSlots: mergedStageRaceSlots,
     seasonSlots: mergedSeasonSlots,
+    careerSlots: mergedCareerSlots,
     savedSingleRides: mergedSingleRides,
     trainerRaceHistory: mergedHistory,
     customRoutes: mergedRoutes,
