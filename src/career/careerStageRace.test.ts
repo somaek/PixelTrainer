@@ -46,6 +46,7 @@ import {
   createNewSeasonSaveData,
 } from '../game/season.ts';
 import {
+  buildMidStageSnapshot,
   createTourLockedRosterFromTeamSelection,
   getSortedGcStandings,
   instantiateStagePelotonFromRoster,
@@ -53,6 +54,7 @@ import {
 import {
   applyCloudSaveBundleToLocalStorage,
   collectLocalCloudSaveBundle,
+  computeCloudBundleRevisionHash,
   extractCareerSlotsFromBundle,
   type CloudSaveBundle,
 } from '../game/cloudSync.ts';
@@ -673,4 +675,114 @@ test('mid-tour resume re-hydrates ephemeral roster and syncs XP upgrades, World 
   } finally {
     clearEphemeralRosterOverrides();
   }
+});
+
+test('mid-stage activeCareerStageRace snapshot and midStageDsTrackerState round-trip through storage & cloudSync and clear on settle', () => {
+  const storage = createMemoryStorage();
+  const { career, activeStageRace, baseRoster, liveRoster } = buildTestCareerAndTour(5);
+
+  const stageRiders = instantiateStagePelotonFromRoster(
+    activeStageRace.stageRaceSave.lockedRoster,
+    activeStageRace.stageRaceSave.riderStats,
+    activeStageRace.stageRaceSave.focusedRiderId,
+    0
+  );
+  const playerIdx = stageRiders.findIndex((r) => r.isPlayer);
+  assert.ok(playerIdx >= 0);
+  stageRiders[playerIdx].distance = 14250; // 14.25 km into Stage 1
+  // Keep rider[0] updated as well for hash mid-distance check
+  stageRiders[0].distance = 14250;
+
+  const midSnapshot = buildMidStageSnapshot({
+    stageNumber: 1,
+    elapsedSeconds: 1180,
+    winnerFinishTime: null,
+    lastKomAnnounced: false,
+    lastFinishAnnounced: false,
+    allFinishedAnnounced: false,
+    activeSectorId: activeStageRace.stageRaceSave.tour.stages[0].route?.sectors[0]?.id ?? 's1',
+    tacticalStatusText: 'Holding tempo in front group',
+    feedStationsMeters: [],
+    announcedFeedStations: new Set<number>(),
+    playerTeamOrder: 'sit-in',
+    finishers: [],
+    bannerCrossings: [],
+    commentary: [],
+    riders: stageRiders,
+  });
+
+  let midTracker = buildCompliantTracker();
+  midTracker = stepDsExecutionTracker(
+    midTracker,
+    {
+      powerWatts: 340,
+      distanceRemainingKm: 20,
+      wPrimeFraction: 0.65,
+      draftEfficiency: 0.85,
+      activeTeamOrder: 'sit-in',
+      gapToProtectedLeaderMeters: 2.0,
+      protectedLeaderActive: true,
+    },
+    12
+  );
+
+  const midTourSave: StageRaceSaveData = {
+    ...activeStageRace.stageRaceSave,
+    phase: 'mid-stage',
+    midStageSnapshot: midSnapshot,
+    updatedAt: 222222,
+  };
+  const midActiveTour = {
+    ...activeStageRace,
+    stageRaceSave: midTourSave,
+    midStageDsTrackerState: midTracker,
+  };
+
+  // Baseline hash before mid-stage save
+  saveCareerSlot(0, { ...career, activeCareerStageRace: activeStageRace }, storage);
+  const baseHash = computeCloudBundleRevisionHash(collectLocalCloudSaveBundle(storage));
+
+  // Save mid-stage state
+  saveCareerSlot(0, { ...career, activeCareerStageRace: midActiveTour }, storage);
+  const loaded = loadCareerSlots(storage)[0]!;
+  assert.equal(loaded.activeCareerStageRace?.stageRaceSave.phase, 'mid-stage');
+  assert.equal(
+    loaded.activeCareerStageRace?.stageRaceSave.midStageSnapshot?.riders[0].distance,
+    14250
+  );
+  assert.deepEqual(loaded.activeCareerStageRace?.midStageDsTrackerState, midTracker);
+
+  // CloudSync round-trip & hash difference
+  const midBundle = collectLocalCloudSaveBundle(storage);
+  assert.notEqual(computeCloudBundleRevisionHash(midBundle), baseHash);
+  const targetStorage = createMemoryStorage();
+  applyCloudSaveBundleToLocalStorage(midBundle, targetStorage);
+  const restored = loadCareerSlots(targetStorage)[0]!;
+  assert.equal(restored.activeCareerStageRace?.stageRaceSave.phase, 'mid-stage');
+  assert.deepEqual(restored.activeCareerStageRace?.midStageDsTrackerState, midTracker);
+
+  // Settling Stage 1 clears both midStageSnapshot and midStageDsTrackerState and advances to Stage 2
+  const { stageResult, nextSave } = makeStageResult(restored.activeCareerStageRace!.stageRaceSave, 1, 2);
+  const settled = settleCareerStageResult({
+    career: restored,
+    activeStageRace: restored.activeCareerStageRace!,
+    trackerState: restored.activeCareerStageRace!.midStageDsTrackerState!,
+    outcome: {
+      finishRank: 2,
+      fieldSize: activeStageRace.fieldSize,
+      competitionMultiplier: activeStageRace.competitionMultiplier,
+      preRaceRatingRank: activeStageRace.preRaceRatingRank,
+      expectedRank: activeStageRace.expectedRank,
+    },
+    updatedStageRaceSave: nextSave,
+    stageResult,
+    playerEndingGlycogenPct: 68,
+    liveRoster,
+    baseRoster,
+  });
+
+  assert.equal(settled.activeStageRace?.stageIndex, 1);
+  assert.equal(settled.activeStageRace?.stageRaceSave.phase, 'between-stages');
+  assert.equal(settled.activeStageRace?.stageRaceSave.midStageSnapshot, undefined);
+  assert.equal(settled.activeStageRace?.midStageDsTrackerState, null);
 });

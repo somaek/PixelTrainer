@@ -91,7 +91,7 @@ export type PendingRideLaunch =
       ride: SavedSingleRideData;
       route: CourseRoute;
       division: TourDivision;
-      returnTo: 'saved-rides' | 'season-hub';
+      returnTo: 'saved-rides' | 'season-hub' | 'career-hub';
     };
 
 export interface PendingLaunchSummary {
@@ -259,16 +259,21 @@ export function resolvePendingLaunchSummary(
       const kmDone = playerSnap ? (playerSnap.distance / 1000).toFixed(1) : '0.0';
       const isTraining =
         launch.ride.kind === 'training-ride' || launch.ride.makeup === 'group-ride';
+      const isCareerRace = launch.returnTo === 'career-hub';
       const isSeasonRace = launch.ride.seasonSlotIndex !== undefined;
       return {
-        stepBadgeLabel: isSeasonRace
-          ? '★ RESUME SEASON RACE · PAIR BLUETOOTH ★'
-          : '★ RESUME SAVED RIDE · PAIR BLUETOOTH ★',
-        modeLabel: isSeasonRace
-          ? 'Season Race'
-          : isTraining
-          ? 'Saved Training Ride'
-          : 'Saved Single Race',
+        stepBadgeLabel: isCareerRace
+          ? '★ RESUME CAREER RACE · PAIR BLUETOOTH ★'
+          : isSeasonRace
+            ? '★ RESUME SEASON RACE · PAIR BLUETOOTH ★'
+            : '★ RESUME SAVED RIDE · PAIR BLUETOOTH ★',
+        modeLabel: isCareerRace
+          ? 'Career Race'
+          : isSeasonRace
+            ? 'Season Race'
+            : isTraining
+              ? 'Saved Training Ride'
+              : 'Saved Single Race',
         isResume: true,
         playerRiderId: resolvedRiderId,
         division: launch.division,

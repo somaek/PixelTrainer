@@ -22,7 +22,9 @@ import {
 } from '../game/roster.ts';
 import { getRiderHeightCm } from '../game/riderPhysique.ts';
 import type { ProRiderDefinition } from '../game/rosterData.ts';
+import type { SavedSingleRideData } from '../game/savedEvents.ts';
 import type { SeasonSaveData, StageRaceSaveData, StageRaceTeamRole } from '../game/types.ts';
+import type { DsExecutionTrackerState } from './dsExecutionGrader.ts';
 
 export type SeasonState = SeasonSaveData;
 
@@ -145,6 +147,20 @@ export interface CareerStageDebriefEntry {
   debriefNotes: string[];
 }
 
+export interface CareerActiveMidRaceState {
+  eventId: string;
+  eventName: string;
+  assignedRole: StageRaceTeamRole;
+  reconBuffActive: boolean;
+  competitionMultiplier: 1 | 1.5 | 2 | 4;
+  preRaceRatingRank: number;
+  fieldSize: number;
+  expectedRank: number;
+  savedAt: number;
+  raceSnapshot: SavedSingleRideData;
+  dsTrackerState: DsExecutionTrackerState | null;
+}
+
 export interface CareerActiveStageRaceState {
   eventId: string;
   eventName: string;
@@ -157,6 +173,7 @@ export interface CareerActiveStageRaceState {
   fieldSize: number;
   expectedRank: number;
   stageRaceSave: StageRaceSaveData;
+  midStageDsTrackerState?: DsExecutionTrackerState | null;
   accumulatedXp: number;
   accumulatedTrustDelta: number;
   accumulatedRepDelta: number;
@@ -189,6 +206,7 @@ export interface CareerSaveState {
   activeJerseys: CareerChampionshipJersey[];
   worldRosterOverlay: WorldRosterOverlay;
   activeSeasonState: SeasonState | null;
+  activeCareerMidRace?: CareerActiveMidRaceState | null;
   activeCareerStageRace?: CareerActiveStageRaceState | null;
   schedule: CareerScheduleItem[];
   careerHistory: CareerSeasonSummary[];
@@ -612,6 +630,7 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
       regens: [],
     },
     activeSeasonState: null,
+    activeCareerMidRace: null,
     activeCareerStageRace: null,
     schedule: [],
     careerHistory: [],
@@ -823,6 +842,7 @@ export function createExistingProCareer(
       regens: [],
     },
     activeSeasonState: null,
+    activeCareerMidRace: null,
     activeCareerStageRace: null,
     schedule: [],
     careerHistory: [],

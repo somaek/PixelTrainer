@@ -79,7 +79,14 @@ export function normalizeCareerSaveState(raw: CareerSaveState): CareerSaveState 
   return {
     ...raw,
     careerOriginMode: raw.careerOriginMode ?? 'custom',
-    activeCareerStageRace: raw.activeCareerStageRace ?? null,
+    activeCareerMidRace: raw.activeCareerMidRace ?? null,
+    activeCareerStageRace: raw.activeCareerStageRace
+      ? {
+          ...raw.activeCareerStageRace,
+          midStageDsTrackerState:
+            raw.activeCareerStageRace.midStageDsTrackerState ?? null,
+        }
+      : null,
   };
 }
 

@@ -13,15 +13,22 @@ import {
   loadCareerSlots,
   saveCareerSlot,
 } from './careerStorage.ts';
-import { createNewCareer } from './careerState.ts';
+import { createNewCareer, type CareerActiveMidRaceState, type CareerSaveState } from './careerState.ts';
+import { createDsExecutionTracker, stepDsExecutionTracker } from './dsExecutionGrader.ts';
+import { acceptContractOffer } from './contractEngine.ts';
 import {
   applyCloudSaveBundleToLocalStorage,
   collectLocalCloudSaveBundle,
+  computeCloudBundleRevisionHash,
   extractCareerSlotsFromBundle,
   mergeCloudSaveBundles,
   summarizeCloudSaveBundle,
   type CloudSaveBundle,
 } from '../game/cloudSync.ts';
+import { buildDefaultSeasonCalendar } from '../game/season.ts';
+import { buildMidStageSnapshot } from '../game/stageRace.ts';
+import { buildLockedRosterFromRiders, type SavedSingleRideData } from '../game/savedEvents.ts';
+import { createPeloton } from '../game/roster.ts';
 import type { StorageLike } from '../game/appStorage.ts';
 import { PRO_ROSTER } from '../game/rosterData.ts';
 import { WOMENS_PRO_ROSTER } from '../game/womensRosterData.ts';
@@ -191,4 +198,190 @@ test('cloudSync round-trips careerSlots and gracefully hydrates legacy bundles w
   };
   const merged = mergeCloudSaveBundles(newerLocal, olderRemote);
   assert.equal(merged.careerSlots?.[0]?.xpBank, 650);
+});
+
+test('1-day activeCareerMidRace and DsExecutionTrackerState round-trip verbatim through storage & cloudSync and clear on contract accept', () => {
+  const storage = createMemoryStorage();
+  const career = createNewCareer({
+    slotId: 'career-slot-0',
+    division: 'men',
+    playerName: 'Mid Race Tester',
+    nationality: 'BEL',
+    phenotype: 'Puncheur',
+    originTier: 'worldtour_prospect',
+    heightCm: 179,
+    weightKg: 68,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+
+  // Build realistic mid-race peloton snapshot from a real Season calendar route
+  const calendar = buildDefaultSeasonCalendar('mens');
+  const classicEvent = calendar.find((e) => e.route) ?? calendar[0];
+  const route = classicEvent.route!;
+  const riders = createPeloton(PRO_ROSTER[0].id, 'mens');
+  riders[0].distance = 18400; // 18.4 km done
+  riders[0].wPrimeBal = riders[0].wPrimeMax * 0.62;
+  riders[0].glycogenPercent = 74;
+
+  const snapshot = buildMidStageSnapshot({
+    stageNumber: 1,
+    elapsedSeconds: 1520,
+    winnerFinishTime: null,
+    lastKomAnnounced: false,
+    lastFinishAnnounced: false,
+    allFinishedAnnounced: false,
+    activeSectorId: route.sectors[0]?.id ?? 's1',
+    tacticalStatusText: 'Protecting leader in crosswind',
+    feedStationsMeters: [],
+    announcedFeedStations: new Set<number>(),
+    playerTeamOrder: 'sit-in',
+    finishers: [],
+    bannerCrossings: [],
+    commentary: [],
+    riders,
+  });
+
+  const raceSnapshot: SavedSingleRideData = {
+    version: 1,
+    id: 'career-mid-0-season-0',
+    kind: 'single-race',
+    division: 'mens',
+    makeup: 'team',
+    difficulty: 'normal',
+    playerRiderId: riders[0].id,
+    playerName: career.playerName,
+    teamName: career.currentTeam,
+    route,
+    lockedRoster: buildLockedRosterFromRiders(riders),
+    snapshot,
+    updatedAt: 123456,
+  };
+
+  // Populate DsExecutionTrackerState with non-zero compliance, rogue seconds, and freeRoleUnlocked
+  let dsTracker = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'protect-leader',
+    referenceCpWatts: career.playerStats.criticalPower,
+    referenceMaxSprintWatts: career.playerStats.maxSprintPower,
+  });
+  // 20s compliant shielding
+  for (let i = 0; i < 20; i++) {
+    dsTracker = stepDsExecutionTracker(
+      dsTracker,
+      {
+        powerWatts: Math.round(career.playerStats.criticalPower * 0.85),
+        distanceRemainingKm: 25,
+        wPrimeFraction: 0.78,
+        draftEfficiency: 0.72,
+        activeTeamOrder: 'sit-in',
+        gapToProtectedLeaderMeters: 3.5,
+        protectedLeaderActive: true,
+      },
+      1
+    );
+  }
+  // 35s going rogue against sit-in order -> sets wentRogue = true
+  for (let i = 0; i < 35; i++) {
+    dsTracker = stepDsExecutionTracker(
+      dsTracker,
+      {
+        powerWatts: Math.round(career.playerStats.criticalPower * 1.18),
+        distanceRemainingKm: 18,
+        wPrimeFraction: 0.48,
+        isAttackingOrOffFront: true,
+        activeTeamOrder: 'sit-in',
+        gapToProtectedLeaderMeters: 80,
+        protectedLeaderActive: true,
+      },
+      1
+    );
+  }
+  // Leader cracks late -> freeRoleUnlocked = true
+  dsTracker = stepDsExecutionTracker(
+    dsTracker,
+    {
+      powerWatts: Math.round(career.playerStats.criticalPower * 1.05),
+      distanceRemainingKm: 10,
+      wPrimeFraction: 0.42,
+      protectedLeaderActive: true,
+      protectedLeaderCracked: true,
+    },
+    1
+  );
+
+  assert.equal(dsTracker.wentRogue, true);
+  assert.equal(dsTracker.freeRoleUnlocked, true);
+  assert.ok(dsTracker.protectCompliantSeconds > 0);
+  assert.ok(dsTracker.rogueSeconds >= 30);
+
+  const midRace: CareerActiveMidRaceState = {
+    eventId: 'season-0-classic',
+    eventName: classicEvent.title,
+    assignedRole: 'domestique',
+    reconBuffActive: true,
+    competitionMultiplier: 2,
+    preRaceRatingRank: 12,
+    fieldSize: 12,
+    expectedRank: 10,
+    savedAt: 500000,
+    raceSnapshot,
+    dsTrackerState: dsTracker,
+  };
+
+  // Baseline bundle without mid-race save
+  saveCareerSlot(0, career, storage);
+  const baseBundle = collectLocalCloudSaveBundle(storage);
+  const baseHash = computeCloudBundleRevisionHash(baseBundle);
+
+  // Save with mid-race state
+  saveCareerSlot(0, { ...career, activeCareerMidRace: midRace }, storage);
+  const loaded = loadCareerSlots(storage)[0]!;
+  assert.ok(loaded.activeCareerMidRace);
+  assert.equal(loaded.activeCareerMidRace.eventId, 'season-0-classic');
+  assert.equal(loaded.activeCareerMidRace.raceSnapshot.snapshot.riders[0].distance, 18400);
+  assert.equal(loaded.activeCareerMidRace.raceSnapshot.snapshot.elapsedSeconds, 1520);
+  assert.deepEqual(loaded.activeCareerMidRace.dsTrackerState, dsTracker);
+
+  // Round-trip through cloudSync and confirm revision hash changes
+  const midBundle = collectLocalCloudSaveBundle(storage);
+  const midHash = computeCloudBundleRevisionHash(midBundle);
+  assert.notEqual(midHash, baseHash, 'cloudSync revision hash must reflect activeCareerMidRace');
+
+  const restoredStorage = createMemoryStorage();
+  applyCloudSaveBundleToLocalStorage(midBundle, restoredStorage);
+  const restored = loadCareerSlots(restoredStorage)[0]!;
+  assert.deepEqual(restored.activeCareerMidRace?.dsTrackerState, dsTracker);
+  assert.equal(restored.activeCareerMidRace?.raceSnapshot.snapshot.riders[0].distance, 18400);
+
+  // Backward compatibility: legacy save without activeCareerMidRace hydrates as null
+  const legacyRaw = { ...career } as Record<string, unknown>;
+  delete legacyRaw.activeCareerMidRace;
+  const legacyStorage = createMemoryStorage();
+  legacyStorage.setItem(CAREER_SLOTS_STORAGE_KEY, JSON.stringify([legacyRaw, null, null]));
+  assert.equal(loadCareerSlots(legacyStorage)[0]?.activeCareerMidRace, null);
+  const legacyExtracted = extractCareerSlotsFromBundle({
+    careerSlots: [legacyRaw as unknown as CareerSaveState, null, null],
+  });
+  assert.equal(legacyExtracted[0]?.activeCareerMidRace, null);
+
+  // Accepting an off-season contract clears activeCareerMidRace
+  const nextSeason = acceptContractOffer(
+    restored,
+    {
+      id: 'offer-test',
+      team: PRO_ROSTER[0].team,
+      teamTier: 1,
+      aeroBonus: 0.008,
+      offerType: 'step-up',
+      promisedRole: 'domestique',
+      startingDsTrust: 25,
+      years: 1,
+      pitch: 'Test offer',
+    },
+    2027,
+    restored.worldRosterOverlay
+  );
+  assert.equal(nextSeason.activeCareerMidRace, null);
+  assert.equal(nextSeason.activeCareerStageRace, null);
 });

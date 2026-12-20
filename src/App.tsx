@@ -338,6 +338,7 @@ import {
 } from './career/careerProgression.ts';
 import {
   materializeWorldRoster,
+  type CareerActiveMidRaceState,
   type CareerSaveState,
   type CareerScheduleItem,
   type CareerSeasonSummary,
@@ -679,6 +680,23 @@ function loadSavedGroupRideSelectionForDivision(
     }
   } catch {}
   return buildDefaultGroupRideSelection(fallbackRiderId, division);
+}
+
+function buildCareerDsHudSnapshot(ds: DsExecutionTrackerState): CareerDsHudSnapshot {
+  const winSec = ds.protectWindowSeconds || ds.directiveWindowSeconds;
+  const compSec =
+    ds.protectWindowSeconds > 0
+      ? ds.protectCompliantSeconds
+      : ds.directiveCompliantSeconds;
+  return {
+    role: ds.role,
+    stageJob: ds.stageJob,
+    compliancePct: winSec > 0 ? Math.round((compSec / winSec) * 100) : 100,
+    freeRoleUnlocked: ds.freeRoleUnlocked,
+    wentRogue: ds.wentRogue,
+    rogueSeconds: ds.rogueSeconds,
+    protectedLeaderLabel: ds.protectedLeaderLabel,
+  };
 }
 
 export default function App() {
@@ -1508,6 +1526,8 @@ export default function App() {
   const careerDsTrackerRef = useRef<DsExecutionTrackerState | null>(null);
   const careerHudTimerRef = useRef<number>(0);
   const careerSettledForSessionRef = useRef<boolean>(false);
+  const resumeCareerMidRaceRef = useRef<(() => void) | null>(null);
+  const resumeCareerStageRaceRef = useRef<(() => void) | null>(null);
   const [careerTrainingHudSnapshot, setCareerTrainingHudSnapshot] =
     useState<TrainingHudSnapshot | null>(null);
   const [careerDsHudSnapshot, setCareerDsHudSnapshot] =
@@ -2978,22 +2998,17 @@ export default function App() {
           careerSettledForSessionRef.current = false;
           careerHudTimerRef.current = 0;
           careerTrainingTrackerRef.current = null;
-          careerDsTrackerRef.current = createDsExecutionTracker({
-            role: cRole,
-            stageJob,
-            referenceCpWatts: refCp,
-            referenceMaxSprintWatts:
-              cSlot?.playerStats.maxSprintPower ?? player.maxSprintPower,
-          });
-          setCareerDsHudSnapshot({
-            role: cRole,
-            stageJob,
-            compliancePct: 100,
-            freeRoleUnlocked: false,
-            wentRogue: false,
-            rogueSeconds: 0,
-            protectedLeaderLabel: 'L1',
-          });
+          const savedDsTracker = cSlot?.activeCareerStageRace?.midStageDsTrackerState;
+          careerDsTrackerRef.current = savedDsTracker
+            ? { ...savedDsTracker }
+            : createDsExecutionTracker({
+                role: cRole,
+                stageJob,
+                referenceCpWatts: refCp,
+                referenceMaxSprintWatts:
+                  cSlot?.playerStats.maxSprintPower ?? player.maxSprintPower,
+              });
+          setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
         }
 
         const migratedSnapOrder = migrateSnapshotTeamOrder(
@@ -3463,6 +3478,10 @@ export default function App() {
                   ...cState.activeCareerStageRace,
                   stageIndex: compactedCareerTour.currentStageIndex,
                   stageRaceSave: compactedCareerTour,
+                  midStageDsTrackerState:
+                    updatedSave.phase === 'mid-stage' && careerDsTrackerRef.current
+                      ? { ...careerDsTrackerRef.current }
+                      : null,
                 },
           updatedAt: Date.now(),
         };
@@ -3657,6 +3676,74 @@ export default function App() {
       yellCooldownSec: simRef.current.yellCooldownSec,
       usedTrainerInStage: trainerUsedInSessionRef.current,
     });
+
+    const isCareerSingleRace =
+      activeCareerSessionRef.current?.kind === 'race' &&
+      !activeCareerSessionRef.current.isStageRace;
+    if (isCareerSingleRace && activeCareerSessionRef.current?.kind === 'race') {
+      const cSess = activeCareerSessionRef.current;
+      const cState =
+        careerSlotsRef.current[cSess.slotIndex] ?? loadCareerSlots()[cSess.slotIndex];
+      const now = Date.now();
+      if (cState) {
+        const raceSnapshot: SavedSingleRideData = {
+          version: 1,
+          id: `career-mid-${cSess.slotIndex}-${cSess.scheduleItem.eventId}`,
+          kind: 'single-race',
+          division: resolvedDivision,
+          makeup: activeRideMakeupRef.current,
+          difficulty: simRef.current.difficulty || difficulty,
+          playerRiderId: player.id || cState.playerRiderId,
+          playerName: player.name,
+          teamName: player.team,
+          route: compactRouteForStorage(liveRoute),
+          lockedRoster: buildLockedRosterFromRiders(riders),
+          snapshot: {
+            ...midSnapshot,
+            commentary: midSnapshot.commentary.slice(-30),
+          },
+          customTeamSelection:
+            activeRideMakeupRef.current === 'team'
+              ? singleTeamSelectionRef.current || stageRaceTeamSelection
+              : activeRideMakeupRef.current === 'world-championships'
+                ? worldChampSelectionRef.current || worldChampTeamSelection
+                : undefined,
+          updatedAt: now,
+        };
+        const activeCareerMidRace: CareerActiveMidRaceState = {
+          eventId: cSess.scheduleItem.eventId,
+          eventName: cSess.scheduleItem.eventName,
+          assignedRole: cSess.scheduleItem.assignedRole,
+          reconBuffActive: cSess.scheduleItem.reconBuffActive,
+          competitionMultiplier: cSess.competitionMultiplier,
+          preRaceRatingRank: cSess.preRaceRatingRank,
+          fieldSize: cSess.fieldSize,
+          expectedRank: cSess.expectedRank,
+          savedAt: now,
+          raceSnapshot,
+          dsTrackerState: careerDsTrackerRef.current
+            ? { ...careerDsTrackerRef.current }
+            : null,
+        };
+        const nextCareerSlots = saveCareerSlot(cSess.slotIndex, {
+          ...cState,
+          activeCareerMidRace,
+          updatedAt: now,
+        });
+        careerSlotsRef.current = nextCareerSlots;
+        setCareerSlots(nextCareerSlots);
+      }
+      flushFitBackupToStorage();
+      void flushAppStorageWrites();
+      exitCareerContext({ keepActiveSlot: true });
+      activeSavedSingleRideIdRef.current = null;
+      setWizardFlow('none');
+      setWizardStep('none');
+      setBriefingContext(null);
+      setGameState('title');
+      setIsCareerHubOpen(true);
+      return;
+    }
 
     const linkedSeasonSlotIdx = activeSeasonSlotIndexRef.current;
     const linkedSeasonEventIdx =
@@ -4426,6 +4513,7 @@ export default function App() {
             activeJerseys: nextJerseys,
             schedule: updatedSchedule,
             activeSeasonState: nextSeasonState,
+            activeCareerMidRace: null,
             updatedAt: Date.now(),
           };
 
@@ -4618,6 +4706,48 @@ export default function App() {
     setPendingTourStageResult(null);
   }, [exitCareerContext]);
 
+  const handleDiscardCareerMidRace = useCallback(() => {
+    const slotIdx = activeCareerSlotIndexRef.current;
+    if (slotIdx === null) return;
+    const career = careerSlotsRef.current[slotIdx] ?? loadCareerSlots()[slotIdx];
+    if (!career || !career.activeCareerMidRace) return;
+    const nextSlots = saveCareerSlot(slotIdx, {
+      ...career,
+      activeCareerMidRace: null,
+      updatedAt: Date.now(),
+    });
+    careerSlotsRef.current = nextSlots;
+    setCareerSlots(nextSlots);
+    void flushAppStorageWrites();
+    exitCareerContext({ keepActiveSlot: true });
+  }, [exitCareerContext]);
+
+  const handleRestartCareerMidStage = useCallback(() => {
+    const slotIdx = activeCareerSlotIndexRef.current;
+    if (slotIdx === null) return;
+    const career = careerSlotsRef.current[slotIdx] ?? loadCareerSlots()[slotIdx];
+    const active = career?.activeCareerStageRace;
+    if (!career || !active || active.stageRaceSave.phase !== 'mid-stage') return;
+    const nextSlots = saveCareerSlot(slotIdx, {
+      ...career,
+      activeCareerStageRace: {
+        ...active,
+        midStageDsTrackerState: null,
+        stageRaceSave: {
+          ...active.stageRaceSave,
+          phase: 'between-stages',
+          midStageSnapshot: undefined,
+          updatedAt: Date.now(),
+        },
+      },
+      updatedAt: Date.now(),
+    });
+    careerSlotsRef.current = nextSlots;
+    setCareerSlots(nextSlots);
+    void flushAppStorageWrites();
+    exitCareerContext({ keepActiveSlot: true });
+  }, [exitCareerContext]);
+
   const handleLaunchCareerTraining = useCallback(
     (req: CareerTrainingLaunchRequest) => {
       const slotIdx = activeCareerSlotIndexRef.current;
@@ -4691,6 +4821,14 @@ export default function App() {
       if (slotIdx === null) return;
       const career = careerSlotsRef.current[slotIdx];
       if (!career) return;
+      if (career.activeCareerMidRace?.eventId === item.eventId) {
+        resumeCareerMidRaceRef.current?.();
+        return;
+      }
+      if (career.activeCareerStageRace?.eventId === item.eventId) {
+        resumeCareerStageRaceRef.current?.();
+        return;
+      }
 
       const tourDiv = toTourDivision(career.division);
       const baseRoster = getDefaultRosterForDivision(tourDiv);
@@ -5242,7 +5380,10 @@ export default function App() {
         setActiveSeasonSlotIndex(null);
       }
 
-      activeSavedSingleRideIdRef.current = ride.id;
+      const isCareerMidRace =
+        activeCareerSessionRef.current?.kind === 'race' &&
+        !activeCareerSessionRef.current.isStageRace;
+      activeSavedSingleRideIdRef.current = isCareerMidRace ? null : ride.id;
       activeRideMakeupRef.current = ride.makeup;
       setActiveRoute(ride.route);
       setActiveRouteState(ride.route);
@@ -5330,6 +5471,38 @@ export default function App() {
         setChaingangHudState(null);
       }
       const player = restoredRiders.find((r) => r.isPlayer) || restoredRiders[0];
+
+      if (isCareerMidRace && activeCareerSessionRef.current?.kind === 'race') {
+        const cSess = activeCareerSessionRef.current;
+        const cSlot = careerSlotsRef.current[cSess.slotIndex];
+        if (cSlot && cSlot.activeJerseys.length > 0 && player) {
+          const hasWorld = cSlot.activeJerseys.some((j) => j.type === 'world');
+          player.accentColor = hasWorld ? '#FFD700' : '#FFFFFF';
+        }
+        const cRole = cSess.scheduleItem.assignedRole;
+        const stageJob: StageJob =
+          cRole === 'domestique' ? 'protect-leader' : 'win-stage';
+        const refCp = resolveReferenceCpWatts({
+          smartTrainerMode: bleStateRef.current.trainerStatus === 'connected',
+          userPowerProfile: userPowerProfileRef.current,
+          riderCriticalPower:
+            cSlot?.playerStats.criticalPower ?? player.criticalPower,
+        });
+        const savedDsTracker = cSlot?.activeCareerMidRace?.dsTrackerState;
+        careerSettledForSessionRef.current = false;
+        careerHudTimerRef.current = 0;
+        careerTrainingTrackerRef.current = null;
+        careerDsTrackerRef.current = savedDsTracker
+          ? { ...savedDsTracker }
+          : createDsExecutionTracker({
+              role: cRole,
+              stageJob,
+              referenceCpWatts: refCp,
+              referenceMaxSprintWatts:
+                cSlot?.playerStats.maxSprintPower ?? player.maxSprintPower,
+            });
+        setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
+      }
 
       setPlayerTeamOrder(migratedRideOrder);
       playerTeamOrderRef.current = migratedRideOrder;
@@ -5522,6 +5695,9 @@ export default function App() {
     if (!career || !active) return;
 
     const tourDiv = toTourDivision(career.division);
+    if (tourDiv !== tourDivision) {
+      handleChangeTourDivision(tourDiv);
+    }
     hydrateCareerEphemeralRoster(career, active.reconBuffActive);
 
     const scheduleItem =
@@ -5571,7 +5747,68 @@ export default function App() {
       const syncedSave = syncCareerStageRaceSaveWithCareer(career, active);
       openTourStageBriefing(syncedSave, 'resume-between');
     }
-  }, [activeRoute, openTourStageBriefing, requestRideLaunch, hydrateCareerEphemeralRoster]);
+  }, [
+    activeRoute,
+    tourDivision,
+    handleChangeTourDivision,
+    openTourStageBriefing,
+    requestRideLaunch,
+    hydrateCareerEphemeralRoster,
+  ]);
+
+  const handleResumeCareerMidRace = useCallback(() => {
+    const slotIdx = activeCareerSlotIndexRef.current;
+    if (slotIdx === null) return;
+    const career = careerSlotsRef.current[slotIdx] ?? loadCareerSlots()[slotIdx];
+    const mid = career?.activeCareerMidRace;
+    if (!career || !mid) return;
+
+    const tourDiv = toTourDivision(career.division);
+    if (tourDiv !== tourDivision) {
+      handleChangeTourDivision(tourDiv);
+    }
+    hydrateCareerEphemeralRoster(career, mid.reconBuffActive);
+
+    const scheduleItem =
+      career.schedule.find((s) => s.eventId === mid.eventId) ?? {
+        eventId: mid.eventId,
+        eventName: mid.eventName,
+        kind: 'season' as const,
+        tier: mid.competitionMultiplier >= 2 ? (1 as const) : (2 as const),
+        stageCount: 1,
+        mandatoryByDs: true,
+        nominated: true,
+        inviteEligible: true,
+        playerDecision: 'enter' as const,
+        status: 'upcoming' as const,
+        assignedRole: mid.assignedRole,
+        trainingSessionsUsedInBlock: 0,
+        reconBuffActive: mid.reconBuffActive,
+      };
+
+    activeCareerSessionRef.current = {
+      kind: 'race',
+      slotIndex: slotIdx,
+      scheduleItem,
+      competitionMultiplier: mid.competitionMultiplier,
+      preRaceRatingRank: mid.preRaceRatingRank,
+      fieldSize: mid.fieldSize,
+      expectedRank: mid.expectedRank,
+      isStageRace: false,
+    };
+    setCareerTrainingHudSnapshot(null);
+    setIsCareerHubOpen(false);
+    requestRideLaunch({
+      kind: 'resume-single-ride',
+      ride: mid.raceSnapshot,
+      route: mid.raceSnapshot.route,
+      division: tourDiv,
+      returnTo: 'career-hub',
+    });
+  }, [tourDivision, handleChangeTourDivision, hydrateCareerEphemeralRoster, requestRideLaunch]);
+
+  resumeCareerStageRaceRef.current = handleResumeCareerStageRace;
+  resumeCareerMidRaceRef.current = handleResumeCareerMidRace;
 
   const handleResumeSavedTourSlot = useCallback(
     (slotIndex: StageRaceSlotIndex) => {
@@ -8581,21 +8818,9 @@ export default function App() {
               activeCareerSessionRef.current.kind === 'race' &&
               careerDsTrackerRef.current
             ) {
-              const ds = careerDsTrackerRef.current;
-              const winSec = ds.protectWindowSeconds || ds.directiveWindowSeconds;
-              const compSec =
-                ds.protectWindowSeconds > 0
-                  ? ds.protectCompliantSeconds
-                  : ds.directiveCompliantSeconds;
-              setCareerDsHudSnapshot({
-                role: ds.role,
-                stageJob: ds.stageJob,
-                compliancePct: winSec > 0 ? Math.round((compSec / winSec) * 100) : 100,
-                freeRoleUnlocked: ds.freeRoleUnlocked,
-                wentRogue: ds.wentRogue,
-                rogueSeconds: ds.rogueSeconds,
-                protectedLeaderLabel: ds.protectedLeaderLabel,
-              });
+              setCareerDsHudSnapshot(
+                buildCareerDsHudSnapshot(careerDsTrackerRef.current)
+              );
             }
           }
         }
@@ -9903,7 +10128,10 @@ export default function App() {
           onUpdateCareer={handleUpdateCareer}
           onLaunchCareerRace={handleLaunchCareerRace}
           onLaunchCareerTraining={handleLaunchCareerTraining}
+          onResumeCareerMidRace={handleResumeCareerMidRace}
+          onDiscardCareerMidRace={handleDiscardCareerMidRace}
           onResumeCareerStageRace={handleResumeCareerStageRace}
+          onRestartCareerMidStage={handleRestartCareerMidStage}
           onAbandonCareerStageRace={handleAbandonCareerStageRace}
           onReturnToTitle={() => exitCareerContext({ keepActiveSlot: false })}
         />

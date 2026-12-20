@@ -83,7 +83,10 @@ interface CareerHubModalProps {
   onUpdateCareer: (next: CareerSaveState) => void;
   onLaunchCareerRace: (item: CareerScheduleItem) => void;
   onLaunchCareerTraining: (req: CareerTrainingLaunchRequest) => void;
+  onResumeCareerMidRace?: () => void;
+  onDiscardCareerMidRace?: () => void;
   onResumeCareerStageRace?: () => void;
+  onRestartCareerMidStage?: () => void;
   onAbandonCareerStageRace?: () => void;
   onReturnToTitle: () => void;
 }
@@ -104,7 +107,10 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   onUpdateCareer,
   onLaunchCareerRace,
   onLaunchCareerTraining,
+  onResumeCareerMidRace,
+  onDiscardCareerMidRace,
   onResumeCareerStageRace,
+  onRestartCareerMidStage,
   onAbandonCareerStageRace,
   onReturnToTitle,
 }) => {
@@ -118,6 +124,8 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   >('intervals_threshold');
   const [showHofConfirm, setShowHofConfirm] = useState<boolean>(false);
   const [confirmAbandonTour, setConfirmAbandonTour] = useState<boolean>(false);
+  const [confirmDiscardMidRace, setConfirmDiscardMidRace] = useState<boolean>(false);
+  const [confirmRestartMidStage, setConfirmRestartMidStage] = useState<boolean>(false);
 
   const tourDiv = career ? toTourDivision(career.division) : 'mens';
   const baseRoster = useMemo(
@@ -143,8 +151,44 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const maxWeightKg = getMaxWeightKg(career.playerStats);
   const palette = getTeamPalette(career.currentTeam, tourDiv);
 
+  const activeMidRace = career.activeCareerMidRace ?? null;
   const activeTour = career.activeCareerStageRace ?? null;
-  const hasActiveStageRace = Boolean(activeTour);
+  const hasInProgressLock = Boolean(activeTour || activeMidRace);
+
+  const midRaceTotalKm = activeMidRace?.raceSnapshot.route.totalDistanceKm ?? 0;
+  const midRacePlayerSnap = activeMidRace
+    ? activeMidRace.raceSnapshot.snapshot.riders.find(
+        (r) => r.id === activeMidRace.raceSnapshot.playerRiderId
+      ) ?? activeMidRace.raceSnapshot.snapshot.riders[0]
+    : undefined;
+  const midRaceDoneKm = midRacePlayerSnap ? midRacePlayerSnap.distance / 1000 : 0;
+  const midRaceRemainingKm = Math.max(0, midRaceTotalKm - midRaceDoneKm).toFixed(1);
+
+  const isTourMidStage = Boolean(
+    activeTour &&
+      activeTour.stageRaceSave.phase === 'mid-stage' &&
+      activeTour.stageRaceSave.midStageSnapshot
+  );
+  const tourCurrentStageIdx = activeTour
+    ? Math.min(
+        Math.max(0, activeTour.stageRaceSave.currentStageIndex),
+        Math.max(0, activeTour.stageRaceSave.tour.stages.length - 1)
+      )
+    : 0;
+  const tourCurrentStageTotalKm =
+    activeTour?.stageRaceSave.tour.stages[tourCurrentStageIdx]?.route?.totalDistanceKm ?? 0;
+  const tourPlayerSnap =
+    isTourMidStage && activeTour?.stageRaceSave.midStageSnapshot
+      ? activeTour.stageRaceSave.midStageSnapshot.riders.find(
+          (r) => r.id === activeTour.stageRaceSave.focusedRiderId
+        ) ?? activeTour.stageRaceSave.midStageSnapshot.riders[0]
+      : undefined;
+  const tourMidStageDoneKm = tourPlayerSnap ? tourPlayerSnap.distance / 1000 : 0;
+  const tourMidStageRemainingKm = Math.max(
+    0,
+    tourCurrentStageTotalKm - tourMidStageDoneKm
+  ).toFixed(1);
+
   const activeTourStats = activeTour
     ? Object.values(activeTour.stageRaceSave.riderStats)
     : [];
@@ -573,6 +617,103 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
 
         {/* Main Content */}
         <div className="p-4 overflow-y-auto cp-scrollbar flex-1 font-mono space-y-4">
+          {activeMidRace && !career.retired && (
+            <div
+              data-testid="career-active-midrace-banner"
+              className="p-3.5 bg-[#1B2438] border-2 border-[#00E5FF] shadow-[3px_3px_0px_#070B14] flex flex-col gap-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="font-pixel text-[10px] text-[#00E5FF] flex flex-wrap items-center gap-1.5">
+                    <span>IN-PROGRESS RACE · {midRaceRemainingKm} KM TO GO</span>
+                    {activeMidRace.reconBuffActive && (
+                      <span className="px-1.5 py-0.5 bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700] text-[9px]">
+                        -0.002 m² RECON
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-sm font-bold text-white truncate">
+                    {activeMidRace.eventName}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300 tabular-nums">
+                    <span>
+                      Progress:{' '}
+                      <b className="text-[#FFD700]">
+                        {midRaceDoneKm.toFixed(1)} / {midRaceTotalKm.toFixed(1)} km
+                      </b>
+                    </span>
+                    <span>
+                      Role: <b className="text-[#00E5FF] uppercase">{activeMidRace.assignedRole}</b>
+                    </span>
+                    <span>
+                      Fatigue: <b className="text-white">{Math.round(career.playerFatigue)}/100</b>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="career-resume-midrace-btn"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onResumeCareerMidRace?.();
+                    }}
+                    className="px-4 py-2 bg-[#FFD700] hover:bg-[#ffe13d] border-2 border-[#FFF3A0] text-[#121824] font-pixel text-[10px] font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    RESUME RACE · {midRaceRemainingKm} KM LEFT
+                  </button>
+                  {onDiscardCareerMidRace && (
+                    <button
+                      type="button"
+                      data-testid="career-discard-midrace-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setConfirmDiscardMidRace((prev) => !prev);
+                      }}
+                      className="px-3 py-2 bg-[#121824] hover:bg-red-950/60 border-2 border-red-500/70 text-red-300 font-pixel text-[9px] font-bold cursor-pointer"
+                    >
+                      RESTART / ABANDON
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {confirmDiscardMidRace && (
+                <div
+                  data-testid="career-discard-midrace-confirm"
+                  className="p-2.5 bg-[#121824] border border-red-400 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="text-red-200">
+                    Discard your saved mid-race progress ({midRaceRemainingKm} km left)? You can re-enter from the start on the Calendar tab.
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="career-confirm-discard-midrace-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setConfirmDiscardMidRace(false);
+                        onDiscardCareerMidRace?.();
+                      }}
+                      className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-bold text-[10px] cursor-pointer"
+                    >
+                      DISCARD SAVE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDiscardMidRace(false)}
+                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[10px] cursor-pointer"
+                    >
+                      CANCEL
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {activeTour && !career.retired && (
             <div
               data-testid="career-active-tour-banner"
@@ -584,6 +725,11 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                     <span>
                       ACTIVE STAGE RACE · STAGE {Math.min(activeTour.stageIndex + 1, activeTour.totalStages)} OF {activeTour.totalStages}
                     </span>
+                    {isTourMidStage && (
+                      <span className="px-1.5 py-0.5 bg-[#00E5FF]/20 border border-[#00E5FF] text-[#00E5FF] text-[9px] font-bold">
+                        MID-STAGE · {tourMidStageRemainingKm} KM TO GO
+                      </span>
+                    )}
                     {playerHasYellow && (
                       <span className="px-1.5 py-0.5 bg-[#FFD700] text-[#121824] text-[9px] font-bold">
                         YELLOW JERSEY
@@ -612,6 +758,14 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                           : 'Pre-Stage 1'}
                       </b>
                     </span>
+                    {isTourMidStage && (
+                      <span>
+                        Stage Progress:{' '}
+                        <b className="text-[#00E5FF]">
+                          {tourMidStageDoneKm.toFixed(1)} / {tourCurrentStageTotalKm.toFixed(1)} km
+                        </b>
+                      </span>
+                    )}
                     <span>
                       Role: <b className="text-[#00E5FF] uppercase">{activeTour.assignedRole}</b>
                     </span>
@@ -639,13 +793,29 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   >
                     <Play className="w-3.5 h-3.5" />
                     RESUME STAGE {Math.min(activeTour.stageIndex + 1, activeTour.totalStages)} OF {activeTour.totalStages}
+                    {isTourMidStage ? ` · ${tourMidStageRemainingKm} KM` : ''}
                   </button>
+                  {isTourMidStage && onRestartCareerMidStage && (
+                    <button
+                      type="button"
+                      data-testid="career-restart-midstage-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setConfirmAbandonTour(false);
+                        setConfirmRestartMidStage((prev) => !prev);
+                      }}
+                      className="px-3 py-2 bg-[#121824] hover:bg-amber-950/60 border-2 border-amber-400/70 text-amber-300 font-pixel text-[9px] font-bold cursor-pointer"
+                    >
+                      RESTART STAGE
+                    </button>
+                  )}
                   {onAbandonCareerStageRace && (
                     <button
                       type="button"
                       data-testid="career-abandon-tour-btn"
                       onClick={() => {
                         soundManager.playClick();
+                        setConfirmRestartMidStage(false);
                         setConfirmAbandonTour((prev) => !prev);
                       }}
                       className="px-3 py-2 bg-[#121824] hover:bg-red-950/60 border-2 border-red-500/70 text-red-300 font-pixel text-[9px] font-bold cursor-pointer"
@@ -655,6 +825,38 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   )}
                 </div>
               </div>
+
+              {confirmRestartMidStage && (
+                <div
+                  data-testid="career-restart-midstage-confirm"
+                  className="p-2.5 bg-[#121824] border border-amber-400 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="text-amber-200">
+                    Discard mid-stage progress on Stage {Math.min(activeTour.stageIndex + 1, activeTour.totalStages)} and restart from 0 km?
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="career-confirm-restart-midstage-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setConfirmRestartMidStage(false);
+                        onRestartCareerMidStage?.();
+                      }}
+                      className="px-3 py-1 bg-amber-500 hover:bg-amber-400 text-[#121824] font-bold text-[10px] cursor-pointer"
+                    >
+                      RESTART STAGE
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRestartMidStage(false)}
+                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[10px] cursor-pointer"
+                    >
+                      CANCEL
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {confirmAbandonTour && (
                 <div
@@ -893,13 +1095,15 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
           {/* TAB 2: CALENDAR & NEXT EVENT */}
           {activeTab === 'calendar' && (
             <div className="space-y-2.5">
-              {hasActiveStageRace && !career.retired && (
+              {hasInProgressLock && !career.retired && (
                 <div className="px-3 py-2 bg-[#1A2234] border border-amber-400/70 text-amber-200 text-xs font-bold">
-                  Complete or abandon your active stage race above before entering, lobbying, skipping other events, or entering the off-season.
+                  {activeMidRace
+                    ? `Resume or discard your saved ${activeMidRace.eventName} race (${midRaceRemainingKm} km left) before entering, lobbying, skipping other events, or entering the off-season.`
+                    : 'Complete or abandon your active stage race above before entering, lobbying, skipping other events, or entering the off-season.'}
                 </div>
               )}
 
-              {allEventsFinished && !career.retired && !hasActiveStageRace && (
+              {allEventsFinished && !career.retired && !hasInProgressLock && (
                 <div className="p-3 bg-[#FFD700]/15 border-2 border-[#FFD700] flex flex-wrap items-center justify-between gap-2">
                   <div className="text-xs font-bold text-[#FFD700]">
                     All {career.seasonYear} events complete! Ready for Off-Season Aging, Transfers &amp; Contract Offers.
@@ -917,6 +1121,12 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
 
               {career.schedule.map((item) => {
                 const isNext = nextUpcomingEvent?.eventId === item.eventId;
+                const isSavedMidRaceEvent = activeMidRace?.eventId === item.eventId;
+                const isActiveTourEvent = activeTour?.eventId === item.eventId;
+                const isResumableEvent = isSavedMidRaceEvent || isActiveTourEvent;
+                const tourStageNum = activeTour
+                  ? Math.min(activeTour.stageIndex + 1, activeTour.totalStages)
+                  : 1;
                 const skipPreview =
                   skipPreviewId === item.eventId
                     ? evaluateScheduleAction(career, item.eventId, 'skip', liveRoster, seasonCalendar)
@@ -928,11 +1138,13 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   <div
                     key={item.eventId}
                     className={`p-3 border-2 flex flex-col gap-2 ${
-                      isNext
-                        ? 'bg-[#1E2940] border-[#FFD700]'
-                        : item.status !== 'upcoming'
-                          ? 'bg-[#121824]/70 border-[#2C3B59]/70 opacity-80'
-                          : 'bg-[#1A2234] border-[#2C3B59]'
+                      isResumableEvent
+                        ? 'bg-[#1B2A44] border-[#00E5FF]'
+                        : isNext
+                          ? 'bg-[#1E2940] border-[#FFD700]'
+                          : item.status !== 'upcoming'
+                            ? 'bg-[#121824]/70 border-[#2C3B59]/70 opacity-80'
+                            : 'bg-[#1A2234] border-[#2C3B59]'
                     }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -957,6 +1169,16 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                               {item.kind === 'worlds' && !item.inviteEligible ? 'NOT QUALIFIED' : 'NOT SELECTED'}
                             </span>
                           )}
+                          {isSavedMidRaceEvent && (
+                            <span className="px-1.5 py-0.5 bg-[#00E5FF]/20 border border-[#00E5FF] text-[#00E5FF]">
+                              SAVED · {midRaceRemainingKm} KM TO GO
+                            </span>
+                          )}
+                          {isActiveTourEvent && isTourMidStage && (
+                            <span className="px-1.5 py-0.5 bg-[#00E5FF]/20 border border-[#00E5FF] text-[#00E5FF]">
+                              STAGE {tourStageNum} · {tourMidStageRemainingKm} KM TO GO
+                            </span>
+                          )}
                           {item.reconBuffActive && (
                             <span className="px-1.5 py-0.5 bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700]">
                               <Award className="w-3 h-3 inline mr-0.5" /> -0.002 m² RECON
@@ -973,18 +1195,43 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                           <span className="px-2 py-1 bg-[#121824] border border-emerald-400/60 text-emerald-300 text-[10px] font-bold flex items-center gap-1 uppercase">
                             <CheckCircle2 className="w-3 h-3" /> {item.status}
                           </span>
+                        ) : isSavedMidRaceEvent && !career.retired ? (
+                          <button
+                            type="button"
+                            data-testid={`career-calendar-resume-${item.eventId}`}
+                            onClick={() => {
+                              soundManager.playClick();
+                              onResumeCareerMidRace?.();
+                            }}
+                            className="px-3 py-1.5 border-2 text-[11px] font-bold flex items-center gap-1 bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5" /> RESUME RACE ({midRaceRemainingKm} km)
+                          </button>
+                        ) : isActiveTourEvent && !career.retired ? (
+                          <button
+                            type="button"
+                            data-testid={`career-calendar-resume-${item.eventId}`}
+                            onClick={() => {
+                              soundManager.playClick();
+                              onResumeCareerStageRace?.();
+                            }}
+                            className="px-3 py-1.5 border-2 text-[11px] font-bold flex items-center gap-1 bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] cursor-pointer"
+                          >
+                            <Play className="w-3.5 h-3.5" /> RESUME STAGE {tourStageNum}
+                            {isTourMidStage ? ` (${tourMidStageRemainingKm} km)` : ''}
+                          </button>
                         ) : (
                           <>
                             {item.nominated && item.inviteEligible && !career.retired && (
                               <button
                                 type="button"
-                                disabled={!isNext || hasActiveStageRace}
+                                disabled={!isNext || hasInProgressLock}
                                 onClick={() => {
                                   soundManager.playClick();
                                   onLaunchCareerRace(item);
                                 }}
                                 className={`px-3 py-1.5 border-2 text-[11px] font-bold flex items-center gap-1 ${
-                                  isNext && !hasActiveStageRace
+                                  isNext && !hasInProgressLock
                                     ? 'bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] cursor-pointer'
                                     : 'bg-[#121824] border-[#2C3B59] text-slate-500 cursor-not-allowed'
                                 }`}
@@ -995,7 +1242,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                             {!item.nominated && item.status === 'upcoming' && !career.retired && (
                               <button
                                 type="button"
-                                disabled={hasActiveStageRace}
+                                disabled={hasInProgressLock}
                                 onClick={() => handleLobbyEnter(item)}
                                 className="px-2.5 py-1.5 bg-[#00E5FF]/20 hover:bg-[#00E5FF]/35 border border-[#00E5FF] text-[#00E5FF] text-[10px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                               >
@@ -1005,7 +1252,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                             {isNext && !career.retired && (
                               <button
                                 type="button"
-                                disabled={hasActiveStageRace}
+                                disabled={hasInProgressLock}
                                 onClick={() => {
                                   soundManager.playClick();
                                   setSkipPreviewId(skipPreviewId === item.eventId ? null : item.eventId);
@@ -1067,6 +1314,14 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
           {/* TAB 3: TEAM TRAINING & Z2 LAB */}
           {activeTab === 'training' && (
             <div className="space-y-4">
+              {hasInProgressLock && !career.retired && (
+                <div className="px-3 py-2 bg-[#1A2234] border border-amber-400/70 text-amber-200 text-xs font-bold">
+                  {activeMidRace
+                    ? `Resume or discard your saved ${activeMidRace.eventName} race (${midRaceRemainingKm} km left) before launching a training ride.`
+                    : 'Complete or abandon your active stage race above before launching a training ride.'}
+                </div>
+              )}
+
               <div className="p-3 bg-[#1A2234] border-2 border-[#00E5FF]/60 flex flex-wrap items-center justify-between gap-3 text-xs">
                 <div>
                   <div className="font-pixel text-[10px] text-[#00E5FF]">
@@ -1121,7 +1376,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={!nextUpcomingEvent || career.retired || hasActiveStageRace}
+                    disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
                     onClick={() => {
                       soundManager.playClick();
                       onLaunchCareerTraining({
@@ -1149,7 +1404,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={!nextUpcomingEvent || career.retired || hasActiveStageRace}
+                    disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
                     onClick={() => {
                       soundManager.playClick();
                       onLaunchCareerTraining({
@@ -1197,7 +1452,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={!nextUpcomingEvent || career.retired || hasActiveStageRace}
+                    disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
                     onClick={() => {
                       soundManager.playClick();
                       onLaunchCareerTraining({
@@ -1226,7 +1481,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={!nextUpcomingEvent || career.retired || hasActiveStageRace}
+                    disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
                     onClick={() => {
                       soundManager.playClick();
                       const cal = nextUpcomingEvent ? findMatchingSeasonEvent(nextUpcomingEvent) : undefined;
