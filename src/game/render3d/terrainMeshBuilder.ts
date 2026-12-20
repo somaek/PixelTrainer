@@ -987,27 +987,205 @@ function applyTerrainTextureFiltering(
   tex.needsUpdate = true;
 }
 
-function waitForIdleOrAnimationFrame(timeoutMs = 36): Promise<void> {
-  return new Promise((resolve) => {
+export interface IdleDeadlineLike {
+  didTimeout: boolean;
+  timeRemaining(): number;
+}
+
+export interface BakeSliceBudget {
+  startMs: number;
+  deadlineMs: number;
+  budgetMs: number;
+}
+
+export const BAKE_SLICE_MAX_MS = 4.0;
+export const BAKE_DEADLINE_SAFETY_MARGIN_MS = 2.0;
+export const BAKE_MIN_USEFUL_IDLE_MS = 3.0;
+export const BAKE_HIGH_LOAD_FRAME_THRESHOLD_MS = 16.0;
+
+const BAKE_ACTIVE_RENDER_WINDOW_MS = 120;
+const BAKE_MAX_FILTERED_TILES_PER_SLICE = 2;
+const BAKE_MAX_PREVIEWS_PER_SLICE = 12;
+const BAKE_MAX_STRADDLERS_PER_SLICE = 2;
+const FAR_COVER_SAMPLE_DIM = 64;
+
+function getNowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+/**
+ * Computes a hard-capped per-slice bake budget in milliseconds (<= 4 ms), reserving at least 2 ms
+ * of IdleDeadline headroom during active rendering and returning 0 when too little idle time remains.
+ */
+export function computeBakeSliceBudgetMs(
+  idleTimeRemainingMs: number | null,
+  didTimeout = false
+): number {
+  if (idleTimeRemainingMs === null || !Number.isFinite(idleTimeRemainingMs)) {
+    return BAKE_SLICE_MAX_MS;
+  }
+  if (!didTimeout && idleTimeRemainingMs < BAKE_MIN_USEFUL_IDLE_MS) {
+    return 0;
+  }
+  if (didTimeout) {
+    const fromRemaining = idleTimeRemainingMs - BAKE_DEADLINE_SAFETY_MARGIN_MS;
+    return Math.min(BAKE_SLICE_MAX_MS, Math.max(2.5, fromRemaining));
+  }
+  return Math.max(
+    0,
+    Math.min(BAKE_SLICE_MAX_MS, idleTimeRemainingMs - BAKE_DEADLINE_SAFETY_MARGIN_MS)
+  );
+}
+
+export function isBakeSliceExhausted(slice: BakeSliceBudget, nowMs = getNowMs()): boolean {
+  return nowMs >= slice.deadlineMs;
+}
+
+interface IdleSliceWaitResult {
+  cancelled: boolean;
+  timeRemainingMs: number | null;
+  didTimeout: boolean;
+}
+
+interface CancellableWaitHandle {
+  promise: Promise<IdleSliceWaitResult>;
+  cancel: () => void;
+}
+
+function scheduleIdleOrAnimationFrame(timeoutMs = 48): CancellableWaitHandle {
+  let settled = false;
+  let cancelNative: (() => void) | null = null;
+  let resolveFn!: (res: IdleSliceWaitResult) => void;
+
+  const promise = new Promise<IdleSliceWaitResult>((resolve) => {
+    resolveFn = resolve;
     if (typeof window !== 'undefined') {
-      const ric = (window as unknown as {
-        requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      }).requestIdleCallback;
-      if (typeof ric === 'function') {
-        ric(() => resolve(), { timeout: timeoutMs });
+      const win = window as unknown as {
+        requestIdleCallback?: (
+          cb: (deadline: IdleDeadlineLike) => void,
+          opts?: { timeout: number }
+        ) => number;
+        cancelIdleCallback?: (handle: number) => void;
+      };
+      if (typeof win.requestIdleCallback === 'function') {
+        const handle = win.requestIdleCallback(
+          (deadline) => {
+            if (settled) return;
+            settled = true;
+            cancelNative = null;
+            const remaining =
+              deadline && typeof deadline.timeRemaining === 'function'
+                ? deadline.timeRemaining()
+                : null;
+            resolve({
+              cancelled: false,
+              timeRemainingMs: remaining,
+              didTimeout: Boolean(deadline?.didTimeout),
+            });
+          },
+          { timeout: timeoutMs }
+        );
+        cancelNative = () => {
+          if (typeof win.cancelIdleCallback === 'function') {
+            win.cancelIdleCallback(handle);
+          }
+        };
         return;
       }
       if (typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(() => resolve());
+        const handle = window.requestAnimationFrame(() => {
+          if (settled) return;
+          settled = true;
+          cancelNative = null;
+          resolve({ cancelled: false, timeRemainingMs: null, didTimeout: false });
+        });
+        cancelNative = () => {
+          if (typeof window.cancelAnimationFrame === 'function') {
+            window.cancelAnimationFrame(handle);
+          }
+        };
         return;
       }
       if (typeof window.setTimeout === 'function') {
-        window.setTimeout(resolve, 16);
+        const handle = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cancelNative = null;
+          resolve({ cancelled: false, timeRemainingMs: null, didTimeout: false });
+        }, 16);
+        cancelNative = () => {
+          window.clearTimeout(handle);
+        };
         return;
       }
     }
-    resolve();
+    settled = true;
+    resolve({ cancelled: false, timeRemainingMs: null, didTimeout: false });
   });
+
+  return {
+    promise,
+    cancel: () => {
+      if (settled) return;
+      settled = true;
+      const fn = cancelNative;
+      cancelNative = null;
+      fn?.();
+      resolveFn({ cancelled: true, timeRemainingMs: 0, didTimeout: false });
+    },
+  };
+}
+
+function scheduleNextFrameDelay(): CancellableWaitHandle {
+  let settled = false;
+  let cancelNative: (() => void) | null = null;
+  let resolveFn!: (res: IdleSliceWaitResult) => void;
+
+  const promise = new Promise<IdleSliceWaitResult>((resolve) => {
+    resolveFn = resolve;
+    if (typeof window !== 'undefined') {
+      if (typeof window.requestAnimationFrame === 'function') {
+        const handle = window.requestAnimationFrame(() => {
+          if (settled) return;
+          settled = true;
+          cancelNative = null;
+          resolve({ cancelled: false, timeRemainingMs: null, didTimeout: false });
+        });
+        cancelNative = () => {
+          if (typeof window.cancelAnimationFrame === 'function') {
+            window.cancelAnimationFrame(handle);
+          }
+        };
+        return;
+      }
+      if (typeof window.setTimeout === 'function') {
+        const handle = window.setTimeout(() => {
+          if (settled) return;
+          settled = true;
+          cancelNative = null;
+          resolve({ cancelled: false, timeRemainingMs: null, didTimeout: false });
+        }, 16);
+        cancelNative = () => {
+          window.clearTimeout(handle);
+        };
+        return;
+      }
+    }
+    settled = true;
+    resolve({ cancelled: false, timeRemainingMs: null, didTimeout: false });
+  });
+
+  return {
+    promise,
+    cancel: () => {
+      if (settled) return;
+      settled = true;
+      const fn = cancelNative;
+      cancelNative = null;
+      fn?.();
+      resolveFn({ cancelled: true, timeRemainingMs: 0, didTimeout: false });
+    },
+  };
 }
 
 function sampleGridBilinear(
@@ -1225,6 +1403,13 @@ export class Terrain3D {
   private visTick = 0;
   private nextAllowedBakeTick = 0;
   private satPipelineRunning = false;
+  private activePipelineToken: number | null = null;
+  private activeBakeWaitCancel: (() => void) | null = null;
+  private lastFrameDurationMs = 0;
+  private lastFrameDurationTick = -1;
+  private lastVisUpdateMs = 0;
+  private farCoverScratchCanvas: HTMLCanvasElement | null = null;
+  private farCoverScratchCtx: CanvasRenderingContext2D | null = null;
   private nearBakeSummaryLogged = false;
   private satTilePool = new TileImageFetchPool({
     maxConcurrent: 8,
@@ -1568,6 +1753,14 @@ export class Terrain3D {
       const chunk = this.farChunksList[i];
       this.applyMaterialTextureState(chunk.material, chunk.satTexture);
     }
+    if (!this.satelliteOverlayEnabled) {
+      // Immediately cancel any active bake loop/pending idle callback when switching to vertex mode
+      this.bakeSessionToken++;
+      this.cancelPendingBakeWait();
+      this.satPipelineRunning = false;
+      this.activePipelineToken = null;
+      return;
+    }
     if (
       this.satelliteOverlayEnabled &&
       this.activeSpline?.hasRealGeo &&
@@ -1647,6 +1840,16 @@ export class Terrain3D {
   }
 
   /**
+   * Records the wall-clock duration of the most recent rendered 3D frame so background
+   * satellite baking skips frames that already exceeded the 16 ms frame budget.
+   */
+  public recordFrameDurationMs(durationMs: number): void {
+    if (!Number.isFinite(durationMs) || durationMs < 0) return;
+    this.lastFrameDurationMs = durationMs;
+    this.lastFrameDurationTick = this.visTick;
+  }
+
+  /**
    * Directional + fog-range distance culling for Tier 1 and Tier 2 chunks, LRU tracking, and
    * resumption of frame-budgeted satellite baking (strictly zero per-frame allocations).
    */
@@ -1662,6 +1865,7 @@ export class Terrain3D {
     this.lastCameraZ = camZ;
     this.detailCamPosUniform.value.copy(cameraPos);
     this.visTick++;
+    this.lastVisUpdateMs = getNowMs();
 
     const drawScale = getGraphicsPresetConfig(this.graphicsPreset).drawDistanceScale;
     const hasFwd =
@@ -1948,6 +2152,8 @@ export class Terrain3D {
     if (this.disposed) return;
     this.disposed = true;
     this.clearMeshes();
+    this.farCoverScratchCanvas = null;
+    this.farCoverScratchCtx = null;
     this.getCameraPos = null;
     this.onTextureUpdated = null;
     this.onOverviewPixelsReady = null;
@@ -2114,13 +2320,26 @@ export class Terrain3D {
     }
   }
 
+  private cancelPendingBakeWait(): void {
+    const cancel = this.activeBakeWaitCancel;
+    this.activeBakeWaitCancel = null;
+    if (cancel) {
+      cancel();
+    }
+  }
+
   private clearMeshes(): void {
-    // Cancel any in-flight async ESRI tile fetches and texture bakes
+    // Cancel any in-flight async ESRI tile fetches, pending idle callbacks, and texture bakes
     this.bakeSessionToken++;
+    this.cancelPendingBakeWait();
     this.satPipelineRunning = false;
+    this.activePipelineToken = null;
     this.nearBakeSummaryLogged = false;
     this.visTick = 0;
     this.nextAllowedBakeTick = 0;
+    this.lastFrameDurationMs = 0;
+    this.lastFrameDurationTick = -1;
+    this.lastVisUpdateMs = 0;
     this.seaLevelSceneY = null;
     this.coastalWaterDetected = false;
     this.satTilePool.clear();
@@ -2263,6 +2482,7 @@ export class Terrain3D {
    */
   private async runProgressiveSatellitePipeline(sessionToken: number): Promise<void> {
     if (this.satPipelineRunning) return;
+    if (this.isSessionStale(sessionToken)) return;
     const spline = this.activeSpline;
     const stylization = this.activeStylization;
     if (!spline || !spline.hasRealGeo || !stylization || typeof document === 'undefined') {
@@ -2270,6 +2490,7 @@ export class Terrain3D {
     }
 
     this.satPipelineRunning = true;
+    this.activePipelineToken = sessionToken;
     try {
       let loggedOverview = false;
 
@@ -2335,7 +2556,11 @@ export class Terrain3D {
         this.logSatDiagnostics('near-complete');
       }
     } finally {
-      this.satPipelineRunning = false;
+      if (this.activePipelineToken === sessionToken) {
+        this.cancelPendingBakeWait();
+        this.satPipelineRunning = false;
+        this.activePipelineToken = null;
+      }
     }
   }
 
@@ -2467,96 +2692,120 @@ export class Terrain3D {
       );
     }
 
-    await this.satTilePool.fetchAll(requests, () => this.isSessionStale(sessionToken));
-    if (this.isSessionStale(sessionToken)) return;
+    let attachedAny = false;
+    try {
+      await this.satTilePool.fetchAll(requests, () => this.isSessionStale(sessionToken));
+      if (this.isSessionStale(sessionToken)) return;
 
-    // Multi-zoom fallback fetch (Z=12 and Z=11) for any batch chunk where one or more primary tiles failed
-    const fallbackReqs: Array<{ key: string; url: string }> = [];
-    for (let i = 0; i < batch.length; i++) {
-      const { chunk, primaryZoom } = batch[i];
-      if (
-        this.hasMissingPrimaryTiles(
-          spline,
-          chunk.originX,
-          chunk.originZ,
-          chunk.originX + FAR_CHUNK_SIZE_M,
-          chunk.originZ + FAR_CHUNK_SIZE_M,
-          primaryZoom
-        )
-      ) {
-        if (primaryZoom !== FAR_SAT_ZOOM) {
+      // Multi-zoom fallback fetch (Z=12 and Z=11) for any batch chunk where one or more primary tiles failed
+      const fallbackReqs: Array<{ key: string; url: string }> = [];
+      for (let i = 0; i < batch.length; i++) {
+        const { chunk, primaryZoom } = batch[i];
+        if (
+          this.hasMissingPrimaryTiles(
+            spline,
+            chunk.originX,
+            chunk.originZ,
+            chunk.originX + FAR_CHUNK_SIZE_M,
+            chunk.originZ + FAR_CHUNK_SIZE_M,
+            primaryZoom
+          )
+        ) {
+          if (primaryZoom !== FAR_SAT_ZOOM) {
+            this.enqueueRectTiles(
+              spline,
+              chunk.originX,
+              chunk.originZ,
+              chunk.originX + FAR_CHUNK_SIZE_M,
+              chunk.originZ + FAR_CHUNK_SIZE_M,
+              FAR_SAT_ZOOM,
+              fallbackReqs
+            );
+          }
           this.enqueueRectTiles(
             spline,
             chunk.originX,
             chunk.originZ,
             chunk.originX + FAR_CHUNK_SIZE_M,
             chunk.originZ + FAR_CHUNK_SIZE_M,
-            FAR_SAT_ZOOM,
+            FAR_SAT_FALLBACK_ZOOM,
             fallbackReqs
           );
         }
-        this.enqueueRectTiles(
-          spline,
-          chunk.originX,
-          chunk.originZ,
-          chunk.originX + FAR_CHUNK_SIZE_M,
-          chunk.originZ + FAR_CHUNK_SIZE_M,
-          FAR_SAT_FALLBACK_ZOOM,
-          fallbackReqs
-        );
       }
-    }
-    if (fallbackReqs.length > 0) {
-      await this.satTilePool.fetchAll(fallbackReqs, () => this.isSessionStale(sessionToken));
-      if (this.isSessionStale(sessionToken)) return;
-    }
+      if (fallbackReqs.length > 0) {
+        await this.satTilePool.fetchAll(fallbackReqs, () => this.isSessionStale(sessionToken));
+        if (this.isSessionStale(sessionToken)) return;
+      }
 
-    let attachedAny = false;
-    for (let i = 0; i < batch.length; i++) {
-      await this.waitForBakeBudget(sessionToken);
-      if (this.isSessionStale(sessionToken)) return;
-      const { chunk, primaryZoom } = batch[i];
-      const dx = chunk.centerX - this.lastCameraX;
-      const dz = chunk.centerZ - this.lastCameraZ;
-      const rawFarTexSize =
-        dx * dx + dz * dz <= FAR_SAT_LOCAL_RADIUS_SQ
-          ? FAR_SAT_LOCAL_TEX_SIZE
-          : FAR_SAT_DISTANT_TEX_SIZE;
-      const texSize = Math.min(
-        rawFarTexSize,
-        getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResFar
-      );
-      const baked = this.bakeFarChunkSatelliteTexture(
-        chunk,
-        primaryZoom,
-        FAR_SAT_FALLBACK_ZOOM,
-        texSize,
-        spline,
-        stylization
-      );
-      if (this.isSessionStale(sessionToken)) {
-        baked?.tex.dispose();
-        return;
-      }
-      if (baked) {
-        this.evictFarLruIfNeeded(FAR_SAT_LRU_CAPACITY - 1);
-        const prevTex = chunk.satTexture;
-        chunk.satTexture = baked.tex;
-        chunk.satCanvas = baked.canvas;
-        chunk.satPixels = baked.pixels;
-        chunk.satPixelsDim = baked.texSize;
-        chunk.satState = 'ready';
-        chunk.lastUsedTick = ++this.visTick;
-        this.applyMaterialTextureState(chunk.material, baked.tex);
-        if (prevTex && prevTex !== baked.tex) {
-          prevTex.dispose();
+      for (let i = 0; i < batch.length; i++) {
+        const slice = await this.waitForBakeBudget(sessionToken, true);
+        if (!slice || this.isSessionStale(sessionToken)) return;
+        const { chunk, primaryZoom } = batch[i];
+        const dx = chunk.centerX - this.lastCameraX;
+        const dz = chunk.centerZ - this.lastCameraZ;
+        const distSq = dx * dx + dz * dz;
+        // Abort stale far chunk if camera has moved well past streaming range
+        if (distSq > FAR_SAT_STREAM_RADIUS_SQ * 1.44) {
+          chunk.satState = chunk.satTexture ? 'ready' : 'idle';
+          continue;
         }
-        this.drapeTier2PreviewsAroundCamera(this.lastCameraX, this.lastCameraZ);
-        attachedAny = true;
-      } else {
-        chunk.satState = 'failed';
+        const rawFarTexSize =
+          distSq <= FAR_SAT_LOCAL_RADIUS_SQ
+            ? FAR_SAT_LOCAL_TEX_SIZE
+            : FAR_SAT_DISTANT_TEX_SIZE;
+        const texSize = Math.min(
+          rawFarTexSize,
+          getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResFar
+        );
+        const baked = await this.bakeFarChunkSatelliteTextureAsync(
+          sessionToken,
+          slice,
+          chunk,
+          primaryZoom,
+          FAR_SAT_FALLBACK_ZOOM,
+          texSize,
+          spline,
+          stylization
+        );
+        if (this.isSessionStale(sessionToken)) {
+          baked?.tex.dispose();
+          return;
+        }
+        if (baked) {
+          this.evictFarLruIfNeeded(FAR_SAT_LRU_CAPACITY - 1);
+          const prevTex = chunk.satTexture;
+          chunk.satTexture = baked.tex;
+          chunk.satCanvas = baked.canvas;
+          chunk.satPixels = baked.pixels;
+          chunk.satPixelsDim = baked.pixelsDim;
+          chunk.satState = 'ready';
+          chunk.lastUsedTick = ++this.visTick;
+          this.applyMaterialTextureState(chunk.material, baked.tex);
+          if (prevTex && prevTex !== baked.tex) {
+            prevTex.dispose();
+          }
+          await this.drapeTier2PreviewsAroundCameraAsync(
+            sessionToken,
+            this.lastCameraX,
+            this.lastCameraZ,
+            baked.slice
+          );
+          if (this.isSessionStale(sessionToken)) return;
+          attachedAny = true;
+        } else {
+          chunk.satState = 'failed';
+        }
+        this.nextAllowedBakeTick = this.visTick + SAT_UPLOAD_FRAME_STRIDE;
       }
-      this.nextAllowedBakeTick = this.visTick + SAT_UPLOAD_FRAME_STRIDE;
+    } finally {
+      // Never leave unbaked chunks stranded in 'baking' if aborted mid-batch
+      for (let i = 0; i < batch.length; i++) {
+        const c = batch[i].chunk;
+        if (c.satState === 'baking') {
+          c.satState = c.satTexture ? 'ready' : 'idle';
+        }
+      }
     }
 
     if (attachedAny && !this.isSessionStale(sessionToken)) {
@@ -2589,91 +2838,122 @@ export class Terrain3D {
       );
     }
 
-    await this.satTilePool.fetchAll(requests, () => this.isSessionStale(sessionToken));
-    if (this.isSessionStale(sessionToken)) return;
-
-    // Fetch Z=13 and Z=12 fallback tiles if any Z=14 tile in the chunk failed
-    const fallbackReqs: Array<{ key: string; url: string }> = [];
-    for (let i = 0; i < batch.length; i++) {
-      const chunk = batch[i].chunk;
-      if (
-        this.hasMissingPrimaryTiles(
-          spline,
-          chunk.originX,
-          chunk.originZ,
-          chunk.originX + NEAR_CHUNK_SIZE_M,
-          chunk.originZ + NEAR_CHUNK_SIZE_M,
-          NEAR_SAT_ZOOM
-        )
-      ) {
-        this.enqueueRectTiles(
-          spline,
-          chunk.originX,
-          chunk.originZ,
-          chunk.originX + NEAR_CHUNK_SIZE_M,
-          chunk.originZ + NEAR_CHUNK_SIZE_M,
-          NEAR_SAT_MID_FALLBACK_ZOOM,
-          fallbackReqs
-        );
-        this.enqueueRectTiles(
-          spline,
-          chunk.originX,
-          chunk.originZ,
-          chunk.originX + NEAR_CHUNK_SIZE_M,
-          chunk.originZ + NEAR_CHUNK_SIZE_M,
-          NEAR_SAT_FALLBACK_ZOOM,
-          fallbackReqs
-        );
-      }
-    }
-    if (fallbackReqs.length > 0) {
-      await this.satTilePool.fetchAll(fallbackReqs, () => this.isSessionStale(sessionToken));
-      if (this.isSessionStale(sessionToken)) return;
-    }
-
     let attachedAny = false;
-    for (let i = 0; i < batch.length; i++) {
-      await this.waitForBakeBudget(sessionToken);
+    try {
+      await this.satTilePool.fetchAll(requests, () => this.isSessionStale(sessionToken));
       if (this.isSessionStale(sessionToken)) return;
-      const { chunk, distSq } = batch[i];
-      // Use crisp 512x512 on Full closest chunks (<= 1.2 km), capped at 256x256 on Medium/Low
-      const rawNearTexSize =
-        distSq <= NEAR_SAT_HIGH_RES_RADIUS_SQ ? NEAR_SAT_TEX_SIZE : NEAR_SAT_DISTANT_TEX_SIZE;
-      const texSize = Math.min(
-        rawNearTexSize,
-        getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear
-      );
-      const tex = this.bakeNearChunkSatelliteTexture(
-        chunk,
-        NEAR_SAT_ZOOM,
-        NEAR_SAT_FALLBACK_ZOOM,
-        texSize,
-        spline,
-        stylization,
-        this.activeSeed
-      );
-      if (this.isSessionStale(sessionToken)) {
-        tex?.dispose();
-        return;
-      }
-      if (tex) {
-        this.evictNearLruIfNeeded(NEAR_SAT_LRU_CAPACITY - 1);
-        const prevTex = chunk.satTexture;
-        chunk.satTexture = tex;
-        chunk.satState = 'ready';
-        chunk.lastUsedTick = ++this.visTick;
-        this.applyMaterialTextureState(chunk.material, tex);
-        if (prevTex && prevTex !== tex) {
-          prevTex.dispose();
-        }
-        attachedAny = true;
-      } else {
-        chunk.satState = 'failed';
-        if (!chunk.satTexture) {
-          this.applyMaterialTextureState(chunk.material, null);
+
+      // Fetch Z=13 and Z=12 fallback tiles if any Z=14 tile in the chunk failed
+      const fallbackReqs: Array<{ key: string; url: string }> = [];
+      for (let i = 0; i < batch.length; i++) {
+        const chunk = batch[i].chunk;
+        if (
+          this.hasMissingPrimaryTiles(
+            spline,
+            chunk.originX,
+            chunk.originZ,
+            chunk.originX + NEAR_CHUNK_SIZE_M,
+            chunk.originZ + NEAR_CHUNK_SIZE_M,
+            NEAR_SAT_ZOOM
+          )
+        ) {
+          this.enqueueRectTiles(
+            spline,
+            chunk.originX,
+            chunk.originZ,
+            chunk.originX + NEAR_CHUNK_SIZE_M,
+            chunk.originZ + NEAR_CHUNK_SIZE_M,
+            NEAR_SAT_MID_FALLBACK_ZOOM,
+            fallbackReqs
+          );
+          this.enqueueRectTiles(
+            spline,
+            chunk.originX,
+            chunk.originZ,
+            chunk.originX + NEAR_CHUNK_SIZE_M,
+            chunk.originZ + NEAR_CHUNK_SIZE_M,
+            NEAR_SAT_FALLBACK_ZOOM,
+            fallbackReqs
+          );
         }
       }
-      this.nextAllowedBakeTick = this.visTick + SAT_UPLOAD_FRAME_STRIDE;
+      if (fallbackReqs.length > 0) {
+        await this.satTilePool.fetchAll(fallbackReqs, () => this.isSessionStale(sessionToken));
+        if (this.isSessionStale(sessionToken)) return;
+      }
+
+      for (let i = 0; i < batch.length; i++) {
+        const slice = await this.waitForBakeBudget(sessionToken, true);
+        if (!slice || this.isSessionStale(sessionToken)) return;
+        const { chunk } = batch[i];
+        const liveDx = chunk.centerX - this.lastCameraX;
+        const liveDz = chunk.centerZ - this.lastCameraZ;
+        const liveDistSq = liveDx * liveDx + liveDz * liveDz;
+        // Abort stale near chunk immediately if camera has moved out of streaming range
+        if (liveDistSq > NEAR_SAT_STREAM_RADIUS_SQ * 1.44) {
+          chunk.satState = chunk.satTexture ? 'overview' : 'idle';
+          continue;
+        }
+        // Use crisp 512x512 on Full closest chunks (<= 1.2 km), capped at 256x256 on Medium/Low
+        const rawNearTexSize =
+          liveDistSq <= NEAR_SAT_HIGH_RES_RADIUS_SQ
+            ? NEAR_SAT_TEX_SIZE
+            : NEAR_SAT_DISTANT_TEX_SIZE;
+        const texSize = Math.min(
+          rawNearTexSize,
+          getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear
+        );
+        const baked = await this.bakeNearChunkSatelliteTextureAsync(
+          sessionToken,
+          slice,
+          chunk,
+          NEAR_SAT_ZOOM,
+          NEAR_SAT_FALLBACK_ZOOM,
+          texSize,
+          spline,
+          stylization,
+          this.activeSeed
+        );
+        if (this.isSessionStale(sessionToken)) {
+          baked?.tex.dispose();
+          return;
+        }
+        if (baked) {
+          const evictedVisible = this.evictNearLruIfNeeded(NEAR_SAT_LRU_CAPACITY - 1);
+          const prevTex = chunk.satTexture;
+          chunk.satTexture = baked.tex;
+          chunk.satState = 'ready';
+          chunk.lastUsedTick = ++this.visTick;
+          this.applyMaterialTextureState(chunk.material, baked.tex);
+          if (prevTex && prevTex !== baked.tex) {
+            prevTex.dispose();
+          }
+          if (evictedVisible) {
+            await this.drapeTier2PreviewsAroundCameraAsync(
+              sessionToken,
+              this.lastCameraX,
+              this.lastCameraZ,
+              baked.slice
+            );
+            if (this.isSessionStale(sessionToken)) return;
+          }
+          attachedAny = true;
+        } else {
+          chunk.satState = 'failed';
+          if (!chunk.satTexture) {
+            this.applyMaterialTextureState(chunk.material, null);
+          }
+        }
+        this.nextAllowedBakeTick = this.visTick + SAT_UPLOAD_FRAME_STRIDE;
+      }
+    } finally {
+      // Never leave unbaked chunks stranded in 'baking' if aborted mid-batch
+      for (let i = 0; i < batch.length; i++) {
+        const c = batch[i].chunk;
+        if (c.satState === 'baking') {
+          c.satState = c.satTexture ? 'overview' : 'idle';
+        }
+      }
     }
 
     if (attachedAny && !this.isSessionStale(sessionToken)) {
@@ -2681,23 +2961,96 @@ export class Terrain3D {
     }
   }
 
-  /**
-   * Paces chunk texture compositing & GPU upload to at most 1 chunk every 4 rendered frames,
-   * using requestIdleCallback / requestAnimationFrame so streaming never causes visible stutters.
-   */
-  private async waitForBakeBudget(sessionToken: number): Promise<void> {
-    let waited = 0;
-    while (
-      !this.isSessionStale(sessionToken) &&
-      this.visTick < this.nextAllowedBakeTick &&
-      waited < 6
-    ) {
-      await waitForIdleOrAnimationFrame(48);
-      waited++;
+  private async awaitCancellableWait(handle: CancellableWaitHandle): Promise<IdleSliceWaitResult> {
+    this.cancelPendingBakeWait();
+    this.activeBakeWaitCancel = handle.cancel;
+    try {
+      return await handle.promise;
+    } finally {
+      if (this.activeBakeWaitCancel === handle.cancel) {
+        this.activeBakeWaitCancel = null;
+      }
     }
   }
 
-  private evictNearLruIfNeeded(maxKeep: number): void {
+  /**
+   * Acquires a strictly bounded <= 4 ms idle bake slice:
+   * - Respects IdleDeadline.timeRemaining() (reserving >= 2 ms headroom; skips tight frames)
+   * - Enforces SAT_UPLOAD_FRAME_STRIDE between chunks when `requireStride === true`
+   * - Skips baking on any frame where the previous rendered frame exceeded 16 ms
+   * - Cancels cleanly on dispose/session reset with at most one pending callback at a time
+   */
+  private async waitForBakeBudget(
+    sessionToken: number,
+    requireStride = true
+  ): Promise<BakeSliceBudget | null> {
+    let strideWaits = 0;
+    let highLoadSkips = 0;
+
+    while (!this.isSessionStale(sessionToken) && this.satelliteOverlayEnabled) {
+      const res = await this.awaitCancellableWait(scheduleIdleOrAnimationFrame(48));
+      if (res.cancelled || this.isSessionStale(sessionToken) || !this.satelliteOverlayEnabled) {
+        return null;
+      }
+
+      const nowMs = getNowMs();
+      const isActivelyRendering =
+        this.lastVisUpdateMs > 0 && nowMs - this.lastVisUpdateMs <= BAKE_ACTIVE_RENDER_WINDOW_MS;
+
+      if (
+        requireStride &&
+        isActivelyRendering &&
+        this.visTick < this.nextAllowedBakeTick &&
+        strideWaits < 8
+      ) {
+        strideWaits++;
+        const nextFrameRes = await this.awaitCancellableWait(scheduleNextFrameDelay());
+        if (nextFrameRes.cancelled) return null;
+        continue;
+      }
+
+      const prevFrameHighLoad =
+        isActivelyRendering &&
+        this.lastFrameDurationTick >= 0 &&
+        this.lastFrameDurationMs > BAKE_HIGH_LOAD_FRAME_THRESHOLD_MS &&
+        this.lastFrameDurationTick >= this.visTick - 1;
+
+      if (prevFrameHighLoad) {
+        // Never pile background baking onto a slow (>16 ms) frame; defer to a subsequent frame.
+        // Only allow a tiny 2 ms escape slice after prolonged skipping if the browser reports >= 8 ms idle slack.
+        const hasAmpleIdleSlack =
+          !res.didTimeout && res.timeRemainingMs !== null && res.timeRemainingMs >= 8.0;
+        if (highLoadSkips < 12 || !hasAmpleIdleSlack) {
+          highLoadSkips++;
+          const nextFrameRes = await this.awaitCancellableWait(scheduleNextFrameDelay());
+          if (nextFrameRes.cancelled) return null;
+          continue;
+        }
+        const startMs = getNowMs();
+        const escapeBudgetMs = 2.0;
+        return { startMs, deadlineMs: startMs + escapeBudgetMs, budgetMs: escapeBudgetMs };
+      }
+
+      const budgetMs = computeBakeSliceBudgetMs(res.timeRemainingMs, res.didTimeout);
+      if (budgetMs <= 0) {
+        // Not enough idle time left in this frame; wait until the next animation frame
+        const nextFrameRes = await this.awaitCancellableWait(scheduleNextFrameDelay());
+        if (nextFrameRes.cancelled) return null;
+        continue;
+      }
+
+      const startMs = getNowMs();
+      return {
+        startMs,
+        deadlineMs: startMs + budgetMs,
+        budgetMs,
+      };
+    }
+
+    return null;
+  }
+
+  private evictNearLruIfNeeded(maxKeep: number): boolean {
     let readyCount = this.countReadyNearChunks();
     let evictedVisible = false;
     while (readyCount > maxKeep) {
@@ -2730,9 +3083,7 @@ export class Terrain3D {
         evictedVisible = true;
       }
     }
-    if (evictedVisible) {
-      this.drapeTier2PreviewsAroundCamera(this.lastCameraX, this.lastCameraZ);
-    }
+    return evictedVisible;
   }
 
   private evictFarLruIfNeeded(maxKeep: number): void {
@@ -2767,13 +3118,35 @@ export class Terrain3D {
 
   /**
    * Drapes instant UV-cropped previews from ready 6km x 6km Tier 2 chunks onto overlapping idle
-   * Tier 1 chunks within 5.5km of the camera (compositing boundary straddlers into a small 64x64 preview).
+   * Tier 1 chunks within preview range (compositing boundary straddlers into a compact 64x64 preview),
+   * yielding via `waitForBakeBudget` whenever the <= 4 ms slice budget expires.
    */
-  private drapeTier2PreviewsAroundCamera(camX: number, camZ: number): void {
+  private async drapeTier2PreviewsAroundCameraAsync(
+    sessionToken: number,
+    camX: number,
+    camZ: number,
+    initialSlice: BakeSliceBudget
+  ): Promise<void> {
     const invFarSpan = 1 / FAR_CHUNK_SIZE_M;
     const repeatUV = NEAR_CHUNK_SIZE_M * invFarSpan;
+    let slice: BakeSliceBudget | null = initialSlice;
+    let previewsInSlice = 0;
+    let straddlersInSlice = 0;
 
     for (let i = 0; i < this.nearChunksList.length; i++) {
+      if (this.isSessionStale(sessionToken) || !this.satelliteOverlayEnabled) return;
+      if (
+        !slice ||
+        isBakeSliceExhausted(slice) ||
+        previewsInSlice >= BAKE_MAX_PREVIEWS_PER_SLICE ||
+        straddlersInSlice >= BAKE_MAX_STRADDLERS_PER_SLICE
+      ) {
+        slice = await this.waitForBakeBudget(sessionToken, false);
+        if (!slice || this.isSessionStale(sessionToken)) return;
+        previewsInSlice = 0;
+        straddlersInSlice = 0;
+      }
+
       const chunk = this.nearChunksList[i];
       if (chunk.satState !== 'idle') continue;
       const dx = chunk.centerX - camX;
@@ -2807,6 +3180,7 @@ export class Terrain3D {
         chunk.satState = 'overview';
         this.applyMaterialTextureState(chunk.material, previewTex);
         if (prevTex && prevTex !== previewTex) prevTex.dispose();
+        previewsInSlice++;
         continue;
       }
 
@@ -2823,7 +3197,7 @@ export class Terrain3D {
       }
       if (!allReady) continue;
 
-      const miniSize = 256;
+      const miniSize = 64;
       const miniCanvas = document.createElement('canvas');
       miniCanvas.width = miniSize;
       miniCanvas.height = miniSize;
@@ -2864,6 +3238,8 @@ export class Terrain3D {
       chunk.satState = 'overview';
       this.applyMaterialTextureState(chunk.material, previewTex);
       if (prevTex && prevTex !== previewTex) prevTex.dispose();
+      previewsInSlice++;
+      straddlersInSlice++;
     }
   }
 
@@ -2901,12 +3277,13 @@ export class Terrain3D {
   }
 
   /**
-   * Hardware-accelerated Canvas 2D satellite compositor:
-   * Draws ESRI tiles directly via ctx.drawImage() with native ctx.filter color grading,
-   * biome tint harmony, and a pre-baked repeatable 64x64 micro-grain CanvasPattern.
-   * Eliminates 589k-pixel JS bilinear loops and 3x3 unsharp convolution main-thread stalls.
+   * Time-sliced hardware-accelerated Canvas 2D satellite compositor:
+   * - Skips redundant lower-zoom fallback layers when primary tiles cover the full chunk
+   * - Subdivides filtered ctx.drawImage() calls and biome/micro-grain passes across <= 4 ms slices
    */
-  private compositeTilesOntoChunkCanvas(
+  private async compositeTilesOntoChunkCanvasAsync(
+    sessionToken: number,
+    initialSlice: BakeSliceBudget,
     ctx: CanvasRenderingContext2D,
     texSize: number,
     originX: number,
@@ -2915,25 +3292,24 @@ export class Terrain3D {
     zoomLayersLowToHigh: number[],
     spline: CourseSpline3D,
     stylization: BiomeStylizationRgb
-  ): number {
+  ): Promise<{ drawnTiles: number; slice: BakeSliceBudget } | null> {
     const baseR = Math.round(clamp(stylization.midR, 0, 1) * 255);
     const baseG = Math.round(clamp(stylization.midG, 0, 1) * 255);
     const baseB = Math.round(clamp(stylization.midB, 0, 1) * 255);
     const biomeFill = `rgb(${baseR},${baseG},${baseB})`;
 
-    ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
-    ctx.filter = 'none';
-    ctx.fillStyle = biomeFill;
-    ctx.fillRect(0, 0, texSize, texSize);
-
     const cTL = spline.localXZToLatLon(originX, originZ);
     const cBR = spline.localXZToLatLon(originX + chunkSizeM, originZ + chunkSizeM);
 
-    ctx.imageSmoothingEnabled = true;
-    ctx.filter = SAT_CANVAS_FILTER;
+    // Pre-collect flat draw operations so we can yield cleanly inside the tile draw loop
+    const drawOps: Array<{
+      img: CanvasImageSource;
+      dx: number;
+      dy: number;
+      dw: number;
+      dh: number;
+    }> = [];
 
-    let drawnTiles = 0;
     for (let layerIdx = 0; layerIdx < zoomLayersLowToHigh.length; layerIdx++) {
       const zoom = zoomLayersLowToHigh[layerIdx];
       const tl = latLonToWorldTileCoords(cTL.lat, cTL.lon, zoom);
@@ -2960,23 +3336,69 @@ export class Terrain3D {
           const x1 = ((tx + 1 - tl.xFloat) / spanX) * texSize;
           const y1 = ((ty + 1 - tl.yFloat) / spanY) * texSize;
 
-          const dx = Math.min(x0, x1) - 0.5;
-          const dy = Math.min(y0, y1) - 0.5;
-          const dw = Math.abs(x1 - x0) + 1.0;
-          const dh = Math.abs(y1 - y0) + 1.0;
-          ctx.drawImage(img, dx, dy, dw, dh);
-          drawnTiles++;
+          drawOps.push({
+            img,
+            dx: Math.min(x0, x1) - 0.5,
+            dy: Math.min(y0, y1) - 0.5,
+            dw: Math.abs(x1 - x0) + 1.0,
+            dh: Math.abs(y1 - y0) + 1.0,
+          });
         }
       }
     }
 
+    if (drawOps.length === 0) {
+      return { drawnTiles: 0, slice: initialSlice };
+    }
+
+    let slice: BakeSliceBudget | null = initialSlice;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
     ctx.filter = 'none';
-    if (drawnTiles === 0) return 0;
+    ctx.fillStyle = biomeFill;
+    ctx.fillRect(0, 0, texSize, texSize);
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.filter = SAT_CANVAS_FILTER;
+
+    let tilesDrawnInSlice = 0;
+    for (let i = 0; i < drawOps.length; i++) {
+      if (
+        tilesDrawnInSlice > 0 &&
+        (tilesDrawnInSlice >= BAKE_MAX_FILTERED_TILES_PER_SLICE || isBakeSliceExhausted(slice))
+      ) {
+        ctx.filter = 'none';
+        slice = await this.waitForBakeBudget(sessionToken, false);
+        if (!slice || this.isSessionStale(sessionToken)) return null;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+        ctx.imageSmoothingEnabled = true;
+        ctx.filter = SAT_CANVAS_FILTER;
+        tilesDrawnInSlice = 0;
+      }
+
+      const op = drawOps[i];
+      ctx.drawImage(op.img, op.dx, op.dy, op.dw, op.dh);
+      tilesDrawnInSlice++;
+    }
+
+    ctx.filter = 'none';
+
+    if (isBakeSliceExhausted(slice)) {
+      slice = await this.waitForBakeBudget(sessionToken, false);
+      if (!slice || this.isSessionStale(sessionToken)) return null;
+    }
 
     // Subtle biome harmony veil so satellite hills unify with low-poly vegetation & fog
+    ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = SAT_BIOME_TINT_ALPHA;
     ctx.fillStyle = biomeFill;
     ctx.fillRect(0, 0, texSize, texSize);
+
+    if (isBakeSliceExhausted(slice)) {
+      slice = await this.waitForBakeBudget(sessionToken, false);
+      if (!slice || this.isSessionStale(sessionToken)) return null;
+    }
 
     // Pre-baked repeatable 64x64 earthy micro-grain pattern
     const grainCanvas = getSharedMicroGrainCanvas();
@@ -2992,49 +3414,64 @@ export class Terrain3D {
 
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
-    return drawnTiles;
+    return { drawnTiles: drawOps.length, slice };
   }
 
   /**
-   * Fast block-culled ghost-road eraser run ONLY on Tier 1 near chunks with `hasRoadNearby === true`.
-   * Rejects >90% of pixels in 16x16 blocks so only the narrow +-8.5m road corridor is blended.
+   * Time-sliced block-culled ghost-road eraser run ONLY on Tier 1 near chunks with `hasRoadNearby === true`.
+   * Reads/writes individual 16x16 blocks (1 KB each instead of 1 MB full-canvas readback) and yields
+   * between blocks whenever the <= 4 ms slice budget expires.
    */
-  private applyGhostRoadMaskToNearCanvas(
+  private async applyGhostRoadMaskToNearCanvasAsync(
+    sessionToken: number,
+    initialSlice: BakeSliceBudget,
     ctx: CanvasRenderingContext2D,
     texSize: number,
     chunk: NearChunkRuntime,
     spline: CourseSpline3D,
     stylization: BiomeStylizationRgb,
     seed: number
-  ): void {
+  ): Promise<BakeSliceBudget | null> {
     const BLOCK = 16;
     const pixelSizeM = NEAR_CHUNK_SIZE_M / Math.max(1, texSize - 1);
     const blockRejectDistM = GHOST_ROAD_ERASE_OUTER_M + BLOCK * pixelSizeM * 0.78;
-
-    let imgData: ImageData | null = null;
-    let modified = false;
+    let slice: BakeSliceBudget | null = initialSlice;
 
     for (let by = 0; by < texSize; by += BLOCK) {
       const byEnd = Math.min(texSize, by + BLOCK);
       const midZ = chunk.originZ + ((by + byEnd - 1) * 0.5) * pixelSizeM;
 
       for (let bx = 0; bx < texSize; bx += BLOCK) {
+        if (isBakeSliceExhausted(slice)) {
+          slice = await this.waitForBakeBudget(sessionToken, false);
+          if (!slice || this.isSessionStale(sessionToken)) return null;
+        }
+
         const bxEnd = Math.min(texSize, bx + BLOCK);
         const midX = chunk.originX + ((bx + bxEnd - 1) * 0.5) * pixelSizeM;
         const blockHit = spline.queryNearestRoad(midX, midZ, this.scratchRoadHit);
         if (!blockHit || blockHit.distToCenterM > blockRejectDistM) continue;
 
-        if (!imgData) {
-          try {
-            imgData = ctx.getImageData(0, 0, texSize, texSize);
-          } catch {
-            return;
-          }
+        // Ensure enough headroom remains in the slice before reading/writing a 16x16 road block
+        if (getNowMs() >= slice.deadlineMs - 0.5) {
+          slice = await this.waitForBakeBudget(sessionToken, false);
+          if (!slice || this.isSessionStale(sessionToken)) return null;
         }
-        const data = imgData.data;
+
+        const blockW = bxEnd - bx;
+        const blockH = byEnd - by;
+        let blockImg: ImageData;
+        try {
+          blockImg = ctx.getImageData(bx, by, blockW, blockH);
+        } catch {
+          return slice;
+        }
+        const data = blockImg.data;
+        let blockModified = false;
 
         for (let py = by; py < byEnd; py++) {
           const wz = chunk.originZ + py * pixelSizeM;
+          const localY = py - by;
           for (let px = bx; px < bxEnd; px++) {
             const wx = chunk.originX + px * pixelSizeM;
             const roadHit = spline.queryNearestRoad(wx, wz, this.scratchRoadHit);
@@ -3077,49 +3514,102 @@ export class Terrain3D {
                 1
               ) * 255;
 
-            const idx = (py * texSize + px) * 4;
+            const idx = (localY * blockW + (px - bx)) * 4;
             data[idx] = Math.round(data[idx] + (vr - data[idx]) * eraseWeight);
             data[idx + 1] = Math.round(data[idx + 1] + (vg - data[idx + 1]) * eraseWeight);
             data[idx + 2] = Math.round(data[idx + 2] + (vb - data[idx + 2]) * eraseWeight);
-            modified = true;
+            blockModified = true;
           }
+        }
+
+        if (blockModified) {
+          ctx.putImageData(blockImg, bx, by);
         }
       }
     }
 
-    if (imgData && modified) {
-      ctx.putImageData(imgData, 0, 0);
+    return slice;
+  }
+
+  /**
+   * Downsamples a baked Tier 2 satellite canvas into a tiny 64x64 CPU-backed scratch canvas
+   * (`willReadFrequently: true`) for fast ground-cover sampling without a 1 MB GPU readback stall.
+   */
+  private extractDownsampledFarCoverPixels(
+    sourceCanvas: HTMLCanvasElement
+  ): { pixels: Uint8ClampedArray; pixelsDim: number } | null {
+    if (typeof document === 'undefined') return null;
+    if (!this.farCoverScratchCanvas || !this.farCoverScratchCtx) {
+      const c = document.createElement('canvas');
+      c.width = FAR_COVER_SAMPLE_DIM;
+      c.height = FAR_COVER_SAMPLE_DIM;
+      const scratchCtx = c.getContext('2d', { willReadFrequently: true });
+      if (!scratchCtx) return null;
+      this.farCoverScratchCanvas = c;
+      this.farCoverScratchCtx = scratchCtx;
+    }
+    try {
+      const scratchCtx = this.farCoverScratchCtx;
+      scratchCtx.clearRect(0, 0, FAR_COVER_SAMPLE_DIM, FAR_COVER_SAMPLE_DIM);
+      scratchCtx.drawImage(sourceCanvas, 0, 0, FAR_COVER_SAMPLE_DIM, FAR_COVER_SAMPLE_DIM);
+      const data = scratchCtx.getImageData(
+        0,
+        0,
+        FAR_COVER_SAMPLE_DIM,
+        FAR_COVER_SAMPLE_DIM
+      ).data;
+      return {
+        pixels: new Uint8ClampedArray(data),
+        pixelsDim: FAR_COVER_SAMPLE_DIM,
+      };
+    } catch {
+      return null;
     }
   }
 
   /**
-   * Hardware-composited ESRI CanvasTexture for a 6km x 6km Tier 2 chunk (512x512 local, 256x256 extended).
+   * Time-sliced ESRI CanvasTexture baker for a 6km x 6km Tier 2 chunk (512x512 local, 256x256 extended).
    */
-  private bakeFarChunkSatelliteTexture(
+  private async bakeFarChunkSatelliteTextureAsync(
+    sessionToken: number,
+    initialSlice: BakeSliceBudget,
     chunk: FarChunkRuntime,
     primaryZoom: number,
     fallbackZoom: number,
     texSize: number,
     spline: CourseSpline3D,
     stylization: BiomeStylizationRgb
-  ): {
+  ): Promise<{
     tex: THREE.CanvasTexture;
     canvas: HTMLCanvasElement;
     pixels: Uint8ClampedArray | null;
-    texSize: number;
-  } | null {
+    pixelsDim: number;
+    slice: BakeSliceBudget;
+  } | null> {
     const canvas = document.createElement('canvas');
     canvas.width = texSize;
     canvas.height = texSize;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
 
+    const missingPrimary = this.hasMissingPrimaryTiles(
+      spline,
+      chunk.originX,
+      chunk.originZ,
+      chunk.originX + FAR_CHUNK_SIZE_M,
+      chunk.originZ + FAR_CHUNK_SIZE_M,
+      primaryZoom
+    );
     const layers: number[] = [];
-    if (fallbackZoom !== primaryZoom) layers.push(fallbackZoom);
-    if (primaryZoom !== FAR_SAT_ZOOM && fallbackZoom !== FAR_SAT_ZOOM) layers.push(FAR_SAT_ZOOM);
+    if (missingPrimary) {
+      if (fallbackZoom !== primaryZoom) layers.push(fallbackZoom);
+      if (primaryZoom !== FAR_SAT_ZOOM && fallbackZoom !== FAR_SAT_ZOOM) layers.push(FAR_SAT_ZOOM);
+    }
     layers.push(primaryZoom);
 
-    const drawn = this.compositeTilesOntoChunkCanvas(
+    const comp = await this.compositeTilesOntoChunkCanvasAsync(
+      sessionToken,
+      initialSlice,
       ctx,
       texSize,
       chunk.originX,
@@ -3129,14 +3619,15 @@ export class Terrain3D {
       spline,
       stylization
     );
-    if (drawn === 0) return null;
+    if (!comp || comp.drawnTiles === 0 || this.isSessionStale(sessionToken)) return null;
 
-    let pixels: Uint8ClampedArray | null = null;
-    try {
-      pixels = ctx.getImageData(0, 0, texSize, texSize).data;
-    } catch {
-      pixels = null;
+    let slice: BakeSliceBudget | null = comp.slice;
+    if (isBakeSliceExhausted(slice)) {
+      slice = await this.waitForBakeBudget(sessionToken, false);
+      if (!slice || this.isSessionStale(sessionToken)) return null;
     }
+
+    const coverSample = this.extractDownsampledFarCoverPixels(canvas);
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -3144,14 +3635,22 @@ export class Terrain3D {
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.generateMipmaps = true;
     applyTerrainTextureFiltering(tex, this.maxAnisotropy);
-    return { tex, canvas, pixels, texSize };
+    return {
+      tex,
+      canvas,
+      pixels: coverSample ? coverSample.pixels : null,
+      pixelsDim: coverSample ? coverSample.pixelsDim : 0,
+      slice,
+    };
   }
 
   /**
-   * Hardware-composited ESRI CanvasTexture for a 480m x 480m Tier 1 near chunk
-   * (512x512 within 1.2km of camera, 256x256 beyond 1.2km; fast ghost-road mask only if near road).
+   * Time-sliced ESRI CanvasTexture baker for a 480m x 480m Tier 1 near chunk
+   * (512x512 within 1.2km of camera, 256x256 beyond 1.2km; per-block ghost-road mask only if near road).
    */
-  private bakeNearChunkSatelliteTexture(
+  private async bakeNearChunkSatelliteTextureAsync(
+    sessionToken: number,
+    initialSlice: BakeSliceBudget,
     chunk: NearChunkRuntime,
     primaryZoom: number,
     fallbackZoom: number,
@@ -3159,20 +3658,31 @@ export class Terrain3D {
     spline: CourseSpline3D,
     stylization: BiomeStylizationRgb,
     seed: number
-  ): THREE.CanvasTexture | null {
+  ): Promise<{ tex: THREE.CanvasTexture; slice: BakeSliceBudget } | null> {
     const canvas = document.createElement('canvas');
     canvas.width = texSize;
     canvas.height = texSize;
-    const ctx = canvas.getContext('2d', chunk.hasRoadNearby ? { willReadFrequently: true } : undefined);
+    const ctx = canvas.getContext(
+      '2d',
+      chunk.hasRoadNearby ? { willReadFrequently: true } : undefined
+    );
     if (!ctx) return null;
 
-    const layers = [
-      FAR_SAT_FALLBACK_ZOOM,
-      fallbackZoom,
-      NEAR_SAT_MID_FALLBACK_ZOOM,
-      primaryZoom,
-    ];
-    const drawn = this.compositeTilesOntoChunkCanvas(
+    const missingPrimary = this.hasMissingPrimaryTiles(
+      spline,
+      chunk.originX,
+      chunk.originZ,
+      chunk.originX + NEAR_CHUNK_SIZE_M,
+      chunk.originZ + NEAR_CHUNK_SIZE_M,
+      primaryZoom
+    );
+    const layers = missingPrimary
+      ? [FAR_SAT_FALLBACK_ZOOM, fallbackZoom, NEAR_SAT_MID_FALLBACK_ZOOM, primaryZoom]
+      : [primaryZoom];
+
+    const comp = await this.compositeTilesOntoChunkCanvasAsync(
+      sessionToken,
+      initialSlice,
       ctx,
       texSize,
       chunk.originX,
@@ -3182,10 +3692,21 @@ export class Terrain3D {
       spline,
       stylization
     );
-    if (drawn === 0) return null;
+    if (!comp || comp.drawnTiles === 0 || this.isSessionStale(sessionToken)) return null;
 
+    let slice: BakeSliceBudget | null = comp.slice;
     if (chunk.hasRoadNearby) {
-      this.applyGhostRoadMaskToNearCanvas(ctx, texSize, chunk, spline, stylization, seed);
+      slice = await this.applyGhostRoadMaskToNearCanvasAsync(
+        sessionToken,
+        slice,
+        ctx,
+        texSize,
+        chunk,
+        spline,
+        stylization,
+        seed
+      );
+      if (!slice || this.isSessionStale(sessionToken)) return null;
     }
 
     const tex = new THREE.CanvasTexture(canvas);
@@ -3194,7 +3715,7 @@ export class Terrain3D {
     tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.generateMipmaps = true;
     applyTerrainTextureFiltering(tex, this.maxAnisotropy);
-    return tex;
+    return { tex, slice };
   }
 
   private buildSyntheticDataset(

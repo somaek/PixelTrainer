@@ -1057,8 +1057,10 @@ export class ThreeSceneRenderer {
         onTextureUpdated: () => {
           if (isCancelled() || !this.cameraRig.isInitialized() || !this.renderer) return;
           const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-          // Trigger an immediate refresh when paused (avoid duplicate renders during active 60fps loop)
-          if (nowMs - this.lastRenderTimeMs > 48) {
+          // Trigger an immediate refresh ONLY when paused or idle (never synchronously
+          // re-render inside an idle callback during active 3D racing frames).
+          const isPaused = Boolean(this.lastFrameState?.isPaused);
+          if (isPaused || (this.lastRenderTimeMs > 0 && nowMs - this.lastRenderTimeMs > 250)) {
             this.renderer.render(this.scene, this.camera);
             this.renderOverlayHud();
           }
@@ -1256,6 +1258,8 @@ export class ThreeSceneRenderer {
     this.lastFrameState = frameState;
 
     this.renderFrameInternal(frameState, visualDt);
+    const frameEndMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.terrain?.recordFrameDurationMs(frameEndMs - nowMs);
   }
 
   public dispose(): void {

@@ -8,11 +8,15 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import {
+  BAKE_HIGH_LOAD_FRAME_THRESHOLD_MS,
+  BAKE_SLICE_MAX_MS,
   BLENDED_ROAD_SATELLITE_OUTER_M,
   BLENDED_ROAD_VERTEX_INNER_M,
   Terrain3D,
+  computeBakeSliceBudgetMs,
   computeBlendedSatelliteWeight,
   createSatelliteCoverSample,
+  isBakeSliceExhausted,
 } from './terrainMeshBuilder.ts';
 import {
   DEM_CACHE_SCHEMA_VERSION,
@@ -2108,4 +2112,316 @@ test('Terrain3D Tier 1 keeps carved safety-floor triangles under tight corners w
 
   terrain.dispose();
 });
+
+test('computeBakeSliceBudgetMs strictly caps active bake slices <= 4ms and skips tight deadlines', () => {
+  assert.equal(BAKE_SLICE_MAX_MS, 4.0);
+  assert.equal(BAKE_HIGH_LOAD_FRAME_THRESHOLD_MS, 16.0);
+
+  // Chrome trace case: 12ms idle deadline must cap strictly at 4ms (never 12ms or 91ms)
+  assert.equal(computeBakeSliceBudgetMs(12, false), 4.0);
+  // 5ms remaining reserves 2ms headroom -> 3ms slice
+  assert.equal(computeBakeSliceBudgetMs(5, false), 3.0);
+  // 3.5ms remaining -> 1.5ms slice
+  assert.equal(computeBakeSliceBudgetMs(3.5, false), 1.5);
+  // <3ms remaining without timeout -> 0ms (skip frame rather than overrun)
+  assert.equal(computeBakeSliceBudgetMs(2.5, false), 0);
+  assert.equal(computeBakeSliceBudgetMs(0, false), 0);
+  // Timeout fallback remains strictly <= 4ms
+  const timeoutBudget = computeBakeSliceBudgetMs(0, true);
+  assert.ok(timeoutBudget > 0 && timeoutBudget <= BAKE_SLICE_MAX_MS);
+  assert.equal(computeBakeSliceBudgetMs(null, false), BAKE_SLICE_MAX_MS);
+
+  const slice = { startMs: 100, deadlineMs: 104, budgetMs: 4 };
+  assert.equal(isBakeSliceExhausted(slice, 103.5), false);
+  assert.equal(isBakeSliceExhausted(slice, 104.0), true);
+  assert.equal(isBakeSliceExhausted(slice, 104.1), true);
+});
+
+test('Terrain3D.waitForBakeBudget skips >16ms high-load frames, cancels pending idle handles, and yields mid-bake', async () => {
+  const prevWindow = (globalThis as unknown as { window?: unknown }).window;
+  let nextHandleId = 1;
+  const pendingIdle = new Map<number, (deadline: { didTimeout: boolean; timeRemaining(): number }) => void>();
+  const pendingRaf = new Map<number, () => void>();
+  const cancelledIdleHandles: number[] = [];
+  const cancelledRafHandles: number[] = [];
+
+  (globalThis as unknown as { window: unknown }).window = {
+    requestIdleCallback: (cb: (deadline: { didTimeout: boolean; timeRemaining(): number }) => void) => {
+      const id = nextHandleId++;
+      pendingIdle.set(id, cb);
+      return id;
+    },
+    cancelIdleCallback: (id: number) => {
+      cancelledIdleHandles.push(id);
+      pendingIdle.delete(id);
+    },
+    requestAnimationFrame: (cb: () => void) => {
+      const id = nextHandleId++;
+      pendingRaf.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id: number) => {
+      cancelledRafHandles.push(id);
+      pendingRaf.delete(id);
+    },
+    setTimeout,
+    clearTimeout,
+  };
+
+  try {
+    const course = makeStraightCourse('bake-budget-test', 1.2, 50, 200);
+    const spline = new CourseSpline3D(course);
+    const dem = makeSyntheticDemDataset(spline, course, () => 0);
+    const terrain = new Terrain3D();
+    await terrain.buildForCourse(spline, course, 'alpine', undefined, {
+      satelliteOverlayEnabled: true,
+      demDatasetOverride: dem,
+    });
+
+    const internal = terrain as unknown as {
+      bakeSessionToken: number;
+      waitForBakeBudget: (sessionToken: number, requireStride?: boolean) => Promise<{
+        startMs: number;
+        deadlineMs: number;
+        budgetMs: number;
+      } | null>;
+      compositeTilesOntoChunkCanvasAsync: (
+        sessionToken: number,
+        initialSlice: { startMs: number; deadlineMs: number; budgetMs: number },
+        ctx: unknown,
+        texSize: number,
+        originX: number,
+        originZ: number,
+        chunkSizeM: number,
+        zoomLayersLowToHigh: number[],
+        spline: CourseSpline3D,
+        stylization: {
+          midR: number;
+          midG: number;
+          midB: number;
+          vergeGrassR: number;
+          vergeGrassG: number;
+          vergeGrassB: number;
+          vergeGravelR: number;
+          vergeGravelG: number;
+          vergeGravelB: number;
+        }
+      ) => Promise<{ drawnTiles: number; slice: { startMs: number; deadlineMs: number; budgetMs: number } } | null>;
+      applyGhostRoadMaskToNearCanvasAsync: (
+        sessionToken: number,
+        initialSlice: { startMs: number; deadlineMs: number; budgetMs: number },
+        ctx: unknown,
+        texSize: number,
+        chunk: { originX: number; originZ: number },
+        spline: CourseSpline3D,
+        stylization: {
+          vergeGrassR: number;
+          vergeGrassG: number;
+          vergeGrassB: number;
+          vergeGravelR: number;
+          vergeGravelG: number;
+          vergeGravelB: number;
+        },
+        seed: number
+      ) => Promise<{ startMs: number; deadlineMs: number; budgetMs: number } | null>;
+      satTilePool: { get: (key: string) => unknown };
+      nearChunksList: Array<{ originX: number; originZ: number; hasRoadNearby: boolean }>;
+    };
+
+    // 1. High-load (>16ms) previous frame skips baking until a <=16ms frame completes
+    const cam = new THREE.Vector3(0, 10, 0);
+    terrain.updateVisibility(cam);
+    terrain.recordFrameDurationMs(22.4);
+
+    let resolvedSlice: { startMs: number; deadlineMs: number; budgetMs: number } | null | undefined;
+    const waitPromise = internal.waitForBakeBudget(internal.bakeSessionToken, false).then((s) => {
+      resolvedSlice = s;
+      return s;
+    });
+
+    assert.equal(pendingIdle.size, 1, 'expected exactly one pending requestIdleCallback');
+    const [firstIdleId, firstIdleCb] = [...pendingIdle.entries()][0];
+    pendingIdle.delete(firstIdleId);
+    firstIdleCb({ didTimeout: false, timeRemaining: () => 12 });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Must have skipped the slow frame and deferred to requestAnimationFrame
+    assert.equal(resolvedSlice, undefined, 'expected high-load >16ms frame to skip baking');
+    assert.equal(pendingRaf.size, 1, 'expected high-load skip to defer to next animation frame');
+
+    // Next frame renders fast (9.5ms) -> allow baking with <= 4ms budget
+    terrain.updateVisibility(cam);
+    terrain.recordFrameDurationMs(9.5);
+    const [rafId, rafCb] = [...pendingRaf.entries()][0];
+    pendingRaf.delete(rafId);
+    rafCb();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(pendingIdle.size, 1, 'expected new idle request after next frame');
+    const [secondIdleId, secondIdleCb] = [...pendingIdle.entries()][0];
+    pendingIdle.delete(secondIdleId);
+    secondIdleCb({ didTimeout: false, timeRemaining: () => 12 });
+
+    const slice = await waitPromise;
+    assert.ok(slice !== null, 'expected bake slice after fast frame');
+    assert.ok(
+      slice.budgetMs > 0 && slice.budgetMs <= BAKE_SLICE_MAX_MS,
+      `expected slice budget <= 4ms, got ${slice.budgetMs}`
+    );
+
+    // 2. Cancelling via setTerrainColorMode('vertex') invokes cancelIdleCallback and resolves null
+    const cancelPromise = internal.waitForBakeBudget(internal.bakeSessionToken, false);
+    assert.equal(pendingIdle.size, 1);
+    const pendingHandleBeforeCancel = [...pendingIdle.keys()][0];
+    terrain.setTerrainColorMode('vertex');
+    const cancelledRes = await cancelPromise;
+    assert.equal(cancelledRes, null, 'expected cancelled waitForBakeBudget to return null');
+    assert.ok(
+      cancelledIdleHandles.includes(pendingHandleBeforeCancel),
+      'expected cancelIdleCallback to be invoked on active handle'
+    );
+    assert.equal(pendingIdle.size, 0, 'expected zero dangling idle callbacks after cancel');
+
+    // Re-enable satellite mode for subdivided compositing & ghost-road masking checks
+    terrain.setTerrainColorMode('satellite');
+
+    // 3. Subdivided compositeTilesOntoChunkCanvasAsync yields between <=2 filtered tiles per slice
+    const fakeTileImg = { width: 256, height: 256 };
+    internal.satTilePool = { get: () => fakeTileImg, clear: () => {} } as unknown as typeof internal.satTilePool;
+    let drawImageCount = 0;
+    const mockCtx = {
+      globalCompositeOperation: 'source-over',
+      globalAlpha: 1,
+      filter: 'none',
+      fillStyle: '',
+      imageSmoothingEnabled: true,
+      fillRect: () => {},
+      drawImage: () => {
+        drawImageCount++;
+      },
+      createPattern: () => null,
+      getImageData: (_x: number, _y: number, w: number, h: number) => ({
+        width: w,
+        height: h,
+        data: new Uint8ClampedArray(w * h * 4),
+      }),
+      putImageData: () => {},
+    };
+
+    let idleYields = 0;
+    const drainIdleCallbacks = async <T>(p: Promise<T>): Promise<T> => {
+      let done = false;
+      p.finally(() => {
+        done = true;
+      });
+      while (!done) {
+        await Promise.resolve();
+        await Promise.resolve();
+        if (pendingIdle.size > 0) {
+          for (const [id, cb] of [...pendingIdle.entries()]) {
+            pendingIdle.delete(id);
+            idleYields++;
+            cb({ didTimeout: false, timeRemaining: () => 12 });
+          }
+        }
+        if (pendingRaf.size > 0) {
+          for (const [id, cb] of [...pendingRaf.entries()]) {
+            pendingRaf.delete(id);
+            cb();
+          }
+        }
+      }
+      return p;
+    };
+
+    const stylization = {
+      midR: 0.4,
+      midG: 0.5,
+      midB: 0.3,
+      vergeGrassR: 0.35,
+      vergeGrassG: 0.45,
+      vergeGrassB: 0.25,
+      vergeGravelR: 0.55,
+      vergeGravelG: 0.52,
+      vergeGravelB: 0.48,
+    };
+
+    // Pass 4 zoom layers over a 6km region so multiple tiles must be composited across slices
+    const startMs = performance.now();
+    const compRes = await drainIdleCallbacks(
+      internal.compositeTilesOntoChunkCanvasAsync(
+        internal.bakeSessionToken,
+        { startMs, deadlineMs: startMs + 4, budgetMs: 4 },
+        mockCtx,
+        512,
+        0,
+        0,
+        6000,
+        [11, 12, 13],
+        spline,
+        stylization
+      )
+    );
+    assert.ok(compRes !== null && compRes.drawnTiles >= 6, `expected >= 6 tiles drawn, got ${compRes?.drawnTiles}`);
+    assert.equal(drawImageCount, compRes.drawnTiles);
+    assert.ok(
+      idleYields >= Math.floor((compRes.drawnTiles - 1) / 2),
+      `expected compositeTilesOntoChunkCanvasAsync to yield every <=2 filtered tiles (tiles=${compRes.drawnTiles}, yields=${idleYields})`
+    );
+
+    // 4. applyGhostRoadMaskToNearCanvasAsync reads/writes per-16x16 blocks (never 512x512) and yields on expired slice
+    const roadChunk = internal.nearChunksList.find((c) => c.hasRoadNearby);
+    assert.ok(roadChunk !== undefined, 'expected a road-adjacent near chunk');
+    let maxReadBlockW = 0;
+    let maxReadBlockH = 0;
+    let readBlocks = 0;
+    let putBlocks = 0;
+    const maskCtx = {
+      getImageData: (_x: number, _y: number, w: number, h: number) => {
+        readBlocks++;
+        if (w > maxReadBlockW) maxReadBlockW = w;
+        if (h > maxReadBlockH) maxReadBlockH = h;
+        return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+      },
+      putImageData: () => {
+        putBlocks++;
+      },
+    };
+    idleYields = 0;
+    const expiredSlice = { startMs: 0, deadlineMs: 0, budgetMs: 4 };
+    const maskRes = await drainIdleCallbacks(
+      internal.applyGhostRoadMaskToNearCanvasAsync(
+        internal.bakeSessionToken,
+        expiredSlice,
+        maskCtx,
+        512,
+        roadChunk,
+        spline,
+        stylization,
+        42
+      )
+    );
+    assert.ok(maskRes !== null);
+    assert.ok(readBlocks > 0 && putBlocks > 0, 'expected road-adjacent blocks to be masked');
+    assert.ok(
+      maxReadBlockW <= 16 && maxReadBlockH <= 16,
+      `expected per-block <=16x16 getImageData instead of full 512x512, got ${maxReadBlockW}x${maxReadBlockH}`
+    );
+    assert.ok(idleYields >= 1, 'expected ghost-road mask to yield when slice is expired');
+
+    terrain.dispose();
+    assert.equal(pendingIdle.size, 0);
+    assert.equal(pendingRaf.size, 0);
+    assert.ok(cancelledRafHandles.length >= 0);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as unknown as { window?: unknown }).window;
+    } else {
+      (globalThis as unknown as { window: unknown }).window = prevWindow;
+    }
+  }
+});
+
 
