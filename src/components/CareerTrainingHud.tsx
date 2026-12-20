@@ -14,6 +14,8 @@ import type {
   ParsedStructuredWorkout,
   StructuredWorkoutSample,
 } from '../career/intervalsWorkoutParser.ts';
+import type { BotErgHudSnapshot } from '../career/botErgController.ts';
+import type { EscortFormationMode } from '../career/workoutEscortController.ts';
 
 interface CareerTrainingHudProps {
   snapshot: TrainingHudSnapshot | null;
@@ -28,6 +30,9 @@ interface CareerTrainingHudProps {
   supportsFtmsControl?: boolean;
   ergModeEnabled?: boolean;
   intensityBiasPct?: number;
+  botErgSnapshot?: BotErgHudSnapshot | null;
+  onToggleBotErg?: () => void;
+  escortFormationMode?: EscortFormationMode | null;
   onToggleErgMode?: () => void;
   onAdjustIntensityBias?: (deltaPct: number) => void;
   onFinishTrainingEarly?: () => void;
@@ -41,6 +46,20 @@ const SESSION_LABELS: Record<TrainingSessionType, string> = {
   intervals_vo2: 'VO2 WORKOUT',
   intervals_sprint: 'SPRINT WORKOUT',
   recon: 'COURSE RECON',
+};
+
+const BOT_ERG_STATUS_META: Record<
+  BotErgHudSnapshot['status'],
+  { label: string; cls: string }
+> = {
+  disabled: { label: 'OFF', cls: 'bg-slate-700/40 border-slate-500 text-slate-300' },
+  locked: { label: 'LOCKED IN Z2', cls: 'bg-emerald-500/20 border-emerald-400/80 text-emerald-200' },
+  lifting: { label: 'LIFTING', cls: 'bg-sky-500/20 border-sky-400/80 text-sky-200' },
+  easing: { label: 'EASING', cls: 'bg-indigo-500/20 border-indigo-400/80 text-indigo-200' },
+  coasting_hold: { label: 'COAST HOLD', cls: 'bg-slate-600/35 border-slate-400 text-slate-200' },
+  off_front_surge: { label: 'EASY — DROP BACK', cls: 'bg-amber-500/25 border-amber-400 text-amber-100' },
+  front_pull: { label: 'FRONT PULL', cls: 'bg-cyan-500/20 border-cyan-400/80 text-cyan-200' },
+  wait_up: { label: 'WAIT UP', cls: 'bg-amber-500/20 border-amber-400/80 text-amber-200' },
 };
 
 function formatCountdown(totalSeconds: number): string {
@@ -72,6 +91,9 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
   supportsFtmsControl = false,
   ergModeEnabled = false,
   intensityBiasPct = 100,
+  botErgSnapshot = null,
+  onToggleBotErg,
+  escortFormationMode = null,
   onToggleErgMode,
   onAdjustIntensityBias,
   onFinishTrainingEarly,
@@ -137,6 +159,8 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
         )
       : null;
 
+  const botErgMeta = botErgSnapshot ? BOT_ERG_STATUS_META[botErgSnapshot.status] : null;
+
   return (
     <div
       data-testid="career-training-hud"
@@ -144,14 +168,76 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
         snapshot.surgeWarningActive ? 'border-red-400 ring-1 ring-red-400/60' : 'border-[#00E5FF]/70'
       }`}
     >
-      <div className="flex items-center justify-between gap-2 mb-1.5">
+      <div className="flex items-center justify-between gap-1.5 mb-1.5">
         <span className="font-pixel text-[9px] text-[#00E5FF] tracking-wider truncate">
           {workout ? workout.name : SESSION_LABELS[sessionType]}
         </span>
-        <span className={`px-1.5 py-0.5 border text-[10px] font-bold shrink-0 ${badge.cls}`}>
-          {badge.label}
-        </span>
+        <div className="flex items-center gap-1 shrink-0">
+          {escortFormationMode && (
+            <span
+              data-testid="career-escort-badge"
+              className={`px-1.5 py-0.5 border text-[9px] font-bold shrink-0 ${
+                escortFormationMode === 'pacer-wheels'
+                  ? 'bg-[#FFD700]/20 border-[#FFD700] text-[#FFD700]'
+                  : 'bg-[#00E5FF]/15 border-[#00E5FF]/70 text-[#7DF9FF]'
+              }`}
+            >
+              {escortFormationMode === 'pacer-wheels' ? 'PACER WHEELS' : 'ESCORT'}
+            </span>
+          )}
+          <span className={`px-1.5 py-0.5 border text-[10px] font-bold shrink-0 ${badge.cls}`}>
+            {badge.label}
+          </span>
+        </div>
       </div>
+
+      {/* Bot ERG Adaptive Pacing Pill (Team Z2 rides) */}
+      {botErgSnapshot && botErgMeta && (
+        <div className="mb-1.5 space-y-1">
+          <div className="flex items-center justify-between gap-1.5 text-[10px]">
+            <div className="flex items-center gap-1 min-w-0">
+              <span
+                data-testid="career-bot-erg-status"
+                className={`px-1.5 py-0.5 border font-bold truncate ${botErgMeta.cls}`}
+              >
+                BOT ERG · {botErgMeta.label}
+              </span>
+              {botErgSnapshot.enabled && (
+                <span className="text-[10px] font-bold text-[#FFD700] tabular-nums shrink-0">
+                  {botErgSnapshot.paceMultiplier.toFixed(2)}x
+                </span>
+              )}
+            </div>
+            {onToggleBotErg && (
+              <button
+                type="button"
+                data-testid="career-bot-erg-toggle"
+                onClick={() => onToggleBotErg()}
+                title={
+                  botErgSnapshot.enabled
+                    ? 'Disable Bot ERG adaptive pacing'
+                    : 'Enable Bot ERG adaptive pacing'
+                }
+                className={`px-1.5 py-0.5 border text-[9px] font-bold cursor-pointer shrink-0 ${
+                  botErgSnapshot.enabled
+                    ? 'bg-emerald-500/20 border-emerald-400/80 text-emerald-200 hover:bg-emerald-500/30'
+                    : 'bg-[#1A2234] border-[#2C3B59] text-slate-300 hover:bg-[#243049]'
+                }`}
+              >
+                {botErgSnapshot.enabled ? 'ON' : 'OFF'}
+              </button>
+            )}
+          </div>
+          {botErgSnapshot.status === 'off_front_surge' && botErgSnapshot.cueText && (
+            <div
+              data-testid="career-bot-erg-cue"
+              className="px-1.5 py-0.5 bg-amber-500/20 border border-amber-400 text-[10px] font-bold text-amber-100"
+            >
+              {botErgSnapshot.cueText}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Structured Workout Timeline */}
       {hasWorkout && workout && workoutSample && (

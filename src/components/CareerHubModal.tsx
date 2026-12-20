@@ -42,10 +42,12 @@ import {
 } from '../career/careerState.ts';
 import { resolveRiderSkinToneForRender } from '../game/riderSkinTones.ts';
 import {
+  applyCareerTrackSwitch,
   buildCareerSeasonSchedule,
   evaluateScheduleAction,
   fastSimEvent,
   refreshWorldsEligibility,
+  settleCareerBlockSiblings,
 } from '../career/careerCalendarAndFastSim.ts';
 import { runOffSeasonWorldTick } from '../career/worldEvolution.ts';
 import {
@@ -68,7 +70,12 @@ import {
   getSortedKomStandings,
   getSortedSprintStandings,
 } from '../game/stageRace.ts';
-import type { CourseRoute, SeasonCalendarEvent } from '../game/types.ts';
+import type { CourseRoute, SeasonCalendarEvent, StageRaceDefinition } from '../game/types.ts';
+import {
+  getUciCategoryMeta,
+  resolveUciRaceCategory,
+  uciCategoryToTier,
+} from '../game/uciCategories.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
 import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.ts';
 import { CareerIntervalsWorkoutsPanel } from './CareerIntervalsWorkoutsPanel.tsx';
@@ -82,11 +89,14 @@ export interface CareerTrainingLaunchRequest {
   reconRoute?: CourseRoute;
   structuredWorkout?: ParsedStructuredWorkout;
   grantReconBuff?: boolean;
+  botErgEnabled?: boolean;
 }
 
 interface CareerHubModalProps {
   isOpen: boolean;
   career: CareerSaveState | null;
+  savedRoutes?: ReadonlyArray<CourseRoute>;
+  savedCustomTours?: ReadonlyArray<StageRaceDefinition>;
   intervalsStatus?: IntervalsStatus;
   onConnectIntervals?: () => Promise<boolean>;
   referenceCpWatts?: number;
@@ -114,6 +124,8 @@ const STAT_META: Array<{ key: StatKey; label: string; unit: string }> = [
 export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   isOpen,
   career,
+  savedRoutes = [],
+  savedCustomTours = [],
   intervalsStatus,
   onConnectIntervals,
   referenceCpWatts,
@@ -132,6 +144,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const [lobbyMessage, setLobbyMessage] = useState<{ eventId: string; text: string; approved: boolean } | null>(null);
   const [trainingDurationMin, setTrainingDurationMin] = useState<number>(45);
   const [rideWithLeader, setRideWithLeader] = useState<boolean>(true);
+  const [botErgEnabled, setBotErgEnabled] = useState<boolean>(true);
   const [workoutType, setWorkoutType] = useState<
     'intervals_threshold' | 'intervals_vo2' | 'intervals_sprint'
   >('intervals_threshold');
@@ -152,8 +165,13 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   }, [baseRoster, career]);
 
   const seasonCalendar = useMemo(
-    () => buildDefaultSeasonCalendar(tourDiv),
-    [tourDiv]
+    () =>
+      buildDefaultSeasonCalendar(
+        tourDiv,
+        Array.from(savedRoutes),
+        Array.from(savedCustomTours)
+      ),
+    [tourDiv, savedRoutes, savedCustomTours]
   );
 
   if (!isOpen || !career) return null;
@@ -307,6 +325,12 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
     soundManager.playClick();
     const evalRes = evaluateScheduleAction(career, item.eventId, 'skip', liveRoster, seasonCalendar);
     const matchingCal = findMatchingSeasonEvent(item);
+    const resolvedItemCat = resolveUciRaceCategory({
+      uciCategory: item.uciCategory,
+      tier: item.tier,
+      name: item.eventName,
+      stageCount: item.stageCount,
+    });
     const simResult = fastSimEvent(
       matchingCal ?? {
         eventId: item.eventId,
@@ -314,6 +338,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
         slotType: item.stageCount >= 8 ? 'grand-tour' : item.stageCount >= 3 ? 'stage-race' : item.tier === 1 ? 'monument' : 'classic',
         stageCount: item.stageCount,
         division: tourDiv,
+        uciCategory: resolvedItemCat,
       },
       liveRoster.filter((r) => r.id !== career.playerRiderId),
       career.activeSeasonState?.fatiguedRiderIds ?? {},
@@ -373,9 +398,6 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
               isUserTeam: team === career.currentTeam,
             };
       }
-      for (const [rid, st] of Object.entries(nextRiderStandings)) {
-        riderPtsLookup[rid] = st.points;
-      }
       nextSeasonState = {
         ...nextSeasonState,
         riderStandings: nextRiderStandings,
@@ -384,12 +406,33 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
       };
     }
 
+    const skippedSchedule = career.schedule.map((s) =>
+      s.eventId === item.eventId
+        ? { ...s, playerDecision: 'skip' as const, status: 'fast-simmed' as const }
+        : s
+    );
+    const siblingSettlement = settleCareerBlockSiblings({
+      career: {
+        schedule: skippedSchedule,
+        activeSeasonState: nextSeasonState,
+        playerRiderId: career.playerRiderId,
+        currentTeam: career.currentTeam,
+        division: career.division,
+        seasonYear: career.seasonYear,
+      },
+      blockEventId: item.eventId,
+      liveRoster,
+      excludedRiderIds: simResult.starterRiderIds ?? [],
+    });
+    nextSeasonState = siblingSettlement.activeSeasonState;
+    if (nextSeasonState) {
+      for (const [rid, st] of Object.entries(nextSeasonState.riderStandings)) {
+        riderPtsLookup[rid] = st.points;
+      }
+    }
+
     const updatedSchedule = refreshWorldsEligibility(
-      career.schedule.map((s) =>
-        s.eventId === item.eventId
-          ? { ...s, playerDecision: 'skip' as const, status: 'fast-simmed' as const }
-          : s
-      ),
+      siblingSettlement.schedule,
       career,
       liveRoster,
       riderPtsLookup
@@ -405,6 +448,40 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
       activeSeasonState: nextSeasonState,
       playerFatigue: nextFatigue,
       dsTrust: nextTrust,
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleSwitchTrack = (item: CareerScheduleItem, targetParallelEventId: string) => {
+    soundManager.playClick();
+    const res = evaluateScheduleAction(
+      career,
+      item.eventId,
+      'switch-track',
+      liveRoster,
+      seasonCalendar,
+      targetParallelEventId
+    );
+    if (!res.approved) {
+      setLobbyMessage({ eventId: item.eventId, text: res.reason, approved: false });
+      return;
+    }
+
+    const updatedSchedule = applyCareerTrackSwitch(
+      career.schedule,
+      item.eventId,
+      targetParallelEventId,
+      res.assignedRole
+    );
+    setLobbyMessage({
+      eventId: targetParallelEventId,
+      text: res.reason,
+      approved: true,
+    });
+    onUpdateCareer({
+      ...career,
+      schedule: updatedSchedule,
+      dsTrust: Math.max(0, Math.min(100, career.dsTrust + (res.dsTrustDelta ?? 0))),
       updatedAt: Date.now(),
     });
   };
@@ -495,8 +572,15 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
     const nextYear = career.seasonYear + 1;
     const accepted = acceptContractOffer(career, offer, nextYear, career.worldRosterOverlay);
     const nextLiveRoster = materializeWorldRoster(baseRoster, accepted.worldRosterOverlay, accepted);
-    const nextCalendar = buildDefaultSeasonCalendar(tourDiv);
-    const nextSchedule = buildCareerSeasonSchedule(accepted, nextLiveRoster, nextCalendar);
+    const nextCalendar = buildDefaultSeasonCalendar(
+      tourDiv,
+      Array.from(savedRoutes),
+      Array.from(savedCustomTours)
+    );
+    const nextSchedule = buildCareerSeasonSchedule(accepted, nextLiveRoster, nextCalendar, undefined, {
+      savedRoutes,
+      savedCustomTours,
+    });
     const nextSeasonState = createNewSeasonSaveData({
       slotIndex: 0,
       seasonName: `${nextYear} ${accepted.playerName} Career`,
@@ -1069,6 +1153,17 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       </option>
                     ))}
                   </select>
+                  <p className="text-[10px] text-slate-400 mt-1 leading-snug">
+                    +15% Bonus Specific XP to your Focus stat after every race &amp; 5m+ training ride
+                  </p>
+                  {getStatUpgradeCost(career.playerStats, career.trainingFocus).maxed && (
+                    <p
+                      data-testid="career-focus-maxed-hint"
+                      className="text-[10px] text-amber-300 font-bold mt-1 leading-snug"
+                    >
+                      Focus stat maxed — bonus XP spills to Flex XP until you switch Focus
+                    </p>
+                  )}
                 </div>
 
                 {career.hallOfFameEligible && !career.retired && (
@@ -1094,6 +1189,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 {STAT_META.map(({ key, label, unit }) => {
                   const info = getStatUpgradeCost(career.playerStats, key);
                   const specific = career.specificXpPools[key] ?? 0;
+                  const isFocusStat = career.trainingFocus === key;
                   const canAfford =
                     !info.maxed &&
                     Number.isFinite(info.cost) &&
@@ -1110,10 +1206,22 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   return (
                     <div
                       key={key}
-                      className="p-2.5 bg-[#121824] border border-[#2C3B59] flex flex-wrap items-center justify-between gap-3"
+                      className={`p-2.5 bg-[#121824] border flex flex-wrap items-center justify-between gap-3 ${
+                        isFocusStat ? 'border-[#FFD700]/75' : 'border-[#2C3B59]'
+                      }`}
                     >
                       <div className="min-w-[170px]">
-                        <div className="text-xs font-bold text-white">{label}</div>
+                        <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
+                          <span>{label}</span>
+                          {isFocusStat && (
+                            <span
+                              data-testid={`career-focus-pill-${key}`}
+                              className="px-1.5 py-0.5 text-[9px] font-bold bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700]"
+                            >
+                              FOCUS +15%
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[10px] text-slate-400">
                           Specific Pool: <b className="text-[#00E5FF]">{specific} XP</b>
                           {key === 'weightKg' && ` · Floor ${minHealthyKg} kg`}
@@ -1219,13 +1327,34 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5 mb-0.5 text-[10px] font-bold">
-                          <span className="px-1.5 py-0.5 bg-[#121824] border border-[#2C3B59] text-[#00E5FF]">
-                            {item.kind === 'nationals'
-                              ? 'NATIONALS'
-                              : item.kind === 'worlds'
-                                ? 'WORLDS'
-                                : `TIER ${item.tier}`}
-                          </span>
+                          {(() => {
+                            if (item.kind === 'nationals' || item.kind === 'worlds') {
+                              return (
+                                <span className="px-1.5 py-0.5 bg-[#121824] border border-[#2C3B59] text-[#00E5FF]">
+                                  {item.kind === 'nationals' ? 'NATIONALS' : 'WORLDS'}
+                                </span>
+                              );
+                            }
+                            const uciMeta = getUciCategoryMeta(
+                              resolveUciRaceCategory({
+                                uciCategory: item.uciCategory,
+                                tier: item.tier,
+                                name: item.eventName,
+                                stageCount: item.stageCount,
+                              }),
+                              {
+                                isStageRace: item.stageCount >= 2,
+                                division: career.division,
+                              }
+                            );
+                            return (
+                              <span
+                                className={`px-1.5 py-0.5 border font-mono whitespace-nowrap ${uciMeta.badgeClass}`}
+                              >
+                                {uciMeta.label} · {uciMeta.uciCode}
+                              </span>
+                            );
+                          })()}
                           <span className="px-1.5 py-0.5 bg-[#121824] border border-[#2C3B59] text-slate-300">
                             {item.stageCount} {item.stageCount === 1 ? 'DAY' : 'STAGES'}
                           </span>
@@ -1374,6 +1503,71 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                         {lobbyFeedback.text}
                       </div>
                     )}
+
+                    {item.parallelEvents && item.parallelEvents.length > 0 && (
+                      <div className="mt-1 pt-2 border-t border-[#2C3B59]/70 space-y-1.5">
+                        {item.parallelEvents.map((par) => {
+                          const parMeta = getUciCategoryMeta(par.uciCategory, {
+                            isStageRace: par.stageCount >= 2,
+                            division: career.division,
+                          });
+                          const currentTier = uciCategoryToTier(
+                            resolveUciRaceCategory({
+                              uciCategory: item.uciCategory,
+                              tier: item.tier,
+                              name: item.eventName,
+                              stageCount: item.stageCount,
+                            })
+                          );
+                          const isMovingUp = par.tier < currentTier;
+                          return (
+                            <div
+                              key={par.eventId}
+                              data-testid={`career-parallel-card-${par.eventId}`}
+                              className="px-2.5 py-1.5 bg-[#121824]/90 border border-[#2C3B59] flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                  Concurrent
+                                </span>
+                                <span
+                                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 border whitespace-nowrap ${parMeta.badgeClass}`}
+                                >
+                                  {parMeta.uciCode}
+                                </span>
+                                <span className="font-semibold text-slate-200 truncate">
+                                  {par.eventName}
+                                </span>
+                                <span className="text-[10px] text-slate-400">
+                                  ({par.stageCount} {par.stageCount === 1 ? 'day' : 'st'})
+                                </span>
+                              </div>
+                              {par.status === 'fast-simmed' ? (
+                                <span className="text-[10px] text-emerald-300 font-mono">
+                                  {par.winnerName
+                                    ? `Won by ${par.winnerName}${par.winnerTeam ? ` (${par.winnerTeam})` : ''}`
+                                    : 'Fast-simmed'}
+                                </span>
+                              ) : item.status === 'upcoming' && !career.retired ? (
+                                <button
+                                  type="button"
+                                  data-testid={`career-switch-track-${par.eventId}`}
+                                  disabled={hasInProgressLock}
+                                  onClick={() => handleSwitchTrack(item, par.eventId)}
+                                  className={`px-2 py-0.5 border text-[10px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap ${
+                                    isMovingUp
+                                      ? 'bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border-[#00E5FF] text-[#00E5FF]'
+                                      : 'bg-emerald-500/15 hover:bg-emerald-500/30 border-emerald-400/70 text-emerald-200'
+                                  }`}
+                                >
+                                  {isMovingUp ? 'Lobby to Switch Track ↑' : 'Drop to Tune-Up ↓'}
+                                </button>
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -1442,6 +1636,29 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                     <p className="text-xs text-slate-300">
                       Steady 55–75% CP endurance ride. Recovers fatigue when disciplined, awards CP XP + Team Chemistry Trust.
                     </p>
+                    <label
+                      className="mt-2.5 flex items-start gap-2 p-2 bg-[#121824] border border-emerald-400/40 cursor-pointer"
+                      title="AI road captains adapt pace to your 5s power to keep you smoothly in Z2"
+                    >
+                      <input
+                        type="checkbox"
+                        data-testid="career-z2-bot-erg-toggle"
+                        checked={botErgEnabled}
+                        onChange={(e) => {
+                          soundManager.playClick();
+                          setBotErgEnabled(e.target.checked);
+                        }}
+                        className="mt-0.5 accent-emerald-400"
+                      />
+                      <span className="text-[11px] leading-tight">
+                        <span className="font-bold text-emerald-200 block">
+                          Bot ERG Pacing
+                        </span>
+                        <span className="text-slate-400 text-[10px]">
+                          AI road captains adapt pace to your 5s power to keep you smoothly in Z2.
+                        </span>
+                      </span>
+                    </label>
                   </div>
                   <button
                     type="button"
@@ -1453,6 +1670,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                         durationMinutes: trainingDurationMin,
                         rodeWithTeamLeader: rideWithLeader,
                         targetEventId: nextUpcomingEvent?.eventId ?? '',
+                        botErgEnabled,
                       });
                     }}
                     className="w-full py-2 bg-emerald-400 hover:bg-emerald-300 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
@@ -1518,6 +1736,9 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                     <p className="text-xs text-slate-300">
                       Focused interval target earning high specific XP into your selected energy system.
                     </p>
+                    <div className="mt-2 px-2 py-1 bg-[#121824] border border-[#00E5FF]/40 text-[10px] text-[#7DF9FF]">
+                      <b>Team Companion Escort:</b> teammates match your ERG/workout pace without forcing paceline pulls.
+                    </div>
                   </div>
                   <button
                     type="button"

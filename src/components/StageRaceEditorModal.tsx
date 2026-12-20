@@ -14,6 +14,11 @@ import {
   TourDivision,
 } from '../game/types.ts';
 import {
+  UCI_RACE_CATEGORY_OPTIONS,
+  getUciCategoryMeta,
+  resolveUciRaceCategory,
+} from '../game/uciCategories.ts';
+import {
   STAGE_RACE_PRESETS,
   KOM_CATEGORY_LABELS,
   KOM_POINTS_BY_CATEGORY,
@@ -865,12 +870,23 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                       )}
                       {savedCustomTours.length > 0 && (
                         <optgroup label="Saved Custom Tours">
-                          {savedCustomTours.map((ct) => (
-                            <option key={ct.id} value={ct.id}>
-                              {getTourBadgeEmoji(ct)} {ct.name} ({ct.stages.length}{' '}
-                              {ct.stages.length === 1 ? 'Stage' : 'Stages'})
-                            </option>
-                          ))}
+                          {savedCustomTours.map((ct) => {
+                            const ctMeta = getUciCategoryMeta(
+                              resolveUciRaceCategory({
+                                uciCategory: ct.uciCategory,
+                                id: ct.id,
+                                name: ct.name,
+                                stageCount: ct.stages.length,
+                              }),
+                              { isStageRace: true, division: tourDivision }
+                            );
+                            return (
+                              <option key={ct.id} value={ct.id}>
+                                {getTourBadgeEmoji(ct)} {ct.name} [{ctMeta.uciCode}] ({ct.stages.length}{' '}
+                                {ct.stages.length === 1 ? 'Stage' : 'Stages'})
+                              </option>
+                            );
+                          })}
                         </optgroup>
                       )}
                       <optgroup label="Official Stage Race Presets">
@@ -884,6 +900,24 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                     </select>
 
                     {/* Clean Tour Summary Badge */}
+                    {(() => {
+                      const activeUciMeta = getUciCategoryMeta(
+                        resolveUciRaceCategory({
+                          uciCategory: tour.uciCategory,
+                          id: tour.id,
+                          name: tour.name,
+                          stageCount: tour.stages.length,
+                        }),
+                        { isStageRace: true, division: tourDivision }
+                      );
+                      return (
+                        <span
+                          className={`border px-2 py-1 font-mono text-xs font-bold whitespace-nowrap ${activeUciMeta.badgeClass}`}
+                        >
+                          {activeUciMeta.uciCode}
+                        </span>
+                      );
+                    })()}
                     <span className="bg-[#121824] border border-[#2C3B59] px-2.5 py-1 font-mono text-xs text-slate-200 tabular-nums whitespace-nowrap">
                       {tour.stages.length} {tour.stages.length === 1 ? 'Stage' : 'Stages'} · {totalTourKm} km · +{totalTourAscent}m D+
                     </span>
@@ -1048,6 +1082,44 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
                         onChange={(e) => commitTour({ ...tour, name: e.target.value })}
                         className="font-pixel text-[13px] text-[#FFD700] bg-[#0B0F1A] border border-[#2C3B59] px-2 py-1 min-w-[200px] sm:min-w-[260px] focus:outline-none focus:border-[#00E5FF]"
                       />
+                      <div
+                        role="group"
+                        aria-label="Tour UCI Race Category"
+                        className="inline-flex flex-wrap items-center gap-1"
+                      >
+                        {UCI_RACE_CATEGORY_OPTIONS.map((cat) => {
+                          const resolvedCurrent = resolveUciRaceCategory({
+                            uciCategory: tour.uciCategory,
+                            id: tour.id,
+                            name: tour.name,
+                            stageCount: tour.stages.length,
+                          });
+                          const meta = getUciCategoryMeta(cat, {
+                            isStageRace: true,
+                            division: tourDivision,
+                          });
+                          const isActive = resolvedCurrent === cat;
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              data-testid={`stage-race-editor-uci-${cat}`}
+                              aria-pressed={isActive}
+                              onClick={() => {
+                                soundManager.playClick();
+                                commitTour({ ...tour, uciCategory: cat });
+                              }}
+                              className={`px-2 py-1 text-[11px] font-mono font-bold border cursor-pointer whitespace-nowrap transition-colors ${
+                                isActive
+                                  ? `${meta.badgeClass} ring-1 ring-current`
+                                  : 'bg-[#0B0F1A] text-slate-400 border-[#2C3B59] hover:text-slate-100 hover:border-[#49618C]'
+                              }`}
+                            >
+                              {meta.label} · {meta.uciCode}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">

@@ -2003,6 +2003,18 @@ export function updateAiRiderDecisions(
                 : pacelineOrder === 'warmup' || pacelineOrder === 'work'
                 ? 'hoods'
                 : 'drops';
+            if (
+              typeof cgState?.targetPctCpOverride === 'number' &&
+              Number.isFinite(cgState.targetPctCpOverride)
+            ) {
+              const botWatts = Math.round(rider.criticalPower * cgState.targetPctCpOverride);
+              const cap = rider.maxSprintPower > 0 ? rider.maxSprintPower : botWatts;
+              return {
+                targetPower: Math.max(80, Math.min(cap, botWatts)),
+                posture: pullPosture,
+                role: 'pull',
+              };
+            }
             const playerRider = allRiders.find((r) => r.isPlayer && !r.hasFinished);
             if (
               pacelineOrderMeta?.matchPlayerSpeed &&

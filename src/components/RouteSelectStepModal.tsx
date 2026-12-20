@@ -9,6 +9,7 @@ import { DEFAULT_GPX_ROUTES } from '../game/defaultGpxRoutes.ts';
 import { formatStartFinishSummary, formatSummitFinishHighlight } from '../game/gpxLocation.ts';
 import { buildMultiLapRoute, detectGpxLoop, MAX_GPX_LAPS } from '../game/gpxParser.ts';
 import { soundManager } from '../game/audio.ts';
+import { getUciCategoryMeta, resolveUciRaceCategory } from '../game/uciCategories.ts';
 
 interface RouteSelectStepModalProps {
   isOpen: boolean;
@@ -221,6 +222,14 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                       const themeSummary = summarizeThemes(route);
                       const startFinish = formatStartFinishSummary(route);
                       const summitHighlight = formatSummitFinishHighlight(route);
+                      const uciMeta = getUciCategoryMeta(
+                        resolveUciRaceCategory({
+                          uciCategory: route.uciCategory,
+                          id: route.id,
+                          name: route.name,
+                        }),
+                        { isStageRace: false }
+                      );
 
                       return (
                         <div
@@ -237,9 +246,16 @@ export const RouteSelectStepModal: React.FC<RouteSelectStepModalProps> = ({
                         >
                           <div>
                             <div className="flex items-start justify-between gap-2 mb-1">
-                              <span className={`font-pixel text-[14px] leading-tight ${isSelected ? 'text-[#FFD700]' : 'text-white'}`}>
-                                {route.name}
-                              </span>
+                              <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                                <span className={`font-pixel text-[14px] leading-tight ${isSelected ? 'text-[#FFD700]' : 'text-white'}`}>
+                                  {route.name}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 border shrink-0 whitespace-nowrap ${uciMeta.badgeClass}`}
+                                >
+                                  {uciMeta.uciCode}
+                                </span>
+                              </div>
                               {isSelected && (
                                 <span className="text-[11px] font-pixel px-1.5 py-0.5 bg-[#FFD700] text-[#121824] font-bold shrink-0">
                                   ACTIVE ✓

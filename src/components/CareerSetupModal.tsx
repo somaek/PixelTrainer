@@ -39,11 +39,14 @@ import {
   createNewSeasonSaveData,
 } from '../game/season.ts';
 import { soundManager } from '../game/audio.ts';
+import type { CourseRoute, StageRaceDefinition } from '../game/types.ts';
 
 interface CareerSetupModalProps {
   isOpen: boolean;
   slotIndex: CareerSlotIndex;
   initialDivision: Division;
+  savedRoutes?: ReadonlyArray<CourseRoute>;
+  savedCustomTours?: ReadonlyArray<StageRaceDefinition>;
   onConfirmNewCareer: (slotIndex: CareerSlotIndex, state: CareerSaveState) => void;
   onClose: () => void;
 }
@@ -110,6 +113,8 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
   isOpen,
   slotIndex,
   initialDivision,
+  savedRoutes = [],
+  savedCustomTours = [],
   onConfirmNewCareer,
   onClose,
 }) => {
@@ -290,8 +295,15 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
             startYear: 2026,
           });
     const liveRoster = materializeWorldRoster(baseRoster, created.worldRosterOverlay, created);
-    const calendar = buildDefaultSeasonCalendar(tourDiv);
-    const schedule = buildCareerSeasonSchedule(created, liveRoster, calendar);
+    const calendar = buildDefaultSeasonCalendar(
+      tourDiv,
+      Array.from(savedRoutes),
+      Array.from(savedCustomTours)
+    );
+    const schedule = buildCareerSeasonSchedule(created, liveRoster, calendar, undefined, {
+      savedRoutes,
+      savedCustomTours,
+    });
     const activeSeasonState = createNewSeasonSaveData({
       slotIndex: slotIndex as 0 | 1 | 2,
       seasonName: `${created.seasonYear} ${created.playerName} Career`,

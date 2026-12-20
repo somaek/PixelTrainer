@@ -499,3 +499,134 @@ test('5-minute training guard returns eligibleForRewards=false at 0:30 and 4:59,
   assert.equal(res300.reward.specificXp + res300.reward.flexXp, res300.reward.totalXp);
   assert.ok(res300.reward.fatigueDelta < 0);
 });
+
+test('prescribed workout completion bonus triggers at >= 95% duration and not at 80%', () => {
+  const refCp = 300;
+  const z2Sample: TrainingTickSample = {
+    powerWatts: 200,
+    isOnFront: false,
+    isDrafting: true,
+    draftEfficiency: 0.85,
+    gapToGroupMeters: 1.5,
+  };
+
+  // 30-min (1800s) prescribed ride stopped at 80% (1440s) -> NO completion bonus
+  let partial30 = createTrainingTrackerState({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    targetDurationSec: 1800,
+  });
+  partial30 = advanceTicks(partial30, z2Sample, 1440, 1.0);
+  const resPartial = finalizeTrainingSession(partial30, {
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+    trainingFocus: 'criticalPower',
+  });
+  assert.equal(resPartial.completedPrescribedWorkout, false);
+  assert.equal(resPartial.reward.completedPrescribedWorkout, false);
+  assert.equal(resPartial.reward.completionBonusXp, 0);
+
+  // 30-min (1800s) prescribed ride stopped at 95% (1710s) -> completion bonus (+12% XP & +1 Trust)
+  let done30 = createTrainingTrackerState({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    targetDurationSec: 1800,
+  });
+  done30 = advanceTicks(done30, z2Sample, 1710, 1.0);
+  const resDone = finalizeTrainingSession(done30, {
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+    trainingFocus: 'criticalPower',
+  });
+  assert.equal(resDone.completedPrescribedWorkout, true);
+  assert.equal(resDone.reward.completedPrescribedWorkout, true);
+  assert.ok(resDone.reward.completionBonusXp > 0);
+  assert.equal(resDone.reward.dsTrustDelta, resPartial.reward.dsTrustDelta + 1);
+
+  // 60-min (3600s) prescribed ride at 95% (3420s) -> completion bonus, Trust capped to 0 in block session #3
+  let done60 = createTrainingTrackerState({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    targetDurationSec: 3600,
+  });
+  done60 = advanceTicks(done60, z2Sample, 3420, 1.0);
+  const resDoneBlock3 = finalizeTrainingSession(done60, {
+    sessionsAlreadyInBlock: 2,
+    rodeWithTeamLeader: true,
+  });
+  assert.equal(resDoneBlock3.completedPrescribedWorkout, true);
+  assert.ok(resDoneBlock3.reward.completionBonusXp > 0);
+  assert.equal(resDoneBlock3.reward.dsTrustDelta, 0);
+});
+
+test('live-telemetry Specific XP split reflects actual work performed (mixed full vs early 20:00 Z2 exit vs pure Z2)', () => {
+  const refCp = 300;
+  const z2Sample: TrainingTickSample = {
+    powerWatts: 200, // 0.67 CP
+    isOnFront: false,
+    isDrafting: true,
+    draftEfficiency: 0.85,
+    gapToGroupMeters: 1.5,
+    activeIntervalTarget: { minPctCp: 0.58, maxPctCp: 0.76 },
+  };
+  const vo2Sample: TrainingTickSample = {
+    powerWatts: 345, // 1.15 CP
+    isOnFront: true,
+    isDrafting: false,
+    draftEfficiency: 0,
+    gapToGroupMeters: 0,
+    activeIntervalTarget: { minPctCp: 1.08, maxPctCp: 1.25 },
+  };
+  const sprintSample: TrainingTickSample = {
+    powerWatts: 480, // 1.60 CP
+    isOnFront: true,
+    isDrafting: false,
+    draftEfficiency: 0,
+    gapToGroupMeters: 0,
+    activeIntervalTarget: { minPctCp: 1.40, maxPctCp: 2.00 },
+  };
+
+  // 1. Pure Z2 -> 100% criticalPower
+  let pureZ2 = createTrainingTrackerState('z2_group', refCp, { targetDurationSec: 1800 });
+  pureZ2 = advanceTicks(pureZ2, z2Sample, 1800, 1.0);
+  const pureRes = finalizeTrainingSession(pureZ2, {
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+  });
+  assert.deepEqual(pureRes.specificStatSplit, { criticalPower: 1 });
+
+  // 2. Mixed Intervals.icu workout (60m): 35m Z2 + 12m VO2 + 6x15s sprints (at min 50+)
+  let mixed = createTrainingTrackerState('intervals_sprint', refCp, { targetDurationSec: 3600 });
+  // Early exit at 20:00 (only Z2 ridden so far!)
+  mixed = advanceTicks(mixed, z2Sample, 1200, 1.0);
+  const earlyExitRes = finalizeTrainingSession(mixed, {
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: false,
+  });
+  assert.equal(earlyExitRes.specificStatSplit.maxSprintPower, undefined);
+  assert.deepEqual(earlyExitRes.specificStatSplit, { criticalPower: 1 });
+
+  // Finish the remaining workout with Z2, VO2, and sprints
+  mixed = advanceTicks(mixed, z2Sample, 900, 1.0); // 15m more Z2
+  mixed = advanceTicks(mixed, vo2Sample, 720, 1.0); // 12m VO2
+  for (let i = 0; i < 6; i++) {
+    mixed = advanceTicks(mixed, sprintSample, 15, 1.0);
+    mixed = advanceTicks(mixed, z2Sample, 115, 1.0);
+  }
+  const fullMixedRes = finalizeTrainingSession(mixed, {
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: false,
+  });
+
+  console.log('\n[Live-Telemetry Split — Mixed Intervals.icu Workout]');
+  console.log(`Early 20:00 exit (Z2 only): split=${JSON.stringify(earlyExitRes.specificStatSplit)} | completed=${earlyExitRes.completedPrescribedWorkout} | totalXp=${earlyExitRes.reward.totalXp}`);
+  console.log(`Full 60:00 workout (Z2+VO2+6x15s): split=${JSON.stringify(fullMixedRes.specificStatSplit)} | completed=${fullMixedRes.completedPrescribedWorkout} | totalXp=${fullMixedRes.reward.totalXp}`);
+
+  assert.ok((fullMixedRes.specificStatSplit.criticalPower ?? 0) > 0);
+  assert.ok((fullMixedRes.specificStatSplit.wPrimeJoules ?? 0) > 0);
+  assert.ok((fullMixedRes.specificStatSplit.maxSprintPower ?? 0) > 0);
+  const sum = Object.values(fullMixedRes.specificStatSplit).reduce((a, b) => a + (b ?? 0), 0);
+  assert.ok(Math.abs(sum - 1.0) < 0.001, `expected split sum 1.0, got ${sum}`);
+  assert.equal(fullMixedRes.completedPrescribedWorkout, true);
+});
+

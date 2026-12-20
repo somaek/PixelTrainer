@@ -5,14 +5,19 @@
 
 import { toTourDivision } from './careerProgression.ts';
 import {
+  classifyTeamTiers,
   getStandingRoleTier,
+  type CareerParallelEventRef,
   type CareerSaveState,
   type CareerScheduleItem,
+  type TeamTier,
 } from './careerState.ts';
 import { createSeededRng } from './worldEvolution.ts';
 import {
   calculateRiderRating,
   getProRiderSprintPower,
+  getTeamPalette,
+  resolveCanonicalRiderId,
   resolveRiderWPrimeJoules,
 } from '../game/roster.ts';
 import type { ProRiderDefinition } from '../game/rosterData.ts';
@@ -36,19 +41,74 @@ import {
   selectSeasonAiTeamSquad,
   type SeasonCourseProfileKind,
 } from '../game/season.ts';
+import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
+import {
+  resolveUciRaceCategory,
+  uciCategoryToTier,
+} from '../game/uciCategories.ts';
 import type {
+  CourseRoute,
   SeasonCalendarEvent,
   SeasonCompetitionMultiplier,
   SeasonEventSlotType,
   SeasonPointAwardCategory,
   SeasonRiderFatigueState,
+  SeasonRiderStanding,
+  SeasonSaveData,
+  SeasonTeamStanding,
+  StageRaceDefinition,
   StageRaceTeamRole,
   TourDivision,
+  UciRaceCategory,
 } from '../game/types.ts';
 
 export const CAREER_NATIONALS_EVENT_ID = 'career-nationals';
 export const CAREER_WORLDS_EVENT_ID = 'career-worlds';
 export const SEASON_RECOVERY_SKIP_GRAND_TOUR = 35;
+
+export interface CareerParallelBlockBlueprintEntry {
+  blockIndex: number; // 1..9
+  eventIndex: number; // 0..8
+  slotType: SeasonEventSlotType;
+  primaryCategory: UciRaceCategory;
+  concurrentCategories: readonly UciRaceCategory[] | null;
+  preferGrandTourPrimary?: boolean;
+}
+
+export const CAREER_PARALLEL_BLOCK_BLUEPRINT: readonly CareerParallelBlockBlueprintEntry[] = [
+  { blockIndex: 1, eventIndex: 0, slotType: 'stage-race', primaryCategory: 'worldtour', concurrentCategories: ['class1'] },
+  { blockIndex: 2, eventIndex: 1, slotType: 'classic', primaryCategory: 'proseries', concurrentCategories: ['class1'] },
+  { blockIndex: 3, eventIndex: 2, slotType: 'classic', primaryCategory: 'worldtour', concurrentCategories: ['class1'] },
+  { blockIndex: 4, eventIndex: 3, slotType: 'monument', primaryCategory: 'worldtour', concurrentCategories: null },
+  { blockIndex: 5, eventIndex: 4, slotType: 'stage-race', primaryCategory: 'worldtour', concurrentCategories: ['proseries'] },
+  { blockIndex: 6, eventIndex: 5, slotType: 'classic', primaryCategory: 'proseries', concurrentCategories: ['class1'] },
+  { blockIndex: 7, eventIndex: 6, slotType: 'classic', primaryCategory: 'worldtour', concurrentCategories: ['proseries'] },
+  { blockIndex: 8, eventIndex: 7, slotType: 'monument', primaryCategory: 'worldtour', concurrentCategories: null },
+  { blockIndex: 9, eventIndex: 8, slotType: 'grand-tour', primaryCategory: 'worldtour', concurrentCategories: ['proseries', 'class1'], preferGrandTourPrimary: true },
+] as const;
+
+export interface CareerParallelTrackCandidate {
+  eventId: string;
+  eventName: string;
+  slotType: SeasonEventSlotType;
+  uciCategory: UciRaceCategory;
+  tier: 1 | 2 | 3;
+  stageCount: number;
+  routeId?: string;
+  tourId?: string;
+  route?: CourseRoute;
+  tour?: StageRaceDefinition;
+  isPrimaryTrack: boolean;
+  source: 'custom' | 'shipped' | 'calendar';
+}
+
+export interface CareerParallelCalendarBlock {
+  blockIndex: number;
+  eventIndex: number;
+  slotType: SeasonEventSlotType;
+  primary: CareerParallelTrackCandidate;
+  concurrent: CareerParallelTrackCandidate | null;
+}
 
 export interface ScheduleActionResult {
   allowed: boolean;
@@ -68,6 +128,8 @@ export interface FastSimCustomEventSpec {
   division?: TourDivision;
   ridersPerTeam?: number;
   maxTeams?: number;
+  uciCategory?: UciRaceCategory;
+  excludeRiderIds?: ReadonlySet<string>;
 }
 
 export type FastSimEventSpec = SeasonCalendarEvent | FastSimCustomEventSpec;
@@ -94,6 +156,7 @@ export interface FastSimEventResult {
   fatigueDeltaByRider: Record<string, number>;
   categoriesAwarded: SeasonPointAwardCategory[];
   jerseyWinners?: FastSimJerseyWinners;
+  starterRiderIds?: string[];
 }
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
@@ -113,7 +176,10 @@ function getEventStageCount(event: SeasonCalendarEvent): number {
   return event.slotType === 'grand-tour' ? 10 : 5;
 }
 
-function getNumericTier(event: SeasonCalendarEvent): 1 | 2 {
+function getNumericTier(event: SeasonCalendarEvent): 1 | 2 | 3 {
+  if (event.uciCategory) {
+    return uciCategoryToTier(event.uciCategory);
+  }
   return getSeasonEventTier(event) === 'tier-1' ? 1 : 2;
 }
 
@@ -186,14 +252,376 @@ function evaluateWorldsInviteEligibility(
   return false;
 }
 
+function slugifyEventId(prefix: string, name: string): string {
+  const slug = (name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `${prefix}-${slug || 'event'}`;
+}
+
+function getRouteUciCategory(route: CourseRoute, isMonument = false): UciRaceCategory {
+  return resolveUciRaceCategory({
+    uciCategory: route.uciCategory,
+    id: route.id,
+    name: route.name,
+    isMonument,
+  });
+}
+
+function getTourUciCategory(tour: StageRaceDefinition, isGrandTour = false): UciRaceCategory {
+  return resolveUciRaceCategory({
+    uciCategory: tour.uciCategory,
+    id: tour.id,
+    name: tour.name,
+    stageCount: tour.stages?.length,
+    isGrandTour,
+  });
+}
+
+function pickExactRoute(
+  customRoutes: ReadonlyArray<CourseRoute>,
+  shippedRoutes: ReadonlyArray<CourseRoute>,
+  category: UciRaceCategory,
+  usedRouteIds: Set<string>
+): { route: CourseRoute; source: 'custom' | 'shipped' } | null {
+  const customMatch = customRoutes.find(
+    (r) => !usedRouteIds.has(r.id) && getRouteUciCategory(r) === category
+  );
+  if (customMatch) {
+    usedRouteIds.add(customMatch.id);
+    return { route: customMatch, source: 'custom' };
+  }
+  const shippedMatch = shippedRoutes.find(
+    (r) => !usedRouteIds.has(r.id) && getRouteUciCategory(r) === category
+  );
+  if (shippedMatch) {
+    usedRouteIds.add(shippedMatch.id);
+    return { route: shippedMatch, source: 'shipped' };
+  }
+  return null;
+}
+
+function pickExactTour(
+  customTours: ReadonlyArray<StageRaceDefinition>,
+  shippedTours: ReadonlyArray<StageRaceDefinition>,
+  category: UciRaceCategory,
+  usedTourIds: Set<string>,
+  opts?: { preferGrandTour?: boolean }
+): { tour: StageRaceDefinition; source: 'custom' | 'shipped' } | null {
+  const matchesLength = (t: StageRaceDefinition) =>
+    opts?.preferGrandTour ? t.stages.length >= 8 : t.stages.length >= 1;
+  const customMatch = customTours.find(
+    (t) =>
+      !usedTourIds.has(t.id) &&
+      t.stages?.length > 0 &&
+      matchesLength(t) &&
+      getTourUciCategory(t) === category
+  );
+  if (customMatch) {
+    usedTourIds.add(customMatch.id);
+    return { tour: customMatch, source: 'custom' };
+  }
+  const shippedMatch = shippedTours.find(
+    (t) =>
+      !usedTourIds.has(t.id) &&
+      t.stages?.length > 0 &&
+      matchesLength(t) &&
+      getTourUciCategory(t) === category
+  );
+  if (shippedMatch) {
+    usedTourIds.add(shippedMatch.id);
+    return { tour: shippedMatch, source: 'shipped' };
+  }
+  return null;
+}
+
+/**
+ * Builds the 9-block Career calendar with strict custom-first exact-category pool priority:
+ * - Pass 1 populates primary tracks (keeping TdF/TdF Femmes on Block 9 & Monuments on 4/8).
+ * - Pass 2 attaches concurrent lower-tier tracks ONLY when an unused exact-category route/tour exists,
+ *   otherwise collapsing the block cleanly to its single primary track with zero duplicate courses.
+ */
+export function buildCareerParallelCalendarBlocks(
+  division: TourDivision,
+  baseCalendar: ReadonlyArray<SeasonCalendarEvent>,
+  savedRoutes: ReadonlyArray<CourseRoute> = [],
+  savedCustomTours: ReadonlyArray<StageRaceDefinition> = []
+): CareerParallelCalendarBlock[] {
+  const customRoutes = savedRoutes.filter((r) => r && r.id);
+  const shippedClassics = SHIPPED_COURSE_ROUTES.filter(
+    (r) => r.raceClassification === 'classic' || r.id.toLowerCase().startsWith('classic-')
+  );
+  const customTours = savedCustomTours.filter((t) => t && t.id && t.stages?.length > 0);
+  const shippedTours = SHIPPED_STAGE_RACE_PRESETS.map((p) => p.preset);
+
+  const usedRouteIds = new Set<string>();
+  const usedTourIds = new Set<string>();
+  const primaries: CareerParallelTrackCandidate[] = [];
+
+  // Pass 1: Primary tracks
+  for (const bp of CAREER_PARALLEL_BLOCK_BLUEPRINT) {
+    const calEvt = baseCalendar[bp.eventIndex];
+    const isTourSlot = bp.slotType === 'stage-race' || bp.slotType === 'grand-tour';
+    const isMonument = bp.slotType === 'monument';
+    const isGrandTour = bp.slotType === 'grand-tour';
+
+    if (isTourSlot) {
+      let chosenTour: StageRaceDefinition | undefined;
+      let chosenSource: 'custom' | 'shipped' | 'calendar' = 'calendar';
+
+      if (isGrandTour) {
+        // Prefer the division Grand Tour from baseCalendar (TdF / TdF Femmes)
+        if (calEvt?.tour && !usedTourIds.has(calEvt.tour.id)) {
+          chosenTour = calEvt.tour;
+          usedTourIds.add(calEvt.tour.id);
+          chosenSource = calEvt.tour.isCustom ? 'custom' : 'calendar';
+        } else {
+          const picked = pickExactTour(
+            customTours,
+            shippedTours,
+            'worldtour',
+            usedTourIds,
+            { preferGrandTour: true }
+          );
+          if (picked) {
+            chosenTour = picked.tour;
+            chosenSource = picked.source;
+          }
+        }
+      } else {
+        // Custom-first exact primary category -> shipped exact primary category -> baseCalendar -> unused tour
+        const picked = pickExactTour(
+          customTours,
+          shippedTours,
+          bp.primaryCategory,
+          usedTourIds
+        );
+        if (picked) {
+          chosenTour = picked.tour;
+          chosenSource = picked.source;
+        } else if (calEvt?.tour && !usedTourIds.has(calEvt.tour.id)) {
+          chosenTour = calEvt.tour;
+          usedTourIds.add(calEvt.tour.id);
+          chosenSource = calEvt.tour.isCustom ? 'custom' : 'calendar';
+        } else {
+          const fallback = [...customTours, ...shippedTours].find(
+            (t) =>
+              !usedTourIds.has(t.id) &&
+              t.stages.length > 0 &&
+              !t.name.toLowerCase().includes('tour de france')
+          );
+          if (fallback) {
+            chosenTour = fallback;
+            usedTourIds.add(fallback.id);
+            chosenSource = fallback.isCustom ? 'custom' : 'shipped';
+          }
+        }
+      }
+
+      if (!chosenTour && calEvt?.tour) {
+        chosenTour = calEvt.tour;
+      }
+
+      const name = chosenTour?.name ?? calEvt?.title ?? `Stage Race ${bp.blockIndex}`;
+      const stageCount = chosenTour?.stages?.length ?? (isGrandTour ? 10 : 5);
+      const uciCategory = chosenTour
+        ? getTourUciCategory(chosenTour, isGrandTour)
+        : bp.primaryCategory;
+      primaries.push({
+        eventId: calEvt ? getSeasonEventId(calEvt) : slugifyEventId(`season-${bp.eventIndex}`, name),
+        eventName: name,
+        slotType: bp.slotType,
+        uciCategory,
+        tier: uciCategoryToTier(uciCategory),
+        stageCount,
+        ...(chosenTour ? { tourId: chosenTour.id, tour: chosenTour } : {}),
+        isPrimaryTrack: true,
+        source: chosenSource,
+      });
+    } else {
+      let chosenRoute: CourseRoute | undefined;
+      let chosenSource: 'custom' | 'shipped' | 'calendar' = 'calendar';
+
+      // Exact primary category first (custom -> shipped)
+      const exact = pickExactRoute(
+        customRoutes,
+        shippedClassics,
+        bp.primaryCategory,
+        usedRouteIds
+      );
+      if (exact) {
+        chosenRoute = exact.route;
+        chosenSource = exact.source;
+      } else if (
+        calEvt?.route &&
+        !usedRouteIds.has(calEvt.route.id) &&
+        getRouteUciCategory(calEvt.route, isMonument) !== 'class1'
+      ) {
+        // Prefer keeping any single shipped 1.1 classic free for concurrent Class 1 tracks
+        chosenRoute = calEvt.route;
+        usedRouteIds.add(calEvt.route.id);
+        chosenSource = calEvt.route.isCustom ? 'custom' : 'calendar';
+      } else {
+        // Fallback: prefer unused worldtour -> unused proseries before touching class1
+        const wtFallback = pickExactRoute(
+          customRoutes,
+          shippedClassics,
+          'worldtour',
+          usedRouteIds
+        );
+        if (wtFallback) {
+          chosenRoute = wtFallback.route;
+          chosenSource = wtFallback.source;
+        } else {
+          const proFallback = pickExactRoute(
+            customRoutes,
+            shippedClassics,
+            'proseries',
+            usedRouteIds
+          );
+          if (proFallback) {
+            chosenRoute = proFallback.route;
+            chosenSource = proFallback.source;
+          } else if (calEvt?.route && !usedRouteIds.has(calEvt.route.id)) {
+            chosenRoute = calEvt.route;
+            usedRouteIds.add(calEvt.route.id);
+          }
+        }
+      }
+
+      if (!chosenRoute && calEvt?.route) {
+        chosenRoute = calEvt.route;
+      }
+
+      const name = chosenRoute?.name ?? calEvt?.title ?? `Classic ${bp.blockIndex}`;
+      const uciCategory = chosenRoute
+        ? getRouteUciCategory(chosenRoute, isMonument)
+        : bp.primaryCategory;
+      primaries.push({
+        eventId: calEvt ? getSeasonEventId(calEvt) : slugifyEventId(`season-${bp.eventIndex}`, name),
+        eventName: name,
+        slotType: bp.slotType,
+        uciCategory,
+        tier: uciCategoryToTier(uciCategory),
+        stageCount: 1,
+        ...(chosenRoute ? { routeId: chosenRoute.id, route: chosenRoute } : {}),
+        isPrimaryTrack: true,
+        source: chosenSource,
+      });
+    }
+  }
+
+  // Reserve division-appropriate Grand Tour exclusion for sibling tracks
+  const isWomens = division === 'womens';
+
+  // Pass 2: Concurrent lower-tier tracks (strict exact-category match only; graceful collapse when empty)
+  return CAREER_PARALLEL_BLOCK_BLUEPRINT.map((bp, idx) => {
+    const primary = primaries[idx];
+    let concurrent: CareerParallelTrackCandidate | null = null;
+
+    if (bp.concurrentCategories && bp.concurrentCategories.length > 0) {
+      const isTourSlot = bp.slotType === 'stage-race' || bp.slotType === 'grand-tour';
+      for (const targetCat of bp.concurrentCategories) {
+        if (isTourSlot) {
+          const filteredCustom = customTours.filter(
+            (t) =>
+              !isWomens ||
+              t.isCustom ||
+              t.name.toLowerCase().includes('femmes') ||
+              !t.name.toLowerCase().includes('tour de france')
+          );
+          const picked = pickExactTour(
+            filteredCustom,
+            shippedTours,
+            targetCat,
+            usedTourIds
+          );
+          if (picked) {
+            const cat = getTourUciCategory(picked.tour);
+            concurrent = {
+              eventId: slugifyEventId(`season-${bp.eventIndex}-par`, picked.tour.name),
+              eventName: picked.tour.name,
+              slotType: 'stage-race',
+              uciCategory: cat,
+              tier: uciCategoryToTier(cat),
+              stageCount: picked.tour.stages.length,
+              tourId: picked.tour.id,
+              tour: picked.tour,
+              isPrimaryTrack: false,
+              source: picked.source,
+            };
+            break;
+          }
+        } else {
+          const picked = pickExactRoute(
+            customRoutes,
+            shippedClassics,
+            targetCat,
+            usedRouteIds
+          );
+          if (picked) {
+            const cat = getRouteUciCategory(picked.route);
+            concurrent = {
+              eventId: slugifyEventId(`season-${bp.eventIndex}-par`, picked.route.name),
+              eventName: picked.route.name,
+              slotType: 'classic',
+              uciCategory: cat,
+              tier: uciCategoryToTier(cat),
+              stageCount: 1,
+              routeId: picked.route.id,
+              route: picked.route,
+              isPrimaryTrack: false,
+              source: picked.source,
+            };
+            break;
+          }
+        }
+      }
+    }
+
+    return {
+      blockIndex: bp.blockIndex,
+      eventIndex: bp.eventIndex,
+      slotType: bp.slotType,
+      primary,
+      concurrent,
+    };
+  });
+}
+
+function toParallelEventRef(
+  candidate: CareerParallelTrackCandidate
+): CareerParallelEventRef {
+  return {
+    eventId: candidate.eventId,
+    eventName: candidate.eventName,
+    slotType: candidate.slotType,
+    uciCategory: candidate.uciCategory,
+    tier: candidate.tier,
+    stageCount: candidate.stageCount,
+    ...(candidate.routeId ? { routeId: candidate.routeId } : {}),
+    ...(candidate.tourId ? { tourId: candidate.tourId } : {}),
+    isPrimaryTrack: candidate.isPrimaryTrack,
+    status: 'upcoming',
+  };
+}
+
 export function buildCareerSeasonSchedule(
   careerState: Pick<
     CareerSaveState,
     'playerRiderId' | 'currentTeam' | 'nationality' | 'division' | 'dsTrust'
-  >,
+  > & {
+    currentTeamTier?: TeamTier;
+    reputation?: number;
+  },
   liveRoster: ReadonlyArray<ProRiderDefinition>,
   seasonCalendar: ReadonlyArray<SeasonCalendarEvent>,
-  currentSeasonRiderPoints?: Record<string, number>
+  currentSeasonRiderPoints?: Record<string, number>,
+  options?: {
+    savedRoutes?: ReadonlyArray<CourseRoute>;
+    savedCustomTours?: ReadonlyArray<StageRaceDefinition>;
+  }
 ): CareerScheduleItem[] {
   const tourDiv = toTourDivision(careerState.division);
   const teamRiders = liveRoster.filter((r) => r.team === careerState.currentTeam);
@@ -206,23 +634,39 @@ export function buildCareerSeasonSchedule(
       ? [...teamRiders, playerDef]
       : teamRiders;
 
+  const teamTier: TeamTier =
+    careerState.currentTeamTier ??
+    classifyTeamTiers(Array.from(liveRoster))[careerState.currentTeam]?.tier ??
+    2;
+
   const ridersPerTeam = getSeasonRidersPerTeam(undefined, tourDiv);
   const aiRoleProfilesByRiderId =
     effectiveTeam.length > 0
       ? computeSeasonAiTeamRoleProfiles(effectiveTeam, { division: tourDiv })
       : {};
 
-  // Target 5-7 of the 9 core Season Mode events based on DS Trust
-  const coreCount = seasonCalendar.length;
+  // Build 9 concurrent/collapsed blocks
+  const blocks = buildCareerParallelCalendarBlocks(
+    tourDiv,
+    seasonCalendar,
+    options?.savedRoutes ?? [],
+    options?.savedCustomTours ?? []
+  );
+
+  // Target 5-7 of the 9 core season blocks based on DS Trust
+  const coreCount = blocks.length;
   const targetNominations = Math.min(
     coreCount,
     careerState.dsTrust < 30 ? 5 : careerState.dsTrust < 65 ? 6 : 7
   );
 
-  interface EventEval {
-    event: SeasonCalendarEvent;
+  interface BlockEval {
+    block: CareerParallelCalendarBlock;
+    assigned: CareerParallelTrackCandidate;
+    sibling: CareerParallelTrackCandidate | null;
     eventId: string;
-    tier: 1 | 2;
+    tier: 1 | 2 | 3;
+    uciCategory: UciRaceCategory;
     stageCount: number;
     courseFit: number;
     selectionScore: number;
@@ -233,15 +677,34 @@ export function buildCareerSeasonSchedule(
     playerRating: number;
   }
 
-  const evals: EventEval[] = seasonCalendar.map((event, idx) => {
+  const evals: BlockEval[] = blocks.map((block) => {
+    const calEvt = seasonCalendar[block.eventIndex] ?? seasonCalendar[0];
+
+    // Pick default player track based on teamTier & DS Trust
+    let assigned: CareerParallelTrackCandidate = block.primary;
+    let sibling: CareerParallelTrackCandidate | null = block.concurrent;
+    if (block.concurrent) {
+      const preferConcurrentForT3 = teamTier === 3;
+      const preferConcurrentForT2 =
+        teamTier === 2 &&
+        (block.concurrent.uciCategory === 'proseries' ||
+          (block.primary.uciCategory === 'worldtour' && careerState.dsTrust < 45));
+      if (preferConcurrentForT3 || preferConcurrentForT2) {
+        assigned = block.concurrent;
+        sibling = block.primary;
+      }
+    }
+
     const squadResult = selectSeasonAiTeamSquad({
       teamRiders: effectiveTeam,
-      currentEventIndex: idx,
+      currentEventIndex: Math.min(block.eventIndex, Math.max(0, seasonCalendar.length - 1)),
       calendar: seasonCalendar,
       fatiguedRiderIds: undefined,
       aiRoleProfilesByRiderId,
       division: tourDiv,
       ridersPerTeam,
+      eventUciCategory: assigned.uciCategory,
+      teamTier,
     });
 
     const playerEval = squadResult.allEvaluated.find(
@@ -257,26 +720,30 @@ export function buildCareerSeasonSchedule(
       )
     );
 
-    const tier = getNumericTier(event);
+    const tier = assigned.tier;
     const courseFit =
       playerEval?.courseFitRating ??
-      (playerDef ? computeSeasonCourseFitRating(playerDef, event, tourDiv) : 70);
+      (playerDef ? computeSeasonCourseFitRating(playerDef, calEvt, tourDiv) : 70);
     const playerRating =
       playerEval?.rating ??
       (playerDef ? calculateRiderRating(playerDef, tourDiv).rating : 68);
     const selectionScore = playerEval?.selectionScore ?? courseFit;
 
-    // Higher DS Trust shifts nominations toward Tier 1; lower Trust favors Tier 2 development races
+    // Higher DS Trust shifts nominations toward WorldTour; lower Trust & T3 favor Class 1/ProSeries
     const tierTrustBonus =
-      tier === 1
+      assigned.uciCategory === 'worldtour'
         ? careerState.dsTrust >= 55
           ? 10
-          : careerState.dsTrust >= 30
+          : careerState.dsTrust >= 30 || (careerState.reputation ?? 0) >= 45
             ? 2
             : -6
-        : careerState.dsTrust < 30
-          ? 6
-          : 0;
+        : assigned.uciCategory === 'proseries'
+          ? teamTier === 2
+            ? 8
+            : 2
+          : teamTier === 3 || careerState.dsTrust < 30
+            ? 10
+            : 0;
 
     const priorityScore =
       courseFit * 0.65 +
@@ -293,10 +760,13 @@ export function buildCareerSeasonSchedule(
     );
 
     return {
-      event,
-      eventId: getSeasonEventId(event),
+      block,
+      assigned,
+      sibling,
+      eventId: assigned.eventId,
       tier,
-      stageCount: getEventStageCount(event),
+      uciCategory: assigned.uciCategory,
+      stageCount: assigned.stageCount,
       courseFit,
       selectionScore,
       squadRank,
@@ -311,19 +781,19 @@ export function buildCareerSeasonSchedule(
     if (Math.abs(b.priorityScore - a.priorityScore) > 0.001) {
       return b.priorityScore - a.priorityScore;
     }
-    return a.event.eventIndex - b.event.eventIndex;
+    return a.block.eventIndex - b.block.eventIndex;
   });
 
   const nominatedIds = new Set(
     orderedByPriority.slice(0, targetNominations).map((e) => e.eventId)
   );
-  // Top 4 nominated events plus any nominated Tier 1 event are mandatory
+  // Top 4 nominated events plus any nominated WorldTour event are mandatory
   const topMandatoryIds = new Set(
     orderedByPriority.slice(0, Math.min(4, targetNominations)).map((e) => e.eventId)
   );
 
   const schedule: CareerScheduleItem[] = [];
-  const grandTourIdx = evals.findIndex((e) => e.event.slotType === 'grand-tour');
+  const grandTourIdx = evals.findIndex((e) => e.block.slotType === 'grand-tour');
 
   const worldsEligible = evaluateWorldsInviteEligibility(
     careerState,
@@ -336,6 +806,7 @@ export function buildCareerSeasonSchedule(
     eventName: `${careerState.nationality.toUpperCase()} National Championships`,
     kind: 'nationals',
     tier: 2,
+    uciCategory: 'proseries',
     stageCount: 1,
     mandatoryByDs: false,
     nominated: true,
@@ -352,6 +823,7 @@ export function buildCareerSeasonSchedule(
     eventName: 'World Championships',
     kind: 'worlds',
     tier: 1,
+    uciCategory: 'worldtour',
     stageCount: 1,
     mandatoryByDs: false,
     nominated: worldsEligible,
@@ -382,9 +854,14 @@ export function buildCareerSeasonSchedule(
 
     schedule.push({
       eventId: ev.eventId,
-      eventName: ev.event.title,
+      eventName: ev.assigned.eventName,
       kind: 'season',
       tier: ev.tier,
+      uciCategory: ev.uciCategory,
+      blockIndex: ev.block.blockIndex,
+      ...(ev.assigned.routeId ? { routeId: ev.assigned.routeId } : {}),
+      ...(ev.assigned.tourId ? { tourId: ev.assigned.tourId } : {}),
+      ...(ev.sibling ? { parallelEvents: [toParallelEventRef(ev.sibling)] } : {}),
       stageCount: ev.stageCount,
       mandatoryByDs,
       nominated,
@@ -436,15 +913,142 @@ export function refreshWorldsEligibility(
   });
 }
 
+function getScheduleItemUciCategory(item: CareerScheduleItem): UciRaceCategory {
+  return resolveUciRaceCategory({
+    uciCategory: item.uciCategory,
+    tier: item.tier,
+    name: item.eventName,
+    stageCount: item.stageCount,
+  });
+}
+
+function evaluateLobbyEntryForCategory(params: {
+  state: Pick<
+    CareerSaveState,
+    'playerFatigue' | 'dsTrust' | 'currentTeam' | 'playerRiderId' | 'division'
+  >;
+  targetCategory: UciRaceCategory;
+  targetEventId: string;
+  targetEventName: string;
+  liveRoster?: ReadonlyArray<ProRiderDefinition>;
+  seasonCalendar?: ReadonlyArray<SeasonCalendarEvent>;
+}): ScheduleActionResult {
+  const { state, targetCategory, targetEventId, targetEventName, liveRoster, seasonCalendar } =
+    params;
+  const tourDiv = toTourDivision(state.division);
+  const teamRiders = liveRoster
+    ? liveRoster.filter((r) => r.team === state.currentTeam)
+    : [];
+
+  if (targetCategory === 'class1') {
+    if (state.dsTrust >= 15) {
+      const assignedRole =
+        state.dsTrust >= 70
+          ? 'leader'
+          : state.dsTrust >= 45
+            ? 'secondary-leader'
+            : state.dsTrust >= 30
+              ? 'third-leader'
+              : 'domestique';
+      return {
+        allowed: true,
+        approved: true,
+        reason: 'DS approved your request to enter this Class 1 race.',
+        assignedRole,
+      };
+    }
+    return {
+      allowed: true,
+      approved: false,
+      reason: 'Requires DS Trust >= 15 to request a Class 1 start.',
+    };
+  }
+
+  if (targetCategory === 'proseries') {
+    let isTop4OnTeam = false;
+    if (teamRiders.length > 0) {
+      const ranked = [...teamRiders]
+        .map((r) => ({
+          id: r.id,
+          rating:
+            typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating > 0
+              ? r.rating
+              : calculateRiderRating(r, tourDiv).rating,
+        }))
+        .sort((a, b) => b.rating - a.rating);
+      const idx = ranked.findIndex((r) => r.id === state.playerRiderId);
+      isTop4OnTeam = idx >= 0 && idx < 4;
+    }
+
+    if (state.dsTrust >= 45 || isTop4OnTeam) {
+      const assignedRole =
+        state.dsTrust >= 70 ? 'secondary-leader' : state.dsTrust >= 50 ? 'third-leader' : 'domestique';
+      return {
+        allowed: true,
+        approved: true,
+        reason:
+          state.dsTrust >= 45
+            ? 'DS granted your request to join this ProSeries startlist.'
+            : 'Added to the ProSeries startlist as a top-4 rated rider on the team.',
+        assignedRole,
+      };
+    }
+
+    return {
+      allowed: true,
+      approved: false,
+      reason: 'Requires DS Trust >= 45 or a top-4 team rating to lobby into a ProSeries race.',
+    };
+  }
+
+  // WorldTour (Monument / Grand Tour / 1.UWT / 2.UWT)
+  let isTop3CourseFit = false;
+  if (teamRiders.length > 0) {
+    const matchingEvent = seasonCalendar?.find(
+      (ev) => getSeasonEventId(ev) === targetEventId || ev.title === targetEventName
+    );
+    const fitRanked = [...teamRiders]
+      .map((r) => ({
+        id: r.id,
+        fit: computeSeasonCourseFitRating(r, matchingEvent, tourDiv),
+      }))
+      .sort((a, b) => b.fit - a.fit);
+    const idx = fitRanked.findIndex((r) => r.id === state.playerRiderId);
+    isTop3CourseFit = idx >= 0 && idx < 3;
+  }
+
+  if (state.dsTrust >= 60 || (state.dsTrust >= 40 && isTop3CourseFit)) {
+    const assignedRole =
+      state.dsTrust >= 70 ? 'secondary-leader' : 'domestique';
+    return {
+      allowed: true,
+      approved: true,
+      reason:
+        state.dsTrust >= 60
+          ? 'DS approved your late selection to this WorldTour startlist.'
+          : 'Approved on course-fit strength (top-3 on team with DS Trust >= 40).',
+      assignedRole,
+    };
+  }
+
+  return {
+    allowed: true,
+    approved: false,
+    reason:
+      'WorldTour lobby requires DS Trust >= 60 (or DS Trust >= 40 with top-3 team course-fit).',
+  };
+}
+
 export function evaluateScheduleAction(
   state: Pick<
     CareerSaveState,
     'schedule' | 'playerFatigue' | 'dsTrust' | 'currentTeam' | 'playerRiderId' | 'division'
   >,
   eventId: string,
-  action: 'skip' | 'lobby-enter',
+  action: 'skip' | 'lobby-enter' | 'switch-track',
   liveRoster?: ReadonlyArray<ProRiderDefinition>,
-  seasonCalendar?: ReadonlyArray<SeasonCalendarEvent>
+  seasonCalendar?: ReadonlyArray<SeasonCalendarEvent>,
+  targetParallelEventId?: string
 ): ScheduleActionResult {
   const item = state.schedule.find((s) => s.eventId === eventId);
   if (!item) {
@@ -497,6 +1101,70 @@ export function evaluateScheduleAction(
     };
   }
 
+  if (action === 'switch-track') {
+    if (item.status !== 'upcoming') {
+      return {
+        allowed: false,
+        approved: false,
+        reason: 'Cannot switch tracks on a completed or fast-simmed block.',
+      };
+    }
+    const target = item.parallelEvents?.find((p) => p.eventId === targetParallelEventId);
+    if (!target || target.status !== 'upcoming') {
+      return {
+        allowed: false,
+        approved: false,
+        reason: 'No upcoming concurrent race was found for this block.',
+      };
+    }
+
+    const currentCat = getScheduleItemUciCategory(item);
+    const currentTier = uciCategoryToTier(currentCat);
+    const targetTier = uciCategoryToTier(target.uciCategory);
+
+    // Moving UP to a higher UCI category uses lobby-entry thresholds
+    if (targetTier < currentTier) {
+      return evaluateLobbyEntryForCategory({
+        state,
+        targetCategory: target.uciCategory,
+        targetEventId: target.eventId,
+        targetEventName: target.eventName,
+        liveRoster,
+        seasonCalendar,
+      });
+    }
+
+    // Moving DOWN to a lower-tier tune-up / recovery track
+    if (state.playerFatigue >= 50 || state.dsTrust >= 70 || !item.mandatoryByDs) {
+      const assignedRole: StageRaceTeamRole =
+        state.dsTrust >= 70
+          ? 'leader'
+          : state.dsTrust >= 45
+            ? 'secondary-leader'
+            : item.assignedRole;
+      const reason =
+        state.playerFatigue >= 50
+          ? `DS approved dropping down to the tune-up track (fatigue ${Math.round(state.playerFatigue)} >= 50).`
+          : state.dsTrust >= 70
+            ? 'Team Captain exercised track-switch privilege — no DS Trust penalty.'
+            : 'Switched to the concurrent lower-tier track with DS approval.';
+      return {
+        allowed: true,
+        approved: true,
+        dsTrustDelta: 0,
+        reason,
+        assignedRole,
+      };
+    }
+
+    return {
+      allowed: true,
+      approved: false,
+      reason:
+        'Requires fatigue >= 50 or DS Trust >= 70 to drop down from a mandatory race.',
+    };
+  }
+
   // action === 'lobby-enter'
   if (item.kind === 'worlds' && !item.inviteEligible) {
     return {
@@ -515,98 +1183,112 @@ export function evaluateScheduleAction(
     };
   }
 
-  const tourDiv = toTourDivision(state.division);
-  const teamRiders = liveRoster
-    ? liveRoster.filter((r) => r.team === state.currentTeam)
-    : [];
+  return evaluateLobbyEntryForCategory({
+    state,
+    targetCategory: getScheduleItemUciCategory(item),
+    targetEventId: item.eventId,
+    targetEventName: item.eventName,
+    liveRoster,
+    seasonCalendar,
+  });
+}
 
-  if (item.tier === 2) {
-    let isTop4OnTeam = false;
-    if (teamRiders.length > 0) {
-      const ranked = [...teamRiders]
-        .map((r) => ({
-          id: r.id,
-          rating:
-            typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating > 0
-              ? r.rating
-              : calculateRiderRating(r, tourDiv).rating,
-        }))
-        .sort((a, b) => b.rating - a.rating);
-      const idx = ranked.findIndex((r) => r.id === state.playerRiderId);
-      isTop4OnTeam = idx >= 0 && idx < 4;
-    }
-
-    if (state.dsTrust >= 45 || isTop4OnTeam) {
-      const assignedRole =
-        state.dsTrust >= 70 ? 'secondary-leader' : state.dsTrust >= 50 ? 'third-leader' : 'domestique';
-      return {
-        allowed: true,
-        approved: true,
-        reason:
-          state.dsTrust >= 45
-            ? 'DS granted your request to join this Tier 2 startlist.'
-            : 'Added to the Tier 2 startlist as a top-4 rated rider on the team.',
-        assignedRole,
-      };
-    }
-
-    return {
-      allowed: true,
-      approved: false,
-      reason: 'Requires DS Trust >= 45 or a top-4 team rating to lobby into a Tier 2 race.',
-    };
-  }
-
-  // Tier 1 (Monument / Grand Tour)
-  let isTop3CourseFit = false;
-  if (teamRiders.length > 0) {
-    const matchingEvent = seasonCalendar?.find(
-      (ev) => getSeasonEventId(ev) === item.eventId || ev.title === item.eventName
+export function applyCareerTrackSwitch(
+  schedule: ReadonlyArray<CareerScheduleItem>,
+  blockEventId: string,
+  targetParallelEventId: string,
+  assignedRole?: StageRaceTeamRole
+): CareerScheduleItem[] {
+  return schedule.map((item) => {
+    if (item.eventId !== blockEventId || !item.parallelEvents?.length) return item;
+    const targetIdx = item.parallelEvents.findIndex(
+      (p) => p.eventId === targetParallelEventId && p.status === 'upcoming'
     );
-    const fitRanked = [...teamRiders]
-      .map((r) => ({
-        id: r.id,
-        fit: computeSeasonCourseFitRating(r, matchingEvent, tourDiv),
-      }))
-      .sort((a, b) => b.fit - a.fit);
-    const idx = fitRanked.findIndex((r) => r.id === state.playerRiderId);
-    isTop3CourseFit = idx >= 0 && idx < 3;
-  }
+    if (targetIdx < 0) return item;
 
-  if (state.dsTrust >= 60 || (state.dsTrust >= 40 && isTop3CourseFit)) {
-    const assignedRole =
-      state.dsTrust >= 70 ? 'secondary-leader' : 'domestique';
-    return {
-      allowed: true,
-      approved: true,
-      reason:
-        state.dsTrust >= 60
-          ? 'DS approved your late selection to this Tier 1 startlist.'
-          : 'Approved on course-fit strength (top-3 on team with DS Trust >= 40).',
-      assignedRole,
+    const target = item.parallelEvents[targetIdx];
+    const currentCat = getScheduleItemUciCategory(item);
+    const currentSlotType: SeasonEventSlotType =
+      item.stageCount >= 8
+        ? 'grand-tour'
+        : item.stageCount >= 2
+          ? 'stage-race'
+          : currentCat === 'worldtour' && item.mandatoryByDs
+            ? 'monument'
+            : 'classic';
+
+    const swappedOutRef: CareerParallelEventRef = {
+      eventId: item.eventId,
+      eventName: item.eventName,
+      slotType: currentSlotType,
+      uciCategory: currentCat,
+      tier: uciCategoryToTier(currentCat),
+      stageCount: item.stageCount,
+      ...(item.routeId ? { routeId: item.routeId } : {}),
+      ...(item.tourId ? { tourId: item.tourId } : {}),
+      isPrimaryTrack: !target.isPrimaryTrack,
+      status: 'upcoming',
     };
-  }
 
-  return {
-    allowed: true,
-    approved: false,
-    reason:
-      'Tier 1 lobby requires DS Trust >= 60 (or DS Trust >= 40 with top-3 team course-fit).',
-  };
+    const nextParallelEvents = item.parallelEvents.map((p, i) =>
+      i === targetIdx ? swappedOutRef : p
+    );
+
+    const nextItem: CareerScheduleItem = {
+      ...item,
+      eventId: target.eventId,
+      eventName: target.eventName,
+      uciCategory: target.uciCategory,
+      tier: target.tier,
+      stageCount: target.stageCount,
+      nominated: true,
+      inviteEligible: true,
+      playerDecision: 'pending',
+      assignedRole: assignedRole ?? item.assignedRole,
+      reconBuffActive: false,
+      parallelEvents: nextParallelEvents,
+    };
+
+    if (target.routeId) nextItem.routeId = target.routeId;
+    else delete nextItem.routeId;
+
+    if (target.tourId) nextItem.tourId = target.tourId;
+    else delete nextItem.tourId;
+
+    return nextItem;
+  });
 }
 
 function isSeasonCalendarEvent(spec: FastSimEventSpec): spec is SeasonCalendarEvent {
   return 'slotLabel' in spec && 'eventIndex' in spec;
 }
 
+function getEffectiveRiderRating(r: ProRiderDefinition, division: TourDivision): number {
+  return typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating > 0
+    ? r.rating
+    : calculateRiderRating(r, division).rating;
+}
+
 function selectFastSimStarters(
   liveRoster: ReadonlyArray<ProRiderDefinition>,
   division: TourDivision,
   maxTeams: number,
-  ridersPerTeam: number
+  ridersPerTeam: number,
+  options?: {
+    uciCategory?: UciRaceCategory;
+    excludeRiderIds?: ReadonlySet<string>;
+  }
 ): ProRiderDefinition[] {
+  const exclude = options?.excludeRiderIds;
+  const uciCategory = options?.uciCategory;
+  const isClass1 = uciCategory === 'class1';
+  const tier1AvgThreshold = division === 'womens' ? 79 : 82;
+
   const byTeam = new Map<string, ProRiderDefinition[]>();
   for (const r of liveRoster) {
+    if (exclude && (exclude.has(r.id) || exclude.has(resolveCanonicalRiderId(r.id)))) {
+      continue;
+    }
     const list = byTeam.get(r.team);
     if (list) list.push(r);
     else byTeam.set(r.team, [r]);
@@ -614,23 +1296,26 @@ function selectFastSimStarters(
 
   const rankedTeams = Array.from(byTeam.entries())
     .map(([team, riders]) => {
-      const sorted = [...riders].sort((a, b) => {
-        const ra =
-          typeof a.rating === 'number' && Number.isFinite(a.rating) && a.rating > 0
-            ? a.rating
-            : calculateRiderRating(a, division).rating;
-        const rb =
-          typeof b.rating === 'number' && Number.isFinite(b.rating) && b.rating > 0
-            ? b.rating
-            : calculateRiderRating(b, division).rating;
-        return rb - ra;
-      });
+      const sorted = [...riders].sort(
+        (a, b) => getEffectiveRiderRating(b, division) - getEffectiveRiderRating(a, division)
+      );
       const topSlice = sorted.slice(0, Math.max(1, ridersPerTeam));
       const avg =
-        topSlice.reduce((s, x) => s + (x.rating ?? 70), 0) / topSlice.length;
-      return { team, sorted, avg };
+        topSlice.reduce((s, x) => s + getEffectiveRiderRating(x, division), 0) /
+        topSlice.length;
+      const top5Slice = sorted.slice(0, Math.min(5, sorted.length));
+      const top5Avg =
+        top5Slice.reduce((s, x) => s + getEffectiveRiderRating(x, division), 0) /
+        Math.max(1, top5Slice.length);
+      return { team, sorted, avg, top5Avg };
     })
     .sort((a, b) => {
+      if (isClass1) {
+        // Class 1 fields prioritize lower/mid-tier teams alongside development Tier 1 squads
+        const aIsT1 = a.top5Avg >= tier1AvgThreshold;
+        const bIsT1 = b.top5Avg >= tier1AvgThreshold;
+        if (aIsT1 !== bIsT1) return aIsT1 ? 1 : -1;
+      }
       if (b.avg !== a.avg) return b.avg - a.avg;
       return a.team.localeCompare(b.team);
     })
@@ -638,9 +1323,72 @@ function selectFastSimStarters(
 
   const starters: ProRiderDefinition[] = [];
   for (const t of rankedTeams) {
-    starters.push(...t.sorted.slice(0, Math.max(1, ridersPerTeam)));
+    let eligible = t.sorted;
+    // Rest marquee Tier 1 team captains on Class 1 events (mirroring selectSeasonAiTeamSquad)
+    if (isClass1 && t.top5Avg >= tier1AvgThreshold && t.sorted.length > ridersPerTeam) {
+      const profiles = computeSeasonAiTeamRoleProfiles(t.sorted, { division });
+      const nonCaptains = t.sorted.filter((r) => {
+        const cid = resolveCanonicalRiderId(r.id);
+        const prof = profiles[cid] ?? profiles[r.id];
+        return !(prof?.isTdfLeader || prof?.isClassicsLeader);
+      });
+      if (nonCaptains.length >= ridersPerTeam) {
+        eligible = nonCaptains;
+      } else if (nonCaptains.length > 0) {
+        eligible = [
+          ...nonCaptains,
+          ...t.sorted.filter((r) => !nonCaptains.includes(r)),
+        ];
+      }
+    }
+    starters.push(...eligible.slice(0, Math.max(1, ridersPerTeam)));
   }
   return starters;
+}
+
+/**
+ * Pure helper proving that concurrent blocks receive strictly disjoint AI startlists.
+ */
+export function partitionDisjointBlockStarters(params: {
+  liveRoster: ReadonlyArray<ProRiderDefinition>;
+  primaryCategory: UciRaceCategory;
+  siblingCategory: UciRaceCategory;
+  division: TourDivision;
+  maxTeams?: number;
+  ridersPerTeam?: number;
+}): {
+  primaryStarters: ProRiderDefinition[];
+  siblingStarters: ProRiderDefinition[];
+  overlapIds: string[];
+} {
+  const maxTeams = params.maxTeams ?? SEASON_TEAM_COUNT;
+  const ridersPerTeam =
+    params.ridersPerTeam ?? getSeasonRidersPerTeam(undefined, params.division);
+
+  const primaryStarters = selectFastSimStarters(
+    params.liveRoster,
+    params.division,
+    maxTeams,
+    ridersPerTeam,
+    { uciCategory: params.primaryCategory }
+  );
+  const primaryIdSet = new Set(primaryStarters.map((r) => r.id));
+
+  const siblingStarters = selectFastSimStarters(
+    params.liveRoster,
+    params.division,
+    maxTeams,
+    ridersPerTeam,
+    {
+      uciCategory: params.siblingCategory,
+      excludeRiderIds: primaryIdSet,
+    }
+  );
+  const overlapIds = siblingStarters
+    .filter((r) => primaryIdSet.has(r.id))
+    .map((r) => r.id);
+
+  return { primaryStarters, siblingStarters, overlapIds };
 }
 
 function addPoints(
@@ -703,7 +1451,28 @@ export function fastSimEvent(
   const ridersPerTeam =
     (!isCal && eventSpec.ridersPerTeam) || getSeasonRidersPerTeam(undefined, division);
 
-  const starters = selectFastSimStarters(liveRoster, division, maxTeams, ridersPerTeam);
+  const resolvedUciCategory: UciRaceCategory = isCal
+    ? resolveUciRaceCategory({
+        uciCategory: eventSpec.uciCategory,
+        name: eventSpec.title,
+        stageCount,
+        isMonument: slotType === 'monument',
+        isGrandTour: slotType === 'grand-tour',
+      })
+    : resolveUciRaceCategory({
+        uciCategory: eventSpec.uciCategory,
+        name: eventSpec.eventName,
+        stageCount,
+        isMonument: slotType === 'monument',
+        isGrandTour: slotType === 'grand-tour',
+      });
+  const excludeRiderIds = !isCal ? eventSpec.excludeRiderIds : undefined;
+
+  const starters = selectFastSimStarters(liveRoster, division, maxTeams, ridersPerTeam, {
+    uciCategory: resolvedUciCategory,
+    excludeRiderIds,
+  });
+  const starterRiderIds = starters.map((r) => r.id);
   const { multiplier: competitionMultiplier } = computeSeasonCompetitionMultiplier(
     starters,
     division
@@ -855,6 +1624,7 @@ export function fastSimEvent(
       teamPointsDelta,
       fatigueDeltaByRider,
       categoriesAwarded,
+      starterRiderIds,
     };
   }
 
@@ -1005,5 +1775,221 @@ export function fastSimEvent(
       sprint: sprintOrdered[0]?.rider.id ?? '',
       kom: komOrdered[0]?.rider.id ?? '',
     },
+    starterRiderIds,
   };
 }
+
+export interface SettleCareerBlockSiblingsResult {
+  schedule: CareerScheduleItem[];
+  activeSeasonState: SeasonSaveData | null;
+  settledSiblingResults: FastSimEventResult[];
+}
+
+/**
+ * Fast-sims any upcoming concurrent parallelEvents on a completed/skipped Career block,
+ * strictly excluding the player and any riders who raced the block's primary track.
+ * Merges UCI points and rider fatigue into activeSeasonState and stamps winner metadata.
+ */
+export function settleCareerBlockSiblings(params: {
+  career: Pick<
+    CareerSaveState,
+    'schedule' | 'activeSeasonState' | 'playerRiderId' | 'currentTeam' | 'division' | 'seasonYear'
+  >;
+  blockEventId: string;
+  liveRoster: ReadonlyArray<ProRiderDefinition>;
+  excludedRiderIds?: Iterable<string>;
+  seed?: number;
+}): SettleCareerBlockSiblingsResult {
+  const { career, blockEventId, liveRoster, excludedRiderIds, seed } = params;
+  const targetIdx = career.schedule.findIndex((s) => s.eventId === blockEventId);
+  if (targetIdx < 0) {
+    return {
+      schedule: career.schedule,
+      activeSeasonState: career.activeSeasonState,
+      settledSiblingResults: [],
+    };
+  }
+
+  const blockItem = career.schedule[targetIdx];
+  const siblings = blockItem.parallelEvents;
+  if (!siblings || siblings.length === 0) {
+    return {
+      schedule: career.schedule,
+      activeSeasonState: career.activeSeasonState,
+      settledSiblingResults: [],
+    };
+  }
+
+  const upcomingSiblings = siblings.filter((s) => s.status === 'upcoming');
+  if (upcomingSiblings.length === 0) {
+    return {
+      schedule: career.schedule,
+      activeSeasonState: career.activeSeasonState,
+      settledSiblingResults: [],
+    };
+  }
+
+  const tourDiv = toTourDivision(career.division);
+  const excludeSet = new Set<string>([career.playerRiderId]);
+  if (excludedRiderIds) {
+    for (const id of excludedRiderIds) {
+      if (!id) continue;
+      excludeSet.add(id);
+      excludeSet.add(resolveCanonicalRiderId(id));
+    }
+  }
+
+  let nextSeasonState = career.activeSeasonState;
+  const settledSiblingResults: FastSimEventResult[] = [];
+  const nextSiblingsByEventId = new Map<string, CareerParallelEventRef>();
+
+  const riderById = new Map<string, ProRiderDefinition>();
+  for (const r of liveRoster) {
+    riderById.set(r.id, r);
+  }
+
+  for (let i = 0; i < upcomingSiblings.length; i++) {
+    const sib = upcomingSiblings[i];
+    const simResult = fastSimEvent(
+      {
+        eventId: sib.eventId,
+        eventName: sib.eventName,
+        slotType: sib.slotType,
+        stageCount: sib.stageCount,
+        division: tourDiv,
+        uciCategory: sib.uciCategory,
+        excludeRiderIds: excludeSet,
+      },
+      liveRoster,
+      nextSeasonState?.fatiguedRiderIds ?? {},
+      (seed ?? career.seasonYear * 2027) + i * 131 + sib.eventId.length * 17
+    );
+
+    settledSiblingResults.push(simResult);
+    if (simResult.starterRiderIds) {
+      for (const sid of simResult.starterRiderIds) {
+        excludeSet.add(sid);
+        excludeSet.add(resolveCanonicalRiderId(sid));
+      }
+    }
+
+    if (nextSeasonState) {
+      const nextRiderStandings: Record<string, SeasonRiderStanding> = {
+        ...nextSeasonState.riderStandings,
+      };
+      const nextTeamStandings: Record<string, SeasonTeamStanding> = {
+        ...nextSeasonState.teamStandings,
+      };
+      const nextFatigue: Record<string, SeasonRiderFatigueState> = {
+        ...nextSeasonState.fatiguedRiderIds,
+      };
+
+      const winnerId = simResult.top10[0]?.riderId;
+      const isStageRace = sib.slotType === 'stage-race' || sib.slotType === 'grand-tour';
+      const isMonument = sib.slotType === 'monument';
+
+      for (const [rid, pts] of Object.entries(simResult.riderPointsDelta)) {
+        const def = riderById.get(rid);
+        if (!def) continue;
+        const pal = getTeamPalette(def.team, tourDiv);
+        const prev = nextRiderStandings[rid];
+        const isWin = rid === winnerId;
+        const isPod = simResult.top10.slice(0, 3).some((t) => t.riderId === rid);
+        nextRiderStandings[rid] = {
+          riderId: rid,
+          riderName: prev?.riderName ?? def.name,
+          teamName: prev?.teamName ?? def.team,
+          nationality: prev?.nationality ?? def.nationality ?? 'USA',
+          jerseyColor: prev?.jerseyColor ?? pal.jersey,
+          rating: prev?.rating ?? getEffectiveRiderRating(def, tourDiv),
+          phenotype: prev?.phenotype ?? def.phenotype,
+          points: (prev?.points ?? 0) + pts,
+          stageWins: prev?.stageWins ?? 0,
+          classicWins:
+            (prev?.classicWins ?? 0) + (!isStageRace && !isMonument && isWin ? 1 : 0),
+          monumentWins: (prev?.monumentWins ?? 0) + (isMonument && isWin ? 1 : 0),
+          gcWins: (prev?.gcWins ?? 0) + (isStageRace && isWin ? 1 : 0),
+          sprintJerseys:
+            (prev?.sprintJerseys ?? 0) + (simResult.jerseyWinners?.sprint === rid ? 1 : 0),
+          komJerseys:
+            (prev?.komJerseys ?? 0) + (simResult.jerseyWinners?.kom === rid ? 1 : 0),
+          podiums: (prev?.podiums ?? 0) + (isPod ? 1 : 0),
+          eventsEntered: (prev?.eventsEntered ?? 0) + 1,
+          isUserTeam: prev?.isUserTeam ?? def.team === career.currentTeam,
+        };
+      }
+
+      for (const [team, pts] of Object.entries(simResult.teamPointsDelta)) {
+        const pal = getTeamPalette(team, tourDiv);
+        const prev = nextTeamStandings[team];
+        const winTeam = simResult.top10[0]?.team;
+        const isWin = team === winTeam;
+        nextTeamStandings[team] = {
+          teamName: team,
+          jerseyColor: prev?.jerseyColor ?? pal.jersey,
+          accentColor: prev?.accentColor ?? pal.accent,
+          points: (prev?.points ?? 0) + pts,
+          stageWins: prev?.stageWins ?? 0,
+          classicWins:
+            (prev?.classicWins ?? 0) + (!isStageRace && !isMonument && isWin ? 1 : 0),
+          monumentWins: (prev?.monumentWins ?? 0) + (isMonument && isWin ? 1 : 0),
+          gcWins: (prev?.gcWins ?? 0) + (isStageRace && isWin ? 1 : 0),
+          sprintJerseys: prev?.sprintJerseys ?? 0,
+          komJerseys: prev?.komJerseys ?? 0,
+          podiums: prev?.podiums ?? 0,
+          isUserTeam: prev?.isUserTeam ?? team === career.currentTeam,
+        };
+      }
+
+      for (const [rid, delta] of Object.entries(simResult.fatigueDeltaByRider)) {
+        if (!delta) continue;
+        const prev = nextFatigue[rid];
+        const nextVal = clamp((prev?.fatigue ?? 0) + delta, 0, 100);
+        nextFatigue[rid] = {
+          riderId: rid,
+          fatigue: Math.round(nextVal * 10) / 10,
+          startingGlycogenPct: prev?.startingGlycogenPct ?? 1.0,
+          fatigued: nextVal > 0,
+          lastGlycogenPercent: prev?.lastGlycogenPercent ?? 100,
+          lastStageLoad: delta,
+          updatedAtEventIndex: blockItem.blockIndex
+            ? blockItem.blockIndex - 1
+            : prev?.updatedAtEventIndex ?? 0,
+        };
+      }
+
+      nextSeasonState = {
+        ...nextSeasonState,
+        riderStandings: nextRiderStandings,
+        teamStandings: nextTeamStandings,
+        fatiguedRiderIds: nextFatigue,
+        updatedAt: Date.now(),
+      };
+    }
+
+    const winner = simResult.top10[0];
+    nextSiblingsByEventId.set(sib.eventId, {
+      ...sib,
+      status: 'fast-simmed',
+      ...(winner ? { winnerName: winner.name, winnerTeam: winner.team } : {}),
+      competitionMultiplier: simResult.competitionMultiplier,
+    });
+  }
+
+  const schedule = career.schedule.map((item, idx) => {
+    if (idx !== targetIdx || !item.parallelEvents) return item;
+    return {
+      ...item,
+      parallelEvents: item.parallelEvents.map(
+        (s) => nextSiblingsByEventId.get(s.eventId) ?? s
+      ),
+    };
+  });
+
+  return {
+    schedule,
+    activeSeasonState: nextSeasonState,
+    settledSiblingResults,
+  };
+}
+

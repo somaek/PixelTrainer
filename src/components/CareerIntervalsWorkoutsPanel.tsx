@@ -406,7 +406,8 @@ export const CareerIntervalsWorkoutsPanel: React.FC<CareerIntervalsWorkoutsPanel
           </div>
           <div className="text-[11px] text-slate-300 mt-0.5">
             Pull planned workouts, shared library folders, or drop a local{' '}
-            <b className="text-white">.zwo / .mrc / .erg</b> file.
+            <b className="text-white">.zwo / .mrc / .erg</b> file.{' '}
+            <span className="text-[#00E5FF]">Team Companion Escort</span> matches your pace without forcing paceline pulls.
           </div>
         </div>
 

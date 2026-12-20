@@ -6,18 +6,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyCareerTrackSwitch,
+  buildCareerParallelCalendarBlocks,
   buildCareerSeasonSchedule,
   CAREER_NATIONALS_EVENT_ID,
   CAREER_WORLDS_EVENT_ID,
   evaluateScheduleAction,
   fastSimEvent,
+  partitionDisjointBlockStarters,
   refreshWorldsEligibility,
+  settleCareerBlockSiblings,
 } from './careerCalendarAndFastSim.ts';
 import {
   createNewCareer,
   materializeWorldRoster,
 } from './careerState.ts';
 import { buildDefaultSeasonCalendar } from '../game/season.ts';
+import { SHIPPED_COURSE_ROUTES } from '../game/shippedCourses.ts';
+import type { CourseRoute, StageRaceDefinition } from '../game/types.ts';
 import { PRO_ROSTER } from '../game/rosterData.ts';
 
 test('buildCareerSeasonSchedule nominates 5-7 core events, places Nationals before Grand Tour, and gates Worlds eligibility', () => {
@@ -201,3 +207,204 @@ test('fastSimEvent on Monument and 10-stage Grand Tour is deterministic, awards 
     `\n[fastSimEvent Timing] Monument=${monMs.toFixed(2)}ms (${monA.competitionMultiplier}x, winner: ${monA.top10[0].name}) | Grand Tour=${gtMs.toFixed(2)}ms (${gtA.competitionMultiplier}x, GC: ${gtA.top10[0].name})`
   );
 });
+
+test('parallel-block calendar collapses gracefully on shipped-only pool and unlocks custom-first concurrent tracks', () => {
+  const calendar = buildDefaultSeasonCalendar('mens');
+
+  // 1. Shipped-only pool: zero duplicate routes/tours across all 9 blocks + concurrent siblings
+  const shippedBlocks = buildCareerParallelCalendarBlocks('mens', calendar, [], []);
+  assert.equal(shippedBlocks.length, 9);
+  const usedRoutes = new Set<string>();
+  const usedTours = new Set<string>();
+  for (const b of shippedBlocks) {
+    for (const track of [b.primary, b.concurrent].filter(Boolean)) {
+      if (track!.routeId) {
+        assert.ok(!usedRoutes.has(track!.routeId), `duplicate routeId ${track!.routeId}`);
+        usedRoutes.add(track!.routeId);
+      }
+      if (track!.tourId) {
+        assert.ok(!usedTours.has(track!.tourId), `duplicate tourId ${track!.tourId}`);
+        usedTours.add(track!.tourId);
+      }
+    }
+  }
+  // Monuments (blocks 4 and 8) never get concurrent tracks
+  assert.equal(shippedBlocks[3].concurrent, null);
+  assert.equal(shippedBlocks[7].concurrent, null);
+
+  // 2. Custom .1 / .Pro routes & tours unlock concurrent tracks with custom-first priority
+  const baseClassic = SHIPPED_COURSE_ROUTES[0];
+  const makeCustomRoute = (id: string, name: string, cat: 'class1' | 'proseries'): CourseRoute => ({
+    ...baseClassic,
+    id,
+    name,
+    isCustom: true,
+    raceClassification: 'classic',
+    uciCategory: cat,
+  });
+  const makeCustomTour = (id: string, name: string, cat: 'class1' | 'proseries'): StageRaceDefinition => ({
+    id,
+    name,
+    description: `Custom ${cat} stage race`,
+    isCustom: true,
+    uciCategory: cat,
+    stages: [
+      { id: `${id}-s1`, stageNumber: 1, name: 'Stage 1', route: baseClassic },
+      { id: `${id}-s2`, stageNumber: 2, name: 'Stage 2', route: baseClassic },
+      { id: `${id}-s3`, stageNumber: 3, name: 'Stage 3', route: baseClassic },
+    ],
+  });
+
+  const customRoutes = [
+    makeCustomRoute('custom-11-a', 'Custom Tour of Maine', 'class1'),
+    makeCustomRoute('custom-11-b', 'Custom GP Ardennes', 'class1'),
+    makeCustomRoute('custom-1pro-a', 'Custom Classic Veneto', 'proseries'),
+    makeCustomRoute('custom-1pro-b', 'Custom GP Wallonie', 'proseries'),
+  ];
+  const customTours = [
+    makeCustomTour('custom-21-a', 'Custom 2.1 Spring Tour', 'class1'),
+    makeCustomTour('custom-2pro-a', 'Custom 2.Pro Alpine Tour', 'proseries'),
+    makeCustomTour('custom-2pro-b', 'Custom 2.Pro Summer Tour', 'proseries'),
+  ];
+
+  const customBlocks = buildCareerParallelCalendarBlocks('mens', calendar, customRoutes, customTours);
+  assert.ok(customBlocks[0].concurrent, 'Block 1 should have concurrent 2.1 stage race');
+  assert.equal(customBlocks[0].concurrent?.tourId, 'custom-21-a');
+  assert.ok(customBlocks[1].concurrent, 'Block 2 should have concurrent 1.1 classic');
+  assert.equal(customBlocks[1].primary.routeId, 'custom-1pro-a');
+  assert.ok(customBlocks[4].concurrent, 'Block 5 should have concurrent 2.Pro stage race');
+  assert.equal(customBlocks[4].concurrent?.tourId, 'custom-2pro-a');
+  assert.equal(customBlocks[3].concurrent, null);
+  assert.equal(customBlocks[7].concurrent, null);
+});
+
+test('partitionDisjointBlockStarters produces 0 overlap and settleCareerBlockSiblings settles concurrent races disjointly', () => {
+  const { primaryStarters, siblingStarters, overlapIds } = partitionDisjointBlockStarters({
+    liveRoster: PRO_ROSTER,
+    primaryCategory: 'worldtour',
+    siblingCategory: 'class1',
+    division: 'mens',
+  });
+  assert.ok(primaryStarters.length > 0 && siblingStarters.length > 0);
+  assert.equal(overlapIds.length, 0, `expected 0 overlapping riders, got ${overlapIds.join(', ')}`);
+
+  // Create career with custom parallel events
+  const baseClassic = SHIPPED_COURSE_ROUTES[0];
+  const customRoutes: CourseRoute[] = [
+    { ...baseClassic, id: 'c-11-1', name: 'Class 1 Test A', isCustom: true, raceClassification: 'classic', uciCategory: 'class1' },
+    { ...baseClassic, id: 'c-11-2', name: 'Class 1 Test B', isCustom: true, raceClassification: 'classic', uciCategory: 'class1' },
+    { ...baseClassic, id: 'c-1pro-1', name: 'ProSeries Test A', isCustom: true, raceClassification: 'classic', uciCategory: 'proseries' },
+  ];
+  const customTours: StageRaceDefinition[] = [
+    {
+      id: 'c-21-1',
+      name: 'Class 1 Tour A',
+      description: 'Test',
+      isCustom: true,
+      uciCategory: 'class1',
+      stages: [{ id: 's1', stageNumber: 1, name: 'S1', route: baseClassic }, { id: 's2', stageNumber: 2, name: 'S2', route: baseClassic }],
+    },
+  ];
+  const calendar = buildDefaultSeasonCalendar('mens', customRoutes, customTours);
+  const career = createNewCareer({
+    slotId: 'parallel-settle',
+    division: 'men',
+    playerName: 'Parallel Tester',
+    nationality: 'USA',
+    phenotype: 'All-Rounder',
+    originTier: 'worldtour_prospect',
+    heightCm: 178,
+    weightKg: 68,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+  const liveRoster = materializeWorldRoster(PRO_ROSTER, career.worldRosterOverlay, career);
+  const schedule = buildCareerSeasonSchedule(career, liveRoster, calendar, undefined, {
+    savedRoutes: customRoutes,
+    savedCustomTours: customTours,
+  });
+
+  const blockWithSibling = schedule.find((s) => s.parallelEvents && s.parallelEvents.length > 0)!;
+  assert.ok(blockWithSibling, 'should have at least one block with parallelEvents');
+  const sibling = blockWithSibling.parallelEvents![0];
+
+  // Track switch: low trust & fresh blocks dropping down from a mandatory race
+  const mandatoryBlock = { ...blockWithSibling, mandatoryByDs: true, tier: 1 as const, uciCategory: 'worldtour' as const };
+  const freshSwitch = evaluateScheduleAction(
+    { ...career, schedule: [mandatoryBlock], playerFatigue: 20, dsTrust: 30 },
+    mandatoryBlock.eventId,
+    'switch-track',
+    liveRoster,
+    calendar,
+    sibling.eventId
+  );
+  // If sibling is lower tier, dropping while fresh & low trust is denied; fatigued or captain is approved
+  if (sibling.tier > mandatoryBlock.tier) {
+    assert.equal(freshSwitch.approved, false);
+    const fatiguedSwitch = evaluateScheduleAction(
+      { ...career, schedule: [mandatoryBlock], playerFatigue: 55, dsTrust: 30 },
+      mandatoryBlock.eventId,
+      'switch-track',
+      liveRoster,
+      calendar,
+      sibling.eventId
+    );
+    assert.equal(fatiguedSwitch.approved, true);
+    assert.equal(fatiguedSwitch.dsTrustDelta, 0);
+  }
+
+  // Applying track switch swaps active item and sibling
+  const switched = applyCareerTrackSwitch(schedule, blockWithSibling.eventId, sibling.eventId, 'leader');
+  const switchedItem = switched.find((s) => s.eventId === sibling.eventId)!;
+  assert.ok(switchedItem);
+  assert.equal(switchedItem.assignedRole, 'leader');
+  assert.equal(switchedItem.parallelEvents?.[0].eventId, blockWithSibling.eventId);
+
+  // Settle sibling excluding primary starters
+  const primaryExcluded = primaryStarters.map((r) => r.id);
+  const settled = settleCareerBlockSiblings({
+    career: {
+      schedule,
+      activeSeasonState: {
+        version: 1,
+        slotIndex: 0,
+        seasonName: 'Test',
+        division: 'mens',
+        userTeamName: career.currentTeam,
+        difficulty: 'normal',
+        status: 'in-progress',
+        currentEventIndex: 0,
+        calendar,
+        riderStandings: {},
+        teamStandings: {},
+        fatiguedRiderIds: {},
+        eventResultsLog: [],
+        activeStageRaceSave: null,
+        updatedAt: 1,
+      },
+      playerRiderId: career.playerRiderId,
+      currentTeam: career.currentTeam,
+      division: career.division,
+      seasonYear: career.seasonYear,
+    },
+    blockEventId: blockWithSibling.eventId,
+    liveRoster,
+    excludedRiderIds: primaryExcluded,
+    seed: 123,
+  });
+
+  assert.equal(settled.settledSiblingResults.length, 1);
+  const settledSib = settled.schedule
+    .find((s) => s.eventId === blockWithSibling.eventId)!
+    .parallelEvents![0];
+  assert.equal(settledSib.status, 'fast-simmed');
+  assert.ok(settledSib.winnerName);
+  assert.ok(Object.keys(settled.activeSeasonState!.riderStandings).length > 0);
+  assert.ok(Object.keys(settled.activeSeasonState!.fatiguedRiderIds).length > 0);
+  // None of the excluded primary starters appear in sibling results
+  const excludedSet = new Set(primaryExcluded);
+  for (const rid of settled.settledSiblingResults[0].starterRiderIds ?? []) {
+    assert.ok(!excludedSet.has(rid), `excluded rider ${rid} leaked into sibling race`);
+  }
+});
+

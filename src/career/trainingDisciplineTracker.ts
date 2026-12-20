@@ -5,7 +5,9 @@
 
 import {
   calculateTrainingReward,
+  getTrainingTargetStat,
   MIN_BANKABLE_TRAINING_MINUTES,
+  type StatKey,
   type TrainingRewardResult,
   type TrainingRideMetrics,
   type TrainingSessionType,
@@ -25,8 +27,29 @@ export const ZONE_LOCK_MIN_TRACKED_SECONDS = 600;
 export const ZONE_LOCK_MIN_RATIO = 0.85;
 export const CLEAN_ROTATIONS_TARGET_COUNT = 3;
 export const CLEAN_ROTATION_TURN_SECONDS = 20;
+export const INTERVAL_LOCK_MIN_TRACKED_SECONDS = 300;
+export const INTERVAL_LOCK_MIN_RATIO = 0.85;
+export const SMOOTH_EXECUTION_STEP_MIN_RATIO = 0.80;
+export const SMOOTH_EXECUTION_MIN_STEP_SECONDS = 3;
+export const SMOOTH_EXECUTION_FALLBACK_SECONDS = 600;
+export const FULL_SESSION_COMPLETION_RATIO = 0.95;
 export const RECON_BUFF_MIN_MINUTES = 15;
 export const RECON_BUFF_MIN_IN_ZONE_RATIO = 0.75;
+
+export type TrainingGoalMode = 'paceline' | 'workout';
+
+export interface ZoneWorkByStat {
+  criticalPower: number;
+  wPrimeJoules: number;
+  maxSprintPower: number;
+}
+
+export interface CreateTrainingTrackerOptions {
+  type: TrainingSessionType;
+  referenceCpWatts: number;
+  targetDurationSec?: number;
+  goalMode?: TrainingGoalMode;
+}
 
 export type TrainingHudStatus =
   | 'warmup'
@@ -39,7 +62,10 @@ export type PacelineGoalId =
   | 'smooth_relay'
   | 'wheel_discipline'
   | 'zone_lock'
-  | 'clean_rotations';
+  | 'clean_rotations'
+  | 'interval_lock'
+  | 'smooth_execution'
+  | 'full_session';
 
 export interface TrainingZoneBand {
   minPctCp: number;
@@ -62,6 +88,7 @@ export interface TrainingTickSample {
   isWarmup?: boolean;
   targetPullWatts?: number;
   activeIntervalTarget?: ActiveIntervalTarget;
+  stepId?: string;
 }
 
 export interface PacelineGoalProgress {
@@ -71,7 +98,7 @@ export interface PacelineGoalProgress {
   progress: number;              // 0..1
   currentValue: number;
   targetValue: number;
-  unit: 's' | 'rotations';
+  unit: 's' | 'rotations' | 'steps' | '%';
 }
 
 export interface TrainingHudSnapshot {
@@ -85,7 +112,11 @@ export interface TrainingHudSnapshot {
 
 export interface TrainingTrackerState {
   type: TrainingSessionType;
+  goalMode: TrainingGoalMode;
   referenceCpWatts: number;
+  targetDurationSec?: number;
+  zoneWorkByStat: ZoneWorkByStat;
+  stepStats: Record<string, { trackedSeconds: number; inZoneSeconds: number }>;
   elapsedSeconds: number;
   activeSeconds: number;
   totalTrackedSeconds: number;
@@ -113,10 +144,14 @@ export interface TrainingTrackerState {
 export interface TrainingFinalizeContext {
   sessionsAlreadyInBlock: number;
   rodeWithTeamLeader: boolean;
+  trainingFocus?: StatKey;
+  workoutCompletedFlag?: boolean;
 }
 
 export interface FinalizedTrainingSession {
   eligibleForRewards: boolean;
+  completedPrescribedWorkout: boolean;
+  specificStatSplit: Partial<Record<StatKey, number>>;
   metrics: TrainingRideMetrics;
   reward: TrainingRewardResult;
   completedGoals: PacelineGoalId[];
@@ -173,12 +208,46 @@ export function getTrainingZoneBand(
 }
 
 export function createTrainingTrackerState(
-  type: TrainingSessionType,
-  referenceCpWatts: number
+  typeOrOptions: TrainingSessionType | CreateTrainingTrackerOptions,
+  referenceCpWattsArg?: number,
+  optionsArg?: { targetDurationSec?: number; goalMode?: TrainingGoalMode }
 ): TrainingTrackerState {
+  const type = typeof typeOrOptions === 'string' ? typeOrOptions : typeOrOptions.type;
+  const referenceCpWatts =
+    typeof typeOrOptions === 'string'
+      ? (referenceCpWattsArg ?? 250)
+      : typeOrOptions.referenceCpWatts;
+  const rawTargetDuration =
+    typeof typeOrOptions === 'string'
+      ? optionsArg?.targetDurationSec
+      : typeOrOptions.targetDurationSec;
+  const targetDurationSec =
+    typeof rawTargetDuration === 'number' &&
+    Number.isFinite(rawTargetDuration) &&
+    rawTargetDuration > 0
+      ? rawTargetDuration
+      : undefined;
+  const explicitGoalMode =
+    typeof typeOrOptions === 'string' ? optionsArg?.goalMode : typeOrOptions.goalMode;
+  const defaultGoalMode: TrainingGoalMode =
+    type === 'intervals_threshold' ||
+    type === 'intervals_vo2' ||
+    type === 'intervals_sprint'
+      ? 'workout'
+      : 'paceline';
+  const goalMode: TrainingGoalMode = explicitGoalMode ?? defaultGoalMode;
+
   return {
     type,
+    goalMode,
     referenceCpWatts: Math.max(100, referenceCpWatts),
+    ...(targetDurationSec !== undefined ? { targetDurationSec } : {}),
+    zoneWorkByStat: {
+      criticalPower: 0,
+      wPrimeJoules: 0,
+      maxSprintPower: 0,
+    },
+    stepStats: {},
     elapsedSeconds: 0,
     activeSeconds: 0,
     totalTrackedSeconds: 0,
@@ -199,6 +268,53 @@ export function createTrainingTrackerState(
     cleanRotationsCount: 0,
     cleanRotationsCompleted: false,
   };
+}
+
+/**
+ * Normalizes live intensity-weighted zone work into a Specific XP split summing to 1.0,
+ * pruning negligible noise buckets (< 4% share) so pure Z2 rides cleanly award 100% CP.
+ */
+export function computeLiveSpecificStatSplit(
+  zoneWorkByStat: ZoneWorkByStat,
+  fallbackStat: StatKey
+): Partial<Record<StatKey, number>> {
+  const entries: Array<[StatKey, number]> = [
+    ['criticalPower', Math.max(0, zoneWorkByStat.criticalPower || 0)],
+    ['wPrimeJoules', Math.max(0, zoneWorkByStat.wPrimeJoules || 0)],
+    ['maxSprintPower', Math.max(0, zoneWorkByStat.maxSprintPower || 0)],
+  ];
+  const rawTotal = entries.reduce((sum, [, val]) => sum + val, 0);
+  if (rawTotal <= 0) {
+    return { [fallbackStat]: 1 };
+  }
+
+  const kept = entries.filter(([, val]) => val / rawTotal >= 0.04);
+  if (kept.length === 0) {
+    return { [fallbackStat]: 1 };
+  }
+
+  const keptTotal = kept.reduce((sum, [, val]) => sum + val, 0);
+  const split: Partial<Record<StatKey, number>> = {};
+  let sumRounded = 0;
+  let largestStat: StatKey = kept[0][0];
+  let largestVal = -1;
+
+  for (const [stat, val] of kept) {
+    const frac = Math.round((val / keptTotal) * 10000) / 10000;
+    split[stat] = frac;
+    sumRounded += frac;
+    if (val > largestVal) {
+      largestVal = val;
+      largestStat = stat;
+    }
+  }
+
+  const drift = Math.round((1 - sumRounded) * 10000) / 10000;
+  if (drift !== 0) {
+    split[largestStat] = Math.round(((split[largestStat] ?? 0) + drift) * 10000) / 10000;
+  }
+
+  return split;
 }
 
 export function computeEffectiveInZoneRatio(state: TrainingTrackerState): number {
@@ -278,6 +394,31 @@ export function stepTrainingTracker(
   const pctCp = Math.max(0, sample.powerWatts) / state.referenceCpWatts;
   const instantBand = classifyPowerBand(state.type, pctCp, band, sample);
 
+  const prevWork = state.zoneWorkByStat ?? {
+    criticalPower: 0,
+    wPrimeJoules: 0,
+    maxSprintPower: 0,
+  };
+  let nextWork = prevWork;
+  if (pctCp >= 0.40) {
+    if (pctCp <= 1.04) {
+      nextWork = {
+        ...prevWork,
+        criticalPower: prevWork.criticalPower + pctCp * trackedDt,
+      };
+    } else if (pctCp <= 1.35) {
+      nextWork = {
+        ...prevWork,
+        wPrimeJoules: prevWork.wPrimeJoules + pctCp * 1.8 * trackedDt,
+      };
+    } else {
+      nextWork = {
+        ...prevWork,
+        maxSprintPower: prevWork.maxSprintPower + pctCp * 3.0 * trackedDt,
+      };
+    }
+  }
+
   let totalTrackedSeconds = state.totalTrackedSeconds;
   let inZoneSeconds = state.inZoneSeconds;
   let outOfZoneSeconds = state.outOfZoneSeconds;
@@ -285,10 +426,12 @@ export function stepTrainingTracker(
   let graceRemainingSec = state.graceRemainingSec;
   let lastStatus: TrainingHudStatus = 'in-zone';
   let surgeWarningActive = false;
+  let tickInZoneDt = 0;
 
   if (instantBand === 'in-zone') {
     totalTrackedSeconds += trackedDt;
     inZoneSeconds += trackedDt;
+    tickInZoneDt = trackedDt;
     graceRemainingSec = Math.min(
       TRAINING_GRACE_BUFFER_SECONDS,
       graceRemainingSec + trackedDt * TRAINING_GRACE_RECOVERY_RATE
@@ -304,6 +447,7 @@ export function stepTrainingTracker(
     if (graceUsed > 0) {
       totalTrackedSeconds += graceUsed;
       inZoneSeconds += graceUsed;
+      tickInZoneDt = graceUsed;
     }
 
     if (penaltyDt > 0) {
@@ -324,6 +468,21 @@ export function stepTrainingTracker(
       lastStatus = 'grace';
       surgeWarningActive = false;
     }
+  }
+
+  let nextStepStats = state.stepStats ?? {};
+  if (state.goalMode === 'workout' && sample.stepId && trackedDt > 0) {
+    const prevStep = nextStepStats[sample.stepId] ?? {
+      trackedSeconds: 0,
+      inZoneSeconds: 0,
+    };
+    nextStepStats = {
+      ...nextStepStats,
+      [sample.stepId]: {
+        trackedSeconds: prevStep.trackedSeconds + trackedDt,
+        inZoneSeconds: prevStep.inZoneSeconds + tickInZoneDt,
+      },
+    };
   }
 
   // --- Micro-Objective 1: Smooth Relay ---
@@ -420,6 +579,8 @@ export function stepTrainingTracker(
 
   return {
     ...state,
+    zoneWorkByStat: nextWork,
+    stepStats: nextStepStats,
     elapsedSeconds: nextElapsed,
     activeSeconds: nextActiveSeconds,
     totalTrackedSeconds,
@@ -445,8 +606,103 @@ export function stepTrainingTracker(
 export function getTrainingGoalsProgress(
   state: TrainingTrackerState
 ): PacelineGoalProgress[] {
-  const relayTargetSec = state.type === 'chaingang' ? 45 : 60;
   const inZoneRatio = computeEffectiveInZoneRatio(state);
+
+  if (state.goalMode === 'workout') {
+    // 1. Interval Lock: >= 85% in-zone across >= 300 tracked seconds
+    const intervalLockCompleted =
+      state.totalTrackedSeconds >= INTERVAL_LOCK_MIN_TRACKED_SECONDS &&
+      inZoneRatio >= INTERVAL_LOCK_MIN_RATIO;
+    const intervalLockProgress =
+      inZoneRatio >= INTERVAL_LOCK_MIN_RATIO
+        ? clamp(state.totalTrackedSeconds / INTERVAL_LOCK_MIN_TRACKED_SECONDS, 0, 1)
+        : clamp(
+            (state.totalTrackedSeconds / INTERVAL_LOCK_MIN_TRACKED_SECONDS) *
+              (inZoneRatio / INTERVAL_LOCK_MIN_RATIO),
+            0,
+            0.99
+          );
+    const intervalLock: PacelineGoalProgress = {
+      id: 'interval_lock',
+      label: 'Interval Lock',
+      completed: intervalLockCompleted,
+      progress: intervalLockCompleted ? 1 : intervalLockProgress,
+      currentValue: Math.round(
+        Math.min(state.totalTrackedSeconds, INTERVAL_LOCK_MIN_TRACKED_SECONDS)
+      ),
+      targetValue: INTERVAL_LOCK_MIN_TRACKED_SECONDS,
+      unit: 's',
+    };
+
+    // 2. Clean Execution: >= 50% of prescribed work steps (min 2) at >= 80% compliance,
+    // or fallback to >= 80% in-zone across 600 tracked seconds when unstepped / single-block
+    const recordedSteps = Object.values(state.stepStats ?? {}).filter(
+      (s) => s.trackedSeconds >= SMOOTH_EXECUTION_MIN_STEP_SECONDS
+    );
+    let smoothExecution: PacelineGoalProgress;
+    if (recordedSteps.length >= 2) {
+      const passingSteps = recordedSteps.filter(
+        (s) => s.inZoneSeconds / s.trackedSeconds >= SMOOTH_EXECUTION_STEP_MIN_RATIO
+      ).length;
+      const targetSteps = Math.max(2, Math.ceil(recordedSteps.length * 0.5));
+      const completed = passingSteps >= targetSteps;
+      smoothExecution = {
+        id: 'smooth_execution',
+        label: 'Clean Execution',
+        completed,
+        progress: completed ? 1 : clamp(passingSteps / targetSteps, 0, 1),
+        currentValue: Math.min(passingSteps, targetSteps),
+        targetValue: targetSteps,
+        unit: 'steps',
+      };
+    } else {
+      const completed =
+        state.totalTrackedSeconds >= SMOOTH_EXECUTION_FALLBACK_SECONDS &&
+        inZoneRatio >= SMOOTH_EXECUTION_STEP_MIN_RATIO;
+      const fallbackProgress =
+        inZoneRatio >= SMOOTH_EXECUTION_STEP_MIN_RATIO
+          ? clamp(state.totalTrackedSeconds / SMOOTH_EXECUTION_FALLBACK_SECONDS, 0, 1)
+          : clamp(
+              (state.totalTrackedSeconds / SMOOTH_EXECUTION_FALLBACK_SECONDS) *
+                (inZoneRatio / SMOOTH_EXECUTION_STEP_MIN_RATIO),
+              0,
+              0.99
+            );
+      smoothExecution = {
+        id: 'smooth_execution',
+        label: 'Clean Execution',
+        completed,
+        progress: completed ? 1 : fallbackProgress,
+        currentValue: Math.round(
+          Math.min(state.totalTrackedSeconds, SMOOTH_EXECUTION_FALLBACK_SECONDS)
+        ),
+        targetValue: SMOOTH_EXECUTION_FALLBACK_SECONDS,
+        unit: 's',
+      };
+    }
+
+    // 3. Full Session: >= 95% of targetDurationSec
+    const targetSec =
+      state.targetDurationSec && state.targetDurationSec > 0
+        ? state.targetDurationSec
+        : 1800;
+    const thresholdSec = targetSec * FULL_SESSION_COMPLETION_RATIO;
+    const fullSessionCompleted = state.activeSeconds >= thresholdSec;
+    const fullSessionProgress = clamp(state.activeSeconds / thresholdSec, 0, 1);
+    const fullSession: PacelineGoalProgress = {
+      id: 'full_session',
+      label: 'Full Session',
+      completed: fullSessionCompleted,
+      progress: fullSessionCompleted ? 1 : fullSessionProgress,
+      currentValue: Math.round(fullSessionProgress * 100),
+      targetValue: 100,
+      unit: '%',
+    };
+
+    return [intervalLock, smoothExecution, fullSession];
+  }
+
+  const relayTargetSec = state.type === 'chaingang' ? 45 : 60;
 
   const smoothRelay: PacelineGoalProgress = {
     id: 'smooth_relay',
@@ -538,6 +794,11 @@ export function finalizeTrainingSession(
   const activeMinutes = Number((state.activeSeconds / 60).toFixed(2));
   // Check exact elapsed active seconds so 4:59 (299s) never rounds up to 5.0m
   const eligibleForRewards = state.activeSeconds >= MIN_BANKABLE_TRAINING_MINUTES * 60;
+  const fallbackStat = getTrainingTargetStat(state.type);
+  const specificStatSplit = computeLiveSpecificStatSplit(
+    state.zoneWorkByStat ?? { criticalPower: 0, wPrimeJoules: 0, maxSprintPower: 0 },
+    fallbackStat
+  );
 
   if (!eligibleForRewards) {
     const metrics: TrainingRideMetrics = {
@@ -547,15 +808,24 @@ export function finalizeTrainingSession(
       pacelineGoalsHit: 0,
       sessionsAlreadyInBlock: context.sessionsAlreadyInBlock,
       rodeWithTeamLeader: context.rodeWithTeamLeader,
+      completedPrescribedWorkout: false,
+      ...(context.trainingFocus ? { trainingFocus: context.trainingFocus } : {}),
     };
     return {
       eligibleForRewards: false,
+      completedPrescribedWorkout: false,
+      specificStatSplit,
       metrics,
       reward: {
         eligibleForRewards: false,
         totalXp: 0,
         specificXp: 0,
         flexXp: 0,
+        completionBonusXp: 0,
+        completedPrescribedWorkout: false,
+        focusBonusXp: 0,
+        focusStat: context.trainingFocus ?? null,
+        grandTotalXp: 0,
         fatigueDelta: 0,
         dsTrustDelta: 0,
       },
@@ -566,6 +836,12 @@ export function finalizeTrainingSession(
 
   const goals = getTrainingGoalsProgress(state);
   const completedGoals = goals.filter((g) => g.completed).map((g) => g.id);
+  const completedPrescribedWorkout = Boolean(
+    context.workoutCompletedFlag ||
+      (state.targetDurationSec &&
+        state.targetDurationSec >= 300 &&
+        state.activeSeconds >= state.targetDurationSec * 0.95)
+  );
 
   const metrics: TrainingRideMetrics = {
     type: state.type,
@@ -574,6 +850,8 @@ export function finalizeTrainingSession(
     pacelineGoalsHit: completedGoals.length,
     sessionsAlreadyInBlock: context.sessionsAlreadyInBlock,
     rodeWithTeamLeader: context.rodeWithTeamLeader,
+    completedPrescribedWorkout,
+    ...(context.trainingFocus ? { trainingFocus: context.trainingFocus } : {}),
   };
 
   const reward = calculateTrainingReward(metrics);
@@ -584,6 +862,8 @@ export function finalizeTrainingSession(
 
   return {
     eligibleForRewards: true,
+    completedPrescribedWorkout,
+    specificStatSplit,
     metrics,
     reward,
     completedGoals,

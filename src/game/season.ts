@@ -61,6 +61,12 @@ import {
 import { SHIPPED_COURSE_ROUTES } from './shippedCourses.ts';
 import { CLASSIC_ROUTE } from './track.ts';
 import type { SavedSingleRideData } from './savedEvents.ts';
+import {
+  getAdjacentUciCategories,
+  resolveUciRaceCategory,
+  type SeasonCampaignLevel,
+  type UciRaceCategory,
+} from './uciCategories.ts';
 
 export const SEASON_SLOT_COUNT = 3;
 export const SEASON_SLOTS_STORAGE_KEY = 'velopixel_season_slots_v1';
@@ -496,6 +502,106 @@ export function getAvailableSeasonStageRaces(
   return Array.from(byId.values());
 }
 
+function pickSeasonCourseByCategory(params: {
+  customPool: ReadonlyArray<CourseRoute>;
+  shippedPool: ReadonlyArray<CourseRoute>;
+  targetCategory: UciRaceCategory;
+  usedIds: Set<string>;
+  fallback: CourseRoute;
+}): CourseRoute {
+  const { customPool, shippedPool, targetCategory, usedIds, fallback } = params;
+  const order = getAdjacentUciCategories(targetCategory);
+
+  for (const cat of order) {
+    const customMatch = customPool.find(
+      (r) =>
+        !usedIds.has(r.id) &&
+        resolveUciRaceCategory({ uciCategory: r.uciCategory, id: r.id, name: r.name }) === cat
+    );
+    if (customMatch) {
+      usedIds.add(customMatch.id);
+      return customMatch;
+    }
+    const shippedMatch = shippedPool.find(
+      (r) =>
+        !usedIds.has(r.id) &&
+        resolveUciRaceCategory({ uciCategory: r.uciCategory, id: r.id, name: r.name }) === cat
+    );
+    if (shippedMatch) {
+      usedIds.add(shippedMatch.id);
+      return shippedMatch;
+    }
+  }
+
+  const anyUnused = [...customPool, ...shippedPool].find((r) => !usedIds.has(r.id));
+  if (anyUnused) {
+    usedIds.add(anyUnused.id);
+    return anyUnused;
+  }
+  return fallback;
+}
+
+function pickSeasonTourByCategory(params: {
+  customPool: ReadonlyArray<StageRaceDefinition>;
+  shippedPool: ReadonlyArray<StageRaceDefinition>;
+  targetCategory: UciRaceCategory;
+  usedIds: Set<string>;
+  preferGrandTour?: boolean;
+  fallback: StageRaceDefinition;
+}): StageRaceDefinition {
+  const { customPool, shippedPool, targetCategory, usedIds, preferGrandTour, fallback } = params;
+  const order = getAdjacentUciCategories(targetCategory);
+  const lengthMatch = (t: StageRaceDefinition) =>
+    preferGrandTour ? t.stages.length >= 8 : t.stages.length >= 1;
+
+  for (const cat of order) {
+    const customMatch = customPool.find(
+      (t) =>
+        !usedIds.has(t.id) &&
+        lengthMatch(t) &&
+        resolveUciRaceCategory({
+          uciCategory: t.uciCategory,
+          id: t.id,
+          name: t.name,
+          stageCount: t.stages.length,
+        }) === cat
+    );
+    if (customMatch) {
+      usedIds.add(customMatch.id);
+      return customMatch;
+    }
+    const shippedMatch = shippedPool.find(
+      (t) =>
+        !usedIds.has(t.id) &&
+        lengthMatch(t) &&
+        resolveUciRaceCategory({
+          uciCategory: t.uciCategory,
+          id: t.id,
+          name: t.name,
+          stageCount: t.stages.length,
+        }) === cat
+    );
+    if (shippedMatch) {
+      usedIds.add(shippedMatch.id);
+      return shippedMatch;
+    }
+  }
+
+  if (preferGrandTour) {
+    return pickSeasonTourByCategory({
+      ...params,
+      preferGrandTour: false,
+    });
+  }
+
+  const anyUnused = [...customPool, ...shippedPool].find((t) => !usedIds.has(t.id));
+  if (anyUnused) {
+    usedIds.add(anyUnused.id);
+    return anyUnused;
+  }
+  return fallback;
+}
+
 /**
  * Builds the default 9-event Season calendar:
  * Stage Race 1 -> Classic 1 -> Classic 2 -> Monument 1 -> Stage Race 2 -> Classic 3 -> Classic 4 -> Monument 2 -> Tour de France / Tour de France Femmes
@@ -503,7 +609,8 @@ export function getAvailableSeasonStageRaces(
 export function buildDefaultSeasonCalendar(
   division: TourDivision,
   savedRoutes: CourseRoute[] = [],
-  savedCustomTours: StageRaceDefinition[] = []
+  savedCustomTours: StageRaceDefinition[] = [],
+  campaignLevel: SeasonCampaignLevel = 'mixed'
 ): SeasonCalendarEvent[] {
   const allRoutes = getAvailableSeasonClassicRoutes(savedRoutes);
   const allTours = getAvailableSeasonStageRaces(division, savedCustomTours, savedRoutes);
@@ -519,31 +626,157 @@ export function buildDefaultSeasonCalendar(
       t.id !== grandTourFinale.id &&
       !t.name.toLowerCase().includes('tour de france')
   );
-  const stageRace1 = shorterTours[0] || allTours[0] || grandTourFinale;
-  const stageRace2 = shorterTours[1] || shorterTours[0] || allTours[0] || grandTourFinale;
 
-  const findRoute = (idSubstring: string, fallbackIdx: number): CourseRoute => {
-    const matched = allRoutes.find(
+  let stageRace1: StageRaceDefinition;
+  let stageRace2: StageRaceDefinition;
+  let finaleTour: StageRaceDefinition;
+  let classic1: CourseRoute;
+  let classic2: CourseRoute;
+  let monument1: CourseRoute;
+  let classic3: CourseRoute;
+  let classic4: CourseRoute;
+  let monument2: CourseRoute;
+
+  if (campaignLevel !== 'mixed') {
+    const customRoutes = savedRoutes.filter((r) => r && r.id);
+    const shippedClassicRoutes = SHIPPED_COURSE_ROUTES.filter(
       (r) =>
-        r.id.toLowerCase().includes(idSubstring) ||
-        r.name.toLowerCase().includes(idSubstring)
+        r.raceClassification === 'classic' || r.id.toLowerCase().startsWith('classic-')
     );
-    return matched || allRoutes[fallbackIdx % allRoutes.length] || CLASSIC_ROUTE;
-  };
+    const shippedOtherRoutes = SHIPPED_COURSE_ROUTES.filter(
+      (r) =>
+        r.raceClassification !== 'classic' && !r.id.toLowerCase().startsWith('classic-')
+    );
+    const shippedRoutePool = [...shippedClassicRoutes, ...shippedOtherRoutes];
+    const customTourPool = savedCustomTours.filter(
+      (t) => t && t.id && t.stages?.length > 0
+    );
+    const shippedTourPool = STAGE_RACE_PRESETS.map((p) => p.preset);
 
-  // Default 4 Classics & 2 Monuments from built-in classics
-  const classic1 = findRoute('strade-bianche', 0);
-  const classic2 = findRoute('milano-sanremo', 1);
-  const monument1 = findRoute('paris-roubaix', 2);
-  const classic3 = findRoute('tro-bro-leon', 3);
-  const classic4 = findRoute('philly', 4);
-  const monument2 = findRoute('li-ge-bastogne', 5);
+    const usedRouteIds = new Set<string>();
+    const usedTourIds = new Set<string>();
+    const fallbackRoute = allRoutes[0] || CLASSIC_ROUTE;
+    const fallbackTour = shorterTours[0] || allTours[0] || grandTourFinale;
+
+    finaleTour =
+      campaignLevel === 'worldtour'
+        ? grandTourFinale
+        : pickSeasonTourByCategory({
+            customPool: customTourPool,
+            shippedPool: shippedTourPool,
+            targetCategory: campaignLevel,
+            usedIds: usedTourIds,
+            preferGrandTour: false,
+            fallback: grandTourFinale,
+          });
+    usedTourIds.add(finaleTour.id);
+
+    stageRace1 = pickSeasonTourByCategory({
+      customPool: customTourPool,
+      shippedPool: shippedTourPool,
+      targetCategory: campaignLevel,
+      usedIds: usedTourIds,
+      fallback: fallbackTour,
+    });
+    stageRace2 = pickSeasonTourByCategory({
+      customPool: customTourPool,
+      shippedPool: shippedTourPool,
+      targetCategory: campaignLevel,
+      usedIds: usedTourIds,
+      fallback: stageRace1,
+    });
+
+    classic1 = pickSeasonCourseByCategory({
+      customPool: customRoutes,
+      shippedPool: shippedRoutePool,
+      targetCategory: campaignLevel,
+      usedIds: usedRouteIds,
+      fallback: fallbackRoute,
+    });
+    classic2 = pickSeasonCourseByCategory({
+      customPool: customRoutes,
+      shippedPool: shippedRoutePool,
+      targetCategory: campaignLevel,
+      usedIds: usedRouteIds,
+      fallback: fallbackRoute,
+    });
+    monument1 = pickSeasonCourseByCategory({
+      customPool: customRoutes,
+      shippedPool: shippedRoutePool,
+      targetCategory: campaignLevel,
+      usedIds: usedRouteIds,
+      fallback: fallbackRoute,
+    });
+    classic3 = pickSeasonCourseByCategory({
+      customPool: customRoutes,
+      shippedPool: shippedRoutePool,
+      targetCategory: campaignLevel,
+      usedIds: usedRouteIds,
+      fallback: fallbackRoute,
+    });
+    classic4 = pickSeasonCourseByCategory({
+      customPool: customRoutes,
+      shippedPool: shippedRoutePool,
+      targetCategory: campaignLevel,
+      usedIds: usedRouteIds,
+      fallback: fallbackRoute,
+    });
+    monument2 = pickSeasonCourseByCategory({
+      customPool: customRoutes,
+      shippedPool: shippedRoutePool,
+      targetCategory: campaignLevel,
+      usedIds: usedRouteIds,
+      fallback: fallbackRoute,
+    });
+  } else {
+    stageRace1 = shorterTours[0] || allTours[0] || grandTourFinale;
+    stageRace2 = shorterTours[1] || shorterTours[0] || allTours[0] || grandTourFinale;
+    finaleTour = grandTourFinale;
+
+    const findRoute = (idSubstring: string, fallbackIdx: number): CourseRoute => {
+      const matched = allRoutes.find(
+        (r) =>
+          r.id.toLowerCase().includes(idSubstring) ||
+          r.name.toLowerCase().includes(idSubstring)
+      );
+      return matched || allRoutes[fallbackIdx % allRoutes.length] || CLASSIC_ROUTE;
+    };
+
+    // Default 4 Classics & 2 Monuments from built-in classics
+    classic1 = findRoute('strade-bianche', 0);
+    classic2 = findRoute('milano-sanremo', 1);
+    monument1 = findRoute('paris-roubaix', 2);
+    classic3 = findRoute('tro-bro-leon', 3);
+    classic4 = findRoute('philly', 4);
+    monument2 = findRoute('li-ge-bastogne', 5);
+  }
+
+  const resolveRouteCat = (r: CourseRoute, isMonument = false): UciRaceCategory =>
+    resolveUciRaceCategory({
+      uciCategory: r.uciCategory,
+      id: r.id,
+      name: r.name,
+      isMonument,
+    });
+
+  const resolveTourCat = (t: StageRaceDefinition, isGrandTour = false): UciRaceCategory =>
+    resolveUciRaceCategory({
+      uciCategory: t.uciCategory,
+      id: t.id,
+      name: t.name,
+      stageCount: t.stages.length,
+      isGrandTour,
+    });
 
   return SEASON_CALENDAR_SEQUENCE.map((slot) => {
+    const blockIndex = slot.eventIndex + 1;
     if (slot.eventIndex === 0) {
       return {
         eventIndex: 0,
+        blockIndex,
         slotType: slot.slotType,
+        tier: slot.tier,
+        uciCategory: resolveTourCat(stageRace1),
         slotLabel: slot.slotLabel,
         title: stageRace1.name,
         opponentMode: slot.opponentMode,
@@ -554,7 +787,10 @@ export function buildDefaultSeasonCalendar(
     if (slot.eventIndex === 1) {
       return {
         eventIndex: 1,
+        blockIndex,
         slotType: slot.slotType,
+        tier: slot.tier,
+        uciCategory: resolveRouteCat(classic1),
         slotLabel: slot.slotLabel,
         title: classic1.name,
         opponentMode: slot.opponentMode,
@@ -565,7 +801,10 @@ export function buildDefaultSeasonCalendar(
     if (slot.eventIndex === 2) {
       return {
         eventIndex: 2,
+        blockIndex,
         slotType: slot.slotType,
+        tier: slot.tier,
+        uciCategory: resolveRouteCat(classic2),
         slotLabel: slot.slotLabel,
         title: classic2.name,
         opponentMode: slot.opponentMode,
@@ -576,7 +815,10 @@ export function buildDefaultSeasonCalendar(
     if (slot.eventIndex === 3) {
       return {
         eventIndex: 3,
+        blockIndex,
         slotType: slot.slotType,
+        tier: slot.tier,
+        uciCategory: resolveRouteCat(monument1, campaignLevel === 'mixed'),
         slotLabel: slot.slotLabel,
         title: monument1.name,
         opponentMode: slot.opponentMode,
@@ -587,7 +829,10 @@ export function buildDefaultSeasonCalendar(
     if (slot.eventIndex === 4) {
       return {
         eventIndex: 4,
+        blockIndex,
         slotType: slot.slotType,
+        tier: slot.tier,
+        uciCategory: resolveTourCat(stageRace2),
         slotLabel: slot.slotLabel,
         title: stageRace2.name,
         opponentMode: slot.opponentMode,
@@ -598,7 +843,10 @@ export function buildDefaultSeasonCalendar(
     if (slot.eventIndex === 5) {
       return {
         eventIndex: 5,
+        blockIndex,
         slotType: slot.slotType,
+        tier: slot.tier,
+        uciCategory: resolveRouteCat(classic3),
         slotLabel: slot.slotLabel,
         title: classic3.name,
         opponentMode: slot.opponentMode,
@@ -609,7 +857,10 @@ export function buildDefaultSeasonCalendar(
     if (slot.eventIndex === 6) {
       return {
         eventIndex: 6,
+        blockIndex,
         slotType: slot.slotType,
+        tier: slot.tier,
+        uciCategory: resolveRouteCat(classic4),
         slotLabel: slot.slotLabel,
         title: classic4.name,
         opponentMode: slot.opponentMode,
@@ -620,7 +871,10 @@ export function buildDefaultSeasonCalendar(
     if (slot.eventIndex === 7) {
       return {
         eventIndex: 7,
+        blockIndex,
         slotType: slot.slotType,
+        tier: slot.tier,
+        uciCategory: resolveRouteCat(monument2, campaignLevel === 'mixed'),
         slotLabel: slot.slotLabel,
         title: monument2.name,
         opponentMode: slot.opponentMode,
@@ -630,11 +884,14 @@ export function buildDefaultSeasonCalendar(
     }
     return {
       eventIndex: 8,
+      blockIndex,
       slotType: 'grand-tour',
+      tier: slot.tier,
+      uciCategory: resolveTourCat(finaleTour, campaignLevel === 'mixed'),
       slotLabel: slot.slotLabel,
-      title: grandTourFinale.name,
+      title: finaleTour.name,
       opponentMode: 'grand-tour-top5',
-      tour: grandTourFinale,
+      tour: finaleTour,
       status: 'upcoming',
     };
   });
@@ -650,10 +907,12 @@ export function createNewSeasonSaveData(params: {
   division: TourDivision;
   userTeamName: string;
   difficulty: DifficultyLevel;
+  campaignLevel?: SeasonCampaignLevel;
   calendar: SeasonCalendarEvent[];
   ridersPerTeam?: number;
 }): SeasonSaveData {
   const { slotIndex, division, userTeamName, difficulty, calendar } = params;
+  const campaignLevel: SeasonCampaignLevel = params.campaignLevel ?? 'mixed';
   const squadSize =
     params.ridersPerTeam !== undefined
       ? clampCustomTeamSize(params.ridersPerTeam, division)
@@ -739,8 +998,20 @@ export function createNewSeasonSaveData(params: {
     return {
       ...evt,
       eventIndex: idx,
+      blockIndex: evt.blockIndex ?? idx + 1,
       slotType: seq.slotType,
       tier: seq.tier,
+      uciCategory:
+        evt.uciCategory ??
+        resolveUciRaceCategory({
+          uciCategory: evt.route?.uciCategory ?? evt.tour?.uciCategory,
+          tier: seq.tier,
+          isMonument: seq.slotType === 'monument',
+          isGrandTour: seq.slotType === 'grand-tour',
+          id: evt.route?.id ?? evt.tour?.id,
+          name: evt.title,
+          stageCount: evt.tour?.stages.length,
+        }),
       slotLabel: seq.slotLabel,
       opponentMode: seq.opponentMode,
       status: idx === 0 ? 'in-progress' : 'upcoming',
@@ -751,9 +1022,17 @@ export function createNewSeasonSaveData(params: {
     division,
   });
 
+  const levelLabel =
+    campaignLevel === 'worldtour'
+      ? 'WorldTour'
+      : campaignLevel === 'proseries'
+        ? 'ProSeries'
+        : campaignLevel === 'class1'
+          ? 'Class 1'
+          : 'WorldTour';
   const defaultSeasonName =
     params.seasonName?.trim() ||
-    `${division === 'womens' ? "Women's" : "Men's"} WorldTour Season`;
+    `${division === 'womens' ? "Women's" : "Men's"} ${levelLabel} Season`;
 
   return {
     version: 1,
@@ -762,6 +1041,7 @@ export function createNewSeasonSaveData(params: {
     division,
     userTeamName,
     difficulty,
+    campaignLevel,
     currentEventIndex: 0,
     status: 'in-progress',
     ridersPerTeam: squadSize,
@@ -1731,6 +2011,9 @@ export function selectSeasonAiTeamSquad(params: {
   aiRoleProfilesByRiderId?: Record<string, SeasonAiRiderRoleProfile>;
   division?: TourDivision;
   ridersPerTeam?: number;
+  excludeRiderIds?: ReadonlySet<string>;
+  eventUciCategory?: UciRaceCategory;
+  teamTier?: 1 | 2 | 3;
 }): {
   selectedRiders: SeasonAiEvaluatedTeamRider[];
   restedRiders: SeasonAiEvaluatedTeamRider[];
@@ -1744,6 +2027,9 @@ export function selectSeasonAiTeamSquad(params: {
     aiRoleProfilesByRiderId,
     division = 'mens',
     ridersPerTeam,
+    excludeRiderIds,
+    eventUciCategory,
+    teamTier,
   } = params;
   const squadSize =
     ridersPerTeam !== undefined
@@ -1756,7 +2042,38 @@ export function selectSeasonAiTeamSquad(params: {
       ? aiRoleProfilesByRiderId
       : computeSeasonAiTeamRoleProfiles(teamRiders, { division });
 
-  const evaluated: SeasonAiEvaluatedTeamRider[] = teamRiders.map((pro) => {
+  const effectiveUciCategory: UciRaceCategory =
+    eventUciCategory ??
+    resolveUciRaceCategory({
+      uciCategory: currentEvent?.uciCategory,
+      tier: currentEvent?.tier,
+      isMonument: currentEvent?.slotType === 'monument',
+      isGrandTour: currentEvent?.slotType === 'grand-tour',
+      id: currentEvent?.route?.id ?? currentEvent?.tour?.id,
+      name: currentEvent?.title,
+      stageCount: currentEvent?.tour?.stages?.length,
+    });
+
+  const isTier1Team = (() => {
+    if (teamTier !== undefined) return teamTier === 1;
+    if (teamRiders.length === 0) return false;
+    const topRatings = teamRiders
+      .map((r) => calculateRiderRating(r, division).rating)
+      .sort((a, b) => b - a)
+      .slice(0, Math.min(5, teamRiders.length));
+    const avgTop5 = topRatings.reduce((s, v) => s + v, 0) / topRatings.length;
+    return avgTop5 >= (division === 'womens' ? 79 : 82);
+  })();
+
+  const availableTeamRiders = excludeRiderIds && excludeRiderIds.size > 0
+    ? teamRiders.filter(
+        (pro) =>
+          !excludeRiderIds.has(pro.id) &&
+          !excludeRiderIds.has(resolveCanonicalRiderId(pro.id))
+      )
+    : teamRiders;
+
+  const evaluated: SeasonAiEvaluatedTeamRider[] = availableTeamRiders.map((pro) => {
     const canonicalId = resolveCanonicalRiderId(pro.id);
     const rating = calculateRiderRating(pro, division).rating;
     const fState = getRiderSeasonFatigueState(canonicalId, fatiguedRiderIds);
@@ -1772,12 +2089,22 @@ export function selectSeasonAiTeamSquad(params: {
         classicsScore: rating,
       };
 
-    const gate = evaluateSeasonLookaheadFatigueGate({
+    const baseGate = evaluateSeasonLookaheadFatigueGate({
       roleProfile,
       currentFatigue: fState.fatigue,
       currentEventIndex,
       calendar,
     });
+    const gate =
+      effectiveUciCategory === 'class1' &&
+      isTier1Team &&
+      (roleProfile.isTdfLeader || roleProfile.isClassicsLeader)
+        ? {
+            ...baseGate,
+            isRested: true,
+            reason: 'Tier 1 captain rested for Class 1 development lineup',
+          }
+        : baseGate;
 
     const courseFitRating = computeSeasonCourseFitRating(pro, currentEvent, division);
     const scoreInfo = computeSeasonRiderSelectionScore({

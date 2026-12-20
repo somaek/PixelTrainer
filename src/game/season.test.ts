@@ -1266,4 +1266,73 @@ test('Season Mode supports configurable ridersPerTeam (3..8) for user, AI lookah
   assert.equal(ai3.selectedRiders.length, 3);
 });
 
+test('buildDefaultSeasonCalendar honors campaignLevel and selectSeasonAiTeamSquad honors excludeRiderIds and rests Tier 1 captains on class1', () => {
+  for (const level of ['mixed', 'worldtour', 'proseries', 'class1'] as const) {
+    const cal = buildDefaultSeasonCalendar('mens', [], [], level);
+    assert.equal(cal.length, 9);
+    for (let i = 0; i < cal.length; i++) {
+      assert.equal(cal[i].blockIndex, i + 1);
+      assert.ok(cal[i].uciCategory === 'worldtour' || cal[i].uciCategory === 'proseries' || cal[i].uciCategory === 'class1');
+    }
+  }
+
+  // Class 1 campaign prioritizes Philly Cycling Classic for classic slots when available
+  const class1Cal = buildDefaultSeasonCalendar('mens', [], [], 'class1');
+  assert.ok(class1Cal.some((e) => e.uciCategory === 'class1'));
+
+  // ProSeries campaign surfaces Tro-Bro Léon
+  const proCal = buildDefaultSeasonCalendar('mens', [], [], 'proseries');
+  assert.ok(proCal.some((e) => e.uciCategory === 'proseries'));
+
+  // Verify excludeRiderIds & resting Tier 1 captains on class1
+  const roster = getRosterForDivision('mens');
+  const byTeam = new Map<string, ProRiderDefinition[]>();
+  for (const r of roster) {
+    const list = byTeam.get(r.team) ?? [];
+    list.push(r);
+    byTeam.set(r.team, list);
+  }
+  const topTeamEntry = Array.from(byTeam.entries()).sort((a, b) => {
+    const avgA = [...a[1]].sort((x, y) => (y.rating ?? 0) - (x.rating ?? 0)).slice(0, 5).reduce((s, r) => s + (r.rating ?? 0), 0) / 5;
+    const avgB = [...b[1]].sort((x, y) => (y.rating ?? 0) - (x.rating ?? 0)).slice(0, 5).reduce((s, r) => s + (r.rating ?? 0), 0) / 5;
+    return avgB - avgA;
+  })[0];
+  const topTeamRiders = topTeamEntry[1];
+  const roleProfiles = computeSeasonAiTeamRoleProfiles(topTeamRiders, { division: 'mens' });
+  const captains = topTeamRiders.filter((r) => roleProfiles[r.id]?.isTdfLeader || roleProfiles[r.id]?.isClassicsLeader);
+  assert.ok(captains.length > 0, 'top Tier 1 team should have at least one marquee captain');
+
+  const class1Squad = selectSeasonAiTeamSquad({
+    teamRiders: topTeamRiders,
+    currentEventIndex: 1,
+    calendar: class1Cal,
+    fatiguedRiderIds: {},
+    aiRoleProfilesByRiderId: roleProfiles,
+    division: 'mens',
+    ridersPerTeam: 4,
+    eventUciCategory: 'class1',
+    teamTier: 1,
+  });
+  for (const cap of captains) {
+    assert.ok(
+      !class1Squad.selectedRiders.some((s) => s.pro.id === cap.id),
+      `Tier 1 captain ${cap.name} should be rested on Class 1 events`
+    );
+  }
+
+  const excludedId = class1Squad.selectedRiders[0].pro.id;
+  const disjointSquad = selectSeasonAiTeamSquad({
+    teamRiders: topTeamRiders,
+    currentEventIndex: 1,
+    calendar: class1Cal,
+    fatiguedRiderIds: {},
+    aiRoleProfilesByRiderId: roleProfiles,
+    division: 'mens',
+    ridersPerTeam: 4,
+    excludeRiderIds: new Set([excludedId]),
+  });
+  assert.ok(!disjointSquad.selectedRiders.some((s) => s.pro.id === excludedId));
+});
+
+
 

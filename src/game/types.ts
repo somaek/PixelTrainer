@@ -3,6 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SeasonCampaignLevel, UciRaceCategory } from './uciCategories.ts';
+export type { SeasonCampaignLevel, UciRaceCategory };
+
 export type RiderArchetype =
   | 'climber'
   | 'rouleur'
@@ -255,6 +258,7 @@ export interface GroupChaingangState {
   pullTimerSec?: number; // Seconds current front rider has pulled in Training Paceline mode
   pullDurationSec?: number; // Adjustable pull duration target (15s..120s) in Training Paceline mode
   pullLeaderId?: string; // Current front rider ID tracked for pullTimerSec resets
+  targetPctCpOverride?: number; // Optional Bot ERG base %CP override for slope-invariant AI road-captain pacing
   cruiseSpeedMps: number;
   halfWheelTimerSec: number;
   halfWheelActive: boolean;
@@ -537,6 +541,7 @@ export interface RiderState {
   chaingangPhase?: ChaingangPhase;
   chaingangSlot?: number;
   chaingangLaneTargetM?: number; // +0.55m (right advancing) | -0.55m (left recovering)
+  escortLaneTargetM?: number | null; // Optional lateral target offset (m) during Career Companion Escort workouts
   chaingangBottomGraceTimerSec?: number; // 2.0s extended draft-tail grace window at CROSSING_BOTTOM
   chaingangHalfWheelWarned?: boolean;
   chaingangCruiseSpeedMps?: number;
@@ -774,6 +779,7 @@ export interface CourseRoute {
   finishElevationM?: number;
   isSummitFinish?: boolean;
   raceClassification?: RaceClassification;
+  uciCategory?: UciRaceCategory;
   stageNumber?: number;
   raceSeriesName?: string;
   startCoord?: GeoCoord;
@@ -823,6 +829,7 @@ export interface StageRaceDefinition {
   name: string;
   description: string;
   badgeEmoji?: string;
+  uciCategory?: UciRaceCategory;
   stages: StageRaceStage[];
   isCustom?: boolean;
   updatedAt?: number;
@@ -1371,6 +1378,8 @@ export interface SeasonCalendarEvent {
   eventIndex: number; // 0..8
   slotType: SeasonEventSlotType;
   tier?: SeasonEventTier;
+  uciCategory?: UciRaceCategory;
+  blockIndex?: number;
   slotLabel: string; // e.g. "EVENT 1 · STAGE RACE 1", "EVENT 4 · MONUMENT 1", "EVENT 9 · GRAND TOUR FINALE"
   title: string;
   opponentMode: StageRaceOpponentMode; // Retained for backward compatibility; Season Mode uses independent AI Lookahead Scheduler
@@ -1485,6 +1494,7 @@ export interface SeasonSaveData {
   division: TourDivision;
   userTeamName: string;
   difficulty: DifficultyLevel;
+  campaignLevel?: SeasonCampaignLevel;
   currentEventIndex: number; // 0..8
   status: 'in-progress' | 'completed';
   ridersPerTeam?: number;

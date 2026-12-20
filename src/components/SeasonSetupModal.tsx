@@ -11,12 +11,18 @@ import {
   DIFFICULTY_PRESETS,
   DifficultyLevel,
   SeasonCalendarEvent,
+  SeasonCampaignLevel,
   SeasonSaveData,
   SeasonSaveSlots,
   SeasonSlotIndex,
   StageRaceDefinition,
   TourDivision,
 } from '../game/types.ts';
+import {
+  getUciCategoryMeta,
+  resolveUciRaceCategory,
+  SEASON_CAMPAIGN_LEVEL_OPTIONS,
+} from '../game/uciCategories.ts';
 import {
   calculateRiderRating,
   getCountryFlag,
@@ -107,9 +113,10 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
       : teamSummaries[0]?.teamName || ''
   );
   const [difficulty, setDifficulty] = useState<DifficultyLevel>(defaultDifficulty);
+  const [campaignLevel, setCampaignLevel] = useState<SeasonCampaignLevel>('mixed');
   const [seasonName, setSeasonName] = useState<string>('');
   const [calendarDraft, setCalendarDraft] = useState<SeasonCalendarEvent[]>(() =>
-    buildDefaultSeasonCalendar(tourDivision, savedRoutes, savedCustomTours)
+    buildDefaultSeasonCalendar(tourDivision, savedRoutes, savedCustomTours, 'mixed')
   );
   const [confirmDeleteSlot, setConfirmDeleteSlot] = useState<SeasonSlotIndex | null>(null);
   const [importFeedback, setImportFeedback] = useState<{
@@ -126,8 +133,9 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
         ? defaultTeamName
         : teamSummaries[0]?.teamName || '';
     setSelectedTeamName(validTeam);
+    setCampaignLevel('mixed');
     setCalendarDraft(
-      buildDefaultSeasonCalendar(tourDivision, savedRoutes, savedCustomTours)
+      buildDefaultSeasonCalendar(tourDivision, savedRoutes, savedCustomTours, 'mixed')
     );
     setConfirmDeleteSlot(null);
     setImportFeedback(null);
@@ -179,7 +187,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
     } WorldTour Season`;
     setSeasonName(defaultLabel);
     setCalendarDraft(
-      buildDefaultSeasonCalendar(tourDivision, savedRoutes, savedCustomTours)
+      buildDefaultSeasonCalendar(tourDivision, savedRoutes, savedCustomTours, campaignLevel)
     );
     setWizardPhase('team');
   };
@@ -291,6 +299,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
       division: tourDivision,
       userTeamName: selectedTeamSummary.teamName,
       difficulty,
+      campaignLevel,
       calendar: calendarDraft,
       ridersPerTeam: squadSize,
     });
@@ -827,9 +836,53 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                   </b>
                   .
                   <div className="text-[11px] text-slate-400 mt-1">
-                    • <b>Tier 2 · Classics &amp; 5-Stage Races:</b> AI managers use a fatigue-aware lookahead scheduler to farm points while resting fatigued stars ahead of Tier 1 targets · Top 30 GC/Classic points.
-                    <br />• <b>Tier 1 · Monuments &amp; Tour de France:</b> Priority targets — AI teams unleash their full star rosters with no lookahead rest gate (18 Teams) · Top 40 GC/Monument points.
+                    • <b>WorldTour (1.UWT/2.UWT):</b> Full star rosters, no lookahead rest gate · Top 40 GC/Monument points.
+                    <br />• <b>ProSeries (1.Pro/2.Pro):</b> Fatigue-aware AI rotation around WT targets · Top 30 GC/Classic points.
+                    <br />• <b>Class 1 (1.1/2.1):</b> Tier 1 marquee captains rest while development squads battle for wins.
                     <br />• <b>Competition Multiplier:</b> Top 10 entrants avg rating &gt;85 = <b className="text-[#FFD700]">4x</b> · &gt;80 = <b className="text-[#00E5FF]">2x</b> · &gt;75 = <b className="text-emerald-300">1.5x</b> · Otherwise <b>1x</b>.
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-pixel text-[#00E5FF] mr-1">
+                      CAMPAIGN LEVEL:
+                    </span>
+                    {SEASON_CAMPAIGN_LEVEL_OPTIONS.map((level) => {
+                      const active = campaignLevel === level;
+                      const label =
+                        level === 'mixed'
+                          ? 'Mixed'
+                          : level === 'worldtour'
+                            ? 'WorldTour'
+                            : level === 'proseries'
+                              ? 'ProSeries'
+                              : 'Class 1';
+                      return (
+                        <button
+                          key={level}
+                          type="button"
+                          data-testid={`season-campaign-level-${level}`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            soundManager.playClick();
+                            setCampaignLevel(level);
+                            setCalendarDraft(
+                              buildDefaultSeasonCalendar(
+                                tourDivision,
+                                savedRoutes,
+                                savedCustomTours,
+                                level
+                              )
+                            );
+                          }}
+                          className={`px-2.5 py-1 text-[10px] font-mono font-bold border cursor-pointer transition-colors ${
+                            active
+                              ? 'bg-[#FFD700] text-[#121824] border-[#070B14]'
+                              : 'bg-[#121824] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF] hover:text-white'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -877,7 +930,16 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                   const seq = SEASON_CALENDAR_SEQUENCE[evt.eventIndex];
                   const isStageRaceSlot =
                     evt.slotType === 'stage-race' || evt.slotType === 'grand-tour';
-                  const isEliteOpponent = evt.opponentMode === 'grand-tour-top5';
+                  const uciMeta = getUciCategoryMeta(
+                    resolveUciRaceCategory({
+                      uciCategory: evt.uciCategory,
+                      name: evt.title,
+                      stageCount: evt.tour?.stages?.length ?? evt.totalDays,
+                      isMonument: evt.slotType === 'monument',
+                      isGrandTour: evt.slotType === 'grand-tour',
+                    }),
+                    { isStageRace: isStageRaceSlot, division: tourDivision }
+                  );
 
                   return (
                     <div
@@ -909,13 +971,9 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                             #{evt.eventIndex + 1} · {seq?.shortBadge}
                           </span>
                           <span
-                            className={`text-[10px] font-bold px-1.5 py-0.5 border ${
-                              isEliteOpponent
-                                ? 'bg-rose-950/80 text-rose-200 border-rose-400/50'
-                                : 'bg-[#121824] text-emerald-300 border-emerald-500/40'
-                            }`}
+                            className={`text-[10px] font-mono font-bold px-1.5 py-0.5 border whitespace-nowrap ${uciMeta.badgeClass}`}
                           >
-                            {isEliteOpponent ? '★ TIER 1 · PRIORITY' : '⚡ TIER 2 · POINTS'}
+                            {uciMeta.label} · {uciMeta.uciCode}
                           </span>
                         </div>
 

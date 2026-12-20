@@ -7,9 +7,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyBulkUp,
+  applyCareerXpPayout,
   applyStatUpgrade,
   BULK_UP_WEIGHT_STEP_KG,
   BULK_UP_XP_COST,
+  calculateFocusBonusXp,
   calculateRaceReward,
   calculateTrainingReward,
   computeCareerRiderRating,
@@ -21,6 +23,8 @@ import {
   getTrainingTargetStat,
   PERSONAL_CDA_FLOOR,
   toProRiderStatsPatch,
+  TRAINING_FOCUS_SYNERGY_RATE,
+  WORKOUT_COMPLETION_XP_BONUS_RATE,
   type CompetitionMultiplier,
   type DsGrade,
   type RiderProgressionStats,
@@ -642,6 +646,7 @@ function simulateThreeSeasons(initialStats: RiderProgressionStats): {
     };
 
     // 18 race days + 18 training rides per season (paired across 18 race/training cycles)
+    const activeFocus: StatKey = 'criticalPower';
     for (let i = 0; i < 18; i++) {
       // Training ride: balanced 6x z2_group, 6x chaingang, 6x intervals_threshold (60-min sessions)
       const sessionType = trainingRotation[i % trainingRotation.length];
@@ -652,11 +657,23 @@ function simulateThreeSeasons(initialStats: RiderProgressionStats): {
         pacelineGoalsHit: sessionType === 'intervals_threshold' ? 1 : 2,
         sessionsAlreadyInBlock: i % 2, // 1st or 2nd session in block (realistic schedule)
         rodeWithTeamLeader: sessionType !== 'intervals_threshold',
+        completedPrescribedWorkout: true,
+        trainingFocus: activeFocus,
       });
       const trainingTarget = getTrainingTargetStat(sessionType);
-      xpEarnedInSeason += trainingReward.totalXp;
-      specificPools[trainingTarget] += trainingReward.specificXp;
-      flexXp += trainingReward.flexXp;
+      const tPayout = applyCareerXpPayout({
+        stats,
+        xpBank: flexXp,
+        specificXpPools: specificPools,
+        flexXp: trainingReward.flexXp,
+        specificXp: trainingReward.specificXp,
+        targetStat: trainingTarget,
+        focusStat: trainingReward.focusStat,
+        focusBonusXp: trainingReward.focusBonusXp,
+      });
+      xpEarnedInSeason += trainingReward.grandTotalXp;
+      flexXp = tPayout.xpBank;
+      Object.assign(specificPools, tPayout.specificXpPools);
 
       // Race day
       const raceReward = calculateRaceReward({
@@ -664,10 +681,21 @@ function simulateThreeSeasons(initialStats: RiderProgressionStats): {
         competitionMultiplier: profile.raceMultipliers[i],
         resultBonus: profile.raceResultBonuses[i],
         primaryEffortStat: profile.raceEffortStats[i],
+        trainingFocus: activeFocus,
       });
-      xpEarnedInSeason += raceReward.totalXp;
-      specificPools[raceReward.targetStat] += raceReward.specificXp;
-      flexXp += raceReward.flexXp;
+      const rPayout = applyCareerXpPayout({
+        stats,
+        xpBank: flexXp,
+        specificXpPools: specificPools,
+        flexXp: raceReward.flexXp,
+        specificXp: raceReward.specificXp,
+        targetStat: raceReward.targetStat,
+        focusStat: raceReward.focusStat,
+        focusBonusXp: raceReward.focusBonusXp,
+      });
+      xpEarnedInSeason += raceReward.grandTotalXp;
+      flexXp = rPayout.xpBank;
+      Object.assign(specificPools, rPayout.specificXpPools);
 
       // Spend accumulated XP periodically between events
       const spent = spendAvailableXpSmartly(stats, flexXp, specificPools, upgradesBought);
@@ -704,7 +732,7 @@ test('3-season career simulation: Men ~68-rated Neo-Pro (68 kg, 178 cm) follows 
   const { initial, snapshots } = simulateThreeSeasons(makeMenNeoPro());
   const [s1, s2, s3] = snapshots;
 
-  console.log('\n[Men Neo-Pro 3-Season Simulation]');
+  console.log('\n[Men Neo-Pro 3-Season Simulation — Focus Synergy + Completion Bonus]');
   console.log(
     `Start: Rating ${initial.rating.toFixed(1)} | CP ${initial.stats.criticalPower}W (${initial.wkg} W/kg) | W' ${initial.stats.wPrimeJoules}J | Sprint ${initial.stats.maxSprintPower}W | Wt ${initial.stats.weightKg}kg | CdA ${initial.stats.personalCda} (eff ${getEffectiveCda(initial.stats)})`
   );
@@ -717,12 +745,12 @@ test('3-season career simulation: Men ~68-rated Neo-Pro (68 kg, 178 cm) follows 
   // Starting around ~68
   assert.ok(initial.rating >= 67.0 && initial.rating <= 69.0, `unexpected start rating ${initial.rating}`);
 
-  // Season 1: ~74-78 band
-  assert.ok(s1.rating >= 74.0 && s1.rating <= 78.5, `expected S1 rating in 74-78.5, got ${s1.rating}`);
+  // Season 1: healthy mid-to-high 70s band
+  assert.ok(s1.rating >= 74.0 && s1.rating <= 79.5, `expected S1 rating in 74-79.5, got ${s1.rating}`);
 
-  // Season 2: smooth progression into high 70s / low 80s
+  // Season 2: smooth progression into high 70s / mid 80s
   assert.ok(s2.rating > s1.rating, `expected S2 (${s2.rating}) > S1 (${s1.rating})`);
-  assert.ok(s2.rating >= 78.0 && s2.rating <= 85.0, `expected S2 rating in 78-85, got ${s2.rating}`);
+  assert.ok(s2.rating >= 78.0 && s2.rating <= 86.0, `expected S2 rating in 78-86, got ${s2.rating}`);
 
   // Season 3: continued progression, stays under 90 (no runaway scaling)
   assert.ok(s3.rating > s2.rating, `expected S3 (${s3.rating}) > S2 (${s2.rating})`);
@@ -738,7 +766,7 @@ test('3-season career simulation: Women ~68-rated Neo-Pro (58 kg, 168 cm) follow
   const { initial, snapshots } = simulateThreeSeasons(makeWomenNeoPro());
   const [s1, s2, s3] = snapshots;
 
-  console.log('\n[Women Neo-Pro 3-Season Simulation]');
+  console.log('\n[Women Neo-Pro 3-Season Simulation — Focus Synergy + Completion Bonus]');
   console.log(
     `Start: Rating ${initial.rating.toFixed(1)} | CP ${initial.stats.criticalPower}W (${initial.wkg} W/kg) | W' ${initial.stats.wPrimeJoules}J | Sprint ${initial.stats.maxSprintPower}W | Wt ${initial.stats.weightKg}kg | CdA ${initial.stats.personalCda} (eff ${getEffectiveCda(initial.stats)})`
   );
@@ -751,12 +779,12 @@ test('3-season career simulation: Women ~68-rated Neo-Pro (58 kg, 168 cm) follow
   // Starting around ~68
   assert.ok(initial.rating >= 67.0 && initial.rating <= 69.0, `unexpected start rating ${initial.rating}`);
 
-  // Season 1: ~74-78 band
-  assert.ok(s1.rating >= 74.0 && s1.rating <= 78.5, `expected S1 rating in 74-78.5, got ${s1.rating}`);
+  // Season 1: healthy mid-to-high 70s band
+  assert.ok(s1.rating >= 74.0 && s1.rating <= 79.5, `expected S1 rating in 74-79.5, got ${s1.rating}`);
 
-  // Season 2: smooth progression into high 70s / low 80s
+  // Season 2: smooth progression into high 70s / mid 80s
   assert.ok(s2.rating > s1.rating, `expected S2 (${s2.rating}) > S1 (${s1.rating})`);
-  assert.ok(s2.rating >= 78.0 && s2.rating <= 85.0, `expected S2 rating in 78-85, got ${s2.rating}`);
+  assert.ok(s2.rating >= 78.0 && s2.rating <= 86.0, `expected S2 rating in 78-86, got ${s2.rating}`);
 
   // Season 3: continued progression, stays under 90 (no runaway scaling)
   assert.ok(s3.rating > s2.rating, `expected S3 (${s3.rating}) > S2 (${s2.rating})`);
@@ -776,11 +804,17 @@ test('calculateTrainingReward enforces MIN_BANKABLE_TRAINING_MINUTES (4.9m ineli
     pacelineGoalsHit: 2,
     sessionsAlreadyInBlock: 0,
     rodeWithTeamLeader: true,
+    trainingFocus: 'criticalPower',
+    completedPrescribedWorkout: true,
   });
   assert.equal(shortRide.eligibleForRewards, false);
   assert.equal(shortRide.totalXp, 0);
   assert.equal(shortRide.specificXp, 0);
   assert.equal(shortRide.flexXp, 0);
+  assert.equal(shortRide.completionBonusXp, 0);
+  assert.equal(shortRide.completedPrescribedWorkout, false);
+  assert.equal(shortRide.focusBonusXp, 0);
+  assert.equal(shortRide.grandTotalXp, 0);
   assert.equal(shortRide.fatigueDelta, 0);
   assert.equal(shortRide.dsTrustDelta, 0);
 
@@ -796,3 +830,120 @@ test('calculateTrainingReward enforces MIN_BANKABLE_TRAINING_MINUTES (4.9m ineli
   assert.ok(validRide.totalXp > 0);
   assert.equal(validRide.specificXp + validRide.flexXp, validRide.totalXp);
 });
+
+test('smooth 5:00+ duration scaling and +12% workout completion bonus scale proportionally across durations', () => {
+  const durations = [5, 15, 30, 45, 60];
+  const partials = durations.map((m) =>
+    calculateTrainingReward({
+      type: 'z2_group',
+      activeMinutes: m,
+      inZoneRatio: 0.92,
+      pacelineGoalsHit: m >= 15 ? 2 : 0,
+      sessionsAlreadyInBlock: 0,
+      rodeWithTeamLeader: true,
+      completedPrescribedWorkout: false,
+      trainingFocus: 'criticalPower',
+    })
+  );
+  const completeds = durations.map((m) =>
+    calculateTrainingReward({
+      type: 'z2_group',
+      activeMinutes: m,
+      inZoneRatio: 0.92,
+      pacelineGoalsHit: m >= 15 ? 2 : 0,
+      sessionsAlreadyInBlock: 0,
+      rodeWithTeamLeader: true,
+      completedPrescribedWorkout: true,
+      trainingFocus: 'criticalPower',
+    })
+  );
+
+  console.log('\n[Disciplined Z2 Duration Scaling Table (partial vs completed, +15% Focus)]');
+  console.log('Duration | Partial XP (+Focus) | Completed XP (+12%, +Focus) | Fatigue | Trust (Part/Done)');
+  for (let i = 0; i < durations.length; i++) {
+    const p = partials[i];
+    const c = completeds[i];
+    console.log(
+      `${String(durations[i]).padStart(2, ' ')}:00    | ${String(p.totalXp).padStart(3, ' ')} (+${String(p.focusBonusXp).padStart(2, ' ')} = ${String(p.grandTotalXp).padStart(3, ' ')})      | ${String(c.totalXp).padStart(3, ' ')} (+${String(c.completionBonusXp).padStart(2, ' ')}, +${String(c.focusBonusXp).padStart(2, ' ')} = ${String(c.grandTotalXp).padStart(3, ' ')})       | ${String(p.fatigueDelta).padStart(4, ' ')}    | +${p.dsTrustDelta} / +${c.dsTrustDelta}`
+    );
+  }
+
+  for (let i = 1; i < durations.length; i++) {
+    assert.ok(
+      partials[i].totalXp > partials[i - 1].totalXp,
+      `expected ${durations[i]}m XP (${partials[i].totalXp}) > ${durations[i - 1]}m XP (${partials[i - 1].totalXp})`
+    );
+    assert.ok(
+      partials[i].fatigueDelta < partials[i - 1].fatigueDelta,
+      `expected ${durations[i]}m recovery (${partials[i].fatigueDelta}) stronger than ${durations[i - 1]}m (${partials[i - 1].fatigueDelta})`
+    );
+  }
+
+  for (let i = 0; i < durations.length; i++) {
+    assert.equal(completeds[i].completionBonusXp, Math.round(partials[i].totalXp * WORKOUT_COMPLETION_XP_BONUS_RATE));
+    assert.equal(completeds[i].dsTrustDelta, partials[i].dsTrustDelta + 1);
+  }
+
+  // Block diminishing returns cap Trust bonus on session #3+
+  const block3Done = calculateTrainingReward({
+    type: 'z2_group',
+    activeMinutes: 45,
+    inZoneRatio: 0.92,
+    pacelineGoalsHit: 2,
+    sessionsAlreadyInBlock: 2,
+    rodeWithTeamLeader: true,
+    completedPrescribedWorkout: true,
+  });
+  assert.equal(block3Done.dsTrustDelta, 0);
+  assert.ok(block3Done.completionBonusXp > 0);
+});
+
+test('Focus Synergy bonus and applyCareerXpPayout handle multi-stat splits and maxed-stat spillover', () => {
+  assert.equal(calculateFocusBonusXp(200, false), 0);
+  assert.equal(calculateFocusBonusXp(0, true), 0);
+  assert.equal(calculateFocusBonusXp(200, true), Math.round(200 * TRAINING_FOCUS_SYNERGY_RATE));
+
+  const rider = makeMenNeoPro();
+  const basePools: Record<StatKey, number> = {
+    criticalPower: 10,
+    wPrimeJoules: 20,
+    maxSprintPower: 30,
+    personalCda: 0,
+    weightKg: 0,
+  };
+
+  // Multi-stat split + non-maxed focus stat
+  const splitRes = applyCareerXpPayout({
+    stats: rider,
+    xpBank: 100,
+    specificXpPools: basePools,
+    flexXp: 120,
+    specificXp: 83,
+    targetStat: 'criticalPower',
+    specificStatSplit: { criticalPower: 0.55, wPrimeJoules: 0.30, maxSprintPower: 0.15 },
+    focusStat: 'weightKg',
+    focusBonusXp: 30,
+  });
+  const sumCredited = Object.values(splitRes.creditedSpecificByStat).reduce((a, b) => a + (b ?? 0), 0);
+  assert.equal(sumCredited, 83, 'integer rounding remainder must preserve exact specificXp total');
+  assert.equal(splitRes.focusSpilledToFlex, false);
+  assert.equal(splitRes.xpBank, 220);
+  assert.equal(splitRes.specificXpPools.weightKg, 30);
+
+  // Maxed focus stat (personalCda at 0.258 floor) spills focusBonusXp cleanly into xpBank
+  const maxedCdaRider = makeMenNeoPro({ personalCda: PERSONAL_CDA_FLOOR });
+  const spillRes = applyCareerXpPayout({
+    stats: maxedCdaRider,
+    xpBank: 100,
+    specificXpPools: basePools,
+    flexXp: 120,
+    specificXp: 80,
+    targetStat: 'criticalPower',
+    focusStat: 'personalCda',
+    focusBonusXp: 35,
+  });
+  assert.equal(spillRes.focusSpilledToFlex, true);
+  assert.equal(spillRes.xpBank, 100 + 120 + 35);
+  assert.equal(spillRes.specificXpPools.personalCda, 0);
+});
+

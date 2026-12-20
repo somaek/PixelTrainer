@@ -26,6 +26,7 @@ import {
 } from '../game/season.ts';
 import type { SavedSingleRideData } from '../game/savedEvents.ts';
 import { soundManager } from '../game/audio.ts';
+import { getUciCategoryMeta, resolveUciRaceCategory } from '../game/uciCategories.ts';
 
 interface SeasonHubModalProps {
   isOpen: boolean;
@@ -269,11 +270,27 @@ export const SeasonHubModal: React.FC<SeasonHubModalProps> = ({
                           : '▶ UP NEXT'}
                       </span>
                     ) : (
-                      <span className="text-slate-400">
-                        {getSeasonEventTier(evt) === 'tier-1'
-                          ? '★ Tier 1 · Priority'
-                          : '⚡ Tier 2 · Points'}
-                      </span>
+                      (() => {
+                        const isTourEvt =
+                          evt.slotType === 'stage-race' || evt.slotType === 'grand-tour';
+                        const uciMeta = getUciCategoryMeta(
+                          resolveUciRaceCategory({
+                            uciCategory: evt.uciCategory,
+                            name: evt.title,
+                            stageCount: evt.tour?.stages?.length ?? evt.totalDays,
+                            isMonument: evt.slotType === 'monument',
+                            isGrandTour: evt.slotType === 'grand-tour',
+                          }),
+                          { isStageRace: isTourEvt, division: seasonSave.division }
+                        );
+                        return (
+                          <span
+                            className={`inline-block text-[9px] font-mono font-bold px-1.5 py-0.5 border ${uciMeta.badgeClass}`}
+                          >
+                            {uciMeta.uciCode} · {uciMeta.label}
+                          </span>
+                        );
+                      })()
                     )}
                   </div>
                 </div>

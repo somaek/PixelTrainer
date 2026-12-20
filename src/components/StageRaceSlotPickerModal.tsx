@@ -12,6 +12,7 @@ import {
 import { formatTourTime, inferTourDivision } from '../game/stageRace.ts';
 import { getTourBadgeEmoji } from '../game/tourBadges.ts';
 import { soundManager } from '../game/audio.ts';
+import { getUciCategoryMeta, resolveUciRaceCategory } from '../game/uciCategories.ts';
 
 interface StageRaceSlotPickerModalProps {
   isOpen: boolean;
@@ -213,8 +214,26 @@ export const StageRaceSlotPickerModal: React.FC<StageRaceSlotPickerModalProps> =
                         </span>
                       </div>
 
-                      <div className="font-pixel text-sm text-white truncate pt-0.5">
-                        {getTourBadgeEmoji(save.tour)} {save.tour.name}
+                      <div className="font-pixel text-sm text-white truncate pt-0.5 flex items-center gap-1.5 flex-wrap">
+                        <span className="truncate">{getTourBadgeEmoji(save.tour)} {save.tour.name}</span>
+                        {(() => {
+                          const uciMeta = getUciCategoryMeta(
+                            resolveUciRaceCategory({
+                              uciCategory: save.tour.uciCategory,
+                              id: save.tour.id,
+                              name: save.tour.name,
+                              stageCount: save.tour.stages.length,
+                            }),
+                            { isStageRace: true, division }
+                          );
+                          return (
+                            <span
+                              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 border shrink-0 whitespace-nowrap ${uciMeta.badgeClass}`}
+                            >
+                              {uciMeta.uciCode}
+                            </span>
+                          );
+                        })()}
                       </div>
 
                       {!isCompleted && stage ? (

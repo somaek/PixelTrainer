@@ -23,6 +23,7 @@ import {
 } from './types.ts';
 import { normalizeFeedStationsKm } from './nutrition.ts';
 import { resolveDominantTheme } from './savedRoutes.ts';
+import { resolveUciRaceCategory } from './uciCategories.ts';
 
 export const VELOPIXEL_JSON_SCHEMA_VERSION = 1;
 
@@ -384,6 +385,11 @@ export function prepareFullCourseRouteForExport(route: CourseRoute): CourseRoute
     maxGradient: Math.round((Number(route.maxGradient) || 0) * 10000) / 10000,
     sectors,
     theme: dominantTheme,
+    uciCategory: resolveUciRaceCategory({
+      uciCategory: route.uciCategory,
+      id: route.id,
+      name: route.name,
+    }),
     ...(route.farLayerOverride ? { farLayerOverride: route.farLayerOverride } : {}),
     ...(route.midLayerOverride ? { midLayerOverride: route.midLayerOverride } : {}),
     ...(route.roadsideTextureOverride
@@ -580,6 +586,12 @@ export function prepareStageRaceForExport(tour: StageRaceDefinition): StageRaceD
     ...(typeof tour.badgeEmoji === 'string' && tour.badgeEmoji.trim()
       ? { badgeEmoji: tour.badgeEmoji.trim() }
       : {}),
+    uciCategory: resolveUciRaceCategory({
+      uciCategory: tour.uciCategory,
+      id: tour.id,
+      name: tour.name,
+      stageCount: stages.length,
+    }),
     stages,
   };
 }

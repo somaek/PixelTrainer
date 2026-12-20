@@ -7,6 +7,7 @@ import { CourseBanner, CourseRoute, CourseSector, FinishPointsType, KomCategory,
 import { normalizeFeedStationsKm } from './nutrition.ts';
 import { appHeavyStorage, appHybridStorage, type StorageLike } from './appStorage.ts';
 import { extractGeoPointsSpine } from './gpxParser.ts';
+import { isUciRaceCategory, type UciRaceCategory } from './uciCategories.ts';
 
 export const SAVED_ROUTES_STORAGE_KEY = 'velopixel_saved_routes_v1';
 export const ACTIVE_ROUTE_STORAGE_KEY = 'velopixel_custom_route';
@@ -109,6 +110,7 @@ export function compactRouteForStorage(route: CourseRoute): CourseRoute {
     ...(banners !== undefined ? { banners } : {}),
     ...(route.finishPointsType !== undefined ? { finishPointsType: route.finishPointsType } : {}),
     ...(route.finishKomCategory !== undefined ? { finishKomCategory: route.finishKomCategory } : {}),
+    ...(isUciRaceCategory(route.uciCategory) ? { uciCategory: route.uciCategory } : {}),
   };
 
   if (route.gpxProfile?.points && route.gpxProfile.points.length > 0) {
@@ -210,6 +212,7 @@ export function buildCustomizedRoute(
     finishElevationM?: number;
     isSummitFinish?: boolean;
     raceClassification?: CourseRoute['raceClassification'];
+    uciCategory?: UciRaceCategory;
     stageNumber?: number;
     raceSeriesName?: string;
     farLayerOverride?: string;
@@ -255,6 +258,8 @@ export function buildCustomizedRoute(
     'isSummitFinish' in params ? params.isSummitFinish : baseRoute.isSummitFinish;
   const nextClassification =
     'raceClassification' in params ? params.raceClassification : baseRoute.raceClassification;
+  const nextUciCategory =
+    'uciCategory' in params ? params.uciCategory : baseRoute.uciCategory;
   const nextStageNumber =
     'stageNumber' in params ? params.stageNumber : baseRoute.stageNumber;
   const nextRaceSeriesName =
@@ -288,6 +293,7 @@ export function buildCustomizedRoute(
     ...(nextFinishElevationM !== undefined ? { finishElevationM: nextFinishElevationM } : {}),
     ...(nextIsSummitFinish !== undefined ? { isSummitFinish: nextIsSummitFinish } : {}),
     ...(nextClassification ? { raceClassification: nextClassification } : {}),
+    ...(nextUciCategory ? { uciCategory: nextUciCategory } : {}),
     ...(nextStageNumber !== undefined ? { stageNumber: nextStageNumber } : {}),
     ...(nextRaceSeriesName ? { raceSeriesName: nextRaceSeriesName } : {}),
     isCustom: true,

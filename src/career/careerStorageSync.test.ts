@@ -258,7 +258,7 @@ test('1-day activeCareerMidRace and DsExecutionTrackerState round-trip verbatim 
     updatedAt: 123456,
   };
 
-  // Populate DsExecutionTrackerState with non-zero compliance, rogue seconds, and freeRoleUnlocked
+  // Populate DsExecutionTrackerState with non-zero compliance and freeRoleUnlocked
   let dsTracker = createDsExecutionTracker({
     role: 'domestique',
     stageJob: 'protect-leader',
@@ -281,7 +281,7 @@ test('1-day activeCareerMidRace and DsExecutionTrackerState round-trip verbatim 
       1
     );
   }
-  // 35s going rogue against sit-in order -> sets wentRogue = true
+  // 35s off front ignoring sit-in order -> lowers compliance smoothly without rogue flag
   for (let i = 0; i < 35; i++) {
     dsTracker = stepDsExecutionTracker(
       dsTracker,
@@ -310,10 +310,9 @@ test('1-day activeCareerMidRace and DsExecutionTrackerState round-trip verbatim 
     1
   );
 
-  assert.equal(dsTracker.wentRogue, true);
   assert.equal(dsTracker.freeRoleUnlocked, true);
   assert.ok(dsTracker.protectCompliantSeconds > 0);
-  assert.ok(dsTracker.rogueSeconds >= 30);
+  assert.ok(dsTracker.protectWindowSeconds > dsTracker.protectCompliantSeconds);
 
   const midRace: CareerActiveMidRaceState = {
     eventId: 'season-0-classic',
@@ -353,6 +352,41 @@ test('1-day activeCareerMidRace and DsExecutionTrackerState round-trip verbatim 
   const restored = loadCareerSlots(restoredStorage)[0]!;
   assert.deepEqual(restored.activeCareerMidRace?.dsTrackerState, dsTracker);
   assert.equal(restored.activeCareerMidRace?.raceSnapshot.snapshot.riders[0].distance, 18400);
+
+  // Legacy mid-race dsTrackerState with deprecated rogue fields strips them cleanly on hydrate
+  const legacyMidRaceRaw = {
+    ...career,
+    activeCareerMidRace: {
+      ...midRace,
+      dsTrackerState: {
+        ...dsTracker,
+        wentRogue: true,
+        rogueSeconds: 45,
+        rogueContextOrder: 'sit-in',
+      },
+    },
+  };
+  const legacyMidStorage = createMemoryStorage();
+  legacyMidStorage.setItem(CAREER_SLOTS_STORAGE_KEY, JSON.stringify([legacyMidRaceRaw, null, null]));
+  const legacyMidLoaded = loadCareerSlots(legacyMidStorage)[0]?.activeCareerMidRace?.dsTrackerState as
+    | Record<string, unknown>
+    | undefined;
+  assert.ok(legacyMidLoaded);
+  assert.equal('wentRogue' in legacyMidLoaded, false);
+  assert.equal('rogueSeconds' in legacyMidLoaded, false);
+  assert.equal('rogueContextOrder' in legacyMidLoaded, false);
+  assert.equal(legacyMidLoaded.freeRoleUnlocked, true);
+  assert.equal(legacyMidLoaded.protectCompliantSeconds, dsTracker.protectCompliantSeconds);
+
+  const legacyMidExtracted = extractCareerSlotsFromBundle({
+    careerSlots: [legacyMidRaceRaw as unknown as CareerSaveState, null, null],
+  })[0]?.activeCareerMidRace?.dsTrackerState as Record<string, unknown> | undefined;
+  assert.ok(legacyMidExtracted);
+  assert.equal('wentRogue' in legacyMidExtracted, false);
+  assert.equal('rogueSeconds' in legacyMidExtracted, false);
+  assert.equal('rogueContextOrder' in legacyMidExtracted, false);
+  assert.equal(legacyMidExtracted.freeRoleUnlocked, true);
+  assert.equal(legacyMidExtracted.protectCompliantSeconds, dsTracker.protectCompliantSeconds);
 
   // Backward compatibility: legacy save without activeCareerMidRace hydrates as null
   const legacyRaw = { ...career } as Record<string, unknown>;
@@ -494,4 +528,68 @@ test('skinTone defaults cleanly, propagates to player RiderState and 3D kit colo
   });
   assert.equal(legacyBundle[0]?.skinTone, undefined);
 });
+
+test('legacy Career saves without uciCategory, blockIndex, or parallelEvents hydrate cleanly', () => {
+  const career = createNewCareer({
+    slotId: 'career-slot-0',
+    division: 'men',
+    playerName: 'Legacy Calendar Rider',
+    nationality: 'FRA',
+    phenotype: 'All-Rounder',
+    originTier: 'worldtour_prospect',
+    heightCm: 178,
+    weightKg: 68,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+
+  const legacyWithSchedule = {
+    ...career,
+    schedule: [
+      {
+        eventId: 'legacy-evt-1',
+        eventName: 'Milano-Sanremo',
+        kind: 'season',
+        tier: 1,
+        stageCount: 1,
+        mandatoryByDs: true,
+        nominated: true,
+        inviteEligible: true,
+        playerDecision: 'pending',
+        status: 'upcoming',
+        assignedRole: 'domestique',
+        trainingSessionsUsedInBlock: 0,
+        reconBuffActive: false,
+      },
+      {
+        eventId: 'legacy-evt-2',
+        eventName: 'Regional Classic',
+        kind: 'season',
+        tier: 2,
+        stageCount: 1,
+        mandatoryByDs: false,
+        nominated: true,
+        inviteEligible: true,
+        playerDecision: 'pending',
+        status: 'upcoming',
+        assignedRole: 'secondary-leader',
+        trainingSessionsUsedInBlock: 0,
+        reconBuffActive: false,
+      },
+    ],
+  };
+
+  const storage = createMemoryStorage();
+  storage.setItem(CAREER_SLOTS_STORAGE_KEY, JSON.stringify([legacyWithSchedule, null, null]));
+  const loaded = loadCareerSlots(storage)[0]!;
+  assert.equal(loaded.schedule[0].uciCategory, 'worldtour');
+  assert.equal(loaded.schedule[1].uciCategory, 'proseries');
+
+  const extracted = extractCareerSlotsFromBundle({
+    careerSlots: [legacyWithSchedule as unknown as CareerSaveState, null, null],
+  });
+  assert.equal(extracted[0]?.schedule[0].uciCategory, 'worldtour');
+  assert.equal(extracted[0]?.schedule[1].uciCategory, 'proseries');
+});
+
 

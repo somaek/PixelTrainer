@@ -1,0 +1,203 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export type UciRaceCategory = 'worldtour' | 'proseries' | 'class1';
+export type SeasonCampaignLevel = 'mixed' | 'worldtour' | 'proseries' | 'class1';
+
+export const UCI_RACE_CATEGORY_OPTIONS: readonly UciRaceCategory[] = [
+  'worldtour',
+  'proseries',
+  'class1',
+] as const;
+
+export const SEASON_CAMPAIGN_LEVEL_OPTIONS: readonly SeasonCampaignLevel[] = [
+  'mixed',
+  'worldtour',
+  'proseries',
+  'class1',
+] as const;
+
+export interface UciCategoryMeta {
+  category: UciRaceCategory;
+  label: string;
+  shortLabel: string;
+  uciCode: string;
+  tier: 1 | 2 | 3;
+  badgeClass: string;
+  accentColor: string;
+}
+
+export function isUciRaceCategory(value: unknown): value is UciRaceCategory {
+  return value === 'worldtour' || value === 'proseries' || value === 'class1';
+}
+
+export function isSeasonCampaignLevel(value: unknown): value is SeasonCampaignLevel {
+  return (
+    value === 'mixed' ||
+    value === 'worldtour' ||
+    value === 'proseries' ||
+    value === 'class1'
+  );
+}
+
+export function uciCategoryToTier(cat: UciRaceCategory): 1 | 2 | 3 {
+  if (cat === 'worldtour') return 1;
+  if (cat === 'proseries') return 2;
+  return 3;
+}
+
+export function tierToUciCategory(tier: number): UciRaceCategory {
+  if (tier <= 1) return 'worldtour';
+  if (tier === 2) return 'proseries';
+  return 'class1';
+}
+
+export function inferShippedUciCategory(
+  id?: string,
+  name?: string,
+  stageCount?: number
+): UciRaceCategory | null {
+  const hay = `${id || ''} ${name || ''}`.toLowerCase();
+  if (!hay.trim()) {
+    return typeof stageCount === 'number' && stageCount >= 8 ? 'worldtour' : null;
+  }
+
+  // Class 1
+  if (hay.includes('philly')) {
+    return 'class1';
+  }
+
+  // ProSeries
+  if (hay.includes('tro-bro') || hay.includes('tro bro')) {
+    return 'proseries';
+  }
+
+  // WorldTour
+  const worldTourPatterns = [
+    'milano-sanremo',
+    'milano sanremo',
+    'paris-roubaix',
+    'paris roubaix',
+    'li-ge-bastogne',
+    'liege-bastogne',
+    'liège-bastogne',
+    'lombardia',
+    'strade-bianche',
+    'strade bianche',
+    'strade  bianche',
+    'fleche-wallon',
+    'fleche wallon',
+    'flèche wallon',
+    'tour-de-france',
+    'tour de france',
+    'tirreno',
+    'itzulia',
+    'basque',
+    'tour-down-under',
+    'tour down under',
+    'tour-of-poland',
+    'tour of poland',
+    'poyang',
+  ];
+  for (const pat of worldTourPatterns) {
+    if (hay.includes(pat)) {
+      return 'worldtour';
+    }
+  }
+
+  if (typeof stageCount === 'number' && stageCount >= 8) {
+    return 'worldtour';
+  }
+
+  return null;
+}
+
+export function resolveUciRaceCategory(input?: {
+  uciCategory?: unknown;
+  tier?: unknown;
+  stageCount?: number;
+  isMonument?: boolean;
+  isGrandTour?: boolean;
+  id?: string;
+  name?: string;
+}): UciRaceCategory {
+  if (!input) return 'proseries';
+
+  if (isUciRaceCategory(input.uciCategory)) {
+    return input.uciCategory;
+  }
+
+  if (
+    input.isMonument ||
+    input.isGrandTour ||
+    (typeof input.stageCount === 'number' && input.stageCount >= 8)
+  ) {
+    return 'worldtour';
+  }
+
+  const inferred = inferShippedUciCategory(input.id, input.name, input.stageCount);
+  if (inferred) {
+    return inferred;
+  }
+
+  if (typeof input.tier === 'number' && Number.isFinite(input.tier)) {
+    return tierToUciCategory(input.tier);
+  }
+  if (input.tier === 'tier-1') {
+    return 'worldtour';
+  }
+  if (input.tier === 'tier-2') {
+    return 'proseries';
+  }
+
+  return 'proseries';
+}
+
+export function getUciCategoryMeta(
+  cat: UciRaceCategory,
+  opts?: { isStageRace?: boolean; division?: 'men' | 'women' | 'mens' | 'womens' }
+): UciCategoryMeta {
+  const isStage = Boolean(opts?.isStageRace);
+  const isWomen = opts?.division === 'women' || opts?.division === 'womens';
+
+  switch (cat) {
+    case 'worldtour':
+      return {
+        category: 'worldtour',
+        label: 'WorldTour',
+        shortLabel: 'WT',
+        uciCode: isStage ? (isWomen ? '2.WWT' : '2.UWT') : isWomen ? '1.WWT' : '1.UWT',
+        tier: 1,
+        badgeClass: 'bg-amber-500/20 border-amber-400 text-amber-200',
+        accentColor: '#FFD700',
+      };
+    case 'proseries':
+      return {
+        category: 'proseries',
+        label: 'ProSeries',
+        shortLabel: 'Pro',
+        uciCode: isStage ? '2.Pro' : '1.Pro',
+        tier: 2,
+        badgeClass: 'bg-violet-500/20 border-violet-400 text-violet-200',
+        accentColor: '#A78BFA',
+      };
+    case 'class1':
+      return {
+        category: 'class1',
+        label: 'Class 1',
+        shortLabel: isStage ? '2.1' : '1.1',
+        uciCode: isStage ? '2.1' : '1.1',
+        tier: 3,
+        badgeClass: 'bg-emerald-500/20 border-emerald-400 text-emerald-200',
+        accentColor: '#34D399',
+      };
+  }
+}
+
+export function getAdjacentUciCategories(target: UciRaceCategory): UciRaceCategory[] {
+  if (target === 'class1') return ['class1', 'proseries', 'worldtour'];
+  if (target === 'proseries') return ['proseries', 'class1', 'worldtour'];
+  return ['worldtour', 'proseries', 'class1'];
+}

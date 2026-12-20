@@ -786,3 +786,79 @@ test('mid-stage activeCareerStageRace snapshot and midStageDsTrackerState round-
   assert.equal(settled.activeStageRace?.stageRaceSave.midStageSnapshot, undefined);
   assert.equal(settled.activeStageRace?.midStageDsTrackerState, null);
 });
+
+test('settleCareerStageResult credits Focus Synergy via applyCareerXpPayout and spills to xpBank when focus stat is maxed', () => {
+  const { career, activeStageRace, baseRoster, liveRoster } = buildTestCareerAndTour(5);
+  const tracker = createDsExecutionTracker({
+    role: 'leader',
+    stageJob: 'win-stage',
+    referenceCpWatts: career.playerStats.criticalPower,
+  });
+
+  // Case 1: Active non-maxed focus stat receives +15% Focus Synergy into specificXpPools
+  const { stageResult, nextSave } = makeStageResult(activeStageRace.stageRaceSave, 1, 2);
+  const nonMaxedRes = settleCareerStageResult({
+    career: { ...career, trainingFocus: 'wPrimeJoules' },
+    activeStageRace,
+    trackerState: tracker,
+    outcome: {
+      finishRank: 2,
+      fieldSize: activeStageRace.fieldSize,
+      competitionMultiplier: activeStageRace.competitionMultiplier,
+      preRaceRatingRank: activeStageRace.preRaceRatingRank,
+      expectedRank: activeStageRace.expectedRank,
+    },
+    updatedStageRaceSave: nextSave,
+    stageResult,
+    playerEndingGlycogenPct: 75,
+    trainingFocus: 'wPrimeJoules',
+    liveRoster,
+    baseRoster,
+  });
+  assert.ok(nonMaxedRes.payout.creditedFocusXp > 0);
+  assert.equal(nonMaxedRes.payout.focusSpilledToFlex, false);
+  assert.equal(
+    nonMaxedRes.updatedCareer.specificXpPools.wPrimeJoules,
+    nonMaxedRes.payout.creditedFocusXp +
+      (nonMaxedRes.graded.raceReward.targetStat === 'wPrimeJoules'
+        ? nonMaxedRes.graded.raceReward.specificXp
+        : 0)
+  );
+  assert.equal(nonMaxedRes.stageDebrief.xpEarned, nonMaxedRes.graded.raceReward.grandTotalXp);
+
+  // Case 2: Maxed personalCda spills Focus Synergy bonus cleanly into xpBank
+  const maxedCareer: CareerSaveState = {
+    ...career,
+    trainingFocus: 'personalCda',
+    playerStats: {
+      ...career.playerStats,
+      personalCda: 0.258,
+    },
+  };
+  const spilledRes = settleCareerStageResult({
+    career: maxedCareer,
+    activeStageRace,
+    trackerState: tracker,
+    outcome: {
+      finishRank: 2,
+      fieldSize: activeStageRace.fieldSize,
+      competitionMultiplier: activeStageRace.competitionMultiplier,
+      preRaceRatingRank: activeStageRace.preRaceRatingRank,
+      expectedRank: activeStageRace.expectedRank,
+    },
+    updatedStageRaceSave: nextSave,
+    stageResult,
+    playerEndingGlycogenPct: 75,
+    trainingFocus: 'personalCda',
+    liveRoster,
+    baseRoster,
+  });
+  assert.ok(spilledRes.payout.creditedFocusXp > 0);
+  assert.equal(spilledRes.payout.focusSpilledToFlex, true);
+  assert.equal(
+    spilledRes.updatedCareer.xpBank,
+    maxedCareer.xpBank + spilledRes.graded.raceReward.flexXp + spilledRes.payout.creditedFocusXp
+  );
+  assert.equal(spilledRes.stageDebrief.focusSpilledToFlex, true);
+});
+

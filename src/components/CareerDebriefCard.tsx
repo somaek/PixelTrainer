@@ -18,6 +18,11 @@ export interface CareerTrainingDebriefData {
   specificXpBreakdown?: Partial<Record<StatKey, number>>;
   flexXp: number;
   totalXp: number;
+  completionBonusXp?: number;
+  completedPrescribedWorkout?: boolean;
+  focusBonusXp?: number;
+  focusStat?: StatKey | null;
+  focusSpilledToFlex?: boolean;
   fatigueDelta: number;
   dsTrustDelta: number;
   reconBuffEarned: boolean;
@@ -33,6 +38,9 @@ export interface CareerRaceDebriefData {
   specificXp: number;
   flexXp: number;
   totalXp: number;
+  focusBonusXp?: number;
+  focusStat?: StatKey | null;
+  focusSpilledToFlex?: boolean;
   debriefNotes: string[];
   newJerseyEarned?: 'national' | 'world' | null;
   offSeasonReady?: boolean;
@@ -138,6 +146,43 @@ export const CareerDebriefCard: React.FC<CareerDebriefCardProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+            {training.completedPrescribedWorkout && (
+              <span
+                data-testid="career-debrief-completed-badge"
+                className="px-2 py-0.5 bg-emerald-500/20 border border-emerald-400 text-emerald-200 font-bold flex items-center gap-1"
+              >
+                <CheckCircle2 className="w-3 h-3" /> Workout Completed (+12% XP)
+              </span>
+            )}
+            {(training.focusBonusXp ?? 0) > 0 && training.focusStat && (
+              <span
+                data-testid="career-debrief-focus-badge"
+                className={`px-2 py-0.5 border font-bold flex items-center gap-1 ${
+                  training.focusSpilledToFlex
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-[#FFD700]/20 border-[#FFD700] text-[#FFD700]'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                Focus Synergy: +{training.focusBonusXp} XP →{' '}
+                {training.focusSpilledToFlex
+                  ? 'Flex XP (Focus Maxed)'
+                  : STAT_LABELS[training.focusStat]}
+                {!training.focusSpilledToFlex &&
+                  training.focusStat === training.targetStat &&
+                  ' · Synergy Match!'}
+              </span>
+            )}
+            {training.specificXpBreakdown &&
+              Object.values(training.specificXpBreakdown).filter((v) => (v ?? 0) > 0).length > 1 && (
+                <span className="px-2 py-0.5 bg-[#00E5FF]/15 border border-[#00E5FF]/60 text-[#00E5FF] font-bold">
+                  Specific XP:{' '}
+                  {(Object.entries(training.specificXpBreakdown) as Array<[StatKey, number]>)
+                    .filter(([, xp]) => xp > 0)
+                    .map(([stat, xp]) => `+${xp} ${STAT_LABELS[stat]}`)
+                    .join(' · ')}
+                </span>
+              )}
             {training.completedGoals.map((g) => (
               <span
                 key={g}
@@ -196,6 +241,25 @@ export const CareerDebriefCard: React.FC<CareerDebriefCardProps> = ({
             <span className="px-2 py-0.5 bg-[#121824] border border-[#2C3B59] text-[#00E5FF] font-bold tabular-nums">
               Reputation: {race.reputationDelta >= 0 ? `+${race.reputationDelta}` : race.reputationDelta}
             </span>
+            {(race.focusBonusXp ?? 0) > 0 && race.focusStat && (
+              <span
+                data-testid="career-race-debrief-focus-badge"
+                className={`px-2 py-0.5 border font-bold text-[11px] flex items-center gap-1 ${
+                  race.focusSpilledToFlex
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                    : 'bg-[#FFD700]/20 border-[#FFD700] text-[#FFD700]'
+                }`}
+              >
+                <Sparkles className="w-3 h-3" />
+                Focus Synergy: +{race.focusBonusXp} XP →{' '}
+                {race.focusSpilledToFlex
+                  ? 'Flex XP (Focus Maxed)'
+                  : STAT_LABELS[race.focusStat]}
+                {!race.focusSpilledToFlex &&
+                  race.focusStat === race.targetStat &&
+                  ' · Synergy Match!'}
+              </span>
+            )}
           </div>
 
           {race.isStageRace && !race.finalClassificationSummary && race.overnightGlycogenPct !== undefined && (

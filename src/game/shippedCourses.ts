@@ -9,6 +9,7 @@ import {
   parseStageRaceFromJson,
 } from './courseJsonPortable.ts';
 import { getTourBadgeEmoji } from './tourBadges.ts';
+import { resolveUciRaceCategory } from './uciCategories.ts';
 
 export interface ShippedStageRacePresetEntry {
   id: string;
@@ -132,6 +133,12 @@ export function parseShippedJsonPayloads(
 
         const normalizedTour: StageRaceDefinition = {
           ...tour,
+          uciCategory: resolveUciRaceCategory({
+            uciCategory: tour.uciCategory,
+            id: tour.id,
+            name: tour.name,
+            stageCount: tour.stages.length,
+          }),
           badgeEmoji: getTourBadgeEmoji(tour),
           stages: tour.stages.map((st, idx) => ({
             ...st,
@@ -171,6 +178,11 @@ export function parseShippedJsonPayloads(
         const shippedRoute: CourseRoute = {
           ...parsedRoute,
           id: cleanId,
+          uciCategory: resolveUciRaceCategory({
+            uciCategory: parsedRoute.uciCategory,
+            id: cleanId,
+            name: parsedRoute.name,
+          }),
           isCustom: false,
           isGpxDefault: true,
           sourceOrigin: 'preset',

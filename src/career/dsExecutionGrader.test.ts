@@ -8,7 +8,6 @@ import assert from 'node:assert/strict';
 import {
   computeExpectedRank,
   createDsExecutionTracker,
-  GO_ROGUE_PAYOFF_REPUTATION_BONUS,
   gradeRaceExecution,
   stepDsExecutionTracker,
   type DsExecutionTickSample,
@@ -119,7 +118,6 @@ test('Loyal Domestique: high protect-leader compliance + leader podium -> A/S gr
     `expected A or S grade, got ${result.dsGrade}`
   );
   assert.ok(result.dsTrustDelta > 0, `expected positive dsTrustDelta, got ${result.dsTrustDelta}`);
-  assert.equal(result.wentRogue, false);
   assert.equal(result.leaderDelivered, true);
   assert.ok(result.compliancePct >= 95);
   assert.deepEqual(
@@ -177,7 +175,6 @@ test('Earned Free Role: protected leader cracks late -> player rides on for 6th 
   );
 
   assert.equal(state.freeRoleUnlocked, true);
-  assert.equal(state.wentRogue, false, 'attacking after leader cracked must not flag wentRogue');
 
   const result = gradeRaceExecution(state, {
     finishRank: 6,
@@ -193,118 +190,18 @@ test('Earned Free Role: protected leader cracks late -> player rides on for 6th 
   );
 
   assert.equal(result.freeRoleUnlocked, true);
-  assert.equal(result.wentRogue, false);
   assert.ok(result.dsTrustDelta >= 0, `expected zero Trust penalty, got ${result.dsTrustDelta}`);
   assert.equal(result.dsGrade, 'A', `expected Earned Free Role #6 to land at A, got ${result.dsGrade}`);
 });
 
-test('Go Rogue — Payoff: ignoring sit-in order to win guarantees min A grade, 0 Trust, and balanced Rep vs 4x Monument top-5', () => {
+test('Low-Compliance Domestique: ignoring orders with poor finish -> D grade and proportional negative Trust (no 30s cliff)', () => {
   let state = createDsExecutionTracker({
     role: 'domestique',
     stageJob: 'protect-leader',
     referenceCpWatts: 360,
   });
 
-  // Loyal riding for 15 min
-  state = advanceRaceTicks(
-    state,
-    {
-      powerWatts: 290,
-      distanceRemainingKm: 20,
-      draftEfficiency: 0.78,
-      activeTeamOrder: 'sit-in',
-      gapToProtectedLeaderMeters: 3.0,
-      protectedLeaderActive: true,
-    },
-    900,
-    5.0
-  );
-
-  // Attacks off front during sit-in for 60s (>= 30s threshold) and solos to victory!
-  state = advanceRaceTicks(
-    state,
-    {
-      powerWatts: 460,
-      wPrimeFraction: 0.55,
-      distanceRemainingKm: 2.5,
-      draftEfficiency: 0,
-      activeTeamOrder: 'sit-in',
-      isAttackingOrOffFront: true,
-      gapToProtectedLeaderMeters: 180,
-      protectedLeaderActive: true,
-    },
-    60,
-    2.0
-  );
-
-  assert.equal(state.wentRogue, true);
-
-  const rogueWin = gradeRaceExecution(state, {
-    finishRank: 1,
-    fieldSize: 100,
-    competitionMultiplier: 2,
-    preRaceRatingRank: 40,
-    protectedLeaderFinishRank: 9,
-    protectedLeaderTargetRank: 10,
-  });
-
-  // Compare against an identical non-rogue win to confirm the +12 Rep bonus
-  const nonRogueWin = gradeRaceExecution(
-    { ...state, wentRogue: false, rogueSeconds: 0 },
-    {
-      finishRank: 1,
-      fieldSize: 100,
-      competitionMultiplier: 2,
-      preRaceRatingRank: 40,
-      protectedLeaderFinishRank: 9,
-      protectedLeaderTargetRank: 10,
-    }
-  );
-
-  // Compare against a 4x Monument top-5 to ensure 2x rogue win Rep stays <= 4x Monument top-5
-  const monumentLeader = createDsExecutionTracker({
-    role: 'secondary-leader',
-    stageJob: 'win-stage',
-    referenceCpWatts: 390,
-  });
-  const monumentTop5 = gradeRaceExecution(monumentLeader, {
-    finishRank: 4,
-    fieldSize: 160,
-    competitionMultiplier: 4,
-    expectedRank: 18,
-  });
-
-  console.log(
-    `[Go Rogue Payoff] Grade=${rogueWin.dsGrade} | Trust=${rogueWin.dsTrustDelta} | Rep=+${rogueWin.reputationDelta} (non-rogue +${nonRogueWin.reputationDelta}, 4x Mon #4 +${monumentTop5.reputationDelta}) | Bonus=${rogueWin.resultBonus} | XP=${rogueWin.raceReward.totalXp} | Notes="${rogueWin.debriefNotes.join(' | ')}"`
-  );
-
-  assert.ok(
-    rogueWin.dsGrade === 'A' || rogueWin.dsGrade === 'S',
-    `expected min A grade on audacious win, got ${rogueWin.dsGrade}`
-  );
-  assert.equal(rogueWin.dsTrustDelta, 0, 'Go Rogue Payoff should waive negative Trust (0, not positive)');
-  assert.equal(
-    rogueWin.reputationDelta,
-    nonRogueWin.reputationDelta + GO_ROGUE_PAYOFF_REPUTATION_BONUS
-  );
-  assert.ok(
-    rogueWin.reputationDelta <= monumentTop5.reputationDelta,
-    `expected 2x rogue win Rep (${rogueWin.reputationDelta}) <= 4x Monument top-5 Rep (${monumentTop5.reputationDelta})`
-  );
-  assert.ok(
-    rogueWin.debriefNotes.some((n) => /audacious/i.test(n) && /sit-in/i.test(n)),
-    `expected audacious sit-in debrief note, got: ${rogueWin.debriefNotes.join(' | ')}`
-  );
-});
-
-test('Go Rogue — Blow-Up: ignoring protect-leader, finishing 28th while leader misses target -> D grade & -12 to -18 Trust', () => {
-  let state = createDsExecutionTracker({
-    role: 'domestique',
-    stageJob: 'protect-leader',
-    referenceCpWatts: 360,
-  });
-
-  // Brief loyalty (2 min), then abandons leader for 10 min solo attack and explodes
+  // Brief loyalty (2 min), then neglects leader duties for 10 min
   state = advanceRaceTicks(
     state,
     {
@@ -336,9 +233,7 @@ test('Go Rogue — Blow-Up: ignoring protect-leader, finishing 28th while leader
     5.0
   );
 
-  assert.equal(state.wentRogue, true);
-
-  const blowUp = gradeRaceExecution(state, {
+  const lowComp = gradeRaceExecution(state, {
     finishRank: 28,
     fieldSize: 100,
     competitionMultiplier: 1.5,
@@ -348,65 +243,85 @@ test('Go Rogue — Blow-Up: ignoring protect-leader, finishing 28th while leader
   });
 
   console.log(
-    `[Go Rogue Blow-Up] Grade=${blowUp.dsGrade} | Trust=${blowUp.dsTrustDelta} | Rep=+${blowUp.reputationDelta} | Bonus=${blowUp.resultBonus} | XP=${blowUp.raceReward.totalXp} | Notes="${blowUp.debriefNotes.join(' | ')}"`
+    `[Low-Compliance Domestique] Grade=${lowComp.dsGrade} | Comp=${lowComp.compliancePct}% | Trust=${lowComp.dsTrustDelta} | Rep=+${lowComp.reputationDelta} | Bonus=${lowComp.resultBonus} | XP=${lowComp.raceReward.totalXp} | Notes="${lowComp.debriefNotes.join(' | ')}"`
   );
 
-  assert.equal(blowUp.dsGrade, 'D');
+  assert.equal(lowComp.dsGrade, 'D');
   assert.ok(
-    blowUp.dsTrustDelta <= -12 && blowUp.dsTrustDelta >= -18,
-    `expected dsTrustDelta in [-18, -12], got ${blowUp.dsTrustDelta}`
+    lowComp.dsTrustDelta <= -4 && lowComp.dsTrustDelta >= -10,
+    `expected proportional negative dsTrustDelta in [-10, -4], got ${lowComp.dsTrustDelta}`
   );
-  assert.equal(blowUp.leaderDelivered, false);
+  assert.equal(lowComp.leaderDelivered, false);
 });
 
-test('Go Rogue — Mixed Result (4th-10th): mild -4 Trust hit offset by normal result Reputation', () => {
+test('Opportunistic Domestique: low compliance (~20%) but wins race -> softened grade, strong natural Rep, no positive Trust', () => {
   let state = createDsExecutionTracker({
     role: 'domestique',
     stageJob: 'protect-leader',
     referenceCpWatts: 360,
   });
 
+  // 2 min near leader, then 8 min off front soloing to the win (~20% compliance)
   state = advanceRaceTicks(
     state,
     {
-      powerWatts: 300,
-      distanceRemainingKm: 15,
-      draftEfficiency: 0.7,
+      powerWatts: 290,
+      distanceRemainingKm: 20,
+      draftEfficiency: 0.78,
       activeTeamOrder: 'sit-in',
-      gapToProtectedLeaderMeters: 3,
+      gapToProtectedLeaderMeters: 3.0,
       protectedLeaderActive: true,
     },
-    600,
+    120,
     5.0
   );
 
   state = advanceRaceTicks(
     state,
     {
-      powerWatts: 450,
-      distanceRemainingKm: 3,
+      powerWatts: 460,
+      wPrimeFraction: 0.55,
+      distanceRemainingKm: 2.5,
       draftEfficiency: 0,
       activeTeamOrder: 'sit-in',
       isAttackingOrOffFront: true,
-      gapToProtectedLeaderMeters: 120,
+      gapToProtectedLeaderMeters: 180,
       protectedLeaderActive: true,
     },
-    45,
-    1.0
+    480,
+    2.0
   );
 
-  const mixed = gradeRaceExecution(state, {
-    finishRank: 7,
+  const opportunisticWin = gradeRaceExecution(state, {
+    finishRank: 1,
     fieldSize: 100,
     competitionMultiplier: 2,
-    preRaceRatingRank: 35,
-    protectedLeaderFinishRank: 12,
+    preRaceRatingRank: 40,
+    protectedLeaderFinishRank: 9,
     protectedLeaderTargetRank: 10,
   });
 
-  assert.equal(mixed.wentRogue, true);
-  assert.equal(mixed.dsTrustDelta, -4);
-  assert.ok(mixed.reputationDelta > 0);
+  console.log(
+    `[Opportunistic Domestique Win] Grade=${opportunisticWin.dsGrade} | Comp=${opportunisticWin.compliancePct}% | Trust=${opportunisticWin.dsTrustDelta} | Rep=+${opportunisticWin.reputationDelta} | Bonus=${opportunisticWin.resultBonus} | XP=${opportunisticWin.raceReward.totalXp} | Notes="${opportunisticWin.debriefNotes.join(' | ')}"`
+  );
+
+  assert.ok(opportunisticWin.compliancePct < 30, `expected low compliance, got ${opportunisticWin.compliancePct}%`);
+  assert.ok(
+    opportunisticWin.dsGrade === 'B' || opportunisticWin.dsGrade === 'C',
+    `expected softened B/C grade for low-compliance win, got ${opportunisticWin.dsGrade}`
+  );
+  assert.ok(
+    opportunisticWin.dsTrustDelta <= 0,
+    `expected no positive Trust for neglecting duties, got ${opportunisticWin.dsTrustDelta}`
+  );
+  assert.ok(
+    opportunisticWin.reputationDelta >= 20,
+    `expected strong natural result Rep for win, got ${opportunisticWin.reputationDelta}`
+  );
+  assert.ok(
+    opportunisticWin.debriefNotes.some((n) => /opportunistic/i.test(n) && /low order compliance/i.test(n)),
+    `expected opportunistic win debrief note, got: ${opportunisticWin.debriefNotes.join(' | ')}`
+  );
 });
 
 test('Leader Overperformance: Underdog L2 (expectedRank 18) finishes 4th in 4x Monument -> S grade, high bonus & Rep', () => {
@@ -638,4 +553,22 @@ test('primaryEffortStat distinguishes bunch sprint, punchy breakaway, mountain t
     protectedLeaderFinishRank: 4,
   });
   assert.equal(aeroRes.primaryEffortStat, 'personalCda');
+  assert.equal(aeroRes.raceReward.focusBonusXp, 0);
+  assert.equal(aeroRes.raceReward.focusStat, null);
+  assert.equal(aeroRes.raceReward.grandTotalXp, aeroRes.raceReward.totalXp);
+
+  // Forwarding trainingFocus adds +15% Focus Synergy bonus XP
+  const focusedRes = gradeRaceExecution(surfer, {
+    finishRank: 45,
+    fieldSize: 120,
+    competitionMultiplier: 1,
+    protectedLeaderFinishRank: 4,
+    trainingFocus: 'weightKg',
+  });
+  assert.equal(focusedRes.raceReward.focusStat, 'weightKg');
+  assert.equal(focusedRes.raceReward.focusBonusXp, Math.round(focusedRes.raceReward.totalXp * 0.15));
+  assert.equal(
+    focusedRes.raceReward.grandTotalXp,
+    focusedRes.raceReward.totalXp + focusedRes.raceReward.focusBonusXp
+  );
 });

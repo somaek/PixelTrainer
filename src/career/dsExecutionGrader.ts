@@ -29,8 +29,6 @@ export const PROTECT_SHIELD_AHEAD_MAX_GAP_METERS = 12.0;
 export const LEAD_OUT_WINDOW_KM = 3.0;
 export const LEAD_OUT_DELIVERY_KM = 0.5;
 export const LEAD_OUT_DELIVERY_MAX_RANK = 10;
-export const GO_ROGUE_THRESHOLD_SECONDS = 30;
-export const GO_ROGUE_PAYOFF_REPUTATION_BONUS = 12;
 export const DS_TRUST_MIN_DELTA = -18;
 export const DS_TRUST_MAX_DELTA = 12;
 
@@ -91,11 +89,8 @@ export interface DsExecutionTrackerState {
   // Live radio directives & trains
   directiveWindowSeconds: number;
   directiveCompliantSeconds: number;
-  // Dynamic Free Role & Go Rogue tracking
+  // Dynamic Earned Free Role (when protected leader cracks late)
   freeRoleUnlocked: boolean;
-  rogueSeconds: number;
-  wentRogue: boolean;
-  rogueContextOrder: 'sit-in' | 'protect' | null;
   // Effort telemetry for primaryEffortStat inference
   peakPowerWatts: number;
   sprintEffortSeconds: number;
@@ -117,6 +112,7 @@ export interface RaceExecutionOutcome {
   protectedLeaderTargetRank?: number;
   bannerPointsCollected?: number;
   isBunchSprintFinish?: boolean;
+  trainingFocus?: StatKey;
 }
 
 export interface RaceExecutionGradeResult {
@@ -131,7 +127,6 @@ export interface RaceExecutionGradeResult {
   compliancePct: number;
   expectedRank: number;
   freeRoleUnlocked: boolean;
-  wentRogue: boolean;
   leaderDelivered: boolean | null;
 }
 
@@ -212,9 +207,6 @@ export function createDsExecutionTracker(
     directiveWindowSeconds: 0,
     directiveCompliantSeconds: 0,
     freeRoleUnlocked: false,
-    rogueSeconds: 0,
-    wentRogue: false,
-    rogueContextOrder: null,
     peakPowerWatts: 0,
     sprintEffortSeconds: 0,
     anaerobicSeconds: 0,
@@ -225,19 +217,74 @@ export function createDsExecutionTracker(
   };
 }
 
-function isDirectiveSanctionedAttack(
-  activeTeamOrder?: TeamOrder,
-  activeDsOrder?: ActiveDsOrderSnapshot | null
-): boolean {
-  if (activeTeamOrder === 'break') return true;
-  const role: TacticalRole | undefined = activeDsOrder?.targetRole;
-  return role === 'attack' || role === 'bridge' || role === 'follow-attack';
+/**
+ * Safely hydrates a saved DsExecutionTrackerState from IndexedDB or cloudSync,
+ * stripping legacy Go Rogue properties (`wentRogue`, `rogueSeconds`, `rogueContextOrder`).
+ */
+export function sanitizeDsExecutionTrackerState(
+  raw: unknown
+): DsExecutionTrackerState | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.role !== 'string' ||
+    typeof r.stageJob !== 'string' ||
+    typeof r.referenceCpWatts !== 'number' ||
+    !Number.isFinite(r.referenceCpWatts)
+  ) {
+    return null;
+  }
+
+  const num = (v: unknown, fallback = 0) =>
+    typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  const bool = (v: unknown) => Boolean(v);
+  const protectedLeaderRole: ProtectedLeaderRole =
+    r.protectedLeaderRole === 'secondary-leader' ||
+    r.protectedLeaderRole === 'third-leader' ||
+    r.protectedLeaderRole === 'leader'
+      ? r.protectedLeaderRole
+      : inferProtectedLeaderRole(r.stageJob as StageJob);
+
+  return {
+    role: r.role as StageRaceTeamRole,
+    stageJob: r.stageJob as StageJob,
+    referenceCpWatts: Math.max(100, r.referenceCpWatts),
+    referenceMaxSprintWatts: Math.max(
+      180,
+      num(r.referenceMaxSprintWatts, Math.max(100, r.referenceCpWatts) * 2.8)
+    ),
+    protectedLeaderRole,
+    protectedLeaderLabel:
+      typeof r.protectedLeaderLabel === 'string' && r.protectedLeaderLabel.trim().length > 0
+        ? r.protectedLeaderLabel
+        : defaultLeaderLabel(protectedLeaderRole),
+    totalRaceSeconds: Math.max(0, num(r.totalRaceSeconds)),
+    protectWindowSeconds: Math.max(0, num(r.protectWindowSeconds)),
+    protectCompliantSeconds: Math.max(0, num(r.protectCompliantSeconds)),
+    leadOutWindowSeconds: Math.max(0, num(r.leadOutWindowSeconds)),
+    leadOutCompliantSeconds: Math.max(0, num(r.leadOutCompliantSeconds)),
+    leadOutDeliveredFinal500m: bool(r.leadOutDeliveredFinal500m),
+    breakawayWindowSeconds: Math.max(0, num(r.breakawayWindowSeconds)),
+    breakawaySeconds: Math.max(0, num(r.breakawaySeconds)),
+    directiveWindowSeconds: Math.max(0, num(r.directiveWindowSeconds)),
+    directiveCompliantSeconds: Math.max(0, num(r.directiveCompliantSeconds)),
+    freeRoleUnlocked: bool(r.freeRoleUnlocked),
+    peakPowerWatts: Math.max(0, num(r.peakPowerWatts)),
+    sprintEffortSeconds: Math.max(0, num(r.sprintEffortSeconds)),
+    anaerobicSeconds: Math.max(0, num(r.anaerobicSeconds)),
+    wPrimeDepletedTotal: Math.max(0, num(r.wPrimeDepletedTotal)),
+    lastWPrimeFraction:
+      typeof r.lastWPrimeFraction === 'number' && Number.isFinite(r.lastWPrimeFraction)
+        ? clamp(r.lastWPrimeFraction, 0, 1)
+        : null,
+    thresholdClimbingSeconds: Math.max(0, num(r.thresholdClimbingSeconds)),
+    highDraftSeconds: Math.max(0, num(r.highDraftSeconds)),
+  };
 }
 
 function evaluateDirectiveComplianceTick(
   sample: DsExecutionTickSample,
-  pctCp: number,
-  isRogueThisTick: boolean
+  pctCp: number
 ): boolean {
   const order = sample.activeDsOrder;
   if (order) {
@@ -259,7 +306,11 @@ function evaluateDirectiveComplianceTick(
 
     switch (order.targetRole) {
       case 'draft':
-        return !isRogueThisTick && ((sample.draftEfficiency ?? 0) >= 0.45 || pctCp <= 0.95);
+        return (
+          !sample.isAttackingOrOffFront &&
+          !sample.inBreakaway &&
+          ((sample.draftEfficiency ?? 0) >= 0.45 || pctCp <= 0.95)
+        );
       case 'pull':
       case 'bridge':
         return sample.inTrain === true || pctCp >= 0.78;
@@ -271,7 +322,7 @@ function evaluateDirectiveComplianceTick(
           pctCp >= 1.05
         );
       default:
-        return !isRogueThisTick;
+        return true;
     }
   }
 
@@ -281,7 +332,11 @@ function evaluateDirectiveComplianceTick(
 
   switch (sample.activeTeamOrder) {
     case 'sit-in':
-      return !isRogueThisTick && ((sample.draftEfficiency ?? 0) >= 0.45 || pctCp <= 0.92);
+      return (
+        !sample.isAttackingOrOffFront &&
+        !sample.inBreakaway &&
+        ((sample.draftEfficiency ?? 0) >= 0.45 || pctCp <= 0.92)
+      );
     case 'control':
       return pctCp >= 0.72 && pctCp <= 1.22;
     case 'chase':
@@ -289,7 +344,7 @@ function evaluateDirectiveComplianceTick(
     case 'break':
       return sample.inBreakaway === true || sample.isAttackingOrOffFront === true || pctCp >= 1.0;
     default:
-      return !isRogueThisTick;
+      return true;
   }
 }
 
@@ -356,39 +411,6 @@ export function stepDsExecutionTracker(
     freeRoleUnlocked = true;
   }
 
-  // --- Go Rogue detection ---
-  let rogueSeconds = state.rogueSeconds;
-  let wentRogue = state.wentRogue;
-  let rogueContextOrder = state.rogueContextOrder;
-  let isRogueThisTick = false;
-
-  if (state.role === 'domestique' && !freeRoleUnlocked) {
-    const underSitIn = sample.activeTeamOrder === 'sit-in';
-    const underProtect = isProtectStageJob(state.stageJob);
-    const sanctioned = isDirectiveSanctionedAttack(
-      sample.activeTeamOrder,
-      sample.activeDsOrder
-    );
-
-    if ((underSitIn || underProtect) && !sanctioned) {
-      const attackingOffFront =
-        sample.isAttackingOrOffFront === true ||
-        sample.inBreakaway === true ||
-        (underSitIn && pctCp >= 1.25 && draftEfficiency < 0.35);
-
-      if (attackingOffFront) {
-        isRogueThisTick = true;
-        rogueSeconds += dtSeconds;
-        if (!rogueContextOrder) {
-          rogueContextOrder = underSitIn ? 'sit-in' : 'protect';
-        }
-        if (rogueSeconds >= GO_ROGUE_THRESHOLD_SECONDS) {
-          wentRogue = true;
-        }
-      }
-    }
-  }
-
   // --- Domestique Job Compliance Windows ---
   let protectWindowSeconds = state.protectWindowSeconds;
   let protectCompliantSeconds = state.protectCompliantSeconds;
@@ -410,7 +432,11 @@ export function stepDsExecutionTracker(
         gapToLeader !== undefined &&
         gapToLeader <= PROTECT_SHIELD_AHEAD_MAX_GAP_METERS;
 
-      if (!isRogueThisTick && (withinWheelZone || shieldingInFront)) {
+      if (
+        !sample.isAttackingOrOffFront &&
+        !sample.inBreakaway &&
+        (withinWheelZone || shieldingInFront)
+      ) {
         protectCompliantSeconds += dtSeconds;
       }
     }
@@ -458,7 +484,7 @@ export function stepDsExecutionTracker(
 
   if (hasActiveDirective && !freeRoleUnlocked) {
     directiveWindowSeconds += dtSeconds;
-    if (evaluateDirectiveComplianceTick(sample, pctCp, isRogueThisTick)) {
+    if (evaluateDirectiveComplianceTick(sample, pctCp)) {
       directiveCompliantSeconds += dtSeconds;
     }
   }
@@ -476,9 +502,6 @@ export function stepDsExecutionTracker(
     directiveWindowSeconds,
     directiveCompliantSeconds,
     freeRoleUnlocked,
-    rogueSeconds,
-    wentRogue,
-    rogueContextOrder,
     peakPowerWatts,
     sprintEffortSeconds,
     anaerobicSeconds,
@@ -687,6 +710,7 @@ export function gradeRaceExecution(
       competitionMultiplier: outcome.competitionMultiplier,
       resultBonus,
       primaryEffortStat,
+      ...(outcome.trainingFocus ? { trainingFocus: outcome.trainingFocus } : {}),
     });
 
     return {
@@ -700,7 +724,6 @@ export function gradeRaceExecution(
       compliancePct: Math.round(compliance * 100),
       expectedRank,
       freeRoleUnlocked: false,
-      wentRogue: false,
       leaderDelivered: null,
     };
   }
@@ -774,6 +797,7 @@ export function gradeRaceExecution(
       competitionMultiplier: outcome.competitionMultiplier,
       resultBonus,
       primaryEffortStat,
+      ...(outcome.trainingFocus ? { trainingFocus: outcome.trainingFocus } : {}),
     });
 
     return {
@@ -787,13 +811,12 @@ export function gradeRaceExecution(
       compliancePct: Math.round(preCrackLoyalty * 100),
       expectedRank,
       freeRoleUnlocked: true,
-      wentRogue: false,
       leaderDelivered,
     };
   }
 
   // -------------------------------------------------------------------------
-  // PATH C: Domestique — Standard Role Evaluation (+ Go Rogue Modifier)
+  // PATH C: Domestique — Continuous Compliance Meter + Leader Delivery + Result
   // -------------------------------------------------------------------------
   let jobCompliance = directiveCompliance ?? 0.75;
   let jobSummaryNote = '';
@@ -856,29 +879,48 @@ export function gradeRaceExecution(
     }
   }
 
-  const personalFinishSmallBonus =
-    finishRank <= 10 ? 6 : finishRank <= 20 ? 3 : 0;
+  const personalFinishBonus =
+    finishRank === 1
+      ? 36
+      : finishRank <= 3
+        ? 26
+        : finishRank <= 5
+          ? 14
+          : finishRank <= 10
+            ? 8
+            : finishRank <= 20
+              ? 3
+              : 0;
   const bannerScore = Math.min(8, bannerPoints * 0.8);
 
   const executionScore =
-    combinedCompliance * 78 + deliveryScore + bannerScore + personalFinishSmallBonus;
+    combinedCompliance * 78 + deliveryScore + bannerScore + personalFinishBonus;
 
-  let dsGrade = scoreToDsGrade(executionScore);
-  let dsTrustDelta = clamp(
-    Math.round((combinedCompliance - 0.55) * 20 + (deliveryScore > 0 ? 3 : deliveryScore < 0 ? -2 : 0)),
+  const dsGrade = scoreToDsGrade(executionScore);
+  const rawTrust = Math.round(
+    (combinedCompliance - 0.55) * 20 +
+      (deliveryScore > 0 ? 3 : deliveryScore < 0 ? -2 : 0)
+  );
+  const finishTrustSoftener = finishRank === 1 ? 4 : finishRank <= 3 ? 2 : 0;
+  const dsTrustDelta = clamp(
+    combinedCompliance < 0.45
+      ? Math.min(0, rawTrust + finishTrustSoftener)
+      : rawTrust,
     DS_TRUST_MIN_DELTA,
     DS_TRUST_MAX_DELTA
   );
-  let reputationDelta = computeBaseReputationFromResult(
+  const reputationDelta = computeBaseReputationFromResult(
     finishRank,
     expectedRank,
     outcome.competitionMultiplier
   );
-  let resultBonus = clamp(
+  const finishPoints = computeFinishResultPoints(finishRank, safeField);
+  const resultBonus = clamp(
     Math.round(
-      deliveryResultBonus * combinedCompliance +
-        computeFinishResultPoints(finishRank, safeField) * 0.65 +
-        Math.min(20, bannerPoints * 1.5)
+      Math.max(
+        deliveryResultBonus * combinedCompliance + finishPoints * 0.65,
+        finishPoints * 0.85
+      ) + Math.min(20, bannerPoints * 1.5)
     ),
     0,
     120
@@ -886,54 +928,10 @@ export function gradeRaceExecution(
 
   // Put job summary at top of debrief
   debriefNotes.unshift(jobSummaryNote);
-
-  // --- Apply Go Rogue Gamble Rules ---
-  if (state.wentRogue) {
-    const orderLabel =
-      state.rogueContextOrder === 'sit-in' ? 'sit-in order' : `${state.stageJob} duty`;
-    const leaderMissedTarget =
-      outcome.protectedLeaderFinishRank !== undefined &&
-      outcome.protectedLeaderFinishRank > targetRank;
-
-    if (finishRank <= 3) {
-      // Audacious Payoff: waives negative Trust (0 — no positive Trust for ignoring orders),
-      // guarantees min 'A' grade, and grants +12 Reputation bonus.
-      dsGrade = maxGrade(dsGrade, 'A');
-      dsTrustDelta = 0;
-      reputationDelta += GO_ROGUE_PAYOFF_REPUTATION_BONUS;
-      resultBonus = clamp(
-        Math.max(resultBonus, computeFinishResultPoints(finishRank, safeField)),
-        0,
-        120
-      );
-      debriefNotes.unshift(
-        finishRank === 1
-          ? `Ignored ${orderLabel} to attack — audacious podium win (+${GO_ROGUE_PAYOFF_REPUTATION_BONUS} Rep)`
-          : `Ignored ${orderLabel} to attack — audacious #${finishRank} podium (+${GO_ROGUE_PAYOFF_REPUTATION_BONUS} Rep)`
-      );
-    } else if (finishRank > 10 && leaderMissedTarget) {
-      // Rogue Blow-Up: drops grade 2 tiers (capped at D) + sharp Trust penalty (-12 to -18)
-      dsGrade = shiftGrade(dsGrade, -2);
-      const severity = clamp(Math.round(12 + (1 - combinedCompliance) * 6), 12, 18);
-      dsTrustDelta = -severity;
-      reputationDelta = Math.max(0, reputationDelta - 4);
-      debriefNotes.unshift(
-        `Went rogue during ${orderLabel}, blew up in #${finishRank}, and left ${state.protectedLeaderLabel} exposed`
-      );
-    } else if (finishRank >= 4 && finishRank <= 10) {
-      // Mixed Result: mild Trust hit (-4) offset by normal result Reputation
-      dsTrustDelta = -4;
-      debriefNotes.unshift(
-        `Ignored ${orderLabel} for a #${finishRank} finish — DS irritated despite solid result`
-      );
-    } else {
-      // Went rogue and finished outside top 10 while leader still survived
-      dsGrade = shiftGrade(dsGrade, -1);
-      dsTrustDelta = -8;
-      debriefNotes.unshift(
-        `Ignored ${orderLabel} and faded to #${finishRank} — lucky ${state.protectedLeaderLabel} still survived`
-      );
-    }
+  if (finishRank <= 3 && combinedCompliance < 0.55) {
+    debriefNotes.unshift(
+      `Opportunistic #${finishRank} finish offset low order compliance (${Math.round(combinedCompliance * 100)}%)`
+    );
   }
 
   const raceReward = calculateRaceReward({
@@ -941,11 +939,12 @@ export function gradeRaceExecution(
     competitionMultiplier: outcome.competitionMultiplier,
     resultBonus,
     primaryEffortStat,
+    ...(outcome.trainingFocus ? { trainingFocus: outcome.trainingFocus } : {}),
   });
 
   return {
     dsGrade,
-    dsTrustDelta: clamp(dsTrustDelta, DS_TRUST_MIN_DELTA, DS_TRUST_MAX_DELTA),
+    dsTrustDelta,
     reputationDelta,
     resultBonus,
     primaryEffortStat,
@@ -954,7 +953,6 @@ export function gradeRaceExecution(
     compliancePct: Math.round(combinedCompliance * 100),
     expectedRank,
     freeRoleUnlocked: false,
-    wentRogue: state.wentRogue,
     leaderDelivered,
   };
 }

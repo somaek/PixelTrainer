@@ -1566,6 +1566,10 @@ export function stepChaingangGroup(params: {
       pullTimerSec: isPaceline ? pullTimerSec : undefined,
       pullDurationSec: isPaceline ? resolvedPullDurationSec : undefined,
       pullLeaderId: isPaceline ? pullLeaderId : undefined,
+      targetPctCpOverride:
+        typeof targetPctCpOverride === 'number' && Number.isFinite(targetPctCpOverride)
+          ? targetPctCpOverride
+          : undefined,
       cruiseSpeedMps,
       halfWheelTimerSec,
       halfWheelActive,

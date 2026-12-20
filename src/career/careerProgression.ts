@@ -30,6 +30,8 @@ export const MAX_WEIGHT_DELTA_KG = 4.0;
 export const BULK_UP_XP_COST = 100;
 export const BULK_UP_WEIGHT_STEP_KG = 0.2;
 export const MIN_BANKABLE_TRAINING_MINUTES = 5;
+export const WORKOUT_COMPLETION_XP_BONUS_RATE = 0.12;
+export const TRAINING_FOCUS_SYNERGY_RATE = 0.15;
 
 export interface RiderProgressionStats {
   division: Division;
@@ -50,6 +52,8 @@ export interface TrainingRideMetrics {
   pacelineGoalsHit: number;  // 0..3 micro-objectives completed
   sessionsAlreadyInBlock: number;
   rodeWithTeamLeader: boolean;
+  completedPrescribedWorkout?: boolean;
+  trainingFocus?: StatKey;
 }
 
 export interface StatUpgradeCost {
@@ -63,6 +67,11 @@ export interface TrainingRewardResult {
   totalXp: number;
   specificXp: number;
   flexXp: number;
+  completionBonusXp: number;
+  completedPrescribedWorkout: boolean;
+  focusBonusXp: number;
+  focusStat: StatKey | null;
+  grandTotalXp: number;
   fatigueDelta: number;
   dsTrustDelta: number;
 }
@@ -72,13 +81,37 @@ export interface RaceRewardInput {
   competitionMultiplier: CompetitionMultiplier;
   resultBonus: number;
   primaryEffortStat: StatKey;
+  trainingFocus?: StatKey;
 }
 
 export interface RaceRewardResult {
   totalXp: number;
   specificXp: number;
   flexXp: number;
+  focusBonusXp: number;
+  focusStat: StatKey | null;
+  grandTotalXp: number;
   targetStat: StatKey;
+}
+
+export interface CareerXpPayoutInput {
+  stats: RiderProgressionStats;
+  xpBank: number;
+  specificXpPools: Record<StatKey, number>;
+  flexXp: number;
+  specificXp: number;
+  targetStat: StatKey;
+  specificStatSplit?: Partial<Record<StatKey, number>>;
+  focusStat?: StatKey | null;
+  focusBonusXp?: number;
+}
+
+export interface CareerXpPayoutResult {
+  xpBank: number;
+  specificXpPools: Record<StatKey, number>;
+  creditedSpecificByStat: Partial<Record<StatKey, number>>;
+  creditedFocusXp: number;
+  focusSpilledToFlex: boolean;
 }
 
 export type UpgradeRejectionReason = 'maxed' | 'insufficient_xp';
@@ -205,30 +238,53 @@ export function getTrainingTargetStat(type: TrainingSessionType): StatKey {
   }
 }
 
+export function calculateFocusBonusXp(
+  baseTotalXp: number,
+  eligibleForRewards = true
+): number {
+  if (!eligibleForRewards || !Number.isFinite(baseTotalXp) || baseTotalXp <= 0) {
+    return 0;
+  }
+  return Math.round(baseTotalXp * TRAINING_FOCUS_SYNERGY_RATE);
+}
+
 export function calculateTrainingReward(m: TrainingRideMetrics): TrainingRewardResult {
+  const focusStat = m.trainingFocus ?? null;
   if (m.activeMinutes < MIN_BANKABLE_TRAINING_MINUTES) {
     return {
       eligibleForRewards: false,
       totalXp: 0,
       specificXp: 0,
       flexXp: 0,
+      completionBonusXp: 0,
+      completedPrescribedWorkout: false,
+      focusBonusXp: 0,
+      focusStat,
+      grandTotalXp: 0,
       fatigueDelta: 0,
       dsTrustDelta: 0,
     };
   }
 
-  const durationFactor = clamp(m.activeMinutes / 45, 0.35, 1.8);
+  const durationFactor = clamp(m.activeMinutes / 45, 0.11, 1.8);
   const disciplineMult = clamp(0.7 + ((m.inZoneRatio - 0.5) / 0.4) * 0.7, 0.7, 1.4);
   const dimReturn = m.sessionsAlreadyInBlock < 2 ? 1.0 : m.sessionsAlreadyInBlock < 4 ? 0.5 : 0.2;
 
-  const totalXp = Math.round((140 * durationFactor * disciplineMult + m.pacelineGoalsHit * 18) * dimReturn);
+  const baseTotalXp = Math.round((140 * durationFactor * disciplineMult + m.pacelineGoalsHit * 18) * dimReturn);
+  const completedPrescribedWorkout = Boolean(m.completedPrescribedWorkout);
+  const completionBonusXp = completedPrescribedWorkout
+    ? Math.round(baseTotalXp * WORKOUT_COMPLETION_XP_BONUS_RATE)
+    : 0;
+  const totalXp = baseTotalXp + completionBonusXp;
   const specificXp = Math.round(totalXp * 0.4);
   const flexXp = totalXp - specificXp;
+  const focusBonusXp = focusStat ? calculateFocusBonusXp(totalXp, true) : 0;
+  const grandTotalXp = totalXp + focusBonusXp;
 
   // Z2 recovers fatigue only when ridden with discipline (inZoneRatio >= 0.65)
   let fatigueDelta = 0;
   if (m.type === 'z2_group') {
-    const z2DurationScale = clamp(m.activeMinutes / 45, 0.4, 1.2);
+    const z2DurationScale = clamp(m.activeMinutes / 45, 0.15, 1.2);
     if (m.inZoneRatio >= 0.65) {
       const rawRecovery = Math.round(-16 * z2DurationScale * m.inZoneRatio);
       fatigueDelta = m.sessionsAlreadyInBlock < 2 ? rawRecovery : Math.max(-5, rawRecovery);
@@ -247,10 +303,24 @@ export function calculateTrainingReward(m: TrainingRideMetrics): TrainingRewardR
 
   const dsTrustDelta =
     m.sessionsAlreadyInBlock < 2 && m.inZoneRatio >= 0.75
-      ? (m.rodeWithTeamLeader ? 2 : 1) + Math.min(2, m.pacelineGoalsHit)
+      ? (m.rodeWithTeamLeader ? 2 : 1) +
+        Math.min(2, m.pacelineGoalsHit) +
+        (completedPrescribedWorkout ? 1 : 0)
       : 0;
 
-  return { eligibleForRewards: true, totalXp, specificXp, flexXp, fatigueDelta, dsTrustDelta };
+  return {
+    eligibleForRewards: true,
+    totalXp,
+    specificXp,
+    flexXp,
+    completionBonusXp,
+    completedPrescribedWorkout,
+    focusBonusXp,
+    focusStat,
+    grandTotalXp,
+    fatigueDelta,
+    dsTrustDelta,
+  };
 }
 
 export function calculateRaceReward(input: RaceRewardInput): RaceRewardResult {
@@ -261,12 +331,105 @@ export function calculateRaceReward(input: RaceRewardInput): RaceRewardResult {
   const totalXp = Math.round((130 * gradeMult + clampedBonus) * fieldMult);
   const specificXp = Math.round(totalXp * 0.4);
   const flexXp = totalXp - specificXp;
+  const focusStat = input.trainingFocus ?? null;
+  const focusBonusXp = focusStat ? calculateFocusBonusXp(totalXp, true) : 0;
+  const grandTotalXp = totalXp + focusBonusXp;
 
   return {
     totalXp,
     specificXp,
     flexXp,
+    focusBonusXp,
+    focusStat,
+    grandTotalXp,
     targetStat: input.primaryEffortStat,
+  };
+}
+
+/**
+ * Centralized XP crediting helper shared across training rides, structured workouts,
+ * 1-day races, and multi-stage tours. Handles exact integer rounding for split Specific XP
+ * and spills Focus Synergy XP to Flex XP when the focused stat is already maxed.
+ */
+export function applyCareerXpPayout(
+  input: CareerXpPayoutInput
+): CareerXpPayoutResult {
+  const nextSpecificPools: Record<StatKey, number> = {
+    criticalPower: input.specificXpPools.criticalPower ?? 0,
+    wPrimeJoules: input.specificXpPools.wPrimeJoules ?? 0,
+    maxSprintPower: input.specificXpPools.maxSprintPower ?? 0,
+    personalCda: input.specificXpPools.personalCda ?? 0,
+    weightKg: input.specificXpPools.weightKg ?? 0,
+  };
+
+  let nextXpBank = input.xpBank + Math.max(0, Math.round(input.flexXp));
+  const totalSpecific = Math.max(0, Math.round(input.specificXp));
+  const creditedSpecificByStat: Partial<Record<StatKey, number>> = {};
+
+  if (totalSpecific > 0) {
+    const splitEntries = Object.entries(input.specificStatSplit ?? {}).filter(
+      ([, frac]) => typeof frac === 'number' && Number.isFinite(frac) && frac > 0
+    ) as Array<[StatKey, number]>;
+
+    if (splitEntries.length === 0) {
+      nextSpecificPools[input.targetStat] = (nextSpecificPools[input.targetStat] ?? 0) + totalSpecific;
+      creditedSpecificByStat[input.targetStat] = totalSpecific;
+    } else {
+      const fracSum = splitEntries.reduce((sum, [, f]) => sum + f, 0);
+      if (fracSum <= 0) {
+        nextSpecificPools[input.targetStat] = (nextSpecificPools[input.targetStat] ?? 0) + totalSpecific;
+        creditedSpecificByStat[input.targetStat] = totalSpecific;
+      } else {
+        let assigned = 0;
+        let largestStat: StatKey = splitEntries[0][0];
+        let largestShare = -1;
+
+        for (const [stat, rawFrac] of splitEntries) {
+          const share = rawFrac / fracSum;
+          const pts = Math.floor(totalSpecific * share);
+          if (pts > 0) {
+            creditedSpecificByStat[stat] = (creditedSpecificByStat[stat] ?? 0) + pts;
+            assigned += pts;
+          }
+          if (share > largestShare) {
+            largestShare = share;
+            largestStat = stat;
+          }
+        }
+
+        const remainder = totalSpecific - assigned;
+        if (remainder > 0) {
+          creditedSpecificByStat[largestStat] =
+            (creditedSpecificByStat[largestStat] ?? 0) + remainder;
+        }
+
+        for (const [stat, pts] of Object.entries(creditedSpecificByStat) as Array<[StatKey, number]>) {
+          if (pts > 0) {
+            nextSpecificPools[stat] = (nextSpecificPools[stat] ?? 0) + pts;
+          }
+        }
+      }
+    }
+  }
+
+  const creditedFocusXp = Math.max(0, Math.round(input.focusBonusXp ?? 0));
+  let focusSpilledToFlex = false;
+  if (creditedFocusXp > 0 && input.focusStat) {
+    if (getStatUpgradeCost(input.stats, input.focusStat).maxed) {
+      nextXpBank += creditedFocusXp;
+      focusSpilledToFlex = true;
+    } else {
+      nextSpecificPools[input.focusStat] =
+        (nextSpecificPools[input.focusStat] ?? 0) + creditedFocusXp;
+    }
+  }
+
+  return {
+    xpBank: nextXpBank,
+    specificXpPools: nextSpecificPools,
+    creditedSpecificByStat,
+    creditedFocusXp,
+    focusSpilledToFlex,
   };
 }
 

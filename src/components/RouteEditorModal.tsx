@@ -11,7 +11,13 @@ import {
   KomCategory,
   RouteTheme,
   SceneryPresetId,
+  UciRaceCategory,
 } from '../game/types.ts';
+import {
+  UCI_RACE_CATEGORY_OPTIONS,
+  getUciCategoryMeta,
+  resolveUciRaceCategory,
+} from '../game/uciCategories.ts';
 import {
   FINISH_SPRINT_POINTS,
   KOM_CATEGORY_LABELS,
@@ -251,6 +257,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
   const [profileClickMode, setProfileClickMode] = useState<'segment' | 'feed'>('segment');
   const [finishPointsType, setFinishPointsType] = useState<FinishPointsType | undefined>(undefined);
   const [finishKomCategory, setFinishKomCategory] = useState<KomCategory | undefined>(undefined);
+  const [uciCategory, setUciCategory] = useState<UciRaceCategory>('proseries');
 
   // GPX Location, Summit Finish & Auto-Naming State
   const [locationMeta, setLocationMeta] = useState<RouteLocationMetadata | null>(null);
@@ -320,6 +327,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(hydrated.finishPointsType);
       setFinishKomCategory(hydrated.finishKomCategory);
+      setUciCategory(
+        resolveUciRaceCategory({
+          uciCategory: hydrated.uciCategory,
+          id: hydrated.id,
+          name: hydrated.name,
+        })
+      );
       setGpxParsed(null);
       setSelectedSectorIndex(0);
       setViewMode('customize');
@@ -339,6 +353,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(undefined);
       setFinishKomCategory(undefined);
+      setUciCategory('proseries');
       setEditingSavedId(null);
       setGpxParsed(null);
       setSelectedSectorIndex(0);
@@ -481,6 +496,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(undefined);
       setFinishKomCategory(undefined);
+      setUciCategory(resolveUciRaceCategory({ name: built.name }));
       setSelectedSectorIndex(0);
       setEditingSavedId(null);
       setSourceOrigin(origin);
@@ -792,6 +808,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     setProfileClickMode('segment');
     setFinishPointsType(hydrated.finishPointsType);
     setFinishKomCategory(hydrated.finishKomCategory);
+    setUciCategory(
+      resolveUciRaceCategory({
+        uciCategory: hydrated.uciCategory,
+        id: hydrated.id,
+        name: hydrated.name,
+      })
+    );
     setGpxParsed(null);
     setSelectedSectorIndex(0);
     setSaveNotice(null);
@@ -850,6 +873,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       sourceOrigin,
       finishPointsType,
       finishKomCategory: finishPointsType === 'kom' ? finishKomCategory : undefined,
+      uciCategory,
       ...(locationMeta
         ? {
             startLocation: locationMeta.startLocation,
@@ -872,6 +896,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     sourceOrigin,
     finishPointsType,
     finishKomCategory,
+    uciCategory,
     locationMeta,
   ]);
 
@@ -1020,6 +1045,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       sourceOrigin,
       finishPointsType,
       finishKomCategory: finishPointsType === 'kom' ? finishKomCategory : undefined,
+      uciCategory,
       ...(locationMeta
         ? {
             startLocation: locationMeta.startLocation,
@@ -1473,6 +1499,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         {savedRoutes.map((route) => {
                           const startFinish = formatStartFinishSummary(route);
                           const summitText = formatSummitFinishHighlight(route);
+                          const uciMeta = getUciCategoryMeta(
+                            resolveUciRaceCategory({
+                              uciCategory: route.uciCategory,
+                              id: route.id,
+                              name: route.name,
+                            })
+                          );
                           return (
                             <div
                               key={route.id}
@@ -1480,8 +1513,15 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                               className="text-left p-3 bg-[#121824] hover:bg-[#1C263B] border-2 border-emerald-500/50 hover:border-emerald-400 transition-colors cursor-pointer flex items-center justify-between gap-2"
                             >
                               <div className="min-w-0">
-                                <div className="text-[13px] font-bold text-emerald-300 truncate">
-                                  {route.name}
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <div className="text-[13px] font-bold text-emerald-300 truncate">
+                                    {route.name}
+                                  </div>
+                                  <span
+                                    className={`text-[10px] font-mono font-bold px-1.5 py-0.5 border shrink-0 whitespace-nowrap ${uciMeta.badgeClass}`}
+                                  >
+                                    {uciMeta.uciCode}
+                                  </span>
                                 </div>
                                 {(startFinish || summitText) && (
                                   <div className="text-xs mt-0.5 flex flex-wrap items-center gap-x-2 leading-snug">
@@ -1632,6 +1672,42 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                       <span className="text-[#FFD700] font-bold">
                         {workingSectors.length} segments
                       </span>
+                    </div>
+                  </div>
+
+                  {/* UCI Race Category Selector */}
+                  <div className="pt-2 border-t border-[#2C3B59]/80 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                      UCI Race Category
+                    </span>
+                    <div
+                      role="group"
+                      aria-label="UCI Race Category"
+                      className="inline-flex flex-wrap items-center gap-1"
+                    >
+                      {UCI_RACE_CATEGORY_OPTIONS.map((cat) => {
+                        const meta = getUciCategoryMeta(cat, { isStageRace: false });
+                        const isActive = uciCategory === cat;
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            data-testid={`route-editor-uci-${cat}`}
+                            aria-pressed={isActive}
+                            onClick={() => {
+                              setUciCategory(cat);
+                              setSaveNotice(null);
+                            }}
+                            className={`px-2.5 py-1 text-[11px] font-mono font-bold border cursor-pointer whitespace-nowrap transition-colors ${
+                              isActive
+                                ? `${meta.badgeClass} ring-1 ring-current`
+                                : 'bg-[#121824] text-slate-400 border-[#2C3B59] hover:text-slate-100 hover:border-[#49618C]'
+                            }`}
+                          >
+                            {meta.label} · {meta.uciCode}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 

@@ -7,6 +7,7 @@ import { StageRaceDefinition, StageRaceStage } from './types.ts';
 import { compactRouteForStorage, StorageLike } from './savedRoutes.ts';
 import { STAGE_RACE_PRESETS } from './stageRace.ts';
 import { appHeavyStorage } from './appStorage.ts';
+import { isUciRaceCategory } from './uciCategories.ts';
 
 export const SAVED_STAGE_RACES_STORAGE_KEY = 'velopixel_saved_stage_races_v1';
 
@@ -38,6 +39,7 @@ export function createEmptyCustomStageRace(
     id: `custom-tour-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
     name: candidateName,
     description: 'Custom multi-stage tour built from scratch in the Stage Race Editor.',
+    uciCategory: 'proseries',
     stages: [],
     isCustom: true,
     updatedAt: Date.now(),
@@ -70,6 +72,7 @@ export function compactStageRaceForStorage(tour: StageRaceDefinition): StageRace
     name: cleanedName,
     description: cleanedDesc,
     badgeEmoji: cleanedBadge,
+    ...(isUciRaceCategory(tour.uciCategory) ? { uciCategory: tour.uciCategory } : {}),
     stages: compactedStages,
     isCustom: true,
     updatedAt: tour.updatedAt ?? Date.now(),

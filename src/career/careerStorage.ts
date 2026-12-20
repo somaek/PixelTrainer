@@ -10,7 +10,9 @@ import {
   type CareerSaveState,
   type TeamTier,
 } from './careerState.ts';
+import { sanitizeDsExecutionTrackerState } from './dsExecutionGrader.ts';
 import { appHeavyStorage, type StorageLike } from '../game/appStorage.ts';
+import { resolveUciRaceCategory } from '../game/uciCategories.ts';
 
 export const CAREER_SLOT_COUNT = 3;
 export const CAREER_SLOTS_STORAGE_KEY = 'velopixel_career_slots_v1';
@@ -83,16 +85,37 @@ function getStorage(storageArg?: StorageLike | null): StorageLike | null {
 export function normalizeCareerSaveState(raw: CareerSaveState): CareerSaveState {
   const sanitizedSkinTone = sanitizeCareerSkinTone(raw.skinTone);
   const { skinTone: _ignoredSkinTone, ...rest } = raw;
+  const normalizedSchedule = Array.isArray(raw.schedule)
+    ? raw.schedule.map((item) => ({
+        ...item,
+        uciCategory: resolveUciRaceCategory({
+          uciCategory: item.uciCategory,
+          tier: item.kind === 'worlds' ? 1 : item.kind === 'nationals' ? 2 : item.tier,
+          stageCount: item.stageCount,
+          name: item.eventName,
+          isGrandTour: item.stageCount >= 8,
+        }),
+      }))
+    : [];
   return {
     ...rest,
     ...(sanitizedSkinTone ? { skinTone: sanitizedSkinTone } : {}),
     careerOriginMode: raw.careerOriginMode ?? 'custom',
-    activeCareerMidRace: raw.activeCareerMidRace ?? null,
+    schedule: normalizedSchedule,
+    activeCareerMidRace: raw.activeCareerMidRace
+      ? {
+          ...raw.activeCareerMidRace,
+          dsTrackerState: sanitizeDsExecutionTrackerState(
+            raw.activeCareerMidRace.dsTrackerState
+          ),
+        }
+      : null,
     activeCareerStageRace: raw.activeCareerStageRace
       ? {
           ...raw.activeCareerStageRace,
-          midStageDsTrackerState:
-            raw.activeCareerStageRace.midStageDsTrackerState ?? null,
+          midStageDsTrackerState: sanitizeDsExecutionTrackerState(
+            raw.activeCareerStageRace.midStageDsTrackerState
+          ),
         }
       : null,
   };

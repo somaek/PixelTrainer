@@ -238,3 +238,53 @@ test('urbanZones round-trip cleanly in portable route and stage-race JSON while 
   assert.deepEqual(restoredTour.stages[0].route?.urbanZones, restored.urbanZones);
 });
 
+test('uciCategory round-trips for route and stage-race JSON and legacy payloads fall back cleanly', () => {
+  for (const cat of ['worldtour', 'proseries', 'class1'] as const) {
+    const route: CourseRoute = { ...makeRichSampleRoute(), id: `cat-route-${cat}`, uciCategory: cat };
+    const restoredRoute = parseCourseRouteFromJson(serializeCourseRouteToJson(route));
+    assert.equal(restoredRoute.uciCategory, cat);
+
+    const tour: StageRaceDefinition = {
+      id: `cat-tour-${cat}`,
+      name: `Custom ${cat} Tour`,
+      description: 'Test tour',
+      uciCategory: cat,
+      stages: [{ id: 's1', stageNumber: 1, name: 'Stage 1', route }],
+    };
+    const restoredTour = parseStageRaceFromJson(serializeStageRaceToJson(tour));
+    assert.equal(restoredTour.uciCategory, cat);
+  }
+
+  // Legacy route JSON without uciCategory (name triggers WorldTour inference)
+  const legacyRouteJson = JSON.parse(serializeCourseRouteToJson(makeRichSampleRoute()));
+  delete legacyRouteJson.uciCategory;
+  delete legacyRouteJson.route?.uciCategory;
+  const restoredLegacyRoute = parseCourseRouteFromJson(JSON.stringify(legacyRouteJson));
+  assert.equal(restoredLegacyRoute.uciCategory, 'worldtour');
+
+  // Legacy generic route JSON without uciCategory defaults to proseries
+  const genericRoute = makeRichSampleRoute();
+  genericRoute.id = 'generic-loop-1';
+  genericRoute.name = 'Weekend Town Loop';
+  delete genericRoute.uciCategory;
+  const genericJson = JSON.parse(serializeCourseRouteToJson(genericRoute));
+  delete genericJson.uciCategory;
+  delete genericJson.route?.uciCategory;
+  const restoredGeneric = parseCourseRouteFromJson(JSON.stringify(genericJson));
+  assert.equal(restoredGeneric.uciCategory, 'proseries');
+
+  // Legacy stage race JSON without uciCategory
+  const legacyTour: StageRaceDefinition = {
+    id: 'generic-tour-1',
+    name: 'Spring Regional Tour',
+    description: 'Legacy tour without uciCategory',
+    stages: [{ id: 's1', stageNumber: 1, name: 'Stage 1', route: genericRoute }],
+  };
+  const legacyTourJson = JSON.parse(serializeStageRaceToJson(legacyTour));
+  delete legacyTourJson.uciCategory;
+  delete legacyTourJson.tour?.uciCategory;
+  const restoredLegacyTour = parseStageRaceFromJson(JSON.stringify(legacyTourJson));
+  assert.equal(restoredLegacyTour.uciCategory, 'proseries');
+});
+
+

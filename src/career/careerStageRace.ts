@@ -4,10 +4,12 @@
  */
 
 import {
+  applyCareerXpPayout,
   computeCareerRiderRating,
   EFFECTIVE_CDA_FLOOR,
   getEffectiveCda,
   toTourDivision,
+  type CareerXpPayoutResult,
   type StatKey,
 } from './careerProgression.ts';
 import {
@@ -20,6 +22,7 @@ import {
 import {
   fastSimEvent,
   refreshWorldsEligibility,
+  settleCareerBlockSiblings,
 } from './careerCalendarAndFastSim.ts';
 import {
   gradeRaceExecution,
@@ -96,6 +99,7 @@ export interface SettleCareerStageParams {
   playerTotalWPrimeBurned?: number;
   playerBaseWPrimeMax?: number;
   endingGlycogenByRiderId?: Record<string, number>; // 0..100
+  trainingFocus?: StatKey;
   liveRoster: ReadonlyArray<ProRiderDefinition>;
   baseRoster?: ReadonlyArray<ProRiderDefinition>;
 }
@@ -119,6 +123,7 @@ export interface SettleCareerStageResult {
   updatedStageRaceSave: StageRaceSaveData;
   stageDebrief: CareerStageDebriefEntry;
   graded: RaceExecutionGradeResult;
+  payout: CareerXpPayoutResult;
   recovery: CareerStageOvernightRecoveryResult;
   isFinalStage: boolean;
   finaleResult: CareerTourFinaleResult | null;
@@ -525,18 +530,36 @@ export function settleCareerTourFinale(params: {
   const bonusSpecificXp = Math.round(finaleBonusXp * 0.4);
   const bonusFlexXp = finaleBonusXp - bonusSpecificXp;
 
+  const racedIds = completedStageRace.stageRaceSave.lockedRoster.flatMap((r) =>
+    r.proId && r.proId !== r.id ? [r.id, r.proId] : [r.id]
+  );
+  const siblingSettlement = settleCareerBlockSiblings({
+    career: {
+      schedule: career.schedule.map((s) =>
+        s.eventId === completedStageRace.eventId
+          ? {
+              ...s,
+              status: 'completed' as const,
+              playerDecision: 'enter' as const,
+              reconBuffActive: false,
+            }
+          : s
+      ),
+      activeSeasonState: nextSeasonState,
+      playerRiderId: career.playerRiderId,
+      currentTeam: career.currentTeam,
+      division: career.division,
+      seasonYear: career.seasonYear,
+    },
+    blockEventId: completedStageRace.eventId,
+    liveRoster,
+    excludedRiderIds: racedIds,
+  });
+  nextSeasonState = siblingSettlement.activeSeasonState;
+
   const riderPtsLookup = buildRiderPointsLookup(nextSeasonState);
   const updatedSchedule = refreshWorldsEligibility(
-    career.schedule.map((s) =>
-      s.eventId === completedStageRace.eventId
-        ? {
-            ...s,
-            status: 'completed' as const,
-            playerDecision: 'enter' as const,
-            reconBuffActive: false,
-          }
-        : s
-    ),
+    siblingSettlement.schedule,
     career,
     liveRoster,
     riderPtsLookup
@@ -677,7 +700,11 @@ export function settleCareerStageResult(
   } = params;
 
   const tourDiv = toTourDivision(career.division);
-  const graded = gradeRaceExecution(trackerState, outcome);
+  const resolvedFocus = params.trainingFocus ?? outcome.trainingFocus ?? career.trainingFocus;
+  const graded = gradeRaceExecution(trackerState, {
+    ...outcome,
+    ...(resolvedFocus ? { trainingFocus: resolvedFocus } : {}),
+  });
   const completedStageNumber = stageResult.stageNumber || activeStageRace.stageIndex + 1;
   const nextStageIndex = activeStageRace.stageIndex + 1;
   const isFinalStage = nextStageIndex >= activeStageRace.totalStages;
@@ -815,13 +842,23 @@ export function settleCareerStageResult(
   );
 
   const targetStat = graded.raceReward.targetStat;
+  const payout = applyCareerXpPayout({
+    stats: career.playerStats,
+    xpBank: career.xpBank,
+    specificXpPools: career.specificXpPools,
+    flexXp: graded.raceReward.flexXp,
+    specificXp: graded.raceReward.specificXp,
+    targetStat,
+    focusStat: graded.raceReward.focusStat,
+    focusBonusXp: graded.raceReward.focusBonusXp,
+  });
   const stageDebrief: CareerStageDebriefEntry = {
     stageNumber: completedStageNumber,
     stageName: stageResult.stageName || `Stage ${completedStageNumber}`,
     finishRank: outcome.finishRank,
     dsGrade: graded.dsGrade,
     compliancePct: graded.compliancePct,
-    xpEarned: graded.raceReward.totalXp,
+    xpEarned: graded.raceReward.grandTotalXp,
     specificXp: graded.raceReward.specificXp,
     flexXp: graded.raceReward.flexXp,
     targetStat,
@@ -832,6 +869,9 @@ export function settleCareerStageResult(
     isRestDay: recovery.isRestDay,
     overnightGlycogenPct: recovery.overnightGlycogenPct,
     debriefNotes: graded.debriefNotes,
+    focusBonusXp: payout.creditedFocusXp,
+    focusStat: graded.raceReward.focusStat,
+    focusSpilledToFlex: payout.focusSpilledToFlex,
   };
 
   const nextActiveStageRace: CareerActiveStageRaceState = {
@@ -839,7 +879,7 @@ export function settleCareerStageResult(
     stageIndex: nextStageIndex,
     stageRaceSave: nextStageRaceSave,
     midStageDsTrackerState: null,
-    accumulatedXp: activeStageRace.accumulatedXp + graded.raceReward.totalXp,
+    accumulatedXp: activeStageRace.accumulatedXp + graded.raceReward.grandTotalXp,
     accumulatedTrustDelta: activeStageRace.accumulatedTrustDelta + graded.dsTrustDelta,
     accumulatedRepDelta: activeStageRace.accumulatedRepDelta + graded.reputationDelta,
     stageDebriefs: [...activeStageRace.stageDebriefs, stageDebrief],
@@ -850,12 +890,8 @@ export function settleCareerStageResult(
     ...career,
     dsTrust: clamp(career.dsTrust + graded.dsTrustDelta, 0, 100),
     reputation: Math.max(0, career.reputation + graded.reputationDelta),
-    xpBank: career.xpBank + graded.raceReward.flexXp,
-    specificXpPools: {
-      ...career.specificXpPools,
-      [targetStat]:
-        (career.specificXpPools[targetStat] ?? 0) + graded.raceReward.specificXp,
-    },
+    xpBank: payout.xpBank,
+    specificXpPools: payout.specificXpPools,
     playerFatigue: recovery.nextFatigue,
     activeSeasonState: nextSeasonState,
     activeCareerStageRace: nextActiveStageRace,
@@ -875,6 +911,7 @@ export function settleCareerStageResult(
       updatedStageRaceSave: nextStageRaceSave,
       stageDebrief,
       graded,
+      payout,
       recovery,
       isFinalStage: true,
       finaleResult,
@@ -887,6 +924,7 @@ export function settleCareerStageResult(
     updatedStageRaceSave: nextStageRaceSave,
     stageDebrief,
     graded,
+    payout,
     recovery,
     isFinalStage: false,
     finaleResult: null,

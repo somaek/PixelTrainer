@@ -58,6 +58,7 @@ import {
   getRiderActiveGelRemaining,
   getRiderGels,
 } from '../game/nutrition.ts';
+import { CareerDsHud, type CareerDsHudSnapshot } from './CareerDsHud.tsx';
 
 interface RaceHudOverlaysProps {
   player: RiderState;
@@ -104,6 +105,7 @@ interface RaceHudOverlaysProps {
   onChangeChaingangIntensity?: (next: ChaingangIntensity) => void;
   onChaingangRegroup?: () => void;
   onChaingangRoll?: () => void;
+  careerDsHudSnapshot?: CareerDsHudSnapshot | null;
 }
 
 export interface HudGroupGapsPanelProps {
@@ -405,6 +407,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onChangeChaingangIntensity,
   onChaingangRegroup,
   onChaingangRoll,
+  careerDsHudSnapshot = null,
 }) => {
   void groups;
 
@@ -418,6 +421,12 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   const resolvedDomestiqueMode =
     isDomestiqueMode !== undefined ? isDomestiqueMode : isPlayerDomestiqueMode(player);
   const showTeamOrders = isGroupRide || (!resolvedDomestiqueMode && canIssueTeamOrders(player));
+  const showCareerDomestiqueMeter = Boolean(
+    !isGroupRide &&
+      !showTeamOrders &&
+      careerDsHudSnapshot &&
+      careerDsHudSnapshot.role === 'domestique'
+  );
   const showAiSimCockpit = !isBleTrainerConnected && Boolean(onSetSimTargetWatts);
 
   const pullDurationSec = clampGroupRidePullDuration(groupRidePullDurationSec);
@@ -535,8 +544,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
 
   return (
     <>
-      {/* RIGHT-COLUMN COMMAND DOCK: ORDERS + ROAD SIDE + ACTIONS + STREAMLINED SIM/FUELING */}
-      {(showTeamOrders || showRoadSideControl || hasUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
+      {/* RIGHT-COLUMN COMMAND DOCK: ORDERS (OR DOMESTIQUE METER) + ROAD SIDE + ACTIONS + STREAMLINED SIM/FUELING */}
+      {(showTeamOrders || showCareerDomestiqueMeter || showRoadSideControl || hasUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
         <div
           data-testid="hud-trainer-commands"
           className={`pointer-events-auto ${
@@ -544,7 +553,14 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
           } ${dockWidthClass} bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-lg p-2 font-mono shadow-lg select-none flex flex-col gap-1.5`}
           style={embedded ? undefined : { bottom: `${bottomOffsetPx}px` }}
         >
-          {/* Section 1: Compact Team Orders (2x2 Grid) or Group Ride Pace Grid */}
+          {/* Section 1a: Career Domestique Compliance Meter (replaces [1]-[6] orders when role === 'domestique') */}
+          {showCareerDomestiqueMeter && careerDsHudSnapshot && (
+            <div className="pb-1 border-b border-white/10">
+              <CareerDsHud snapshot={careerDsHudSnapshot} docked />
+            </div>
+          )}
+
+          {/* Section 1b: Compact Team Orders (2x2 Grid) or Group Ride Pace Grid */}
           {showTeamOrders && (
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-1.5 leading-none">

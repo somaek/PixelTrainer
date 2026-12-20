@@ -28,7 +28,14 @@ import {
 } from '../game/riderSkinTones.ts';
 import type { ProRiderDefinition } from '../game/rosterData.ts';
 import type { SavedSingleRideData } from '../game/savedEvents.ts';
-import type { SeasonSaveData, StageRaceSaveData, StageRaceTeamRole } from '../game/types.ts';
+import type {
+  SeasonCompetitionMultiplier,
+  SeasonEventSlotType,
+  SeasonSaveData,
+  StageRaceSaveData,
+  StageRaceTeamRole,
+  UciRaceCategory,
+} from '../game/types.ts';
 import type { DsExecutionTrackerState } from './dsExecutionGrader.ts';
 
 export type SeasonState = SeasonSaveData;
@@ -108,11 +115,32 @@ export interface CareerChampionshipJersey {
   expiresAfterSeasonYear: number;
 }
 
+export interface CareerParallelEventRef {
+  eventId: string;
+  eventName: string;
+  slotType: SeasonEventSlotType;
+  uciCategory: UciRaceCategory;
+  tier: 1 | 2 | 3;
+  stageCount: number;
+  routeId?: string;
+  tourId?: string;
+  isPrimaryTrack: boolean;
+  status: 'upcoming' | 'fast-simmed';
+  winnerName?: string;
+  winnerTeam?: string;
+  competitionMultiplier?: SeasonCompetitionMultiplier;
+}
+
 export interface CareerScheduleItem {
   eventId: string;
   eventName: string;
   kind: 'season' | 'nationals' | 'worlds';
-  tier: 1 | 2;
+  tier: 1 | 2 | 3;
+  uciCategory?: UciRaceCategory;
+  blockIndex?: number;
+  routeId?: string;
+  tourId?: string;
+  parallelEvents?: CareerParallelEventRef[];
   stageCount: number;
   mandatoryByDs: boolean;
   nominated: boolean;
@@ -180,6 +208,9 @@ export interface CareerStageDebriefEntry {
   isRestDay: boolean;
   overnightGlycogenPct: number; // 80..100
   debriefNotes: string[];
+  focusBonusXp?: number;
+  focusStat?: StatKey | null;
+  focusSpilledToFlex?: boolean;
 }
 
 export interface CareerActiveMidRaceState {

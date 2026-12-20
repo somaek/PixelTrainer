@@ -214,6 +214,7 @@ export interface PackRiderSpatialState {
   isChaingang: boolean;
   chaingangPhase: ChaingangPhase | null;
   chaingangLaneTargetM: number;
+  escortLaneTargetM: number | null;
 
   archetype: PackFormationArchetype3D;
   groupIndex: number;
@@ -655,6 +656,10 @@ export class PackPositioning3D {
         typeof rider.chaingangLaneTargetM === 'number' && Number.isFinite(rider.chaingangLaneTargetM)
           ? rider.chaingangLaneTargetM
           : 0;
+      st.escortLaneTargetM =
+        typeof rider.escortLaneTargetM === 'number' && Number.isFinite(rider.escortLaneTargetM)
+          ? rider.escortLaneTargetM
+          : null;
 
       const isSprintTrainPeeling = st.sprintTrainStatus === 'PEELING_OFF';
       const isChasePeeling = st.chaseStatus === 'PEELING_OFF';
@@ -2187,6 +2192,16 @@ export class PackPositioning3D {
           // Fallback (e.g., WHEEL_SURFING without valid follow target): hold current natural lane
           desiredLane = clamp(st.laneM, minLane, maxLane);
         }
+        st.targetLaneM = desiredLane;
+        return true;
+      }
+
+      if (st.escortLaneTargetM !== null) {
+        desiredLane = clamp(st.corridorCenterM + st.escortLaneTargetM, edgeSafeMin, edgeSafeMax);
+        st.passTargetId = null;
+        st.passSide = 0;
+        st.draftLeaderId = null;
+        st.draftLeaderIdx = -1;
         st.targetLaneM = desiredLane;
         return true;
       }
@@ -5770,6 +5785,7 @@ export class PackPositioning3D {
         isChaingang: false,
         chaingangPhase: null,
         chaingangLaneTargetM: 0,
+        escortLaneTargetM: null,
 
         archetype: 'peloton',
         groupIndex: 0,
