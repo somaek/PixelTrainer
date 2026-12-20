@@ -170,6 +170,29 @@ export function parseHeartRateMeasurement(dataView: DataView): { heartRateBpm: n
   return { heartRateBpm: dataView.getUint8(1) };
 }
 
+export const FTMS_RESPONSE_CODE = 0x80;
+export const FTMS_RESULT_SUCCESS = 0x01;
+export const FTMS_RESULT_CONTROL_NOT_PERMITTED = 0x05;
+
+export interface ParsedFtmsControlResponse {
+  requestOpcode: number;
+  resultCode: number;
+}
+
+/**
+ * Parses FTMS Control Point (0x2AD9) response code indications: [0x80, requestOpcode, resultCode].
+ */
+export function parseFtmsControlPointResponse(
+  dataView: DataView
+): ParsedFtmsControlResponse | null {
+  if (dataView.byteLength < 3) return null;
+  if (dataView.getUint8(0) !== FTMS_RESPONSE_CODE) return null;
+  return {
+    requestOpcode: dataView.getUint8(1),
+    resultCode: dataView.getUint8(2),
+  };
+}
+
 /**
  * Encodes FTMS Control Point opcode 0x11: Set Indoor Bike Simulation Parameters.
  * - Wind speed: sint16 (0.001 m/s) — defaults to 0 m/s (normal still air)
@@ -274,6 +297,29 @@ interface BleDeviceLike {
 export const ERG_MIN_WATTS = 30;
 export const ERG_MAX_WATTS = 1200;
 
+const SIM_MIN_WRITE_INTERVAL_MS = 350;
+const SIM_URGENT_GRADE_INTERVAL_MS = 200;
+const SIM_URGENT_GRADE_DELTA_RAW = 50; // >= 0.50% grade jump uses faster 200ms cadence
+const SIM_GRADE_HYSTERESIS_RAW = 15; // >= 0.15% grade change
+const SIM_CW_HYSTERESIS_RAW = 2; // >= 0.02 kg/m change (filters ±0.01 drafting jitter)
+const SIM_HEARTBEAT_MS = 2000;
+const CONTROL_REACQUIRE_COOLDOWN_MS = 2000;
+const CONTROL_WRITE_ERROR_BACKOFF_MS = 150;
+
+interface PendingSimCommand {
+  bytes: Uint8Array;
+  gradeRaw: number;
+  crr: number;
+  cwRaw: number;
+  urgent: boolean;
+}
+
+interface PriorityControlCommand {
+  bytes: Uint8Array;
+  settleAfterMs?: number;
+  resolve: () => void;
+}
+
 export class BluetoothCyclingManager {
   private state: BluetoothTelemetryState = {
     supported: isWebBluetoothSupported(),
@@ -302,7 +348,6 @@ export class BluetoothCyclingManager {
   private hrServer: BleServerLike | null = null;
   private prevCrank: CrankRevState | undefined;
 
-  private controlWriteQueue: Promise<void> = Promise.resolve();
   private controlMode: 'sim' | 'erg' = 'sim';
   private lastSentErgWatts: number | null = null;
   private lastSimSentMs = 0;
@@ -310,6 +355,35 @@ export class BluetoothCyclingManager {
   private lastSentGradeRaw = Number.NaN;
   private lastSentCrr = Number.NaN;
   private lastSentCwRaw = Number.NaN;
+  private priorityControlQueue: PriorityControlCommand[] = [];
+  private pendingSimCommand: PendingSimCommand | null = null;
+  private lastAttemptedSimCommand: PendingSimCommand | null = null;
+  private controlDrainActive = false;
+  private pendingSimTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingSimTimerTargetMs = 0;
+  private needsControlReacquire = false;
+  private lastControlReacquireMs = 0;
+  private controlRetryNotBeforeMs = 0;
+  private readonly boundControlPointHandler = (ev: Event) => {
+    const target = ev.target as unknown as { value?: DataView };
+    if (!target?.value) return;
+    const resp = parseFtmsControlPointResponse(target.value);
+    if (!resp) return;
+    if (resp.resultCode === FTMS_RESULT_CONTROL_NOT_PERMITTED) {
+      this.needsControlReacquire = true;
+      this.lastSentGradeRaw = Number.NaN;
+      this.lastSentCrr = Number.NaN;
+      this.lastSentCwRaw = Number.NaN;
+      if (
+        !this.pendingSimCommand &&
+        this.lastAttemptedSimCommand &&
+        this.controlMode === 'sim'
+      ) {
+        this.pendingSimCommand = this.lastAttemptedSimCommand;
+      }
+      void this.drainControlWrites();
+    }
+  };
 
   public getState(): BluetoothTelemetryState {
     return { ...this.state, supported: isWebBluetoothSupported() };
@@ -319,17 +393,42 @@ export class BluetoothCyclingManager {
     return this.controlMode;
   }
 
-  /**
-   * Test hook for unit tests to inject a mock FTMS Control Point characteristic without Web Bluetooth.
-   */
-  public attachTestFtmsControl(char: BleCharacteristicLike | null): void {
-    this.ftmsControlChar = char;
-    this.controlMode = 'sim';
-    this.lastSentErgWatts = null;
+  private resetSimTrackingState(): void {
     this.lastSentGradeRaw = Number.NaN;
     this.lastSentCrr = Number.NaN;
     this.lastSentCwRaw = Number.NaN;
     this.lastSimSentMs = 0;
+    this.pendingSimCommand = null;
+    this.lastAttemptedSimCommand = null;
+    this.needsControlReacquire = false;
+    this.controlRetryNotBeforeMs = 0;
+    if (this.pendingSimTimer !== null) {
+      clearTimeout(this.pendingSimTimer);
+      this.pendingSimTimer = null;
+      this.pendingSimTimerTargetMs = 0;
+    }
+  }
+
+  private flushPriorityQueue(): void {
+    while (this.priorityControlQueue.length > 0) {
+      const cmd = this.priorityControlQueue.shift();
+      cmd?.resolve();
+    }
+  }
+
+  /**
+   * Test hook for unit tests to inject a mock FTMS Control Point characteristic without Web Bluetooth.
+   */
+  public attachTestFtmsControl(char: BleCharacteristicLike | null): void {
+    this.flushPriorityQueue();
+    this.resetSimTrackingState();
+    this.ftmsControlChar = char;
+    this.controlMode = 'sim';
+    this.lastSentErgWatts = null;
+    this.lastControlReacquireMs = 0;
+    if (char && typeof char.addEventListener === 'function') {
+      char.addEventListener('characteristicvaluechanged', this.boundControlPointHandler);
+    }
     this.emit({
       trainerStatus: char ? 'connected' : 'disconnected',
       supportsSimControl: Boolean(char),
@@ -356,22 +455,125 @@ export class BluetoothCyclingManager {
     this.listeners.forEach((fn) => fn(snapshot));
   }
 
-  private async writeControlPoint(bytes: Uint8Array): Promise<void> {
+  private async writeRawToControlPoint(bytes: Uint8Array): Promise<boolean> {
     const ch = this.ftmsControlChar;
-    if (!ch) return;
-    const run = async () => {
-      try {
-        if (ch.writeValueWithResponse) {
-          await ch.writeValueWithResponse(bytes as unknown as BufferSource);
-        } else if (ch.writeValue) {
-          await ch.writeValue(bytes as unknown as BufferSource);
-        }
-      } catch {
-        // Ignore transient GATT contention errors during live rides
+    if (!ch) return false;
+    try {
+      if (ch.writeValueWithResponse) {
+        await ch.writeValueWithResponse(bytes as unknown as BufferSource);
+      } else if (ch.writeValue) {
+        await ch.writeValue(bytes as unknown as BufferSource);
+      } else {
+        return false;
       }
-    };
-    this.controlWriteQueue = this.controlWriteQueue.then(run, run);
-    return this.controlWriteQueue;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private writeControlPoint(bytes: Uint8Array, settleAfterMs = 0): Promise<void> {
+    if (!this.ftmsControlChar) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      this.priorityControlQueue.push({ bytes, settleAfterMs, resolve });
+      void this.drainControlWrites();
+    });
+  }
+
+  private schedulePendingSimDrain(delayMs: number): void {
+    const waitMs = Math.max(10, Math.round(delayMs));
+    const targetMs = Date.now() + waitMs;
+    if (this.pendingSimTimer !== null) {
+      if (targetMs >= this.pendingSimTimerTargetMs - 15) return;
+      clearTimeout(this.pendingSimTimer);
+      this.pendingSimTimer = null;
+    }
+    this.pendingSimTimerTargetMs = targetMs;
+    this.pendingSimTimer = setTimeout(() => {
+      this.pendingSimTimer = null;
+      this.pendingSimTimerTargetMs = 0;
+      void this.drainControlWrites();
+    }, waitMs);
+  }
+
+  private async drainControlWrites(): Promise<void> {
+    if (this.controlDrainActive) return;
+    this.controlDrainActive = true;
+    try {
+      while (this.ftmsControlChar) {
+        // 1. Auto-recover FTMS control if the trainer responded Control Not Permitted (0x05)
+        if (this.needsControlReacquire) {
+          const now = Date.now();
+          if (now - this.lastControlReacquireMs >= CONTROL_REACQUIRE_COOLDOWN_MS) {
+            this.needsControlReacquire = false;
+            this.lastControlReacquireMs = now;
+            await this.writeRawToControlPoint(new Uint8Array([0x00])); // Request Control
+            await new Promise((r) => setTimeout(r, 60));
+            if (!this.ftmsControlChar) break;
+            await this.writeRawToControlPoint(new Uint8Array([0x07])); // Start or Resume
+            this.lastSimSentMs = 0;
+            continue;
+          }
+        }
+
+        // 2. Drain lifecycle / ERG / mode-switch priority commands first
+        if (this.priorityControlQueue.length > 0) {
+          const cmd = this.priorityControlQueue.shift()!;
+          await this.writeRawToControlPoint(cmd.bytes);
+          if (cmd.settleAfterMs && cmd.settleAfterMs > 0) {
+            await new Promise((r) => setTimeout(r, cmd.settleAfterMs));
+          }
+          cmd.resolve();
+          continue;
+        }
+
+        // 3. Send at most the single latest pending SIM 0x11 frame, respecting BLE rate limits
+        const simCmd = this.pendingSimCommand;
+        if (!simCmd || this.controlMode !== 'sim') {
+          this.pendingSimCommand = null;
+          break;
+        }
+
+        const now = Date.now();
+        const minIntervalMs = simCmd.urgent
+          ? SIM_URGENT_GRADE_INTERVAL_MS
+          : SIM_MIN_WRITE_INTERVAL_MS;
+        const earliestMs = Math.max(
+          this.lastSimSentMs > 0 ? this.lastSimSentMs + minIntervalMs : 0,
+          this.controlRetryNotBeforeMs
+        );
+        if (now < earliestMs) {
+          this.schedulePendingSimDrain(earliestMs - now);
+          break;
+        }
+
+        // Clear slot before awaiting BLE round-trip so any newer update overwrites cleanly
+        this.pendingSimCommand = null;
+        this.lastAttemptedSimCommand = simCmd;
+        const ok = await this.writeRawToControlPoint(simCmd.bytes);
+        const doneMs = Date.now();
+        if (ok) {
+          this.lastSimSentMs = doneMs;
+          this.lastSentGradeRaw = simCmd.gradeRaw;
+          this.lastSentCrr = simCmd.crr;
+          this.lastSentCwRaw = simCmd.cwRaw;
+          this.controlRetryNotBeforeMs = 0;
+        } else {
+          // Write failed (e.g. transient GATT contention): invalidate lastSent so next tick retries
+          this.lastSentGradeRaw = Number.NaN;
+          this.lastSentCrr = Number.NaN;
+          this.lastSentCwRaw = Number.NaN;
+          this.controlRetryNotBeforeMs = doneMs + CONTROL_WRITE_ERROR_BACKOFF_MS;
+          if (!this.pendingSimCommand && this.controlMode === 'sim') {
+            this.pendingSimCommand = simCmd;
+          }
+          this.schedulePendingSimDrain(CONTROL_WRITE_ERROR_BACKOFF_MS);
+          break;
+        }
+      }
+    } finally {
+      this.controlDrainActive = false;
+    }
   }
 
   public async connectTrainer(): Promise<boolean> {
@@ -401,6 +603,8 @@ export class BluetoothCyclingManager {
 
       device.addEventListener('gattserverdisconnected', () => {
         if (this.trainerDevice === device) {
+          this.flushPriorityQueue();
+          this.resetSimTrackingState();
           this.ftmsControlChar = null;
           this.trainerServer = null;
           this.controlMode = 'sim';
@@ -455,13 +659,18 @@ export class BluetoothCyclingManager {
         // Try FTMS Control Point (0x2AD9) for SIM grade resistance
         try {
           const ctrlChar = await ftmsService.getCharacteristic(BLE_FTMS_CONTROL_POINT);
+          this.resetSimTrackingState();
+          this.lastControlReacquireMs = 0;
           this.ftmsControlChar = ctrlChar;
+          if (typeof ctrlChar.addEventListener === 'function') {
+            ctrlChar.addEventListener('characteristicvaluechanged', this.boundControlPointHandler);
+          }
           try {
             await ctrlChar.startNotifications();
           } catch {
             // Some trainers accept writes without explicit indication subscription
           }
-          await this.writeControlPoint(new Uint8Array([0x00])); // Request Control
+          await this.writeControlPoint(new Uint8Array([0x00]), 60); // Request Control (+ settle)
           await this.writeControlPoint(new Uint8Array([0x07])); // Start or Resume
           supportsSim = true;
         } catch {
@@ -610,6 +819,8 @@ export class BluetoothCyclingManager {
         this.trainerServer.disconnect();
       }
     } catch {}
+    this.flushPriorityQueue();
+    this.resetSimTrackingState();
     this.trainerDevice = null;
     this.trainerServer = null;
     this.ftmsControlChar = null;
@@ -653,6 +864,11 @@ export class BluetoothCyclingManager {
     const clamped = Math.round(Math.max(ERG_MIN_WATTS, Math.min(ERG_MAX_WATTS, safeRaw)));
     this.controlMode = 'erg';
     this.lastSentErgWatts = clamped;
+    this.pendingSimCommand = null;
+    if (this.pendingSimTimer !== null) {
+      clearTimeout(this.pendingSimTimer);
+      this.pendingSimTimer = null;
+    }
     this.emit({ trainerControlMode: 'erg', ergTargetWatts: clamped });
 
     if (
@@ -676,10 +892,7 @@ export class BluetoothCyclingManager {
     const wasErg = this.controlMode === 'erg' || this.lastSentErgWatts !== null;
     this.controlMode = 'sim';
     this.lastSentErgWatts = null;
-    this.lastSentGradeRaw = Number.NaN;
-    this.lastSentCrr = Number.NaN;
-    this.lastSentCwRaw = Number.NaN;
-    this.lastSimSentMs = 0;
+    this.resetSimTrackingState();
 
     if (wasErg || this.state.trainerControlMode === 'erg') {
       this.emit({ trainerControlMode: 'sim', ergTargetWatts: null });
@@ -775,20 +988,24 @@ export class BluetoothCyclingManager {
     if (this.controlMode === 'erg') return;
     if (this.state.trainerStatus !== 'connected' || !this.state.supportsSimControl) return;
 
-    const gradeRaw = Math.round(scaledGradePercent * 100);
+    const gradeRaw = Math.max(
+      -4000,
+      Math.min(4000, Math.round(params.gradeDecimal * 100 * gradeScale * 100))
+    );
     const cwRaw = Math.max(8, Math.min(255, Math.round(effectiveCwKgPerM * 100)));
-    const gradeChanged = Math.abs(gradeRaw - this.lastSentGradeRaw) >= 20; // >= 0.20% grade change
-    const crrChanged = Math.abs(crr - this.lastSentCrr) >= 0.0002;
-    const cwChanged = Math.abs(cwRaw - this.lastSentCwRaw) >= 1; // >= 0.01 kg/m change from drafting or gearing update
-    const heartbeatDue = now - this.lastSimSentMs >= 2000;
+    const gradeDeltaRaw = Number.isNaN(this.lastSentGradeRaw)
+      ? Infinity
+      : Math.abs(gradeRaw - this.lastSentGradeRaw);
+    const gradeChanged = gradeDeltaRaw >= SIM_GRADE_HYSTERESIS_RAW;
+    const crrChanged =
+      Number.isNaN(this.lastSentCrr) || Math.abs(crr - this.lastSentCrr) >= 0.0002;
+    const cwChanged =
+      Number.isNaN(this.lastSentCwRaw) ||
+      Math.abs(cwRaw - this.lastSentCwRaw) >= SIM_CW_HYSTERESIS_RAW;
+    const heartbeatDue =
+      this.lastSimSentMs === 0 || now - this.lastSimSentMs >= SIM_HEARTBEAT_MS;
 
-    if (now - this.lastSimSentMs < 450 && !cwChanged) return;
     if (!gradeChanged && !crrChanged && !cwChanged && !heartbeatDue) return;
-
-    this.lastSimSentMs = now;
-    this.lastSentGradeRaw = gradeRaw;
-    this.lastSentCrr = crr;
-    this.lastSentCwRaw = cwRaw;
 
     const payload = encodeFtmsSimulationParameters({
       gradeDecimal: params.gradeDecimal,
@@ -799,7 +1016,17 @@ export class BluetoothCyclingManager {
       gradeScalePercent: params.gradeScalePercent,
       gearScaleFactor,
     });
-    void this.writeControlPoint(payload);
+
+    // Latest-wins coalescing: always overwrite the single pending SIM slot instead of
+    // stacking stale historical packets in a FIFO queue (prevents multi-second climb lag).
+    this.pendingSimCommand = {
+      bytes: payload,
+      gradeRaw,
+      crr,
+      cwRaw,
+      urgent: gradeDeltaRaw >= SIM_URGENT_GRADE_DELTA_RAW,
+    };
+    void this.drainControlWrites();
   }
 }
 

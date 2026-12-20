@@ -244,4 +244,112 @@ test('BluetoothCyclingManager ERG mode clamps target watts, suppresses SIM 0x11 
   assert.equal(new DataView(writes.at(-1)!.buffer).getInt16(3, true), 500);
 });
 
+test('BluetoothCyclingManager coalesces rapid Cw/grade ramp into latest 10% climb packet without FIFO backlog', async () => {
+  const { BluetoothCyclingManager } = await import('./bluetooth.ts');
+
+  const writes: Uint8Array[] = [];
+  let releaseFirstWrite: (() => void) | null = null;
+  let writeIdx = 0;
+  const mockChar = {
+    writeValueWithResponse: async (data: BufferSource) => {
+      const view =
+        data instanceof ArrayBuffer
+          ? new Uint8Array(data)
+          : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      writes.push(view.slice());
+      writeIdx += 1;
+      if (writeIdx === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstWrite = resolve;
+        });
+      }
+    },
+  };
+
+  const mgr = new BluetoothCyclingManager();
+  mgr.attachTestFtmsControl(mockChar as unknown as Parameters<typeof mgr.attachTestFtmsControl>[0]);
+
+  // Simulate entering a 10% climb on a 46-11 (gearScaleFactor ~ 1.174) with 30 rapid ticks
+  // where both Cw (gearing + drafting) and grade ramp from 0% -> 10% while first BLE write is in flight.
+  for (let step = 0; step <= 30; step++) {
+    mgr.sendSimulationUpdate({
+      gradeDecimal: (step / 30) * 0.10,
+      crr: CRR_TARMAC,
+      draftBenefit: (step % 5) * 0.08,
+      gradeScalePercent: 100,
+      gearScaleFactor: 1.174,
+    });
+  }
+
+  // First write is still in flight; queue must NOT have stacked 30 packets
+  assert.equal(writes.length, 1);
+  assert.equal(new DataView(writes[0].buffer).getInt16(3, true), 0);
+
+  // Release first write and wait past the 200ms urgent grade floor
+  releaseFirstWrite!();
+  await new Promise((r) => setTimeout(r, 260));
+
+  // Should have transmitted ONLY 1 coalesced latest packet at +10.00% (1000), not 30 stale intermediates
+  assert.equal(writes.length, 2, `expected 2 total writes (initial + latest 10%), got ${writes.length}`);
+  assert.equal(new DataView(writes[1].buffer).getInt16(3, true), 1000);
+});
+
+test('BluetoothCyclingManager retries grade after transient GATT error and recovers from Control Not Permitted (0x05)', async () => {
+  const { BluetoothCyclingManager, FTMS_RESPONSE_CODE, FTMS_RESULT_CONTROL_NOT_PERMITTED } = await import(
+    './bluetooth.ts'
+  );
+
+  const writes: Uint8Array[] = [];
+  let failOnce = true;
+  const ctrlListeners: Array<(ev: Event) => void> = [];
+
+  const mockChar = {
+    addEventListener: (_type: string, fn: (ev: Event) => void) => {
+      ctrlListeners.push(fn);
+    },
+    writeValueWithResponse: async (data: BufferSource) => {
+      const view =
+        data instanceof ArrayBuffer
+          ? new Uint8Array(data)
+          : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      if (failOnce && view[0] === 0x11) {
+        failOnce = false;
+        throw new Error('GATT operation already in progress');
+      }
+      writes.push(view.slice());
+    },
+  };
+
+  const mgr = new BluetoothCyclingManager();
+  mgr.attachTestFtmsControl(mockChar as unknown as Parameters<typeof mgr.attachTestFtmsControl>[0]);
+
+  // 1. First 10% write throws transient GATT error -> must automatically retry and succeed
+  mgr.sendSimulationUpdate({
+    gradeDecimal: 0.10,
+    crr: CRR_TARMAC,
+    draftBenefit: 0,
+    gradeScalePercent: 100,
+  });
+
+  await new Promise((r) => setTimeout(r, 220));
+  assert.equal(writes.length, 1, 'failed write should auto-retry and deliver 10% grade');
+  assert.equal(writes[0][0], 0x11);
+  assert.equal(new DataView(writes[0].buffer).getInt16(3, true), 1000);
+
+  // 2. Trainer indicates Control Not Permitted (0x05) -> must send 0x00, 0x07, and replay 0x11 (10%)
+  assert.ok(ctrlListeners.length > 0, 'control point indication listener must be registered');
+  const respBuf = new Uint8Array([FTMS_RESPONSE_CODE, 0x11, FTMS_RESULT_CONTROL_NOT_PERMITTED]);
+  ctrlListeners[0]({ target: { value: new DataView(respBuf.buffer) } } as unknown as Event);
+
+  await new Promise((r) => setTimeout(r, 150));
+  const opcodesAfterRecover = writes.slice(1).map((w) => w[0]);
+  assert.deepEqual(
+    opcodesAfterRecover,
+    [0x00, 0x07, 0x11],
+    `expected Request Control (0x00), Start (0x07), and replayed SIM (0x11), got ${opcodesAfterRecover}`
+  );
+  assert.equal(new DataView(writes.at(-1)!.buffer).getInt16(3, true), 1000);
+});
+
+
 
