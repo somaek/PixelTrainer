@@ -24,15 +24,16 @@ import type {
   TeamOrder,
 } from '../game/types.ts';
 
+export const DOMESTIQUE_INITIAL_SCORE = 75;
 export const PROTECT_MAX_GAP_METERS = 5.0;
 export const PROTECT_GAIN_MAX_GAP_METERS = 5.0;
 export const PROTECT_STEADY_MAX_GAP_METERS = 10.0;
 export const PROTECT_SHIELD_AHEAD_MAX_GAP_METERS = 10.0;
-export const PROTECT_INITIAL_SCORE = 75;
-export const PROTECT_DRAFT_SHIELD_RATE_PER_MIN = 5.0;
-export const PROTECT_ESCORT_RATE_PER_MIN = 2.5;
+export const PROTECT_INITIAL_SCORE = DOMESTIQUE_INITIAL_SCORE;
+export const PROTECT_DRAFT_SHIELD_RATE_PER_MIN = 4.0;
+export const PROTECT_ESCORT_RATE_PER_MIN = 2.0;
 export const PROTECT_STEADY_RATE_PER_MIN = 0.0;
-export const PROTECT_DECAY_RATE_PER_MIN = -6.0;
+export const PROTECT_DECAY_RATE_PER_MIN = -4.0;
 export const LEAD_OUT_WINDOW_KM = 3.0;
 export const LEAD_OUT_DELIVERY_KM = 0.5;
 export const LEAD_OUT_DELIVERY_MAX_RANK = 10;
@@ -55,6 +56,7 @@ export interface DsExecutionTrackerConfig {
   stageJob: StageJob;
   referenceCpWatts: number;
   referenceMaxSprintWatts?: number;
+  protectedLeaderId?: string;
   protectedLeaderRole?: ProtectedLeaderRole;
   protectedLeaderLabel?: string;
 }
@@ -70,8 +72,12 @@ export interface DsExecutionTickSample {
   activeDsOrder?: ActiveDsOrderSnapshot | null;
   activeTrainMode?: SprintTrainMode | null;
   inTrain?: boolean;
+  trainSlotIndex?: number | null;     // 0-based slot in active train (0 = piloting)
+  isPeelingOffTrain?: boolean;
   inBreakaway?: boolean;
   isAttackingOrOffFront?: boolean;
+  isFrontOfGroupPuller?: boolean;     // #1 front pulling position in current group
+  inFrontPullingQueue?: boolean;      // Inside front working line (~12-15m) or rotating off
   gapToProtectedLeaderMeters?: number;
   aheadOfProtectedLeader?: boolean;
   inSameGroupAsProtectedLeader?: boolean;
@@ -79,6 +85,8 @@ export interface DsExecutionTickSample {
   protectedLeaderActive?: boolean;
   protectedLeaderCracked?: boolean;
   protectedLeaderRank?: number;
+  gapToMarkedRivalMeters?: number;
+  gapToBreakawayMeters?: number;
 }
 
 export interface DsExecutionTrackerState {
@@ -86,26 +94,39 @@ export interface DsExecutionTrackerState {
   stageJob: StageJob;
   referenceCpWatts: number;
   referenceMaxSprintWatts: number;
+  protectedLeaderId: string | null;
   protectedLeaderRole: ProtectedLeaderRole;
   protectedLeaderLabel: string;
   totalRaceSeconds: number;
-  // Domestique job windows
-  protectWindowSeconds: number;
-  protectCompliantSeconds: number;
+  // Unified domestique points-per-minute meter (0..100, initial 75)
+  domestiqueScore: number;
+  // Legacy mirror kept equal to domestiqueScore for backward compatibility
   protectScore: number;
+  lastActiveCommandId: string | null;
   lastMeterRatePerMin: number;
   lastMeterTrend: DsMeterTrend;
   lastMeterReason: string;
+  // Diagnostic windows
+  protectWindowSeconds: number;
+  protectCompliantSeconds: number;
   leadOutWindowSeconds: number;
   leadOutCompliantSeconds: number;
   leadOutDeliveredFinal500m: boolean;
   breakawayWindowSeconds: number;
   breakawaySeconds: number;
-  // Live radio directives & trains
+  // Live radio directives & trains (used by Leader role & diagnostics)
   directiveWindowSeconds: number;
   directiveCompliantSeconds: number;
   // Dynamic Earned Free Role (when protected leader cracks late)
   freeRoleUnlocked: boolean;
+  // Smoothed 2.0s EMA derivative telemetry (JSON-serializable primitives only)
+  emaWPrimeDeltaPerSec: number;
+  lastGapToLeaderMeters: number | null;
+  emaGapToLeaderDeltaMps: number;
+  lastGapToMarkedRivalMeters: number | null;
+  emaGapToMarkedRivalDeltaMps: number;
+  lastGapToBreakawayMeters: number | null;
+  emaGapToBreakDeltaMps: number;
   // Effort telemetry for primaryEffortStat inference
   peakPowerWatts: number;
   sprintEffortSeconds: number;
@@ -200,6 +221,10 @@ export function createDsExecutionTracker(
     config.protectedLeaderRole ?? inferProtectedLeaderRole(config.stageJob);
   const protectedLeaderLabel =
     config.protectedLeaderLabel ?? defaultLeaderLabel(protectedLeaderRole);
+  const protectedLeaderId =
+    typeof config.protectedLeaderId === 'string' && config.protectedLeaderId.trim().length > 0
+      ? config.protectedLeaderId
+      : null;
 
   return {
     role: config.role,
@@ -209,15 +234,18 @@ export function createDsExecutionTracker(
       refCp * 1.8,
       config.referenceMaxSprintWatts ?? refCp * 2.8
     ),
+    protectedLeaderId,
     protectedLeaderRole,
     protectedLeaderLabel,
     totalRaceSeconds: 0,
-    protectWindowSeconds: 0,
-    protectCompliantSeconds: 0,
-    protectScore: PROTECT_INITIAL_SCORE,
+    domestiqueScore: DOMESTIQUE_INITIAL_SCORE,
+    protectScore: DOMESTIQUE_INITIAL_SCORE,
+    lastActiveCommandId: null,
     lastMeterRatePerMin: 0,
     lastMeterTrend: 'steady',
     lastMeterReason: '',
+    protectWindowSeconds: 0,
+    protectCompliantSeconds: 0,
     leadOutWindowSeconds: 0,
     leadOutCompliantSeconds: 0,
     leadOutDeliveredFinal500m: false,
@@ -226,6 +254,13 @@ export function createDsExecutionTracker(
     directiveWindowSeconds: 0,
     directiveCompliantSeconds: 0,
     freeRoleUnlocked: false,
+    emaWPrimeDeltaPerSec: 0,
+    lastGapToLeaderMeters: null,
+    emaGapToLeaderDeltaMps: 0,
+    lastGapToMarkedRivalMeters: null,
+    emaGapToMarkedRivalDeltaMps: 0,
+    lastGapToBreakawayMeters: null,
+    emaGapToBreakDeltaMps: 0,
     peakPowerWatts: 0,
     sprintEffortSeconds: 0,
     anaerobicSeconds: 0,
@@ -238,7 +273,8 @@ export function createDsExecutionTracker(
 
 /**
  * Safely hydrates a saved DsExecutionTrackerState from IndexedDB or cloudSync,
- * stripping legacy Go Rogue properties (`wentRogue`, `rogueSeconds`, `rogueContextOrder`).
+ * migrating legacy `protectScore`-only saves to `domestiqueScore` and stripping
+ * legacy Go Rogue properties (`wentRogue`, `rogueSeconds`, `rogueContextOrder`).
  */
 export function sanitizeDsExecutionTrackerState(
   raw: unknown
@@ -256,6 +292,8 @@ export function sanitizeDsExecutionTrackerState(
 
   const num = (v: unknown, fallback = 0) =>
     typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  const optNum = (v: unknown): number | null =>
+    typeof v === 'number' && Number.isFinite(v) ? v : null;
   const bool = (v: unknown) => Boolean(v);
   const protectedLeaderRole: ProtectedLeaderRole =
     r.protectedLeaderRole === 'secondary-leader' ||
@@ -269,7 +307,12 @@ export function sanitizeDsExecutionTrackerState(
   const fallbackProtectScore =
     protectWindowSeconds > 0
       ? clamp((protectCompliantSeconds / protectWindowSeconds) * 100, 0, 100)
-      : PROTECT_INITIAL_SCORE;
+      : DOMESTIQUE_INITIAL_SCORE;
+  const domestiqueScore = clamp(
+    num(r.domestiqueScore, num(r.protectScore, fallbackProtectScore)),
+    0,
+    100
+  );
   const rawTrend = r.lastMeterTrend;
   const lastMeterTrend: DsMeterTrend =
     rawTrend === 'fast-up' || rawTrend === 'up' || rawTrend === 'steady' || rawTrend === 'down'
@@ -284,18 +327,27 @@ export function sanitizeDsExecutionTrackerState(
       180,
       num(r.referenceMaxSprintWatts, Math.max(100, r.referenceCpWatts) * 2.8)
     ),
+    protectedLeaderId:
+      typeof r.protectedLeaderId === 'string' && r.protectedLeaderId.trim().length > 0
+        ? r.protectedLeaderId
+        : null,
     protectedLeaderRole,
     protectedLeaderLabel:
       typeof r.protectedLeaderLabel === 'string' && r.protectedLeaderLabel.trim().length > 0
         ? r.protectedLeaderLabel
         : defaultLeaderLabel(protectedLeaderRole),
     totalRaceSeconds: Math.max(0, num(r.totalRaceSeconds)),
-    protectWindowSeconds,
-    protectCompliantSeconds,
-    protectScore: clamp(num(r.protectScore, fallbackProtectScore), 0, 100),
+    domestiqueScore,
+    protectScore: domestiqueScore,
+    lastActiveCommandId:
+      typeof r.lastActiveCommandId === 'string' && r.lastActiveCommandId.trim().length > 0
+        ? r.lastActiveCommandId
+        : null,
     lastMeterRatePerMin: num(r.lastMeterRatePerMin, 0),
     lastMeterTrend,
     lastMeterReason: typeof r.lastMeterReason === 'string' ? r.lastMeterReason : '',
+    protectWindowSeconds,
+    protectCompliantSeconds,
     leadOutWindowSeconds: Math.max(0, num(r.leadOutWindowSeconds)),
     leadOutCompliantSeconds: Math.max(0, num(r.leadOutCompliantSeconds)),
     leadOutDeliveredFinal500m: bool(r.leadOutDeliveredFinal500m),
@@ -304,6 +356,13 @@ export function sanitizeDsExecutionTrackerState(
     directiveWindowSeconds: Math.max(0, num(r.directiveWindowSeconds)),
     directiveCompliantSeconds: Math.max(0, num(r.directiveCompliantSeconds)),
     freeRoleUnlocked: bool(r.freeRoleUnlocked),
+    emaWPrimeDeltaPerSec: num(r.emaWPrimeDeltaPerSec, 0),
+    lastGapToLeaderMeters: optNum(r.lastGapToLeaderMeters),
+    emaGapToLeaderDeltaMps: num(r.emaGapToLeaderDeltaMps, 0),
+    lastGapToMarkedRivalMeters: optNum(r.lastGapToMarkedRivalMeters),
+    emaGapToMarkedRivalDeltaMps: num(r.emaGapToMarkedRivalDeltaMps, 0),
+    lastGapToBreakawayMeters: optNum(r.lastGapToBreakawayMeters),
+    emaGapToBreakDeltaMps: num(r.emaGapToBreakDeltaMps, 0),
     peakPowerWatts: Math.max(0, num(r.peakPowerWatts)),
     sprintEffortSeconds: Math.max(0, num(r.sprintEffortSeconds)),
     anaerobicSeconds: Math.max(0, num(r.anaerobicSeconds)),
@@ -383,6 +442,313 @@ function evaluateDirectiveComplianceTick(
   }
 }
 
+function rateToTrend(ratePerMin: number): DsMeterTrend {
+  if (ratePerMin >= 4.0) return 'fast-up';
+  if (ratePerMin > 0.05) return 'up';
+  if (ratePerMin < -0.05) return 'down';
+  return 'steady';
+}
+
+function updateEmaDerivative(
+  prevEma: number,
+  prevValue: number | null,
+  nextValue: number | undefined,
+  dtSeconds: number,
+  tauSeconds = 2.0
+): { nextValue: number | null; nextEma: number } {
+  if (nextValue === undefined || !Number.isFinite(nextValue)) {
+    return { nextValue: prevValue, nextEma: prevEma };
+  }
+  if (prevValue === null) {
+    return { nextValue, nextEma: prevEma };
+  }
+  const inst = (nextValue - prevValue) / dtSeconds;
+  const alpha = 1 - Math.exp(-dtSeconds / tauSeconds);
+  return {
+    nextValue,
+    nextEma: prevEma + alpha * (inst - prevEma),
+  };
+}
+
+function evaluateUnifiedDomestiqueCommand(params: {
+  state: DsExecutionTrackerState;
+  sample: DsExecutionTickSample;
+  pctCp: number;
+  draftEfficiency: number;
+  wPrimeFraction: number | null;
+  gapToLeader: number | undefined;
+  emaWPrimeDeltaPerSec: number;
+  emaGapToLeaderDeltaMps: number;
+  emaGapToMarkedRivalDeltaMps: number;
+  emaGapToBreakDeltaMps: number;
+}): { ratePerMin: number; reason: string } {
+  const {
+    state,
+    sample,
+    pctCp,
+    draftEfficiency,
+    wPrimeFraction,
+    gapToLeader,
+    emaWPrimeDeltaPerSec,
+    emaGapToLeaderDeltaMps,
+    emaGapToMarkedRivalDeltaMps,
+    emaGapToBreakDeltaMps,
+  } = params;
+
+  const orderId = sample.activeDsOrder?.id ?? null;
+  const leaderLabel = state.protectedLeaderLabel || 'L1';
+  const sameGroup = sample.inSameGroupAsProtectedLeader ?? true;
+  const isFront =
+    sample.isFrontOfGroupPuller === true ||
+    (sample.isFrontOfGroupPuller === undefined && draftEfficiency < 0.25 && pctCp >= 0.85);
+  const inQueueForControl =
+    sample.inFrontPullingQueue === true ||
+    (sample.inFrontPullingQueue === undefined &&
+      (orderId === 'control-queue' || orderId === 'control-rotating-off') &&
+      draftEfficiency >= 0.2);
+  const inQueueForChase =
+    sample.inFrontPullingQueue === true ||
+    (sample.inFrontPullingQueue === undefined &&
+      (orderId === 'chase-coalition-queue' ||
+        orderId === 'chase-panic-queue' ||
+        orderId === 'chase-rotating-off') &&
+      draftEfficiency >= 0.2);
+
+  // 1. Neutral
+  if (
+    orderId === 'neutral-rollout' ||
+    sample.isNeutralized ||
+    sample.activeTeamOrder === 'warmup'
+  ) {
+    return { ratePerMin: 0.0, reason: 'NEUTRAL' };
+  }
+
+  // 2. W' Recovery
+  if (
+    orderId === 'bonk-recover' ||
+    orderId === 'wprime-recover' ||
+    orderId === 'breakaway-prep'
+  ) {
+    if (
+      emaWPrimeDeltaPerSec > 0.0005 ||
+      (wPrimeFraction !== null && wPrimeFraction >= 0.99 && pctCp <= 0.72)
+    ) {
+      return { ratePerMin: 1.0, reason: "RECHARGING W'" };
+    }
+    if (emaWPrimeDeltaPerSec < -0.0005) {
+      return { ratePerMin: -2.0, reason: "BURNING W'" };
+    }
+    return { ratePerMin: 0.0, reason: "HOLDING W'" };
+  }
+
+  // 3. Hold Wheel (zero !sameGroup penalty)
+  if (orderId === 'second-half-hold-g1') {
+    if (draftEfficiency >= 0.25 && !sample.isAttackingOrOffFront) {
+      return { ratePerMin: 1.0, reason: 'IN DRAFT' };
+    }
+    if (draftEfficiency >= 0.15 && !sample.isAttackingOrOffFront) {
+      return { ratePerMin: 0.0, reason: 'GET DRAFT' };
+    }
+    return { ratePerMin: -1.0, reason: 'EXPOSED' };
+  }
+
+  // 4. Drop Back / Wait
+  if (orderId === 'drop-back-protector' || orderId === 'wait-35m-leader') {
+    if (emaGapToLeaderDeltaMps <= 0.3) {
+      return { ratePerMin: 0.0, reason: `WAITING FOR ${leaderLabel}` };
+    }
+    return { ratePerMin: -2.0, reason: 'PULLING AWAY' };
+  }
+
+  // 5. Bridge Up to L1
+  if (orderId === 'second-half-rescue-bridge' || orderId === 'bridge-to-leader') {
+    if (emaGapToLeaderDeltaMps < -0.3) {
+      return { ratePerMin: 2.0, reason: `CLOSING TO ${leaderLabel}` };
+    }
+    if (emaGapToLeaderDeltaMps <= 0.3) {
+      return { ratePerMin: 0.0, reason: 'HOLDING GAP' };
+    }
+    return { ratePerMin: -2.0, reason: `LOSING ${leaderLabel}` };
+  }
+
+  // 8. Control Paceline
+  if (
+    orderId === 'protect-controlling-pull' ||
+    orderId === 'control-pull-front' ||
+    orderId === 'control-mtn-tempo' ||
+    orderId === 'control-gatekeep-pull' ||
+    orderId === 'control-queue' ||
+    orderId === 'control-rotating-off' ||
+    orderId === 'chase-caught-settle'
+  ) {
+    if (isFront) return { ratePerMin: 8.0, reason: 'CONTROL #1' };
+    if (inQueueForControl) return { ratePerMin: 4.0, reason: 'CONTROL LINE' };
+    if (orderId === 'control-rotating-off') return { ratePerMin: 0.0, reason: 'ROTATING OFF' };
+    return { ratePerMin: -4.0, reason: 'JOIN LINE' };
+  }
+
+  // 9. Chase Paceline
+  if (
+    orderId === 'chase-coalition-pull' ||
+    orderId === 'chase-coalition-queue' ||
+    orderId === 'chase-panic-pull' ||
+    orderId === 'chase-panic-queue' ||
+    orderId === 'chase-rotating-off'
+  ) {
+    if (isFront) return { ratePerMin: 10.0, reason: 'CHASE #1' };
+    if (inQueueForChase) return { ratePerMin: 6.0, reason: 'CHASE LINE' };
+    if (orderId === 'chase-rotating-off') return { ratePerMin: 0.0, reason: 'ROTATING OFF' };
+    return { ratePerMin: -6.0, reason: 'JOIN CHASE' };
+  }
+
+  // 10. Sprint / Mountain Train
+  if (
+    orderId === 'train-pilot' ||
+    orderId === 'train-slot' ||
+    orderId === 'train-peel-off' ||
+    (orderId === null &&
+      (sample.activeTrainMode != null || sample.inTrain || sample.isPeelingOffTrain))
+  ) {
+    if (sample.isPeelingOffTrain || orderId === 'train-peel-off') {
+      return { ratePerMin: 0.0, reason: 'PEELING OFF' };
+    }
+    if (
+      sample.inTrain &&
+      (sample.trainSlotIndex === 0 ||
+        (sample.trainSlotIndex === undefined && orderId === 'train-pilot'))
+    ) {
+      return { ratePerMin: 12.0, reason: 'PILOTING' };
+    }
+    if (sample.inTrain) {
+      return { ratePerMin: 6.0, reason: 'IN TRAIN' };
+    }
+    return { ratePerMin: -6.0, reason: 'JOIN TRAIN' };
+  }
+
+  // 11. Breakaway
+  if (
+    orderId === 'breakaway-pull-escape' ||
+    (orderId === null && state.stageJob === 'breakaway' && sample.inBreakaway)
+  ) {
+    if (sample.inBreakaway && isFront) return { ratePerMin: 8.0, reason: 'BREAK PULL' };
+    if (sample.inBreakaway) return { ratePerMin: 4.0, reason: 'IN BREAK' };
+    return { ratePerMin: -4.0, reason: 'DROPPED' };
+  }
+  if (
+    orderId === 'break-launch' ||
+    orderId === 'break-bridge' ||
+    orderId === 'breakaway-launch' ||
+    orderId === 'breakaway-bridge' ||
+    (orderId === null && state.stageJob === 'breakaway')
+  ) {
+    const isLaunch = orderId === 'break-launch' || orderId === 'breakaway-launch';
+    if (
+      sample.inBreakaway ||
+      sample.isAttackingOrOffFront ||
+      (sample.gapToBreakawayMeters !== undefined && emaGapToBreakDeltaMps < -0.3)
+    ) {
+      return {
+        ratePerMin: 8.0,
+        reason: sample.inBreakaway ? 'IN BREAK' : isLaunch ? 'OFF FRONT' : 'BRIDGING',
+      };
+    }
+    if (
+      pctCp >= 0.85 ||
+      (sample.gapToBreakawayMeters !== undefined && emaGapToBreakDeltaMps <= 0.3)
+    ) {
+      return { ratePerMin: 0.0, reason: 'HOLDING' };
+    }
+    return { ratePerMin: -4.0, reason: 'ATTACK / BRIDGE' };
+  }
+
+  // 12. Mark Rival
+  if (
+    orderId === 'mark-rival-attack' ||
+    orderId === 'mark-rival-bridge' ||
+    orderId === 'mark-rival-shadow' ||
+    (orderId === null && (state.stageJob === 'mark-gc' || state.stageJob === 'mark-kom'))
+  ) {
+    const gapRival = sample.gapToMarkedRivalMeters;
+    if (gapRival === undefined) {
+      if (draftEfficiency >= 0.25) return { ratePerMin: 2.0, reason: 'SHADOWING' };
+      return { ratePerMin: -4.0, reason: 'RIVAL GONE' };
+    }
+    if (
+      emaGapToMarkedRivalDeltaMps < -0.3 ||
+      (orderId === 'mark-rival-attack' &&
+        gapRival <= 8 &&
+        (pctCp >= 1.0 || sample.isAttackingOrOffFront))
+    ) {
+      return { ratePerMin: 4.0, reason: 'MARKING' };
+    }
+    if (gapRival <= 10 && (orderId !== 'mark-rival-shadow' || draftEfficiency >= 0.2)) {
+      return { ratePerMin: 2.0, reason: 'SHADOWING' };
+    }
+    if (gapRival <= 20) {
+      return { ratePerMin: 0.0, reason: 'HOLD RIVAL' };
+    }
+    return { ratePerMin: -4.0, reason: 'RIVAL GONE' };
+  }
+
+  // 13. Go For Win
+  if (orderId === 'win-conserve') {
+    if (draftEfficiency >= 0.25 && !sample.isAttackingOrOffFront) {
+      return { ratePerMin: 1.0, reason: 'CONSERVING' };
+    }
+    if (draftEfficiency >= 0.15 && !sample.isAttackingOrOffFront) {
+      return { ratePerMin: 0.0, reason: 'GET DRAFT' };
+    }
+    return { ratePerMin: -1.0, reason: 'EXPOSED' };
+  }
+  if (
+    orderId === 'win-finale-sprint' ||
+    orderId === 'win-finale-bridge' ||
+    orderId === 'win-finale-escape-pull' ||
+    orderId === 'win-finale-attack'
+  ) {
+    if (
+      sample.isAttackingOrOffFront ||
+      sample.isFrontOfGroupPuller ||
+      pctCp >= 1.05 ||
+      (sample.gapToBreakawayMeters !== undefined && emaGapToBreakDeltaMps < -0.3)
+    ) {
+      return { ratePerMin: 4.0, reason: 'FINALE PUSH' };
+    }
+    if (pctCp >= 0.8 || draftEfficiency >= 0.25) {
+      return { ratePerMin: 0.0, reason: 'HOLDING' };
+    }
+    return { ratePerMin: -2.0, reason: 'PASSIVE' };
+  }
+
+  // 6. Protect & Escort L1
+  if (
+    orderId === 'protect-escort' ||
+    (orderId === null && isProtectStageJob(state.stageJob) && !sample.inTrain)
+  ) {
+    if (!sameGroup) return { ratePerMin: -4.0, reason: 'SPLIT GROUP' };
+    if (sample.isAttackingOrOffFront || sample.inBreakaway) {
+      return { ratePerMin: -4.0, reason: 'OFF FRONT' };
+    }
+    if (gapToLeader === undefined || gapToLeader > PROTECT_STEADY_MAX_GAP_METERS) {
+      return { ratePerMin: -4.0, reason: 'GAP >10m' };
+    }
+    if (gapToLeader > PROTECT_GAIN_MAX_GAP_METERS) {
+      return { ratePerMin: 0.0, reason: 'HOLD 5-10m' };
+    }
+    if (sample.aheadOfProtectedLeader && sample.protectedLeaderInPlayerDraft) {
+      return { ratePerMin: 4.0, reason: `${leaderLabel} IN DRAFT` };
+    }
+    return { ratePerMin: 2.0, reason: 'ESCORT <=5m' };
+  }
+
+  // 7. Default Escort
+  if (!sameGroup) return { ratePerMin: -4.0, reason: 'SPLIT GROUP' };
+  if (gapToLeader !== undefined && gapToLeader <= PROTECT_STEADY_MAX_GAP_METERS) {
+    return { ratePerMin: 2.0, reason: 'NEAR LEADER' };
+  }
+  return { ratePerMin: -4.0, reason: 'GAP >10m' };
+}
+
 export function stepDsExecutionTracker(
   state: DsExecutionTrackerState,
   sample: DsExecutionTickSample,
@@ -406,6 +772,7 @@ export function stepDsExecutionTracker(
     }
     return {
       ...state,
+      lastActiveCommandId: sample.activeDsOrder?.id ?? 'neutral-rollout',
       lastMeterRatePerMin: 0,
       lastMeterTrend: 'steady',
       lastMeterReason: 'NEUTRAL',
@@ -417,31 +784,66 @@ export function stepDsExecutionTracker(
   const draftEfficiency = clamp(sample.draftEfficiency ?? 0, 0, 1);
   const gradePct = sample.gradePct ?? 0;
   const gapToLeader =
-    sample.gapToProtectedLeaderMeters !== undefined
+    sample.gapToProtectedLeaderMeters !== undefined &&
+    Number.isFinite(sample.gapToProtectedLeaderMeters)
       ? Math.abs(sample.gapToProtectedLeaderMeters)
       : undefined;
 
-  // --- Telemetry accumulation for primaryEffortStat ---
+  // --- Telemetry accumulation for primaryEffortStat + 2.0s EMA derivatives ---
   const peakPowerWatts = Math.max(state.peakPowerWatts, powerWatts);
   const sprintEffortSeconds =
     state.sprintEffortSeconds + (pctCp >= 1.45 ? dtSeconds : 0);
 
   let wPrimeDepletedTotal = state.wPrimeDepletedTotal;
-  let lastWPrimeFraction = state.lastWPrimeFraction;
-  if (sample.wPrimeFraction !== undefined && Number.isFinite(sample.wPrimeFraction)) {
-    const clampedW = clamp(sample.wPrimeFraction, 0, 1);
-    if (lastWPrimeFraction !== null && clampedW < lastWPrimeFraction) {
-      wPrimeDepletedTotal += lastWPrimeFraction - clampedW;
-    }
-    lastWPrimeFraction = clampedW;
+  const wPrimeEma = updateEmaDerivative(
+    state.emaWPrimeDeltaPerSec,
+    state.lastWPrimeFraction,
+    sample.wPrimeFraction !== undefined && Number.isFinite(sample.wPrimeFraction)
+      ? clamp(sample.wPrimeFraction, 0, 1)
+      : undefined,
+    dtSeconds
+  );
+  if (
+    wPrimeEma.nextValue !== null &&
+    state.lastWPrimeFraction !== null &&
+    wPrimeEma.nextValue < state.lastWPrimeFraction
+  ) {
+    wPrimeDepletedTotal += state.lastWPrimeFraction - wPrimeEma.nextValue;
   }
+  const lastWPrimeFraction = wPrimeEma.nextValue;
+  const emaWPrimeDeltaPerSec = wPrimeEma.nextEma;
+
+  const leaderGapEma = updateEmaDerivative(
+    state.emaGapToLeaderDeltaMps,
+    state.lastGapToLeaderMeters,
+    gapToLeader,
+    dtSeconds
+  );
+  const rivalGapEma = updateEmaDerivative(
+    state.emaGapToMarkedRivalDeltaMps,
+    state.lastGapToMarkedRivalMeters,
+    sample.gapToMarkedRivalMeters !== undefined &&
+      Number.isFinite(sample.gapToMarkedRivalMeters)
+      ? Math.abs(sample.gapToMarkedRivalMeters)
+      : undefined,
+    dtSeconds
+  );
+  const breakGapEma = updateEmaDerivative(
+    state.emaGapToBreakDeltaMps,
+    state.lastGapToBreakawayMeters,
+    sample.gapToBreakawayMeters !== undefined &&
+      Number.isFinite(sample.gapToBreakawayMeters)
+      ? Math.abs(sample.gapToBreakawayMeters)
+      : undefined,
+    dtSeconds
+  );
 
   const anaerobicThisTick =
     pctCp >= 1.15 || (lastWPrimeFraction !== null && lastWPrimeFraction <= 0.65);
   const anaerobicSeconds = state.anaerobicSeconds + (anaerobicThisTick ? dtSeconds : 0);
 
   const thresholdClimbingThisTick =
-    (pctCp >= 0.85 && pctCp < 1.15) || (gradePct >= 4.0 && pctCp >= 0.80);
+    (pctCp >= 0.85 && pctCp < 1.15) || (gradePct >= 4.0 && pctCp >= 0.8);
   const thresholdClimbingSeconds =
     state.thresholdClimbingSeconds + (thresholdClimbingThisTick ? dtSeconds : 0);
 
@@ -458,13 +860,13 @@ export function stepDsExecutionTracker(
     freeRoleUnlocked = true;
   }
 
-  // --- Domestique Job Compliance Windows ---
-  let protectWindowSeconds = state.protectWindowSeconds;
-  let protectCompliantSeconds = state.protectCompliantSeconds;
-  let protectScore = state.protectScore;
+  // --- Unified Domestique Meter & Diagnostic Windows ---
+  let domestiqueScore = state.domestiqueScore;
   let lastMeterRatePerMin = 0;
   let lastMeterTrend: DsMeterTrend = 'steady';
   let lastMeterReason = '';
+  let protectWindowSeconds = state.protectWindowSeconds;
+  let protectCompliantSeconds = state.protectCompliantSeconds;
   let leadOutWindowSeconds = state.leadOutWindowSeconds;
   let leadOutCompliantSeconds = state.leadOutCompliantSeconds;
   let leadOutDeliveredFinal500m = state.leadOutDeliveredFinal500m;
@@ -472,54 +874,42 @@ export function stepDsExecutionTracker(
   let breakawaySeconds = state.breakawaySeconds;
 
   const leaderActive = sample.protectedLeaderActive ?? true;
+  const lastActiveCommandId = sample.activeDsOrder?.id ?? null;
 
   if (state.role === 'domestique') {
     if (freeRoleUnlocked) {
       lastMeterRatePerMin = 0;
       lastMeterTrend = 'steady';
       lastMeterReason = 'FREE ROLE';
-    } else if (isProtectStageJob(state.stageJob) && leaderActive) {
-      protectWindowSeconds += dtSeconds;
-      const sameGroup = sample.inSameGroupAsProtectedLeader ?? true;
-      const offFront = Boolean(sample.isAttackingOrOffFront || sample.inBreakaway);
+    } else {
+      const evaluated = evaluateUnifiedDomestiqueCommand({
+        state,
+        sample,
+        pctCp,
+        draftEfficiency,
+        wPrimeFraction: lastWPrimeFraction,
+        gapToLeader,
+        emaWPrimeDeltaPerSec,
+        emaGapToLeaderDeltaMps: leaderGapEma.nextEma,
+        emaGapToMarkedRivalDeltaMps: rivalGapEma.nextEma,
+        emaGapToBreakDeltaMps: breakGapEma.nextEma,
+      });
+      lastMeterRatePerMin = evaluated.ratePerMin;
+      lastMeterTrend = rateToTrend(evaluated.ratePerMin);
+      lastMeterReason = evaluated.reason;
 
-      if (!sameGroup) {
-        lastMeterRatePerMin = PROTECT_DECAY_RATE_PER_MIN;
-        lastMeterTrend = 'down';
-        lastMeterReason = 'SPLIT GROUP';
-      } else if (offFront) {
-        lastMeterRatePerMin = PROTECT_DECAY_RATE_PER_MIN;
-        lastMeterTrend = 'down';
-        lastMeterReason = 'OFF FRONT';
-      } else if (gapToLeader === undefined || gapToLeader > PROTECT_STEADY_MAX_GAP_METERS) {
-        lastMeterRatePerMin = PROTECT_DECAY_RATE_PER_MIN;
-        lastMeterTrend = 'down';
-        lastMeterReason = 'GAP >10m';
-      } else if (gapToLeader > PROTECT_GAIN_MAX_GAP_METERS) {
-        lastMeterRatePerMin = PROTECT_STEADY_RATE_PER_MIN;
-        lastMeterTrend = 'steady';
-        lastMeterReason = 'HOLD 5–10m';
-      } else {
-        const leaderInDraft = Boolean(
-          sample.aheadOfProtectedLeader && sample.protectedLeaderInPlayerDraft
-        );
-        if (leaderInDraft) {
-          lastMeterRatePerMin = PROTECT_DRAFT_SHIELD_RATE_PER_MIN;
-          lastMeterTrend = 'fast-up';
-          lastMeterReason = 'IN YOUR DRAFT';
-        } else {
-          lastMeterRatePerMin = PROTECT_ESCORT_RATE_PER_MIN;
-          lastMeterTrend = 'up';
-          lastMeterReason = 'ESCORT ≤5m';
-        }
-        protectCompliantSeconds += dtSeconds;
-      }
-
-      protectScore = clamp(
-        protectScore + (lastMeterRatePerMin / 60) * dtSeconds,
+      domestiqueScore = clamp(
+        domestiqueScore + (lastMeterRatePerMin / 60) * dtSeconds,
         0,
         100
       );
+
+      if (isProtectStageJob(state.stageJob) && leaderActive) {
+        protectWindowSeconds += dtSeconds;
+        if (lastMeterRatePerMin > 0) {
+          protectCompliantSeconds += dtSeconds;
+        }
+      }
     }
 
     const inLeadOutMode =
@@ -532,15 +922,6 @@ export function stepDsExecutionTracker(
         const reasonableGap = gapToLeader === undefined || gapToLeader <= 25;
         if (positionedAhead && reasonableGap) {
           leadOutCompliantSeconds += dtSeconds;
-          if (!isProtectStageJob(state.stageJob)) {
-            lastMeterRatePerMin = 3.0;
-            lastMeterTrend = 'up';
-            lastMeterReason = 'LEAD-OUT';
-          }
-        } else if (!isProtectStageJob(state.stageJob)) {
-          lastMeterRatePerMin = -6.0;
-          lastMeterTrend = 'down';
-          lastMeterReason = 'GET AHEAD';
         }
       }
       if (
@@ -556,18 +937,11 @@ export function stepDsExecutionTracker(
       breakawayWindowSeconds += dtSeconds;
       if (sample.inBreakaway === true) {
         breakawaySeconds += dtSeconds;
-        lastMeterRatePerMin = 3.0;
-        lastMeterTrend = 'up';
-        lastMeterReason = 'IN BREAK';
-      } else {
-        lastMeterRatePerMin = -4.0;
-        lastMeterTrend = 'down';
-        lastMeterReason = 'JOIN BREAK';
       }
     }
   }
 
-  // --- Live Radio Directive & Train Compliance ---
+  // --- Directive Diagnostics (used by Leader role grading & debriefs) ---
   let directiveWindowSeconds = state.directiveWindowSeconds;
   let directiveCompliantSeconds = state.directiveCompliantSeconds;
 
@@ -581,36 +955,26 @@ export function stepDsExecutionTracker(
 
   if (hasActiveDirective && !freeRoleUnlocked) {
     directiveWindowSeconds += dtSeconds;
-    const directiveCompliant = evaluateDirectiveComplianceTick(sample, pctCp);
+    const directiveCompliant =
+      state.role === 'domestique'
+        ? lastMeterRatePerMin >= 0
+        : evaluateDirectiveComplianceTick(sample, pctCp);
     if (directiveCompliant) {
       directiveCompliantSeconds += dtSeconds;
-    }
-    if (
-      state.role === 'domestique' &&
-      !isProtectStageJob(state.stageJob) &&
-      lastMeterReason === ''
-    ) {
-      if (directiveCompliant) {
-        lastMeterRatePerMin = 2.0;
-        lastMeterTrend = 'up';
-        lastMeterReason = 'ON ORDERS';
-      } else {
-        lastMeterRatePerMin = -6.0;
-        lastMeterTrend = 'down';
-        lastMeterReason = 'OFF ORDERS';
-      }
     }
   }
 
   return {
     ...state,
     totalRaceSeconds: state.totalRaceSeconds + dtSeconds,
-    protectWindowSeconds,
-    protectCompliantSeconds,
-    protectScore,
+    domestiqueScore,
+    protectScore: domestiqueScore,
+    lastActiveCommandId,
     lastMeterRatePerMin,
     lastMeterTrend,
     lastMeterReason,
+    protectWindowSeconds,
+    protectCompliantSeconds,
     leadOutWindowSeconds,
     leadOutCompliantSeconds,
     leadOutDeliveredFinal500m,
@@ -619,6 +983,13 @@ export function stepDsExecutionTracker(
     directiveWindowSeconds,
     directiveCompliantSeconds,
     freeRoleUnlocked,
+    emaWPrimeDeltaPerSec,
+    lastGapToLeaderMeters: leaderGapEma.nextValue,
+    emaGapToLeaderDeltaMps: leaderGapEma.nextEma,
+    lastGapToMarkedRivalMeters: rivalGapEma.nextValue,
+    emaGapToMarkedRivalDeltaMps: rivalGapEma.nextEma,
+    lastGapToBreakawayMeters: breakGapEma.nextValue,
+    emaGapToBreakDeltaMps: breakGapEma.nextEma,
     peakPowerWatts,
     sprintEffortSeconds,
     anaerobicSeconds,
@@ -854,13 +1225,10 @@ export function gradeRaceExecution(
       ? outcome.protectedLeaderFinishRank <= targetRank
       : null;
 
-  const protectCompliance =
-    state.protectWindowSeconds > 0
-      ? clamp(state.protectScore / 100, 0, 1)
-      : null;
+  const unifiedCompliance = clamp(state.domestiqueScore / 100, 0, 1);
 
   if (state.freeRoleUnlocked) {
-    const preCrackLoyalty = protectCompliance ?? directiveCompliance ?? 0.85;
+    const preCrackLoyalty = unifiedCompliance;
     const overperformance = expectedRank - finishRank;
 
     const cappedOverperf =
@@ -933,36 +1301,28 @@ export function gradeRaceExecution(
   }
 
   // -------------------------------------------------------------------------
-  // PATH C: Domestique — Continuous Compliance Meter + Leader Delivery + Result
+  // PATH C: Domestique — Unified Points-Per-Minute Meter + Leader Delivery + Result
   // -------------------------------------------------------------------------
-  let jobCompliance = directiveCompliance ?? 0.75;
-  let jobSummaryNote = '';
+  const leadOutDeliveryBonus =
+    state.stageJob === 'lead-out' && state.leadOutDeliveredFinal500m ? 0.12 : 0;
+  const combinedCompliance = clamp(unifiedCompliance + leadOutDeliveryBonus, 0, 1);
 
+  let jobSummaryNote = '';
   if (isProtectStageJob(state.stageJob)) {
-    jobCompliance = protectCompliance ?? directiveCompliance ?? 0.7;
-    jobSummaryNote = `Shielded ${state.protectedLeaderLabel} for ${Math.round(jobCompliance * 100)}% of the race`;
+    jobSummaryNote = `Shielded ${state.protectedLeaderLabel} with ${Math.round(combinedCompliance * 100)}% domestique meter`;
   } else if (state.stageJob === 'lead-out') {
     const windowRatio =
       state.leadOutWindowSeconds > 0
         ? clamp(state.leadOutCompliantSeconds / state.leadOutWindowSeconds, 0, 1)
         : 0;
-    const deliveryComponent = state.leadOutDeliveredFinal500m ? 1.0 : 0.0;
-    jobCompliance = windowRatio * 0.6 + deliveryComponent * 0.4;
     jobSummaryNote = state.leadOutDeliveredFinal500m
       ? `Delivered ${state.protectedLeaderLabel} into the final 500 m top 10 (${Math.round(windowRatio * 100)}% final 3 km control)`
       : `Held final-3 km lead-out position ${Math.round(windowRatio * 100)}% of the window`;
   } else if (state.stageJob === 'breakaway') {
-    const timeTarget = Math.max(60, state.totalRaceSeconds * 0.35);
-    const timeRatio = clamp(state.breakawaySeconds / timeTarget, 0, 1);
-    const bannerRatio = clamp(bannerPoints / 10, 0, 1);
-    jobCompliance = timeRatio * 0.75 + bannerRatio * 0.25;
     jobSummaryNote = `Spent ${Math.round(state.breakawaySeconds / 60)} min in the breakaway (${bannerPoints} banner pts)`;
   } else {
-    jobSummaryNote = `Executed ${state.stageJob} orders at ${Math.round(jobCompliance * 100)}% compliance`;
+    jobSummaryNote = `Executed ${state.stageJob} orders with ${Math.round(combinedCompliance * 100)}% domestique meter`;
   }
-
-  const effectiveDirectiveCompliance = directiveCompliance ?? jobCompliance;
-  const combinedCompliance = jobCompliance * 0.65 + effectiveDirectiveCompliance * 0.35;
 
   // Leader delivery bonus
   let deliveryScore = 0;

@@ -9,11 +9,16 @@ import {
   computeExpectedRank,
   createDsExecutionTracker,
   gradeRaceExecution,
+  sanitizeDsExecutionTrackerState,
   stepDsExecutionTracker,
   type DsExecutionTickSample,
   type DsExecutionTrackerState,
 } from './dsExecutionGrader.ts';
 import { calculateRaceReward } from './careerProgression.ts';
+import { normalizeCareerSaveState } from './careerStorage.ts';
+import { createNewCareer } from './careerState.ts';
+import { extractCareerSlotsFromBundle } from '../game/cloudSync.ts';
+import { getDefaultRosterForDivision } from '../game/roster.ts';
 
 function advanceRaceTicks(
   initial: DsExecutionTrackerState,
@@ -288,7 +293,7 @@ test('Opportunistic Domestique: low compliance (~20%) but wins race -> softened 
       gapToProtectedLeaderMeters: 180,
       protectedLeaderActive: true,
     },
-    480,
+    840,
     2.0
   );
 
@@ -685,4 +690,282 @@ test('Domestique protect-leader meter bands: <=5m increases, leader in draft inc
   assert.equal(state.lastMeterTrend, 'down');
   assert.equal(state.lastMeterReason, 'SPLIT GROUP');
 });
+
+test('Unified domestique meter evaluates all 13 consolidated command families without hidden protect decay', () => {
+  const mkOrder = (id: string, targetRole: 'draft' | 'pull' | 'recover' | 'bridge' | 'attack' | 'follow-attack' = 'draft') => ({
+    id,
+    targetRole,
+    showWattMeter: targetRole === 'pull',
+    targetWatts: 340,
+    pctCp: 95,
+    urgency: 'normal' as const,
+  });
+  const baseState = () =>
+    createDsExecutionTracker({
+      role: 'domestique',
+      stageJob: 'protect-leader',
+      referenceCpWatts: 360,
+    });
+
+  // 1. Neutral
+  let s = stepDsExecutionTracker(
+    baseState(),
+    {
+      powerWatts: 100,
+      distanceRemainingKm: 40,
+      activeDsOrder: mkOrder('neutral-rollout', 'draft'),
+      inSameGroupAsProtectedLeader: false,
+    },
+    10
+  );
+  assert.equal(s.lastMeterRatePerMin, 0);
+  assert.equal(s.domestiqueScore, 75);
+
+  // 2. W' recovery: recharging +1, holding 0, burning -2
+  s = baseState();
+  s = stepDsExecutionTracker(s, { powerWatts: 220, distanceRemainingKm: 30, wPrimeFraction: 0.5, activeDsOrder: mkOrder('wprime-recover', 'recover'), inSameGroupAsProtectedLeader: false }, 1);
+  s = stepDsExecutionTracker(s, { powerWatts: 220, distanceRemainingKm: 30, wPrimeFraction: 0.54, activeDsOrder: mkOrder('wprime-recover', 'recover'), inSameGroupAsProtectedLeader: false }, 1);
+  assert.equal(s.lastMeterRatePerMin, 1);
+  s = stepDsExecutionTracker(s, { powerWatts: 250, distanceRemainingKm: 30, wPrimeFraction: 0.54, activeDsOrder: mkOrder('bonk-recover', 'recover') }, 30);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(s, { powerWatts: 430, distanceRemainingKm: 30, wPrimeFraction: 0.35, activeDsOrder: mkOrder('breakaway-prep', 'draft') }, 2);
+  assert.equal(s.lastMeterRatePerMin, -2);
+
+  // 3. Hold Wheel (zero !sameGroup penalty)
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 280, distanceRemainingKm: 20, draftEfficiency: 0.5, inSameGroupAsProtectedLeader: false, activeDsOrder: mkOrder('second-half-hold-g1', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 1);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 280, distanceRemainingKm: 20, draftEfficiency: 0.18, inSameGroupAsProtectedLeader: false, activeDsOrder: mkOrder('second-half-hold-g1', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 340, distanceRemainingKm: 20, draftEfficiency: 0.05, inSameGroupAsProtectedLeader: false, activeDsOrder: mkOrder('second-half-hold-g1', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -1);
+
+  // 4. Drop back / wait
+  s = baseState();
+  s = stepDsExecutionTracker(s, { powerWatts: 180, distanceRemainingKm: 25, gapToProtectedLeaderMeters: 30, activeDsOrder: mkOrder('drop-back-protector', 'recover') }, 1);
+  s = stepDsExecutionTracker(s, { powerWatts: 180, distanceRemainingKm: 25, gapToProtectedLeaderMeters: 28, activeDsOrder: mkOrder('drop-back-protector', 'recover') }, 1);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(s, { powerWatts: 360, distanceRemainingKm: 25, gapToProtectedLeaderMeters: 38, activeDsOrder: mkOrder('wait-35m-leader', 'recover') }, 1);
+  assert.equal(s.lastMeterRatePerMin, -2);
+
+  // 5. Bridge up to L1
+  s = baseState();
+  s = stepDsExecutionTracker(s, { powerWatts: 410, distanceRemainingKm: 20, gapToProtectedLeaderMeters: 40, inSameGroupAsProtectedLeader: false, activeDsOrder: mkOrder('bridge-to-leader', 'bridge') }, 1);
+  s = stepDsExecutionTracker(s, { powerWatts: 410, distanceRemainingKm: 20, gapToProtectedLeaderMeters: 37, inSameGroupAsProtectedLeader: false, activeDsOrder: mkOrder('bridge-to-leader', 'bridge') }, 1);
+  assert.equal(s.lastMeterRatePerMin, 2);
+  s = stepDsExecutionTracker(s, { powerWatts: 320, distanceRemainingKm: 20, gapToProtectedLeaderMeters: 37, inSameGroupAsProtectedLeader: false, activeDsOrder: mkOrder('second-half-rescue-bridge', 'bridge') }, 20);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(s, { powerWatts: 250, distanceRemainingKm: 20, gapToProtectedLeaderMeters: 45, inSameGroupAsProtectedLeader: false, activeDsOrder: mkOrder('second-half-rescue-bridge', 'bridge') }, 2);
+  assert.equal(s.lastMeterRatePerMin, -2);
+
+  // 6 & 7. Protect & Escort + Default Escort
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 310, distanceRemainingKm: 20, gapToProtectedLeaderMeters: 2, aheadOfProtectedLeader: true, protectedLeaderInPlayerDraft: true, activeDsOrder: mkOrder('protect-escort', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 4);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 290, distanceRemainingKm: 20, gapToProtectedLeaderMeters: 8, activeDsOrder: mkOrder('default-escort', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 2);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 290, distanceRemainingKm: 20, gapToProtectedLeaderMeters: 15, activeDsOrder: mkOrder('default-escort', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -4);
+
+  // 8. Control Paceline (no hidden protect decay even when L1 is in another group!)
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 350, distanceRemainingKm: 20, isFrontOfGroupPuller: true, inSameGroupAsProtectedLeader: false, gapToProtectedLeaderMeters: 30, activeDsOrder: mkOrder('control-pull-front', 'pull') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 8);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 280, distanceRemainingKm: 20, isFrontOfGroupPuller: false, inFrontPullingQueue: true, inSameGroupAsProtectedLeader: false, activeDsOrder: mkOrder('control-queue', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 4);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 220, distanceRemainingKm: 20, isFrontOfGroupPuller: false, inFrontPullingQueue: false, activeDsOrder: mkOrder('control-rotating-off', 'recover') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 220, distanceRemainingKm: 20, isFrontOfGroupPuller: false, inFrontPullingQueue: false, activeDsOrder: mkOrder('control-pull-front', 'pull') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -4);
+
+  // 9. Chase Paceline (no hidden protect decay!)
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 390, distanceRemainingKm: 20, isFrontOfGroupPuller: true, inSameGroupAsProtectedLeader: false, gapToProtectedLeaderMeters: 50, activeDsOrder: mkOrder('chase-coalition-pull', 'pull') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 10);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 290, distanceRemainingKm: 20, isFrontOfGroupPuller: false, inFrontPullingQueue: true, activeDsOrder: mkOrder('chase-panic-queue', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 6);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 210, distanceRemainingKm: 20, isFrontOfGroupPuller: false, inFrontPullingQueue: false, activeDsOrder: mkOrder('chase-rotating-off', 'recover') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 210, distanceRemainingKm: 20, isFrontOfGroupPuller: false, inFrontPullingQueue: false, activeDsOrder: mkOrder('chase-panic-pull', 'pull') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -6);
+
+  // 10. Sprint / Mountain Train
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 460, distanceRemainingKm: 1.5, activeTrainMode: 'sprint', inTrain: true, trainSlotIndex: 0, activeDsOrder: mkOrder('train-pilot', 'pull') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 12);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 390, distanceRemainingKm: 2.0, activeTrainMode: 'sprint', inTrain: true, trainSlotIndex: 2, activeDsOrder: mkOrder('train-slot', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 6);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 250, distanceRemainingKm: 0.4, activeTrainMode: 'sprint', inTrain: false, isPeelingOffTrain: true, activeDsOrder: mkOrder('train-peel-off', 'recover') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 260, distanceRemainingKm: 2.0, activeTrainMode: 'sprint', inTrain: false, isPeelingOffTrain: false, activeDsOrder: mkOrder('train-slot', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -6);
+
+  // 11. Breakaway
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 480, distanceRemainingKm: 35, isAttackingOrOffFront: true, activeDsOrder: mkOrder('break-launch', 'attack') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 8);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 330, distanceRemainingKm: 35, isAttackingOrOffFront: false, inBreakaway: false, activeDsOrder: mkOrder('breakaway-bridge', 'bridge') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 200, distanceRemainingKm: 35, isAttackingOrOffFront: false, inBreakaway: false, activeDsOrder: mkOrder('break-launch', 'attack') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -4);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 370, distanceRemainingKm: 30, inBreakaway: true, isFrontOfGroupPuller: true, activeDsOrder: mkOrder('breakaway-pull-escape', 'pull') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 8);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 300, distanceRemainingKm: 30, inBreakaway: true, isFrontOfGroupPuller: false, activeDsOrder: mkOrder('breakaway-pull-escape', 'pull') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 4);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 260, distanceRemainingKm: 30, inBreakaway: false, activeDsOrder: mkOrder('breakaway-pull-escape', 'pull') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -4);
+
+  // 12. Mark Rival
+  s = baseState();
+  s = stepDsExecutionTracker(s, { powerWatts: 410, distanceRemainingKm: 20, gapToMarkedRivalMeters: 15, activeDsOrder: mkOrder('mark-rival-bridge', 'bridge') }, 1);
+  s = stepDsExecutionTracker(s, { powerWatts: 410, distanceRemainingKm: 20, gapToMarkedRivalMeters: 12, activeDsOrder: mkOrder('mark-rival-bridge', 'bridge') }, 1);
+  assert.equal(s.lastMeterRatePerMin, 4);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 290, distanceRemainingKm: 20, draftEfficiency: 0.5, gapToMarkedRivalMeters: 4, activeDsOrder: mkOrder('mark-rival-shadow', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 2);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 290, distanceRemainingKm: 20, draftEfficiency: 0.5, gapToMarkedRivalMeters: 15, activeDsOrder: mkOrder('mark-rival-shadow', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 290, distanceRemainingKm: 20, draftEfficiency: 0.5, gapToMarkedRivalMeters: 30, activeDsOrder: mkOrder('mark-rival-shadow', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -4);
+
+  // 13. Go For Win
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 270, distanceRemainingKm: 15, draftEfficiency: 0.5, activeDsOrder: mkOrder('win-conserve', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 1);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 270, distanceRemainingKm: 15, draftEfficiency: 0.18, activeDsOrder: mkOrder('win-conserve', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 270, distanceRemainingKm: 15, draftEfficiency: 0.05, activeDsOrder: mkOrder('win-conserve', 'draft') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -1);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 460, distanceRemainingKm: 0.8, isAttackingOrOffFront: true, activeDsOrder: mkOrder('win-finale-sprint', 'attack') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 4);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 310, distanceRemainingKm: 4.0, draftEfficiency: 0.4, activeDsOrder: mkOrder('win-finale-attack', 'attack') }, 10);
+  assert.equal(s.lastMeterRatePerMin, 0);
+  s = stepDsExecutionTracker(baseState(), { powerWatts: 220, distanceRemainingKm: 4.0, draftEfficiency: 0.05, activeDsOrder: mkOrder('win-finale-attack', 'attack') }, 10);
+  assert.equal(s.lastMeterRatePerMin, -2);
+});
+
+test('Legacy protectScore-only dsTrackerState hydrates cleanly through sanitizer, careerStorage, and cloudSync', () => {
+  const legacyRaw = {
+    role: 'domestique',
+    stageJob: 'protect-leader',
+    referenceCpWatts: 360,
+    referenceMaxSprintWatts: 1000,
+    protectedLeaderRole: 'leader',
+    protectedLeaderLabel: 'L1',
+    totalRaceSeconds: 420,
+    protectWindowSeconds: 420,
+    protectCompliantSeconds: 260,
+    protectScore: 62,
+    wentRogue: true,
+    rogueSeconds: 35,
+  };
+
+  const sanitized = sanitizeDsExecutionTrackerState(legacyRaw);
+  assert.ok(sanitized);
+  assert.equal(sanitized.domestiqueScore, 62);
+  assert.equal(sanitized.protectScore, 62);
+  assert.equal(sanitized.protectedLeaderId, null);
+  assert.equal(sanitized.emaWPrimeDeltaPerSec, 0);
+  assert.equal('wentRogue' in sanitized, false);
+
+  const roster = getDefaultRosterForDivision('mens');
+  const career = createNewCareer({
+    slotId: 'slot-0',
+    division: 'men',
+    playerName: 'Legacy Tester',
+    nationality: 'USA',
+    phenotype: 'domestique',
+    heightCm: 180,
+    weightKg: 70,
+    originTier: 'worldtour_prospect',
+    baseRoster: roster,
+    startingTeam: roster[0].team,
+  });
+  const legacyCareer = {
+    ...career,
+    activeCareerMidRace: {
+      eventId: 'ev-1',
+      eventName: 'Legacy Classic',
+      assignedRole: 'domestique' as const,
+      reconBuffActive: false,
+      competitionMultiplier: 1.5 as const,
+      preRaceRatingRank: 20,
+      fieldSize: 72,
+      expectedRank: 18,
+      savedAt: Date.now(),
+      raceSnapshot: {} as never,
+      dsTrackerState: legacyRaw as unknown as DsExecutionTrackerState,
+    },
+  };
+
+  const normalized = normalizeCareerSaveState(legacyCareer);
+  assert.equal(normalized.activeCareerMidRace?.dsTrackerState?.domestiqueScore, 62);
+  assert.equal(normalized.activeCareerMidRace?.dsTrackerState?.protectScore, 62);
+
+  const cloudSlots = extractCareerSlotsFromBundle({
+    careerSlots: [legacyCareer, null, null],
+  });
+  assert.equal(cloudSlots[0]?.activeCareerMidRace?.dsTrackerState?.domestiqueScore, 62);
+  assert.equal(cloudSlots[0]?.activeCareerMidRace?.dsTrackerState?.protectScore, 62);
+});
+
+test('Sample race sequence trace: escort -> control pull -> chase queue -> W\' recovery -> sprint train pilot -> peel-off', () => {
+  let state = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'protect-leader',
+    referenceCpWatts: 360,
+    protectedLeaderId: 'rider-l1',
+  });
+  const rows: string[] = [];
+  const stepPhase = (label: string, sample: DsExecutionTickSample, secs: number) => {
+    state = advanceRaceTicks(state, sample, secs, 1.0);
+    rows.push(
+      `${label.padEnd(20)} | ${state.lastMeterRatePerMin >= 0 ? '+' : ''}${state.lastMeterRatePerMin.toFixed(1).padStart(4)}/m | ${state.lastMeterReason.padEnd(14)} | score=${state.domestiqueScore.toFixed(1).padStart(5)}%`
+    );
+  };
+
+  stepPhase('1. Escort (2m)', {
+    powerWatts: 310,
+    distanceRemainingKm: 35,
+    gapToProtectedLeaderMeters: 2.2,
+    aheadOfProtectedLeader: true,
+    protectedLeaderInPlayerDraft: true,
+    activeDsOrder: { id: 'protect-escort', targetRole: 'draft', showWattMeter: false, targetWatts: 280, pctCp: 78, urgency: 'normal' },
+  }, 120);
+  stepPhase('2. Control #1 (1m)', {
+    powerWatts: 345,
+    distanceRemainingKm: 28,
+    isFrontOfGroupPuller: true,
+    inSameGroupAsProtectedLeader: false,
+    gapToProtectedLeaderMeters: 35,
+    activeDsOrder: { id: 'control-pull-front', targetRole: 'pull', showWattMeter: true, targetWatts: 340, pctCp: 94, urgency: 'action' },
+  }, 60);
+  stepPhase('3. Chase line (1m)', {
+    powerWatts: 295,
+    distanceRemainingKm: 18,
+    isFrontOfGroupPuller: false,
+    inFrontPullingQueue: true,
+    inSameGroupAsProtectedLeader: false,
+    activeDsOrder: { id: 'chase-coalition-queue', targetRole: 'draft', showWattMeter: false, targetWatts: 290, pctCp: 81, urgency: 'normal' },
+  }, 60);
+  stepPhase('4. W\' recover (1m)', {
+    powerWatts: 210,
+    distanceRemainingKm: 10,
+    wPrimeFraction: 0.99,
+    activeDsOrder: { id: 'wprime-recover', targetRole: 'recover', showWattMeter: false, targetWatts: 215, pctCp: 60, urgency: 'recover' },
+  }, 60);
+  stepPhase('5. Train pilot (30s)', {
+    powerWatts: 460,
+    distanceRemainingKm: 1.2,
+    activeTrainMode: 'sprint',
+    inTrain: true,
+    trainSlotIndex: 0,
+    activeDsOrder: { id: 'train-pilot', targetRole: 'pull', showWattMeter: true, targetWatts: 450, pctCp: 125, urgency: 'urgent' },
+  }, 30);
+  stepPhase('6. Peel off (30s)', {
+    powerWatts: 240,
+    distanceRemainingKm: 0.4,
+    activeTrainMode: 'sprint',
+    inTrain: false,
+    isPeelingOffTrain: true,
+    activeDsOrder: { id: 'train-peel-off', targetRole: 'recover', showWattMeter: false, targetWatts: 220, pctCp: 62, urgency: 'normal' },
+  }, 30);
+
+  console.log('\n[Unified Domestique Trace]\n' + rows.join('\n'));
+  assert.ok(state.domestiqueScore > 75 && state.domestiqueScore <= 100);
+  assert.equal(state.domestiqueScore, state.protectScore);
+});
+
 

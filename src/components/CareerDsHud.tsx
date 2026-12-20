@@ -107,7 +107,7 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
 
         <div className="flex items-center justify-between gap-2 text-[9.5px] leading-none">
           <span className="text-slate-400 uppercase tracking-wider truncate">
-            {rateReason || 'ESCORT METER'}
+            {rateReason || 'DOMESTIQUE METER'}
           </span>
           <span
             data-testid="career-ds-rate"
@@ -204,7 +204,7 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
 
             <div className="mt-1 flex items-center justify-between gap-2 text-[9.5px] leading-none">
               <span className="text-slate-400 uppercase tracking-wider truncate">
-                {rateReason || 'ESCORT METER'}
+                {rateReason || 'DOMESTIQUE METER'}
               </span>
               <span
                 data-testid="career-ds-rate"

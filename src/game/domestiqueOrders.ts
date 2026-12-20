@@ -962,14 +962,13 @@ export function evaluatePlayerDomestiqueDsOrder(
       }
 
       if (player.pacelinePhase === 'rotating-off' || player.chaseStatus === 'PEELING_OFF') {
-        const dropEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
         return makeOrder({
           id: 'chase-rotating-off',
           directiveTitle: 'CHASE TURN DONE · ROTATE OFF & RECOVER',
           roleBadge: 'ROTATE OFF',
-          targetRole: 'pull',
-          showWattMeter: true,
-          targetWatts: dropEval.calculatedWatts,
+          targetRole: 'recover',
+          showWattMeter: false,
+          targetWatts: Math.round(cp * 0.62),
           urgency: 'normal',
           message: `Chase turn complete. Swing off cleanly and slot behind the last chasing teammate.`,
         });
@@ -999,13 +998,13 @@ export function evaluatePlayerDomestiqueDsOrder(
               `Dangerous move ${gapClock} ahead! Drive a short, hard ${z} turn on the front to shut the gap down!`,
           });
         }
-        const queueEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
+        const queueEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
         return makeOrder({
           id: 'chase-panic-queue',
           directiveTitle: `CLOSE GAP QUEUE (${gapClock}) · READY TO ROLL THROUGH`,
           roleBadge: 'CHASE · IN LINE',
-          targetRole: 'pull',
-          showWattMeter: true,
+          targetRole: 'draft',
+          showWattMeter: false,
           targetWatts: queueEval.calculatedWatts,
           urgency: 'action',
           message: (z) =>
@@ -1028,13 +1027,13 @@ export function evaluatePlayerDomestiqueDsOrder(
         });
       }
 
-      const queueEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
+      const queueEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
       return makeOrder({
         id: 'chase-coalition-queue',
         directiveTitle: `CHASE COALITION QUEUE (${gapClock}) · PREPARE TO PULL`,
         roleBadge: 'CHASE · IN LINE',
-        targetRole: 'pull',
-        showWattMeter: true,
+        targetRole: 'draft',
+        showWattMeter: false,
         targetWatts: queueEval.calculatedWatts,
         urgency: 'normal',
         message: (z) =>
@@ -1078,14 +1077,13 @@ export function evaluatePlayerDomestiqueDsOrder(
 
     if (playerTeamOrder === 'control' || playerTeamOrder === 'work') {
       if (player.pacelinePhase === 'rotating-off') {
-        const dropEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
         return makeOrder({
           id: 'control-rotating-off',
           directiveTitle: 'ROTATE OFF · SLOT BEHIND CONTROL LINE',
           roleBadge: 'ROTATE OFF',
-          targetRole: 'pull',
-          showWattMeter: true,
-          targetWatts: dropEval.calculatedWatts,
+          targetRole: 'recover',
+          showWattMeter: false,
+          targetWatts: Math.round(cp * 0.62),
           urgency: 'normal',
           message: `Control turn complete. Drift back in Z1–Z2 along the shoulder and slot cleanly behind the last working teammate.`,
         });
@@ -1155,15 +1153,15 @@ export function evaluatePlayerDomestiqueDsOrder(
         });
       }
 
-      const queuePullEval = calculateTacticalWattage(player, 'pull', allRiders, groups);
+      const queuePullEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
       return makeOrder({
         id: 'control-queue',
         directiveTitle: isGatekeeping
           ? 'GATEKEEPING QUEUE · READY TO SURGE'
           : 'CONTROL QUEUE · PREPARE TO PULL',
         roleBadge: isGatekeeping ? 'GATEKEEP · LINE' : 'CONTROL · IN LINE',
-        targetRole: 'pull',
-        showWattMeter: true,
+        targetRole: 'draft',
+        showWattMeter: false,
         targetWatts: queuePullEval.calculatedWatts,
         urgency: isGatekeeping ? 'action' : 'normal',
         message: (z) =>

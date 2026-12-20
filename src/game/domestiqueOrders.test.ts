@@ -636,3 +636,122 @@ test('Autonomous DS switches to Lead Out in the finale and respects neutralized 
   assert.equal(step.order, 'sit-in', 'DS should ease back to Sit In when squad domestiques are depleted on W prime');
 });
 
+test('Queue and rotate-off DS orders emit draft/recover targetRole with showWattMeter: false', () => {
+  const baseSelection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens');
+  const domSelection = setPlayerDomestiqueMode(baseSelection, true);
+  const peloton = createCustomTeamPeloton(domSelection, 'mens');
+  const route = makeFlatRoute(50);
+  const profile = analyzeStageProfile(route);
+  const player = peloton.find((r) => r.isPlayer)!;
+  const userL1 = peloton.find((r) => r.isUserTeam && r.teamRole === 'leader')!;
+  const otherMate = peloton.find((r) => r.isUserTeam && !r.isPlayer && r.id !== userL1.id)!;
+  const rivalBreak = peloton.find((r) => !r.isUserTeam && r.teamRole === 'domestique')!;
+
+  // Ensure unified pack + player not active puller
+  for (const r of peloton) {
+    r.distance = 10000;
+    r.speed = 11.5;
+    r.wPrimeBal = r.wPrimeMax;
+    r.currentGradient = 0.005;
+    r.pacelinePhase = 'following';
+    r.chaseStatus = 'IDLE';
+  }
+  const mkPaceline = (pullerId: string) => ({
+    queue: [pullerId, player.id],
+    activePullerId: pullerId,
+    phase: 'pulling' as const,
+    phaseTimer: 10,
+    pullDuration: 30,
+    dropDuration: 8,
+  });
+  let groups = partitionPelotonGroups(peloton, []);
+  groups[0].pacelineState = mkPaceline(otherMate.id);
+
+  // 1. control-queue
+  let order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'control',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'control-queue');
+  assert.equal(order?.targetRole, 'draft');
+  assert.equal(order?.showWattMeter, false);
+
+  // 2. control-rotating-off
+  player.pacelinePhase = 'rotating-off';
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'control',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'control-rotating-off');
+  assert.equal(order?.targetRole, 'recover');
+  assert.equal(order?.showWattMeter, false);
+  assert.equal(order?.targetWatts, Math.round(player.criticalPower * 0.62));
+
+  // 3. Place breakaway at ~20s ahead for chase-panic-queue & chase-rotating-off
+  rivalBreak.distance = 10240;
+  groups = partitionPelotonGroups(peloton, []);
+  const pelotonGroup = groups.find((g) => g.riderIds.includes(player.id))!;
+  pelotonGroup.pacelineState = mkPaceline(otherMate.id);
+
+  player.pacelinePhase = 'following';
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'chase',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'chase-panic-queue');
+  assert.equal(order?.targetRole, 'draft');
+  assert.equal(order?.showWattMeter, false);
+
+  player.pacelinePhase = 'rotating-off';
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'chase',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'chase-rotating-off');
+  assert.equal(order?.targetRole, 'recover');
+  assert.equal(order?.showWattMeter, false);
+  assert.equal(order?.targetWatts, Math.round(player.criticalPower * 0.62));
+
+  // 4. Move breakaway far ahead (~104s) for chase-coalition-queue
+  for (const r of peloton) {
+    if (r.id === rivalBreak.id) {
+      r.distance = 25200;
+    } else {
+      r.distance = 24000;
+    }
+  }
+  rivalBreak.gcRank = 1;
+  groups = partitionPelotonGroups(peloton, []);
+  const midGroup = groups.find((g) => g.riderIds.includes(player.id))!;
+  midGroup.pacelineState = mkPaceline(otherMate.id);
+  player.pacelinePhase = 'following';
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'chase',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'chase-coalition-queue');
+  assert.equal(order?.targetRole, 'draft');
+  assert.equal(order?.showWattMeter, false);
+});
+
+
