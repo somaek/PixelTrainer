@@ -24,6 +24,12 @@ import {
   getTrainingHudSnapshot,
   stepTrainingTracker,
 } from './trainingDisciplineTracker.ts';
+import { updateAiRiderDecisions } from '../game/ai.ts';
+import { computeRealistic3DDraft, partitionPelotonGroups } from '../game/drafting.ts';
+import { stepPhysics } from '../game/physics.ts';
+import { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
+import { PackPositioning3D } from '../game/render3d/packPositioning3d.ts';
+import type { CourseRoute, RiderState } from '../game/types.ts';
 
 const CP = 300;
 
@@ -346,4 +352,244 @@ test('bot_erg goalMode tracks wheel_discipline, pack_flow, and zone_lock into fi
   assert.deepEqual(finalized.completedGoals, ['wheel_discipline', 'pack_flow', 'zone_lock']);
   assert.ok(finalized.reward.totalXp > 0);
   assert.ok(finalized.reward.fatigueDelta < 0);
+});
+
+test('Bot ERG 6-rider Z2 pack avoids Flying V wedge, clears escort locks, staggers depth, and rotates front captains', () => {
+  const straightCourse: CourseRoute = {
+    id: 'bot-erg-flat',
+    name: 'Bot ERG Flat Test',
+    description: 'Flat straight training road for Bot ERG pack verification',
+    totalDistanceKm: 50,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'flat-straight',
+        name: 'Flat Straight',
+        description: 'Flat straight training road',
+        startKm: 0,
+        endKm: 50,
+        avgGradient: 0,
+        maxGradient: 0,
+        roadType: 'tarmac',
+      },
+    ],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const positioning = new PackPositioning3D();
+
+  const makePackRider = (
+    id: string,
+    isPlayer: boolean,
+    idx: number,
+    overrides: Partial<RiderState> = {}
+  ): RiderState => ({
+    id,
+    name: isPlayer ? 'Player' : `Teammate ${idx}`,
+    bib: idx + 1,
+    isPlayer,
+    archetype: 'all-rounder',
+    distance: 2000 - idx * 0.6,
+    speed: 10.6,
+    power: 220,
+    targetPower: 220,
+    criticalPower: 300,
+    wPrimeMax: 20000,
+    wPrimeBal: 20000,
+    weightKg: 70 + (idx % 3) * 1.5,
+    bikeWeightKg: 7.5,
+    cdaBase: 0.30,
+    draftBenefit: 0,
+    posture: 'hoods',
+    targetRole: isPlayer ? 'draft' : 'pull',
+    currentGradient: 0,
+    isBonked: false,
+    hasFinished: false,
+    finishTime: null,
+    team: 'My Team',
+    teamRole: isPlayer ? 'leader' : 'domestique',
+    raceMode: 'group-ride',
+    botErgRacePackMode: true,
+    botErgTargetPctCp: isPlayer ? undefined : 0.8333,
+    // Intentionally inject stale escortLaneTargetM on bots to prove Bot ERG clears/ignores them
+    escortLaneTargetM: isPlayer ? undefined : idx % 2 === 0 ? -2.4 : 2.4,
+    lane3dM: ((idx % 5) - 2) * 0.33,
+    ...overrides,
+  } as RiderState);
+
+  const riders: RiderState[] = [
+    makePackRider('player', true, 2),
+    makePackRider('ai-1', false, 0),
+    makePackRider('ai-2', false, 1),
+    makePackRider('ai-3', false, 3),
+    makePackRider('ai-4', false, 4),
+    makePackRider('ai-5', false, 5),
+  ];
+
+  const dt = 0.1;
+  let botErgState = createBotErgState({ referenceCpWatts: CP, enabled: true });
+
+  let steadyMinLane = Infinity;
+  let steadyMaxLane = -Infinity;
+  let steadyAiMinLane = Infinity;
+  let steadyAiMaxLane = -Infinity;
+  let steadyMinSpread = Infinity;
+  let steadyMaxSpread = 0;
+  let steadySpreadSum = 0;
+  let steadyPlayerDraftSum = 0;
+  let steadySamples = 0;
+  let captainsAt25s: string[] = [];
+  let captainsAt75s: string[] = [];
+
+  for (let step = 0; step < 1100; step++) {
+    const tSec = step * dt;
+    const groups = partitionPelotonGroups(riders);
+    computeRealistic3DDraft(riders, { instant: false, dtSeconds: dt });
+
+    const player = riders[0];
+    const aiRiders = riders.slice(1);
+    const aiFrontDist = Math.max(...aiRiders.map((r) => r.distance));
+    const aiBackDist = Math.min(...aiRiders.map((r) => r.distance));
+
+    // Player holds steady Z2 (~65% CP) with gentle natural modulation to stay inside the group draft
+    const playerDepth = aiFrontDist - player.distance;
+    const playerWatts = Math.round(
+      CP * (playerDepth > 3.8 ? 0.69 : playerDepth < 1.8 ? 0.61 : 0.65)
+    );
+    player.targetPower = playerWatts;
+    player.power = playerWatts;
+    player.escortLaneTargetM = undefined;
+
+    botErgState = stepBotErgController(
+      botErgState,
+      {
+        rawWatts: playerWatts,
+        gapAheadOfPackMeters: Math.max(0, player.distance - aiFrontDist),
+        gapBehindPackMeters: Math.max(0, aiBackDist - player.distance),
+        isOnFront: player.distance >= aiFrontDist - 0.5,
+        isDrafting: (player.draftBenefit || 0) >= 0.15,
+      },
+      dt
+    );
+
+    for (const bot of aiRiders) {
+      bot.botErgTargetPctCp = botErgState.recommendedBotBasePctCp;
+      const decision = updateAiRiderDecisions(bot, riders, groups, dt);
+      bot.targetPower = decision.targetPower;
+      bot.power = decision.targetPower;
+      bot.posture = decision.posture;
+      bot.targetRole = decision.role;
+    }
+
+    for (const r of riders) {
+      const next = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: r.power,
+        totalMassKg: (r.weightKg || 70) + (r.bikeWeightKg || 7.5),
+        gradient: 0,
+        cdaBase: r.cdaBase || 0.30,
+        draftReduction: r.draftBenefit || 0,
+        posture: r.posture,
+        dtSeconds: dt,
+      });
+      r.distance += next.distanceTraveledMeters;
+      r.speed = next.nextSpeedMps;
+      r.lastAccelMps2 = next.acceleration;
+    }
+
+    positioning.update(riders, spline, dt, 50000, false);
+
+    // Every tick: no leftover escort lane lock may survive in Bot ERG mode
+    for (const r of riders) {
+      assert.equal(r.escortLaneTargetM, undefined);
+      const spatial = positioning.getRiderSpatialState(r.id);
+      assert.equal(spatial?.escortLaneTargetM, null);
+    }
+
+    if (step === 250) {
+      captainsAt25s = aiRiders
+        .filter((r) => r.targetRole === 'pull')
+        .map((r) => r.id)
+        .sort();
+    }
+    if (step === 750) {
+      captainsAt75s = aiRiders
+        .filter((r) => r.targetRole === 'pull')
+        .map((r) => r.id)
+        .sort();
+    }
+
+    // Measure steady-state formation metrics after initial 20s settle (t = 20s..110s)
+    if (tSec >= 20) {
+      let minL = Infinity;
+      let maxL = -Infinity;
+      let aiMinL = Infinity;
+      let aiMaxL = -Infinity;
+      let frontD = -Infinity;
+      let backD = Infinity;
+      for (const r of riders) {
+        const lane = r.lane3dM ?? 0;
+        if (lane < minL) minL = lane;
+        if (lane > maxL) maxL = lane;
+        if (!r.isPlayer) {
+          if (lane < aiMinL) aiMinL = lane;
+          if (lane > aiMaxL) aiMaxL = lane;
+        }
+        if (r.distance > frontD) frontD = r.distance;
+        if (r.distance < backD) backD = r.distance;
+      }
+      const spread = frontD - backD;
+      steadyMinLane = Math.min(steadyMinLane, minL);
+      steadyMaxLane = Math.max(steadyMaxLane, maxL);
+      steadyAiMinLane = Math.min(steadyAiMinLane, aiMinL);
+      steadyAiMaxLane = Math.max(steadyAiMaxLane, aiMaxL);
+      steadyMinSpread = Math.min(steadyMinSpread, spread);
+      steadyMaxSpread = Math.max(steadyMaxSpread, spread);
+      steadySpreadSum += spread;
+      steadyPlayerDraftSum += player.draftBenefit || 0;
+      steadySamples++;
+    }
+  }
+
+  const avgSpread = steadySpreadSum / Math.max(1, steadySamples);
+  const avgPlayerDraft = steadyPlayerDraftSum / Math.max(1, steadySamples);
+
+  console.log(
+    `[BotERG 6-Rider Steady Z2] lane=${steadyMinLane.toFixed(2)}..${steadyMaxLane.toFixed(2)}m ` +
+      `(AI=${steadyAiMinLane.toFixed(2)}..${steadyAiMaxLane.toFixed(2)}m), ` +
+      `longSpread=${steadyMinSpread.toFixed(2)}..${steadyMaxSpread.toFixed(2)}m (avg=${avgSpread.toFixed(2)}m), ` +
+      `playerAvgDraft=${(avgPlayerDraft * 100).toFixed(1)}%, ` +
+      `captains@25s=[${captainsAt25s.join(',')}], captains@75s=[${captainsAt75s.join(',')}]`
+  );
+
+  // 1. Compact 2-to-3-wide lateral corridor (no Flying V fan-out to ±3.15m road edges)
+  assert.ok(
+    steadyAiMinLane >= -1.35 && steadyAiMaxLane <= 1.60,
+    `AI lateral corridor exceeded compact bounds: ${steadyAiMinLane.toFixed(2)}..${steadyAiMaxLane.toFixed(2)}m`
+  );
+  assert.ok(
+    steadyMaxLane - steadyMinLane <= 2.95,
+    `Total 6-rider lateral span too wide: ${(steadyMaxLane - steadyMinLane).toFixed(2)}m`
+  );
+
+  // 2. Natural staggered longitudinal depth (2 captains front + mid/tail drafting ~2.2..5.5m behind)
+  assert.ok(
+    avgSpread >= 3.2 && avgSpread <= 6.5,
+    `Expected natural staggered pack depth (~3.2..6.5m), got avg=${avgSpread.toFixed(2)}m`
+  );
+
+  // 3. Smooth ~45s front road-captain rotation
+  assert.equal(captainsAt25s.length, 2, 'Expected 2 front road captains at t=25s');
+  assert.equal(captainsAt75s.length, 2, 'Expected 2 front road captains at t=75s');
+  assert.notDeepEqual(
+    captainsAt25s,
+    captainsAt75s,
+    'Expected front road captains to rotate after ~45s'
+  );
+
+  // 4. Player receives solid draft benefit inside Z2
+  assert.ok(
+    avgPlayerDraft >= 0.18,
+    `Expected clean draft behind Bot ERG front pair, got ${(avgPlayerDraft * 100).toFixed(1)}%`
+  );
 });

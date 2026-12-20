@@ -1715,45 +1715,199 @@ export function updateAiRiderDecisions(
     }
 
     // Free-flowing Race Pack Bot ERG Mode (Career Z2 Base rides):
-    // Disables locked paceline/Chaingang lanes, attacks, breakaways, chases, and sprint/mountain trains.
-    // Front/wind-facing AI riders cruise at botErgTargetPctCp * CP; trailing riders draft organically.
+    // Disables locked paceline/Chaingang lanes, escort locks, attacks, breakaways, chases, and sprint/mountain trains.
+    // Assigns 2 Front Road Captains (0.0..1.5m) + staggered Mid/Tail teammates (~2.2..5.5m) with gentle ~45s rotation.
     if (rider.botErgRacePackMode) {
       rider.chaingangPhase = undefined;
       rider.pacelinePhase = undefined;
       rider.pacelineLaneTargetM = undefined;
+      rider.pacelineRotationState = undefined;
+      rider.escortLaneTargetM = undefined;
       rider.sprintTrainStatus = 'IDLE';
-      const activePeers = allRiders.filter((o) => !o.hasFinished);
-      let packFrontDist = rider.distance;
-      for (let i = 0; i < activePeers.length; i++) {
-        if (activePeers[i].distance > packFrontDist) {
-          packFrontDist = activePeers[i].distance;
+
+      const aiPeers = allRiders
+        .filter((o) => !o.isPlayer && !o.hasFinished)
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      const peerCount = aiPeers.length;
+      const myPeerIdx = Math.max(
+        0,
+        aiPeers.findIndex((o) => o.id === rider.id)
+      );
+
+      const safeDt = Number.isFinite(dtSeconds) && dtSeconds > 0 ? dtSeconds : 0;
+      const clockSec = (rider.botErgClockSec ?? 0) + safeDt;
+      rider.botErgClockSec = clockSec;
+
+      const BOT_ERG_ROTATION_PERIOD_SEC = 45;
+      const rotationEpoch = Math.floor(clockSec / BOT_ERG_ROTATION_PERIOD_SEC);
+      const roleRank = peerCount > 0 ? (myPeerIdx + rotationEpoch) % peerCount : 0;
+      const captainCount = Math.min(2, Math.max(1, peerCount));
+      const isFrontCaptain = roleRank < captainCount;
+
+      let aiFrontDist = rider.distance;
+      let captainSpeedSum = 0;
+      let captainSpeedCount = 0;
+      let frontClusterSpeedSum = 0;
+      let frontClusterCount = 0;
+      for (let i = 0; i < peerCount; i++) {
+        const peer = aiPeers[i];
+        if (peer.distance > aiFrontDist) {
+          aiFrontDist = peer.distance;
+        }
+        const peerRoleRank = (i + rotationEpoch) % peerCount;
+        if (peerRoleRank < captainCount) {
+          captainSpeedSum += peer.speed;
+          captainSpeedCount++;
         }
       }
+      for (let i = 0; i < peerCount; i++) {
+        const peer = aiPeers[i];
+        if (peer.distance >= aiFrontDist - 2.0) {
+          frontClusterSpeedSum += peer.speed;
+          frontClusterCount++;
+        }
+      }
+
+      // Include player in packFrontDist only when riding right on the nose so bots never chase an off-front break
+      let packFrontDist = aiFrontDist;
+      for (let i = 0; i < allRiders.length; i++) {
+        const o = allRiders[i];
+        if (o.isPlayer && !o.hasFinished && o.distance > packFrontDist && o.distance <= aiFrontDist + 3.5) {
+          packFrontDist = o.distance;
+        }
+      }
+
+      const frontRefSpeed =
+        frontClusterCount > 0
+          ? frontClusterSpeedSum / frontClusterCount
+          : captainSpeedCount > 0
+          ? captainSpeedSum / captainSpeedCount
+          : rider.speed;
+
+      const breathPhase = myPeerIdx * 1.37;
+      let rawDesiredDepthM: number;
+      if (isFrontCaptain) {
+        rawDesiredDepthM =
+          roleRank === 0
+            ? Math.max(0.0, Math.min(1.45, 0.20 + Math.sin(clockSec * 0.28 + breathPhase) * 0.15))
+            : Math.max(0.0, Math.min(1.45, 0.85 + Math.sin(clockSec * 0.25 + breathPhase + 1.1) * 0.22));
+      } else {
+        const tailIdx = roleRank - captainCount;
+        const tailCount = Math.max(1, peerCount - captainCount);
+        const tailFrac = tailCount > 1 ? tailIdx / (tailCount - 1) : 0.35;
+        rawDesiredDepthM = Math.max(
+          2.2,
+          Math.min(5.5, 2.50 + tailFrac * 2.50 + Math.sin(clockSec * 0.23 + breathPhase) * 0.20)
+        );
+      }
+
+      // Smooth target depth drift during ~45s road-captain rotations (never teleporting/snapping)
+      const prevTargetDepthM = rider.botErgTargetDepthM;
+      const maxDepthSlew = 0.40 * Math.max(0.05, safeDt);
+      const targetDepthM =
+        typeof prevTargetDepthM === 'number' && Number.isFinite(prevTargetDepthM)
+          ? prevTargetDepthM +
+            Math.max(-maxDepthSlew, Math.min(maxDepthSlew, rawDesiredDepthM - prevTargetDepthM))
+          : rawDesiredDepthM;
+      rider.botErgTargetDepthM = targetDepthM;
+
       const cruisePctCp =
         typeof rider.botErgTargetPctCp === 'number' &&
         Number.isFinite(rider.botErgTargetPctCp)
           ? Math.max(0.40, Math.min(1.35, rider.botErgTargetPctCp))
           : 0.8333;
       const cruiseWatts = Math.max(80, Math.round(rider.criticalPower * cruisePctCp));
-      const isWindFacing =
-        (rider.draftBenefit || 0) < 0.25 || rider.distance >= packFrontDist - 2.6;
+      const actualDepthM = Math.max(0, packFrontDist - rider.distance);
+      const depthErrorM = actualDepthM - targetDepthM;
+
       const packPosture: AeroPosture =
         rider.currentGradient < -0.045 && rider.speed > 15.0
           ? 'super-tuck'
-          : isWindFacing && rider.speed > 12.2
-            ? 'drops'
-            : 'hoods';
-      if (isWindFacing) {
+          : isFrontCaptain && actualDepthM <= 1.8 && rider.speed > 12.2
+          ? 'drops'
+          : 'hoods';
+
+      if (isFrontCaptain) {
+        if (depthErrorM > 1.2) {
+          // Newly rotated-up captain gliding smoothly through the pack to the front pair
+          const nominalGapM = BIKE_LENGTH + 1.4;
+          const rollUpEval = calculateDraftFollowWattage({
+            followerSpeedMps: rider.speed,
+            leaderSpeedMps: frontRefSpeed,
+            leaderAvgSpeedMps: frontRefSpeed,
+            groupAvgSpeedMps: frontRefSpeed,
+            isPackDraftMode: false,
+            gapMeters: Math.max(BIKE_LENGTH + 0.40, nominalGapM + depthErrorM),
+            targetGapMeters: nominalGapM,
+            totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 7.5),
+            gradient: rider.currentGradient || 0,
+            cdaBase: rider.cdaBase || 0.30,
+            draftReduction: rider.draftBenefit || 0,
+            posture: packPosture,
+            criticalPower: rider.criticalPower,
+            wPrimeBal: rider.wPrimeBal,
+            isBonked: rider.isBonked,
+          });
+          const minRollUpWatts = Math.round(cruiseWatts * 0.85);
+          const maxRollUpWatts = Math.round(cruiseWatts * 1.18);
+          return {
+            targetPower: Math.max(minRollUpWatts, Math.min(maxRollUpWatts, rollUpEval.targetWatts)),
+            posture: packPosture,
+            role: 'pull',
+          };
+        }
+
+        // Active front road captain holding modulated cruisePctCp with subtle front-pair cohesion trim
+        let cohesionTrim = Math.max(-0.07, Math.min(0.08, depthErrorM * 0.045));
+        if (actualDepthM <= 0.1 && captainCount >= 2) {
+          let partnerGap = 0;
+          for (let i = 0; i < peerCount; i++) {
+            const peer = aiPeers[i];
+            if (peer.id === rider.id) continue;
+            const peerRoleRank = (i + rotationEpoch) % peerCount;
+            if (peerRoleRank < captainCount) {
+              partnerGap = Math.max(0, rider.distance - peer.distance);
+              break;
+            }
+          }
+          if (partnerGap > 1.6 && partnerGap < 5.0) {
+            cohesionTrim = Math.min(cohesionTrim, -Math.min(0.08, (partnerGap - 1.6) * 0.03));
+          }
+        }
         return {
-          targetPower: cruiseWatts,
+          targetPower: Math.max(70, Math.round(cruiseWatts * (1 + cohesionTrim))),
           posture: packPosture,
           role: 'pull',
         };
       }
-      const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
-      const maxTrailWatts = Math.round(cruiseWatts * 1.15);
+
+      // Mid / Tail teammates draft smoothly at their staggered longitudinal depth (~2.2m..5.5m behind front)
+      const nominalGapM = BIKE_LENGTH + 1.4;
+      const draftEval = calculateDraftFollowWattage({
+        followerSpeedMps: rider.speed,
+        leaderSpeedMps: frontRefSpeed,
+        leaderAvgSpeedMps: frontRefSpeed,
+        groupAvgSpeedMps: frontRefSpeed,
+        isPackDraftMode: false,
+        gapMeters: Math.max(BIKE_LENGTH + 0.40, nominalGapM + depthErrorM),
+        targetGapMeters: nominalGapM,
+        totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 7.5),
+        gradient: rider.currentGradient || 0,
+        cdaBase: rider.cdaBase || 0.30,
+        draftReduction: rider.draftBenefit || 0,
+        posture: packPosture,
+        criticalPower: rider.criticalPower,
+        wPrimeBal: rider.wPrimeBal,
+        isBonked: rider.isBonked,
+      });
+      const minTrailWatts =
+        (rider.currentGradient || 0) < -0.015 ? 0 : Math.round(cruiseWatts * 0.25);
+      const maxTrailWatts =
+        depthErrorM < -0.35
+          ? Math.round(cruiseWatts * 0.88)
+          : Math.round(cruiseWatts * 1.15);
       return {
-        targetPower: Math.max(0, Math.min(maxTrailWatts, draftEval.calculatedWatts)),
+        targetPower: Math.max(minTrailWatts, Math.min(maxTrailWatts, draftEval.targetWatts)),
         posture: packPosture,
         role: 'draft',
       };

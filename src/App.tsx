@@ -2817,11 +2817,17 @@ export default function App() {
           r.chaingangPhase = undefined;
           r.pacelinePhase = undefined;
           r.pacelineLaneTargetM = undefined;
+          r.pacelineRotationState = undefined;
+          r.escortLaneTargetM = undefined;
+          r.botErgClockSec = 0;
+          r.botErgTargetDepthM = undefined;
         }
       } else {
         for (const r of initial) {
           r.botErgRacePackMode = false;
           r.botErgTargetPctCp = undefined;
+          r.botErgClockSec = undefined;
+          r.botErgTargetDepthM = undefined;
         }
       }
       const isChaingangStart =
@@ -8155,6 +8161,8 @@ export default function App() {
               r.chaingangPhase = undefined;
               r.pacelinePhase = undefined;
               r.pacelineLaneTargetM = undefined;
+              r.pacelineRotationState = undefined;
+              r.escortLaneTargetM = undefined;
               r.botErgTargetPctCp = r.isPlayer ? undefined : effectiveBotErgPctCp;
             }
           } else {
@@ -8162,6 +8170,8 @@ export default function App() {
               if (r.botErgRacePackMode) {
                 r.botErgRacePackMode = false;
                 r.botErgTargetPctCp = undefined;
+                r.botErgClockSec = undefined;
+                r.botErgTargetDepthM = undefined;
               }
             }
           }

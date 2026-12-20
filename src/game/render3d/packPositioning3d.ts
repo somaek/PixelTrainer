@@ -81,6 +81,8 @@ export const AUTO_MOVING_UP_ACCEL_DELTA_MPS2 = 0.25;
 export const AUTO_MOVING_UP_HOLD_SEC = 0.40;
 const FIRST_PERSON_MIN_LAT_M = 0.84;
 const MAX_DRAFT_CANDIDATES = 15;
+const BOT_ERG_PACK_HALF_WIDTH_M = 1.18;
+const BOT_ERG_PACK_AXIS_BIAS_M = 0.15;
 
 const ARCHETYPE_CODE_PACELINE = 0;
 const ARCHETYPE_CODE_PELOTON = 1;
@@ -157,6 +159,7 @@ export interface PackRiderSpatialState {
   protectTargetKey: string | null;
 
   isGroupRide: boolean;
+  isBotErgRacePack: boolean;
   groupPosition: number;
   contestingBannerDistM: number;
 
@@ -314,6 +317,7 @@ export class PackPositioning3D {
   private groupRaceTension = new Float64Array(256);
   private groupEnvRatio = new Float64Array(256);
   private groupIsChokeZone = new Uint8Array(256);
+  private groupIsBotErgPack = new Uint8Array(256);
 
   // Zero-GC scratch return for magnetic slot-finder
   private readonly magneticSlotResult = { found: false, laneM: 0, clearanceM: 0 };
@@ -544,6 +548,7 @@ export class PackPositioning3D {
         rider.teamRole === 'third-leader';
       st.followTargetId = rider.followTargetId || null;
       st.isGroupRide = rider.raceMode === 'group-ride' && !rider.botErgRacePackMode;
+      st.isBotErgRacePack = rider.botErgRacePackMode === true;
       st.groupPosition =
         typeof rider.groupPosition === 'number' && Number.isFinite(rider.groupPosition)
           ? rider.groupPosition
@@ -558,6 +563,7 @@ export class PackPositioning3D {
         isNeutralized === true ||
         (isNeutralized === undefined &&
           !st.isGroupRide &&
+          !st.isBotErgRacePack &&
           neutralEndM > 100 &&
           rawDistM < neutralEndM &&
           (rider.sprintElapsedSeconds ?? 0) <= 0 &&
@@ -659,7 +665,9 @@ export class PackPositioning3D {
           ? rider.chaingangLaneTargetM
           : 0;
       st.escortLaneTargetM =
-        typeof rider.escortLaneTargetM === 'number' && Number.isFinite(rider.escortLaneTargetM)
+        !st.isBotErgRacePack &&
+        typeof rider.escortLaneTargetM === 'number' &&
+        Number.isFinite(rider.escortLaneTargetM)
           ? rider.escortLaneTargetM
           : null;
 
@@ -667,6 +675,7 @@ export class PackPositioning3D {
       const isChasePeeling = st.chaseStatus === 'PEELING_OFF';
       st.isRotatingOff =
         !st.isChaingang &&
+        !st.isBotErgRacePack &&
         (isSprintTrainPeeling ||
           isChasePeeling ||
           (!st.isSprinting &&
@@ -683,18 +692,21 @@ export class PackPositioning3D {
           : (rider.rotateOffSide ?? 0);
 
       // In ai.ts, queued paceline followers carry `targetRole: 'pull'` with `pacelinePhase: 'following'`.
-      // Strictly mark only the active front puller (never a 2nd+ wheel follower) as exposed wind-facing.
+      // Strictly mark only the active front puller (never a 2nd+ wheel follower) as exposed wind-facing,
+      // except in Bot ERG mode where the 2 designated front road captains both carry `targetRole: 'pull'`.
       const isFollowingInPaceline = rider.pacelinePhase === 'following';
       st.isPulling =
         !st.isSprinting &&
         !st.isAttacking &&
         !st.isChasing &&
         !st.isRotatingOff &&
-        (rider.pacelinePhase === 'pulling' ||
+        ((st.isBotErgRacePack && !st.isPlayer && rider.targetRole === 'pull') ||
+          rider.pacelinePhase === 'pulling' ||
           (!isFollowingInPaceline &&
             (rider.groupPosition ?? 1) <= 1 &&
             rider.targetRole === 'pull') ||
-          (!isFollowingInPaceline &&
+          (!st.isBotErgRacePack &&
+            !isFollowingInPaceline &&
             rider.groupPosition === 1 &&
             rider.targetRole !== 'draft' &&
             rider.targetRole !== 'recover' &&
@@ -1029,6 +1041,7 @@ export class PackPositioning3D {
       let sumAccel = 0;
       let sumGrade = 0;
       let anyGroupRide = false;
+      let anyBotErgPack = false;
       let anySprintOrTrain = false;
       let neutralizedCount = 0;
       let frontNonRotIdx = -1;
@@ -1040,6 +1053,7 @@ export class PackPositioning3D {
         sumAccel += st.accelMps2;
         sumGrade += st.grade;
         if (st.isGroupRide) anyGroupRide = true;
+        if (st.isBotErgRacePack) anyBotErgPack = true;
         if (st.isSprinting || st.isInActiveSprintTrain) anySprintOrTrain = true;
         if (st.isNeutralized) neutralizedCount++;
         if (
@@ -1068,11 +1082,15 @@ export class PackPositioning3D {
       const avgSpeed = sumSpeed / size;
       const avgAccel = sumAccel / size;
       const avgGrade = sumGrade / size;
-      const isNeutralizedGroup = !anyGroupRide && neutralizedCount * 2 >= size;
+      const isNeutralizedGroup = !anyGroupRide && !anyBotErgPack && neutralizedCount * 2 >= size;
 
       const frontSt = this.activeStates[frontNonRotIdx]!;
       let archCode = ARCHETYPE_CODE_PELOTON;
-      if (frontSt.twoWayBlend > 0.5 && size <= 16) {
+      if (anyBotErgPack && frontSt.twoWayBlend <= 0.5) {
+        // Bot ERG Z2 group rides use organic peloton draft-seeking inside a compact 2-to-3-wide corridor
+        // (never single-file paceline rails or full-road easy-bunch fan-out).
+        archCode = ARCHETYPE_CODE_PELOTON;
+      } else if (frontSt.twoWayBlend > 0.5 && size <= 16) {
         archCode = ARCHETYPE_CODE_PACELINE;
       } else if (isNeutralizedGroup) {
         archCode = ARCHETYPE_CODE_EASY_BUNCH;
@@ -1104,6 +1122,7 @@ export class PackPositioning3D {
         candCol2 >= colMinLimit && candCol2 <= colMaxLimit ? oppSide : dropSide;
 
       this.groupArchetypeCode[g] = archCode;
+      this.groupIsBotErgPack[g] = anyBotErgPack ? 1 : 0;
       this.groupAvgSpeed[g] = avgSpeed;
       this.groupAvgGrade[g] = avgGrade;
       this.groupColumnLane[g] = colLane;
@@ -1253,6 +1272,10 @@ export class PackPositioning3D {
             phaseCfg.outsideLaneWidthM * (0.45 + 0.55 * groupTension) * (1 - flatSprintBlend);
           envW = Math.min(envW, Math.max(0.85, st.corridorHalfSpanM - reservedOutsideM));
         }
+        if (st.isBotErgRacePack) {
+          // Compact 2-to-3-wide training group corridor (~±1.18m), well inside road shoulders
+          envW = Math.min(BOT_ERG_PACK_HALF_WIDTH_M, Math.max(0.55, st.corridorHalfSpanM - 0.25));
+        }
         if (st.twoWayBlend > 0.5) {
           // Tighten pack width to 1-2 abreast inside right-hand corridor on two-way sections
           envW = Math.min(envW, Math.max(0.45, st.corridorHalfSpanM - 0.18));
@@ -1301,7 +1324,7 @@ export class PackPositioning3D {
             st.hasBrokenOut ||
             st.playerLaneSideDir !== 0 ||
             st.sprintTrainStatus === 'FORMING_TRAIN' ||
-            (st.isPulling && st.rankFromFront > 0) ||
+            (!st.isBotErgRacePack && st.isPulling && st.rankFromFront > 0) ||
             autoMovingUpTriggered);
 
         const env = st.offsetEnvelope;
@@ -1678,12 +1701,22 @@ export class PackPositioning3D {
         : this.groupEnvRatio[g] > 0
         ? this.groupEnvRatio[g]
         : getPhasePackEnvelopeRatio(st.racePhaseTension, false);
-      const bandHalfW = clamp(
-        st.envelopeHalfWidthM,
-        0.25,
-        Math.min(roadSpanHalf, st.corridorHalfSpanM * riderDynEnvRatio)
+      const bandHalfW = st.isBotErgRacePack
+        ? clamp(st.envelopeHalfWidthM, 0.25, roadSpanHalf)
+        : clamp(
+            st.envelopeHalfWidthM,
+            0.25,
+            Math.min(roadSpanHalf, st.corridorHalfSpanM * riderDynEnvRatio)
+          );
+      const botErgAxisBias =
+        st.isBotErgRacePack && st.twoWayBlend <= 0.5 && st.cornerSeverity <= 0.15
+          ? BOT_ERG_PACK_AXIS_BIAS_M * (1 - st.cornerSeverity / 0.15)
+          : 0;
+      const bandCenter = clamp(
+        racingLineX + botErgAxisBias,
+        minLane + bandHalfW,
+        maxLane - bandHalfW
       );
-      const bandCenter = clamp(racingLineX, minLane + bandHalfW, maxLane - bandHalfW);
       const envMin = bandCenter - bandHalfW;
       const envMax = bandCenter + bandHalfW;
       const isDraftingOrCruising =
@@ -2609,17 +2642,44 @@ export class PackPositioning3D {
         // Front puller holds clean racing apex / locked workingLaneX
         st.draftLeaderId = null;
         st.draftStickTimerSec = 0;
-        desiredLane =
-          archCode === ARCHETYPE_CODE_PACELINE
-            ? clamp(colLane, minLane, maxLane)
-            : (archCode === ARCHETYPE_CODE_EASY_BUNCH || st.isNeutralized) &&
-              st.cornerSeverity <= 0.05
-            ? clamp(st.laneM, envMin, envMax)
-            : clamp(
-                st.apexLineM + st.personalBiasM * 0.25 + weave * 0.35,
-                minLane,
-                maxLane
-              );
+        if (st.isBotErgRacePack && !st.isPlayer) {
+          // Pair the 2 front road captains naturally 2-wide inside the compact group corridor
+          // so the player and teammates always have clean draftable wheels directly ahead.
+          let partnerKey: string | null = null;
+          for (let r2 = 0; r2 < count; r2++) {
+            const otherIdx = this.sortedIndices[r2];
+            const otherSt = this.activeStates[otherIdx]!;
+            if (otherSt === st || !otherSt.isBotErgRacePack || !otherSt.isPulling || otherSt.isPlayer) {
+              continue;
+            }
+            if (Math.abs(otherSt.smoothBaseDistM - st.smoothBaseDistM) <= 7.5) {
+              partnerKey = otherSt.riderKey;
+              break;
+            }
+          }
+          const sideSign =
+            partnerKey !== null ? (st.riderKey < partnerKey ? -1 : 1) : 0;
+          const pairOffsetM = sideSign * Math.min(0.46, Math.max(0.32, bandHalfW * 0.40));
+          const innerMin = Math.min(envMax, envMin + 0.12);
+          const innerMax = Math.max(innerMin, envMax - 0.12);
+          desiredLane = clamp(
+            bandCenter + pairOffsetM + st.personalBiasM * 0.35 + weave * 0.7,
+            innerMin,
+            innerMax
+          );
+        } else {
+          desiredLane =
+            archCode === ARCHETYPE_CODE_PACELINE
+              ? clamp(colLane, minLane, maxLane)
+              : (archCode === ARCHETYPE_CODE_EASY_BUNCH || st.isNeutralized) &&
+                st.cornerSeverity <= 0.05
+              ? clamp(st.laneM, envMin, envMax)
+              : clamp(
+                  st.apexLineM + st.personalBiasM * 0.25 + weave * 0.35,
+                  minLane,
+                  maxLane
+                );
+        }
       } else if (st.isAttacking || st.isChasing || st.isSprinting) {
         // Attackers & sprinters break draft-lock and proactively fan out around blockers ahead
         // into open sprint lanes instead of funneling single-file into the same apexLineM.
@@ -3980,8 +4040,9 @@ export class PackPositioning3D {
       }
 
       // Force C: Proactive Go-Around Steering & Step-Out Channels (Moving-Up/Push-Through/Pull/Attack/Chase/Sprint)
+      const isBotErgAiRider = st.isBotErgRacePack && !st.isPlayer;
       const isSteppingIntoWind =
-        st.isPulling ||
+        (!isBotErgAiRider && st.isPulling) ||
         st.isAttacking ||
         st.isChasing ||
         st.isSprinting ||
@@ -4006,7 +4067,7 @@ export class PackPositioning3D {
 
       if (passTarget === null && !st.effectiveRotatingOff) {
         const scanMaxDist = isProactiveGoAround ? BIKE_LENGTH + 4.2 : 4.5;
-        const triggerLat = isProactiveGoAround ? 0.92 : 0.85;
+        const triggerLat = isBotErgAiRider ? 0.68 : isProactiveGoAround ? 0.92 : 0.85;
         for (let r = rank + 1; r < count; r++) {
           const other = this.activeStates[this.sortedIndices[r]]!;
           const dLong = other.visualDistM - st.visualDistM;
@@ -4032,14 +4093,15 @@ export class PackPositioning3D {
             st.isMovingUp &&
             !st.isWheelLocked &&
             (speedDelta >= 0.18 || accelDelta >= 0.10);
-          const hasBreakoutSurge =
-            isSteppingIntoWind ||
-            isPlayerSeekingOuterSide ||
-            isEarlyMovingUpAvoidance ||
-            st.hasBrokenOut ||
-            speedDelta >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS ||
-            (accelDelta >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2 &&
-              st.autoMovingUpSurgeTimerSec >= AUTO_MOVING_UP_HOLD_SEC);
+          const hasBreakoutSurge = isBotErgAiRider
+            ? speedDelta >= 0.45 && dLong <= 3.6
+            : isSteppingIntoWind ||
+              isPlayerSeekingOuterSide ||
+              isEarlyMovingUpAvoidance ||
+              st.hasBrokenOut ||
+              speedDelta >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS ||
+              (accelDelta >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2 &&
+                st.autoMovingUpSurgeTimerSec >= AUTO_MOVING_UP_HOLD_SEC);
 
           if (hasBreakoutSurge && Math.abs(other.laneM - st.laneM) < triggerLat) {
             passTarget = other;
@@ -4061,12 +4123,19 @@ export class PackPositioning3D {
           !passTarget.isSprinting &&
           !passTarget.effectiveRotatingOff &&
           (passTarget.wheelLockLeaderId !== null || passTarget.draftLeaderId !== null);
-        const clearance =
-          st.isSprinting || passTarget.isSprinting ? 1.18 : targetHolding ? 1.12 : 1.08;
+        const clearance = isBotErgAiRider
+          ? 0.84
+          : st.isSprinting || passTarget.isSprinting
+          ? 1.18
+          : targetHolding
+          ? 1.12
+          : 1.08;
+        const passMin = isBotErgAiRider ? envMin : minLane;
+        const passMax = isBotErgAiRider ? envMax : maxLane;
         const passLane = clamp(
           passTarget.laneM + st.passSide * clearance,
-          minLane,
-          maxLane
+          passMin,
+          passMax
         );
         const alreadyClearOfRotatingTarget =
           passTarget.effectiveRotatingOff &&
@@ -4312,7 +4381,10 @@ export class PackPositioning3D {
         }
       }
 
-      st.targetLaneM = clamp(desiredLane, minLane, maxLane);
+      st.targetLaneM =
+        st.isBotErgRacePack && !st.isPlayer
+          ? clamp(desiredLane, envMin, envMax)
+          : clamp(desiredLane, minLane, maxLane);
   }
 
   private runPass2Through4(riders: readonly RiderState[], count: number, dt: number): void {
@@ -4815,11 +4887,13 @@ export class PackPositioning3D {
               wB = 0.5 - 0.25 * rearFrac;
             }
 
+            const botErgInwardPush = a.isBotErgRacePack && b.isBotErgRacePack && penSoft < 0.37;
             if (
-              a.isDraftingOrCruising &&
-              b.isDraftingOrCruising &&
-              penSoft < 0.37 &&
-              b.envMaxM - b.envMinM >= 2.4
+              (botErgInwardPush ||
+                (a.isDraftingOrCruising &&
+                  b.isDraftingOrCruising &&
+                  penSoft < 0.37 &&
+                  b.envMaxM - b.envMinM >= 2.4))
             ) {
               const aOutsidePush =
                 (-dir < 0 && a.laneM <= a.envMinM + 0.04 && b.laneM < b.envMaxM - 0.35) ||
@@ -4870,10 +4944,20 @@ export class PackPositioning3D {
               deltaB = dir * push * wB;
             }
 
-            const minBoundA = Math.min(a.minLaneM, a.laneM);
-            const maxBoundA = Math.max(a.maxLaneM, a.laneM);
-            const minBoundB = Math.min(b.minLaneM, b.laneM);
-            const maxBoundB = Math.max(b.maxLaneM, b.laneM);
+            const clampBotErgSoftA = penHard <= 0 && a.isBotErgRacePack && !a.isPlayer;
+            const clampBotErgSoftB = penHard <= 0 && b.isBotErgRacePack && !b.isPlayer;
+            const minBoundA = clampBotErgSoftA
+              ? Math.min(Math.max(a.minLaneM, a.envMinM - 0.08), a.laneM)
+              : Math.min(a.minLaneM, a.laneM);
+            const maxBoundA = clampBotErgSoftA
+              ? Math.max(Math.min(a.maxLaneM, a.envMaxM + 0.08), a.laneM)
+              : Math.max(a.maxLaneM, a.laneM);
+            const minBoundB = clampBotErgSoftB
+              ? Math.min(Math.max(b.minLaneM, b.envMinM - 0.08), b.laneM)
+              : Math.min(b.minLaneM, b.laneM);
+            const maxBoundB = clampBotErgSoftB
+              ? Math.max(Math.min(b.maxLaneM, b.envMaxM + 0.08), b.laneM)
+              : Math.max(b.maxLaneM, b.laneM);
 
             const prevA = a.laneM;
             const nextA = clamp(prevA + deltaA, minBoundA, maxBoundA);
@@ -5730,6 +5814,7 @@ export class PackPositioning3D {
         protectTargetKey: null,
 
         isGroupRide: false,
+        isBotErgRacePack: false,
         groupPosition: 0,
         contestingBannerDistM: Number.NaN,
 
@@ -5865,6 +5950,7 @@ export class PackPositioning3D {
     this.groupRaceTension = new Float64Array(nextCap);
     this.groupEnvRatio = new Float64Array(nextCap);
     this.groupIsChokeZone = new Uint8Array(nextCap);
+    this.groupIsBotErgPack = new Uint8Array(nextCap);
 
     this.localUpIndices = new Int32Array(nextCap);
     this.localUpGap = new Float64Array(nextCap);
