@@ -1414,23 +1414,35 @@ export default function App() {
   }, [refreshIntervalsStatus, refreshStravaStatus]);
 
   const startFitRecordingForRide = useCallback(
-    (route: CourseRoute, riderName: string, workoutTitle?: string) => {
+    (
+      route: CourseRoute,
+      riderName: string,
+      options?: {
+        workoutTitle?: string;
+        initialDistanceMeters?: number;
+        initialElapsedSimSeconds?: number;
+      }
+    ) => {
       const resolvedWorkoutTitle =
-        workoutTitle ??
+        options?.workoutTitle ??
         (activeCareerSessionRef.current?.kind === 'training'
           ? activeCareerSessionRef.current.structuredWorkout?.name
           : undefined);
+      const initialDistanceMeters = Math.max(0, options?.initialDistanceMeters ?? 0);
+      const initialElapsedSimSeconds = Math.max(0, options?.initialElapsedSimSeconds ?? 0);
       fitRecorderRef.current.start({
         routeId: route.id,
         routeName: route.name,
         routeTotalDistanceMeters: route.totalDistanceKm * 1000,
+        initialDistanceMeters,
+        initialElapsedSimSeconds,
         trackPoints: route.gpxTrackPoints,
         ftpWatts: userPowerProfileRef.current.userCpWatts,
         riderName,
         bleState: bleStateRef.current,
         ...(resolvedWorkoutTitle ? { workoutTitle: resolvedWorkoutTitle } : {}),
       });
-      lastFitBackupFlushSecRef.current = 0;
+      lastFitBackupFlushSecRef.current = initialElapsedSimSeconds;
       setActiveFitBackupId(null);
       setFitSummary(fitRecorderRef.current.getSummary());
       void resolveRouteGpxTrackPoints(route).then((pts) => {
@@ -2595,7 +2607,10 @@ export default function App() {
       raceSessionIdRef.current = raceSessionId;
       trainerUsedInSessionRef.current = trainerUsedInSession;
       setLatestHistoryReceipt(null);
-      startFitRecordingForRide(route, player.name);
+      startFitRecordingForRide(route, player.name, {
+        initialDistanceMeters: Math.max(0, player.distance),
+        initialElapsedSimSeconds: Math.max(0, sim.elapsedSeconds),
+      });
       if (clearActiveSavedSingleRideId) {
         activeSavedSingleRideIdRef.current = null;
       }

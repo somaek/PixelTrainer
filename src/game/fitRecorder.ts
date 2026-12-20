@@ -30,9 +30,10 @@ export interface FitDeviceSensorInfo {
 }
 
 export interface FitRecordSample {
-  elapsedSec: number; // Simulation elapsed seconds from ride start
+  elapsedSec: number; // Session elapsed seconds from recording start
   timestampMs: number; // UTC wall-clock ms
-  distanceMeters: number;
+  distanceMeters: number; // Session-relative cumulative distance in meters (starts at 0)
+  courseDistanceMeters?: number; // Absolute course road distance in meters for GPX interpolation
   speedMps: number;
   powerWatts: number;
   cadenceRpm: number;
@@ -59,6 +60,7 @@ export interface FitRideSession {
   routeName: string;
   workoutTitle?: string;
   routeTotalDistanceMeters: number;
+  courseStartDistanceMeters?: number; // Absolute course road distance when this FIT session started
   riderName?: string;
   ftpWatts: number;
   serialNumber: number;
@@ -354,6 +356,53 @@ function buildLapRanges(session: FitRideSession): FitLapRange[] {
 }
 
 /**
+ * Normalizes legacy FIT sessions (e.g. saved backups from resumed races recorded before
+ * session-relative distance tracking) so record distances, lap/session totalDistance,
+ * and totalElapsedSeconds reflect only the recorded session rather than cumulative event totals.
+ */
+export function normalizeFitSessionForExport(session: FitRideSession): FitRideSession {
+  if (!session || session.records.length === 0) return session;
+  if (session.courseStartDistanceMeters !== undefined) return session;
+
+  const first = session.records[0];
+  const last = session.records[session.records.length - 1];
+  const legacyOffsetThreshold = Math.max(100, Math.max(0, first.speedMps) * 5);
+  if (first.distanceMeters <= legacyOffsetThreshold) {
+    return session;
+  }
+
+  const distOffset = first.distanceMeters;
+  let prevDist = 0;
+  const normalizedRecords = session.records.map((r, idx) => {
+    const shifted = Math.max(prevDist, Math.max(0, r.distanceMeters - distOffset));
+    prevDist = shifted;
+    const wallElapsed = Math.max(idx, Math.round((r.timestampMs - first.timestampMs) / 1000));
+    return {
+      ...r,
+      elapsedSec: wallElapsed,
+      distanceMeters: shifted,
+      courseDistanceMeters: r.courseDistanceMeters ?? r.distanceMeters,
+    };
+  });
+
+  const wallDurationSec = Math.max(
+    normalizedRecords.length,
+    Math.round((last.timestampMs - first.timestampMs) / 1000) + 1
+  );
+  const normalizedElapsed =
+    session.totalElapsedSeconds > wallDurationSec + 60
+      ? wallDurationSec
+      : Math.max(normalizedRecords.length, session.totalElapsedSeconds);
+
+  return {
+    ...session,
+    courseStartDistanceMeters: distOffset,
+    totalElapsedSeconds: normalizedElapsed,
+    records: normalizedRecords,
+  };
+}
+
+/**
  * Compiles a recorded ride session into a compliant binary Garmin FIT activity file
  * using @garmin/fitsdk's Encoder in the exact canonical message sequence:
  *   1. file_id
@@ -365,7 +414,8 @@ function buildLapRanges(session: FitRideSession): FitLapRange[] {
  *   7. session (sport='cycling', subSport='virtualActivity')
  *   8. activity
  */
-export function encodeFitSessionToBytes(session: FitRideSession): Uint8Array {
+export function encodeFitSessionToBytes(rawSession: FitRideSession): Uint8Array {
+  const session = normalizeFitSessionForExport(rawSession);
   const encoder = new Encoder();
   const records = session.records;
   const startMs = records[0]?.timestampMs ?? session.startTimestampMs;
@@ -768,10 +818,10 @@ export function loadFitBackupFromStorage(
           Number.isFinite(r.altitudeMeters)
       );
       if (validRecords.length > 0) {
-        return {
+        return normalizeFitSessionForExport({
           ...parsed,
           records: validRecords,
-        };
+        });
       }
     }
   } catch {
@@ -799,12 +849,16 @@ export class FitRecorder {
   private session: FitRideSession | null = null;
   private trackPoints: GpxTrackPoint[] | undefined = undefined;
   private nextSampleSimSec = 0;
+  private sessionStartDistanceMeters = 0;
+  private sessionStartElapsedSimSec = 0;
 
   public start(params: {
     routeId: string;
     routeName: string;
     workoutTitle?: string;
     routeTotalDistanceMeters: number;
+    initialDistanceMeters?: number;
+    initialElapsedSimSeconds?: number;
     trackPoints?: GpxTrackPoint[];
     ftpWatts: number;
     riderName?: string;
@@ -814,10 +868,21 @@ export class FitRecorder {
     const startMs = params.startTimestampMs ?? Date.now();
     const randomSerial =
       Math.floor(100000000 + Math.random() * 3900000000) >>> 0;
+    const initialDist =
+      typeof params.initialDistanceMeters === 'number' && Number.isFinite(params.initialDistanceMeters)
+        ? Math.max(0, params.initialDistanceMeters)
+        : 0;
+    const initialElapsed =
+      typeof params.initialElapsedSimSeconds === 'number' &&
+      Number.isFinite(params.initialElapsedSimSeconds)
+        ? Math.max(0, params.initialElapsedSimSeconds)
+        : 0;
 
     this.trackPoints =
       params.trackPoints && params.trackPoints.length >= 2 ? params.trackPoints : undefined;
-    this.nextSampleSimSec = 1.0;
+    this.sessionStartDistanceMeters = initialDist;
+    this.sessionStartElapsedSimSec = initialElapsed;
+    this.nextSampleSimSec = initialElapsed + 1.0;
 
     this.session = {
       version: 1,
@@ -825,6 +890,7 @@ export class FitRecorder {
       routeName: params.routeName,
       ...(params.workoutTitle ? { workoutTitle: params.workoutTitle } : {}),
       routeTotalDistanceMeters: params.routeTotalDistanceMeters,
+      courseStartDistanceMeters: initialDist,
       riderName: params.riderName,
       ftpWatts: Math.max(0, Math.round(params.ftpWatts)),
       serialNumber: randomSerial,
@@ -851,9 +917,11 @@ export class FitRecorder {
 
     // Backfill lat/lon on any initial seconds collected while the async GPX fetch was resolving
     if (this.session) {
+      const courseStartOffset = this.session.courseStartDistanceMeters ?? 0;
       for (const rec of this.session.records) {
         if (rec.latDegrees === undefined || rec.lonDegrees === undefined) {
-          const interp = getInterpolatedGpxPoint(rec.distanceMeters, trackPoints);
+          const courseDist = rec.courseDistanceMeters ?? courseStartOffset + rec.distanceMeters;
+          const interp = getInterpolatedGpxPoint(courseDist, trackPoints);
           if (interp) {
             rec.latDegrees = interp.lat;
             rec.lonDegrees = interp.lon;
@@ -919,14 +987,42 @@ export class FitRecorder {
     if (params.elapsedSimSeconds < this.nextSampleSimSec) return false;
 
     const sampleIndex = this.session.records.length;
+    const courseDistMeters = Math.max(0, params.distanceMeters);
+
+    // If the trainer was paired mid-ride (or after resuming without an explicit baseline),
+    // anchor the session origin at the first recorded point so FIT distance & duration
+    // strictly reflect this session rather than earlier unrecorded distance.
+    if (
+      sampleIndex === 0 &&
+      (params.elapsedSimSeconds - this.sessionStartElapsedSimSec > 2.5 ||
+        courseDistMeters - this.sessionStartDistanceMeters >
+          Math.max(100, Math.max(0, params.speedMps) * 5))
+    ) {
+      this.sessionStartElapsedSimSec = Math.max(0, params.elapsedSimSeconds);
+      this.sessionStartDistanceMeters = courseDistMeters;
+      this.session.courseStartDistanceMeters = courseDistMeters;
+    }
+
+    const prevSessionDist =
+      sampleIndex > 0 ? this.session.records[sampleIndex - 1].distanceMeters : 0;
+    const sessionDistMeters = Math.max(
+      prevSessionDist,
+      Math.max(0, courseDistMeters - this.sessionStartDistanceMeters)
+    );
+    const sessionElapsedSec = Math.max(
+      0,
+      Math.round(params.elapsedSimSeconds - this.sessionStartElapsedSimSec)
+    );
+
     const timestampMs = this.session.startTimestampMs + sampleIndex * 1000;
-    const gpxPoint = getInterpolatedGpxPoint(params.distanceMeters, this.trackPoints);
+    const gpxPoint = getInterpolatedGpxPoint(courseDistMeters, this.trackPoints);
     const altitudeMeters = gpxPoint ? gpxPoint.ele : params.fallbackAltitudeMeters;
 
     this.session.records.push({
-      elapsedSec: Math.round(params.elapsedSimSeconds),
+      elapsedSec: sessionElapsedSec,
       timestampMs,
-      distanceMeters: Math.max(0, params.distanceMeters),
+      distanceMeters: sessionDistMeters,
+      courseDistanceMeters: courseDistMeters,
       speedMps: Math.max(0, params.speedMps),
       powerWatts: Math.max(0, Math.round(params.powerWatts)),
       cadenceRpm: Math.max(0, Math.round(params.cadenceRpm)),
@@ -949,7 +1045,7 @@ export class FitRecorder {
 
     this.session.totalElapsedSeconds = Math.max(
       this.session.records.length,
-      Math.round(params.elapsedSimSeconds)
+      sessionElapsedSec
     );
     this.session.endTimestampMs = Math.max(this.session.endTimestampMs, timestampMs + 1000);
     // Avoid burst-backfilling duplicate samples when pairing mid-ride or resuming a saved ride

@@ -7,6 +7,7 @@ import {
   buildFitFilename,
   computeSummaryFromRecords,
   encodeFitSessionToBytes,
+  normalizeFitSessionForExport,
   type FitRideSession,
   type FitSummaryStats,
 } from './fitRecorder.ts';
@@ -286,8 +287,9 @@ export async function saveFitBackupToVault(
   },
   adapter: FitBackupVaultAdapter = indexedDbAdapter
 ): Promise<FitBackupSummaryRecord | null> {
-  const { session, rideMode } = params;
-  if (!session || session.records.length === 0) return null;
+  const { session: rawSession, rideMode } = params;
+  if (!rawSession || rawSession.records.length === 0) return null;
+  const session = normalizeFitSessionForExport(rawSession);
 
   const id = buildFitBackupId(session);
   const existing = await adapter.getById(id);

@@ -498,6 +498,8 @@ test('FitRecorder records exact real trainer watts at strict 1Hz even when paire
   // Strictly 4 samples (at 300.0, 301.0, 302.0, 303.0) — no burst backfill of 300 samples
   const records = messages.recordMesgs ?? [];
   assert.equal(records.length, 4);
+  assert.ok(Math.abs((records[0].distance ?? 999) - 0) < 0.05, 'mid-ride pair record 0 distance starts at 0');
+  assert.ok(Math.abs((records[3].distance ?? 0) - 37.5) < 0.05, 'mid-ride pair distance tracks only recorded session');
   for (const r of records) {
     assert.equal(r.power, 195, 'FIT record must preserve exact user trainer watts');
   }
@@ -506,10 +508,138 @@ test('FitRecorder records exact real trainer watts at strict 1Hz even when paire
   const sess = messages.sessionMesgs?.[0];
   assert.equal(sess?.avgPower, 195);
   assert.equal(sess?.thresholdPower, 245);
+  assert.ok(Math.abs((sess?.totalDistance ?? 0) - 37.5) < 0.05);
+  assert.equal(sess?.totalElapsedTime, 4);
+  assert.equal(sess?.totalTimerTime, 4);
   assert.ok(
     (messages.deviceInfoMesgs ?? []).some(
       (d) => d.bleDeviceType === 'bikePower' && d.manufacturer === 'tacx'
     ),
     'Must declare BLE bikePower sensor with Tacx manufacturer'
   );
+});
+
+test('FitRecorder records only resumed-session distance & duration while keeping real course GPX coordinates', () => {
+  // ~60 km north-south track: lat 45.00 -> 45.54 (~60.04 km)
+  const track = precomputeGpxTrackPoints([
+    { lat: 45.0, lon: 6.0, ele: 500 },
+    { lat: 45.27, lon: 6.0, ele: 900 },
+    { lat: 45.54, lon: 6.0, ele: 1400 },
+  ]);
+  const expectedResumeGeo = getInterpolatedGpxPoint(35012.5, track)!;
+
+  const recorder = new FitRecorder();
+  const startMs = Date.UTC(2026, 7, 1, 8, 30, 0);
+  // Start WITHOUT trackPoints first to verify async setTrackPoints() backfill also uses course distance
+  recorder.start({
+    routeId: 'alpine-60k',
+    routeName: 'Alpine 60km Stage',
+    routeTotalDistanceMeters: 60000,
+    initialDistanceMeters: 35000,
+    initialElapsedSimSeconds: 3000,
+    ftpWatts: 300,
+    startTimestampMs: startMs,
+    bleState: makeBleState({ trainerStatus: 'connected', trainerName: 'Wahoo KICKR' }),
+  });
+
+  // Ride 20 seconds at 12.5 m/s = 250 m in the resumed session (course 35,000m -> 35,250m)
+  for (let s = 1; s <= 20; s++) {
+    recorder.stepAndMaybeRecord({
+      elapsedSimSeconds: 3000 + s,
+      distanceMeters: 35000 + s * 12.5,
+      speedMps: 12.5,
+      powerWatts: 260,
+      cadenceRpm: 90,
+      fallbackAltitudeMeters: 950 + s * 0.5,
+      gradePercent: 4.0,
+    });
+    if (s === 5) {
+      // Async GPX track resolves after 5 samples have already been recorded
+      recorder.setTrackPoints(track);
+    }
+    if (s === 10) {
+      recorder.triggerManualLap();
+    }
+  }
+
+  const summary = recorder.getSummary();
+  assert.ok(Math.abs(summary.distanceMeters - 250) < 0.05, `Expected 250m session distance, got ${summary.distanceMeters}`);
+  assert.equal(summary.durationSeconds, 20);
+
+  const exported = recorder.exportFitBinary(startMs + 20_000);
+  assert.ok(exported);
+  const dec = new Decoder(Stream.fromByteArray(exported.bytes));
+  assert.equal(dec.isFIT(), true);
+  assert.equal(dec.checkIntegrity(), true);
+  const { messages, errors } = dec.read();
+  assert.equal(errors.length, 0);
+
+  const records = messages.recordMesgs ?? [];
+  assert.equal(records.length, 20);
+  assert.ok(Math.abs((records[0].distance ?? 0) - 12.5) < 0.05, 'First record distance should be 12.5m, not 35012.5m');
+  assert.ok(Math.abs((records[19].distance ?? 0) - 250) < 0.05, 'Last record distance should be 250m, not 35250m');
+
+  // Verify GPS lat/lon was backfilled at km 35.0125 (NOT km 0.0125!)
+  assert.ok(records[0].positionLat !== undefined, 'Backfilled first record must have positionLat');
+  assert.ok(
+    Math.abs(records[0].positionLat - degreesToSemicircles(expectedResumeGeo.lat)) < 5000,
+    'Resumed FIT GPS trace must stay positioned at km 35 on the course'
+  );
+
+  // Verify laps & session reflect only the 250m / 20s resumed session
+  const laps = messages.lapMesgs ?? [];
+  assert.equal(laps.length, 2);
+  assert.ok(Math.abs((laps[0].totalDistance ?? 0) - 125) < 0.05);
+  assert.ok(Math.abs((laps[1].totalDistance ?? 0) - 125) < 0.05);
+
+  const sess = messages.sessionMesgs?.[0];
+  assert.ok(Math.abs((sess?.totalDistance ?? 0) - 250) < 0.05);
+  assert.equal(sess?.totalElapsedTime, 20);
+  assert.equal(sess?.totalTimerTime, 20);
+});
+
+test('encodeFitSessionToBytes & loadFitBackupFromStorage normalize legacy resumed-race backups to session distance', () => {
+  const storage = makeMockStorage();
+  const startMs = Date.UTC(2026, 7, 2, 9, 0, 0);
+  const legacySession = {
+    version: 1 as const,
+    routeId: 'legacy-resume',
+    routeName: 'Legacy Resumed Stage',
+    routeTotalDistanceMeters: 60000,
+    ftpWatts: 280,
+    serialNumber: 424242,
+    startTimestampMs: startMs,
+    endTimestampMs: startMs + 20_000,
+    totalElapsedSeconds: 3020, // Old bug: polluted by pre-resume race clock
+    sensors: [],
+    manualLapEndIndices: [],
+    records: Array.from({ length: 20 }, (_, i) => ({
+      elapsedSec: 3001 + i,
+      timestampMs: startMs + i * 1000,
+      distanceMeters: 35000 + i * 10, // Old bug: raw course distance
+      speedMps: 10,
+      powerWatts: 250,
+      cadenceRpm: 88,
+      altitudeMeters: 800,
+      gradePercent: 2,
+    })),
+  };
+
+  assert.equal(saveFitBackupToStorage(legacySession, storage), true);
+  const loaded = loadFitBackupFromStorage(storage);
+  assert.ok(loaded);
+  assert.equal(loaded.records[0].distanceMeters, 0);
+  assert.equal(loaded.records[19].distanceMeters, 190);
+  assert.equal(loaded.totalElapsedSeconds, 20);
+
+  // Direct encoding of un-normalized legacy session also strips pre-resume offset
+  const bytes = encodeFitSessionToBytes(legacySession);
+  const dec = new Decoder(Stream.fromByteArray(bytes));
+  assert.equal(dec.checkIntegrity(), true);
+  const { messages, errors } = dec.read();
+  assert.equal(errors.length, 0);
+  assert.equal(messages.recordMesgs?.[0]?.distance, 0);
+  assert.equal(messages.recordMesgs?.[19]?.distance, 190);
+  assert.equal(messages.sessionMesgs?.[0]?.totalDistance, 190);
+  assert.equal(messages.sessionMesgs?.[0]?.totalElapsedTime, 20);
 });
