@@ -24,13 +24,22 @@ import type {
   TeamOrder,
 } from '../game/types.ts';
 
-export const PROTECT_MAX_GAP_METERS = 6.0;
-export const PROTECT_SHIELD_AHEAD_MAX_GAP_METERS = 12.0;
+export const PROTECT_MAX_GAP_METERS = 5.0;
+export const PROTECT_GAIN_MAX_GAP_METERS = 5.0;
+export const PROTECT_STEADY_MAX_GAP_METERS = 10.0;
+export const PROTECT_SHIELD_AHEAD_MAX_GAP_METERS = 10.0;
+export const PROTECT_INITIAL_SCORE = 75;
+export const PROTECT_DRAFT_SHIELD_RATE_PER_MIN = 5.0;
+export const PROTECT_ESCORT_RATE_PER_MIN = 2.5;
+export const PROTECT_STEADY_RATE_PER_MIN = 0.0;
+export const PROTECT_DECAY_RATE_PER_MIN = -6.0;
 export const LEAD_OUT_WINDOW_KM = 3.0;
 export const LEAD_OUT_DELIVERY_KM = 0.5;
 export const LEAD_OUT_DELIVERY_MAX_RANK = 10;
 export const DS_TRUST_MIN_DELTA = -18;
 export const DS_TRUST_MAX_DELTA = 12;
+
+export type DsMeterTrend = 'fast-up' | 'up' | 'steady' | 'down';
 
 export type ProtectedLeaderRole = Exclude<StageRaceTeamRole, 'domestique'>;
 
@@ -65,6 +74,8 @@ export interface DsExecutionTickSample {
   isAttackingOrOffFront?: boolean;
   gapToProtectedLeaderMeters?: number;
   aheadOfProtectedLeader?: boolean;
+  inSameGroupAsProtectedLeader?: boolean;
+  protectedLeaderInPlayerDraft?: boolean;
   protectedLeaderActive?: boolean;
   protectedLeaderCracked?: boolean;
   protectedLeaderRank?: number;
@@ -81,6 +92,10 @@ export interface DsExecutionTrackerState {
   // Domestique job windows
   protectWindowSeconds: number;
   protectCompliantSeconds: number;
+  protectScore: number;
+  lastMeterRatePerMin: number;
+  lastMeterTrend: DsMeterTrend;
+  lastMeterReason: string;
   leadOutWindowSeconds: number;
   leadOutCompliantSeconds: number;
   leadOutDeliveredFinal500m: boolean;
@@ -199,6 +214,10 @@ export function createDsExecutionTracker(
     totalRaceSeconds: 0,
     protectWindowSeconds: 0,
     protectCompliantSeconds: 0,
+    protectScore: PROTECT_INITIAL_SCORE,
+    lastMeterRatePerMin: 0,
+    lastMeterTrend: 'steady',
+    lastMeterReason: '',
     leadOutWindowSeconds: 0,
     leadOutCompliantSeconds: 0,
     leadOutDeliveredFinal500m: false,
@@ -245,6 +264,18 @@ export function sanitizeDsExecutionTrackerState(
       ? r.protectedLeaderRole
       : inferProtectedLeaderRole(r.stageJob as StageJob);
 
+  const protectWindowSeconds = Math.max(0, num(r.protectWindowSeconds));
+  const protectCompliantSeconds = Math.max(0, num(r.protectCompliantSeconds));
+  const fallbackProtectScore =
+    protectWindowSeconds > 0
+      ? clamp((protectCompliantSeconds / protectWindowSeconds) * 100, 0, 100)
+      : PROTECT_INITIAL_SCORE;
+  const rawTrend = r.lastMeterTrend;
+  const lastMeterTrend: DsMeterTrend =
+    rawTrend === 'fast-up' || rawTrend === 'up' || rawTrend === 'steady' || rawTrend === 'down'
+      ? rawTrend
+      : 'steady';
+
   return {
     role: r.role as StageRaceTeamRole,
     stageJob: r.stageJob as StageJob,
@@ -259,8 +290,12 @@ export function sanitizeDsExecutionTrackerState(
         ? r.protectedLeaderLabel
         : defaultLeaderLabel(protectedLeaderRole),
     totalRaceSeconds: Math.max(0, num(r.totalRaceSeconds)),
-    protectWindowSeconds: Math.max(0, num(r.protectWindowSeconds)),
-    protectCompliantSeconds: Math.max(0, num(r.protectCompliantSeconds)),
+    protectWindowSeconds,
+    protectCompliantSeconds,
+    protectScore: clamp(num(r.protectScore, fallbackProtectScore), 0, 100),
+    lastMeterRatePerMin: num(r.lastMeterRatePerMin, 0),
+    lastMeterTrend,
+    lastMeterReason: typeof r.lastMeterReason === 'string' ? r.lastMeterReason : '',
     leadOutWindowSeconds: Math.max(0, num(r.leadOutWindowSeconds)),
     leadOutCompliantSeconds: Math.max(0, num(r.leadOutCompliantSeconds)),
     leadOutDeliveredFinal500m: bool(r.leadOutDeliveredFinal500m),
@@ -362,7 +397,19 @@ export function stepDsExecutionTracker(
     sample.activeTeamOrder === 'warmup' ||
     sample.activeDsOrder?.id === 'neutral-rollout'
   ) {
-    return state;
+    if (
+      state.lastMeterRatePerMin === 0 &&
+      state.lastMeterTrend === 'steady' &&
+      state.lastMeterReason === 'NEUTRAL'
+    ) {
+      return state;
+    }
+    return {
+      ...state,
+      lastMeterRatePerMin: 0,
+      lastMeterTrend: 'steady',
+      lastMeterReason: 'NEUTRAL',
+    };
   }
 
   const powerWatts = Math.max(0, sample.powerWatts);
@@ -414,6 +461,10 @@ export function stepDsExecutionTracker(
   // --- Domestique Job Compliance Windows ---
   let protectWindowSeconds = state.protectWindowSeconds;
   let protectCompliantSeconds = state.protectCompliantSeconds;
+  let protectScore = state.protectScore;
+  let lastMeterRatePerMin = 0;
+  let lastMeterTrend: DsMeterTrend = 'steady';
+  let lastMeterReason = '';
   let leadOutWindowSeconds = state.leadOutWindowSeconds;
   let leadOutCompliantSeconds = state.leadOutCompliantSeconds;
   let leadOutDeliveredFinal500m = state.leadOutDeliveredFinal500m;
@@ -423,22 +474,52 @@ export function stepDsExecutionTracker(
   const leaderActive = sample.protectedLeaderActive ?? true;
 
   if (state.role === 'domestique') {
-    if (isProtectStageJob(state.stageJob) && !freeRoleUnlocked && leaderActive) {
+    if (freeRoleUnlocked) {
+      lastMeterRatePerMin = 0;
+      lastMeterTrend = 'steady';
+      lastMeterReason = 'FREE ROLE';
+    } else if (isProtectStageJob(state.stageJob) && leaderActive) {
       protectWindowSeconds += dtSeconds;
-      const withinWheelZone =
-        gapToLeader !== undefined && gapToLeader <= PROTECT_MAX_GAP_METERS;
-      const shieldingInFront =
-        sample.aheadOfProtectedLeader === true &&
-        gapToLeader !== undefined &&
-        gapToLeader <= PROTECT_SHIELD_AHEAD_MAX_GAP_METERS;
+      const sameGroup = sample.inSameGroupAsProtectedLeader ?? true;
+      const offFront = Boolean(sample.isAttackingOrOffFront || sample.inBreakaway);
 
-      if (
-        !sample.isAttackingOrOffFront &&
-        !sample.inBreakaway &&
-        (withinWheelZone || shieldingInFront)
-      ) {
+      if (!sameGroup) {
+        lastMeterRatePerMin = PROTECT_DECAY_RATE_PER_MIN;
+        lastMeterTrend = 'down';
+        lastMeterReason = 'SPLIT GROUP';
+      } else if (offFront) {
+        lastMeterRatePerMin = PROTECT_DECAY_RATE_PER_MIN;
+        lastMeterTrend = 'down';
+        lastMeterReason = 'OFF FRONT';
+      } else if (gapToLeader === undefined || gapToLeader > PROTECT_STEADY_MAX_GAP_METERS) {
+        lastMeterRatePerMin = PROTECT_DECAY_RATE_PER_MIN;
+        lastMeterTrend = 'down';
+        lastMeterReason = 'GAP >10m';
+      } else if (gapToLeader > PROTECT_GAIN_MAX_GAP_METERS) {
+        lastMeterRatePerMin = PROTECT_STEADY_RATE_PER_MIN;
+        lastMeterTrend = 'steady';
+        lastMeterReason = 'HOLD 5–10m';
+      } else {
+        const leaderInDraft = Boolean(
+          sample.aheadOfProtectedLeader && sample.protectedLeaderInPlayerDraft
+        );
+        if (leaderInDraft) {
+          lastMeterRatePerMin = PROTECT_DRAFT_SHIELD_RATE_PER_MIN;
+          lastMeterTrend = 'fast-up';
+          lastMeterReason = 'IN YOUR DRAFT';
+        } else {
+          lastMeterRatePerMin = PROTECT_ESCORT_RATE_PER_MIN;
+          lastMeterTrend = 'up';
+          lastMeterReason = 'ESCORT ≤5m';
+        }
         protectCompliantSeconds += dtSeconds;
       }
+
+      protectScore = clamp(
+        protectScore + (lastMeterRatePerMin / 60) * dtSeconds,
+        0,
+        100
+      );
     }
 
     const inLeadOutMode =
@@ -451,6 +532,15 @@ export function stepDsExecutionTracker(
         const reasonableGap = gapToLeader === undefined || gapToLeader <= 25;
         if (positionedAhead && reasonableGap) {
           leadOutCompliantSeconds += dtSeconds;
+          if (!isProtectStageJob(state.stageJob)) {
+            lastMeterRatePerMin = 3.0;
+            lastMeterTrend = 'up';
+            lastMeterReason = 'LEAD-OUT';
+          }
+        } else if (!isProtectStageJob(state.stageJob)) {
+          lastMeterRatePerMin = -6.0;
+          lastMeterTrend = 'down';
+          lastMeterReason = 'GET AHEAD';
         }
       }
       if (
@@ -462,10 +552,17 @@ export function stepDsExecutionTracker(
       }
     }
 
-    if (state.stageJob === 'breakaway') {
+    if (state.stageJob === 'breakaway' && !freeRoleUnlocked) {
       breakawayWindowSeconds += dtSeconds;
       if (sample.inBreakaway === true) {
         breakawaySeconds += dtSeconds;
+        lastMeterRatePerMin = 3.0;
+        lastMeterTrend = 'up';
+        lastMeterReason = 'IN BREAK';
+      } else {
+        lastMeterRatePerMin = -4.0;
+        lastMeterTrend = 'down';
+        lastMeterReason = 'JOIN BREAK';
       }
     }
   }
@@ -484,8 +581,24 @@ export function stepDsExecutionTracker(
 
   if (hasActiveDirective && !freeRoleUnlocked) {
     directiveWindowSeconds += dtSeconds;
-    if (evaluateDirectiveComplianceTick(sample, pctCp)) {
+    const directiveCompliant = evaluateDirectiveComplianceTick(sample, pctCp);
+    if (directiveCompliant) {
       directiveCompliantSeconds += dtSeconds;
+    }
+    if (
+      state.role === 'domestique' &&
+      !isProtectStageJob(state.stageJob) &&
+      lastMeterReason === ''
+    ) {
+      if (directiveCompliant) {
+        lastMeterRatePerMin = 2.0;
+        lastMeterTrend = 'up';
+        lastMeterReason = 'ON ORDERS';
+      } else {
+        lastMeterRatePerMin = -6.0;
+        lastMeterTrend = 'down';
+        lastMeterReason = 'OFF ORDERS';
+      }
     }
   }
 
@@ -494,6 +607,10 @@ export function stepDsExecutionTracker(
     totalRaceSeconds: state.totalRaceSeconds + dtSeconds,
     protectWindowSeconds,
     protectCompliantSeconds,
+    protectScore,
+    lastMeterRatePerMin,
+    lastMeterTrend,
+    lastMeterReason,
     leadOutWindowSeconds,
     leadOutCompliantSeconds,
     leadOutDeliveredFinal500m,
@@ -739,7 +856,7 @@ export function gradeRaceExecution(
 
   const protectCompliance =
     state.protectWindowSeconds > 0
-      ? clamp(state.protectCompliantSeconds / state.protectWindowSeconds, 0, 1)
+      ? clamp(state.protectScore / 100, 0, 1)
       : null;
 
   if (state.freeRoleUnlocked) {

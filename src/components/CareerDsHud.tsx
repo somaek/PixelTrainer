@@ -5,6 +5,7 @@
 
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, Shield, Star } from 'lucide-react';
+import type { DsMeterTrend } from '../career/dsExecutionGrader.ts';
 import type { StageJob, StageRaceTeamRole } from '../game/types.ts';
 
 export interface CareerDsHudSnapshot {
@@ -13,6 +14,9 @@ export interface CareerDsHudSnapshot {
   compliancePct: number;
   freeRoleUnlocked: boolean;
   protectedLeaderLabel: string;
+  ratePerMin?: number;
+  rateTrend?: DsMeterTrend;
+  rateReason?: string;
 }
 
 interface CareerDsHudProps {
@@ -33,6 +37,24 @@ function formatStageJobShort(stageJob: StageJob): string {
   }
 }
 
+function formatRateDisplay(ratePerMin: number, trend: DsMeterTrend): {
+  label: string;
+  colorClass: string;
+} {
+  const rounded = Math.round(ratePerMin * 10) / 10;
+  const absStr = Math.abs(rounded).toFixed(1);
+  if (trend === 'fast-up' || rounded >= 4.0) {
+    return { label: `▲▲ +${absStr}/m`, colorClass: 'text-cyan-300' };
+  }
+  if (trend === 'up' || rounded > 0.05) {
+    return { label: `▲ +${absStr}/m`, colorClass: 'text-emerald-300' };
+  }
+  if (trend === 'down' || rounded < -0.05) {
+    return { label: `▼ -${absStr}/m`, colorClass: 'text-rose-400' };
+  }
+  return { label: '— 0.0/m', colorClass: 'text-slate-400' };
+}
+
 export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = false }) => {
   const [isCompact, setIsCompact] = useState(false);
 
@@ -43,12 +65,16 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
     pct >= 80 ? 'bg-emerald-400' : pct >= 55 ? 'bg-[#FFD700]' : 'bg-rose-400';
   const pctTextColor =
     pct >= 80 ? 'text-emerald-300' : pct >= 55 ? 'text-[#FFD700]' : 'text-rose-300';
+  const ratePerMin = snapshot.ratePerMin ?? 0;
+  const rateTrend: DsMeterTrend = snapshot.rateTrend ?? 'steady';
+  const rateDisplay = formatRateDisplay(ratePerMin, rateTrend);
+  const rateReason = snapshot.rateReason?.trim() || '';
 
   if (docked) {
     return (
       <div
         data-testid="career-ds-hud"
-        className="w-full flex flex-col gap-1.5 font-mono"
+        className="w-full flex flex-col gap-1 font-mono"
       >
         <div className="flex items-center justify-between gap-2 leading-none">
           <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#FFD700] flex items-center gap-1 truncate">
@@ -77,6 +103,18 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
             className={`h-full transition-all duration-200 ${barColor}`}
             style={{ width: `${pct}%` }}
           />
+        </div>
+
+        <div className="flex items-center justify-between gap-2 text-[9.5px] leading-none">
+          <span className="text-slate-400 uppercase tracking-wider truncate">
+            {rateReason || 'ESCORT METER'}
+          </span>
+          <span
+            data-testid="career-ds-rate"
+            className={`font-bold tabular-nums shrink-0 ${rateDisplay.colorClass}`}
+          >
+            {rateDisplay.label}
+          </span>
         </div>
 
         {snapshot.freeRoleUnlocked && (
@@ -122,13 +160,21 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
                 : `DOMESTIQUE · ${formatStageJobShort(snapshot.stageJob)}`}
             </span>
           </button>
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             {isCompact && snapshot.freeRoleUnlocked && (
               <span
                 data-testid="career-ds-free-role-badge"
                 className="px-1 py-0.5 bg-[#FFD700]/20 border border-[#FFD700]/80 rounded text-[9px] font-bold text-[#FFD700]"
               >
                 FREE
+              </span>
+            )}
+            {isCompact && (
+              <span
+                data-testid="career-ds-rate"
+                className={`text-[9.5px] font-bold tabular-nums shrink-0 ${rateDisplay.colorClass}`}
+              >
+                {rateDisplay.label}
               </span>
             )}
             <span
@@ -141,19 +187,33 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
         </div>
 
         {!isCompact && (
-          <div
-            className="mt-1 h-1.5 bg-slate-900/90 border border-white/15 rounded-sm overflow-hidden"
-            role="progressbar"
-            aria-label="Domestique Compliance Meter"
-            aria-valuenow={pct}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
+          <>
             <div
-              className={`h-full transition-all duration-200 ${barColor}`}
-              style={{ width: `${pct}%` }}
-            />
-          </div>
+              className="mt-1 h-1.5 bg-slate-900/90 border border-white/15 rounded-sm overflow-hidden"
+              role="progressbar"
+              aria-label="Domestique Compliance Meter"
+              aria-valuenow={pct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div
+                className={`h-full transition-all duration-200 ${barColor}`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+
+            <div className="mt-1 flex items-center justify-between gap-2 text-[9.5px] leading-none">
+              <span className="text-slate-400 uppercase tracking-wider truncate">
+                {rateReason || 'ESCORT METER'}
+              </span>
+              <span
+                data-testid="career-ds-rate"
+                className={`font-bold tabular-nums shrink-0 ${rateDisplay.colorClass}`}
+              >
+                {rateDisplay.label}
+              </span>
+            </div>
+          </>
         )}
       </div>
 

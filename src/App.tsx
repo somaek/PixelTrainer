@@ -398,6 +398,8 @@ import {
   computeExpectedRank,
   createDsExecutionTracker,
   gradeRaceExecution,
+  isProtectStageJob,
+  PROTECT_GAIN_MAX_GAP_METERS,
   stepDsExecutionTracker,
   type DsExecutionTrackerState,
 } from './career/dsExecutionGrader.ts';
@@ -712,17 +714,22 @@ function loadSavedGroupRideSelectionForDivision(
 }
 
 function buildCareerDsHudSnapshot(ds: DsExecutionTrackerState): CareerDsHudSnapshot {
-  const winSec = ds.protectWindowSeconds || ds.directiveWindowSeconds;
-  const compSec =
-    ds.protectWindowSeconds > 0
-      ? ds.protectCompliantSeconds
-      : ds.directiveCompliantSeconds;
+  const compliancePct = isProtectStageJob(ds.stageJob)
+    ? Math.round(ds.protectScore)
+    : (() => {
+        const winSec = ds.directiveWindowSeconds;
+        const compSec = ds.directiveCompliantSeconds;
+        return winSec > 0 ? Math.round((compSec / winSec) * 100) : 100;
+      })();
   return {
     role: ds.role,
     stageJob: ds.stageJob,
-    compliancePct: winSec > 0 ? Math.round((compSec / winSec) * 100) : 100,
+    compliancePct,
     freeRoleUnlocked: ds.freeRoleUnlocked,
     protectedLeaderLabel: ds.protectedLeaderLabel,
+    ratePerMin: ds.lastMeterRatePerMin,
+    rateTrend: ds.lastMeterTrend,
+    rateReason: ds.lastMeterReason,
   };
 }
 
@@ -3285,13 +3292,7 @@ export default function App() {
           referenceCpWatts: refCp,
           referenceMaxSprintWatts: cSlot?.playerStats.maxSprintPower ?? pInit.maxSprintPower,
         });
-        setCareerDsHudSnapshot({
-          role: cRole,
-          stageJob,
-          compliancePct: 100,
-          freeRoleUnlocked: false,
-          protectedLeaderLabel: 'L1',
-        });
+        setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
         if (cSlot && cSlot.activeCareerStageRace) {
           const nextCareer: CareerSaveState = {
             ...cSlot,
@@ -5443,13 +5444,7 @@ export default function App() {
         isStageRace: false,
       };
       setCareerTrainingHudSnapshot(null);
-      setCareerDsHudSnapshot({
-        role: item.assignedRole,
-        stageJob,
-        compliancePct: 100,
-        freeRoleUnlocked: false,
-        protectedLeaderLabel: 'L1',
-      });
+      setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
 
       setIsCareerHubOpen(false);
       if (item.kind === 'nationals') {
@@ -8057,11 +8052,27 @@ export default function App() {
               const playerGroupIdx = groups.findIndex((g) =>
                 g.riderIds.includes(simPlayerForPull.id)
               );
-              const leaderRider = riders.find(
-                (r) =>
-                  r.team === simPlayerForPull.team &&
-                  !r.isPlayer &&
-                  (r.teamRole === 'leader' || r.teamRole === 'secondary-leader')
+              const desiredLeaderRole = careerDsTrackerRef.current.protectedLeaderRole;
+              const leaderRider =
+                riders.find(
+                  (r) =>
+                    r.team === simPlayerForPull.team &&
+                    !r.isPlayer &&
+                    r.teamRole === desiredLeaderRole
+                ) ??
+                riders.find(
+                  (r) =>
+                    r.team === simPlayerForPull.team &&
+                    !r.isPlayer &&
+                    (r.teamRole === 'leader' ||
+                      r.teamRole === 'secondary-leader' ||
+                      r.teamRole === 'third-leader')
+                );
+              const leaderGroupIdx = leaderRider
+                ? groups.findIndex((g) => g.riderIds.includes(leaderRider.id))
+                : -1;
+              const inSameGroupAsProtectedLeader = Boolean(
+                leaderRider && playerGroupIdx >= 0 && leaderGroupIdx === playerGroupIdx
               );
               const distRemainingKm = Math.max(
                 0,
@@ -8070,6 +8081,20 @@ export default function App() {
               const gapToLeader = leaderRider
                 ? Math.abs(simPlayerForPull.distance - leaderRider.distance)
                 : undefined;
+              const leaderBehindM = leaderRider
+                ? simPlayerForPull.distance - leaderRider.distance
+                : -1;
+              const playerLane = simPlayerForPull.lane3dM ?? 0;
+              const leaderLane = leaderRider?.lane3dM ?? 0;
+              const protectedLeaderInPlayerDraft = Boolean(
+                inSameGroupAsProtectedLeader &&
+                  leaderRider &&
+                  leaderBehindM >= 0.4 &&
+                  leaderBehindM <= PROTECT_GAIN_MAX_GAP_METERS &&
+                  (leaderRider.wheelLockLeaderId === simPlayerForPull.id ||
+                    (Math.abs(playerLane - leaderLane) <= 1.05 &&
+                      (leaderRider.draftBenefit ?? 0) >= 0.12))
+              );
               const leaderCracked = Boolean(
                 leaderRider &&
                   distRemainingKm <= 15 &&
@@ -8114,6 +8139,8 @@ export default function App() {
                   aheadOfProtectedLeader: Boolean(
                     leaderRider && simPlayerForPull.distance >= leaderRider.distance
                   ),
+                  inSameGroupAsProtectedLeader,
+                  protectedLeaderInPlayerDraft,
                   protectedLeaderActive: Boolean(leaderRider && !leaderRider.hasFinished),
                   protectedLeaderCracked: leaderCracked,
                 },

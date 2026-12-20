@@ -572,3 +572,117 @@ test('primaryEffortStat distinguishes bunch sprint, punchy breakaway, mountain t
     focusedRes.raceReward.totalXp + focusedRes.raceReward.focusBonusXp
   );
 });
+
+test('Domestique protect-leader meter bands: <=5m increases, leader in draft increases faster, 5-10m stays steady, >10m or split group decreases', () => {
+  let state = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'protect-leader',
+    referenceCpWatts: 360,
+  });
+
+  const startScore = state.protectScore;
+
+  // 1. Within 5m (not directly drafting player): steady positive gain
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 260,
+      distanceRemainingKm: 25,
+      gapToProtectedLeaderMeters: 3.5,
+      aheadOfProtectedLeader: false,
+      inSameGroupAsProtectedLeader: true,
+      protectedLeaderInPlayerDraft: false,
+      protectedLeaderActive: true,
+    },
+    60,
+    1.0
+  );
+  const afterEscortScore = state.protectScore;
+  const escortRate = state.lastMeterRatePerMin;
+  assert.ok(afterEscortScore > startScore, 'within 5m increases domestique score');
+  assert.equal(state.lastMeterTrend, 'up');
+  assert.ok(escortRate > 0);
+
+  // 2. Leader behind player and in player draft (<=5m): faster increase
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 310,
+      distanceRemainingKm: 24,
+      gapToProtectedLeaderMeters: 2.2,
+      aheadOfProtectedLeader: true,
+      inSameGroupAsProtectedLeader: true,
+      protectedLeaderInPlayerDraft: true,
+      protectedLeaderActive: true,
+    },
+    60,
+    1.0
+  );
+  const afterDraftShieldScore = state.protectScore;
+  const draftGain = afterDraftShieldScore - afterEscortScore;
+  const escortGain = afterEscortScore - startScore;
+  assert.equal(state.lastMeterTrend, 'fast-up');
+  assert.ok(
+    state.lastMeterRatePerMin > escortRate && draftGain > escortGain,
+    `leader in draft increases meter faster (draftGain=${draftGain.toFixed(2)}, escortGain=${escortGain.toFixed(2)})`
+  );
+
+  // 3. Between 5m and 10m in same group: holds completely steady (0 change)
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 250,
+      distanceRemainingKm: 23,
+      gapToProtectedLeaderMeters: 7.5,
+      aheadOfProtectedLeader: false,
+      inSameGroupAsProtectedLeader: true,
+      protectedLeaderInPlayerDraft: false,
+      protectedLeaderActive: true,
+    },
+    60,
+    1.0
+  );
+  assert.equal(state.protectScore, afterDraftShieldScore, '5-10m stays completely steady');
+  assert.equal(state.lastMeterRatePerMin, 0);
+  assert.equal(state.lastMeterTrend, 'steady');
+
+  // 4. More than 10m away (even in same group): decreases
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 250,
+      distanceRemainingKm: 22,
+      gapToProtectedLeaderMeters: 14.0,
+      aheadOfProtectedLeader: false,
+      inSameGroupAsProtectedLeader: true,
+      protectedLeaderInPlayerDraft: false,
+      protectedLeaderActive: true,
+    },
+    60,
+    1.0
+  );
+  const afterFarGapScore = state.protectScore;
+  assert.ok(afterFarGapScore < afterDraftShieldScore, '>10m away decreases score');
+  assert.equal(state.lastMeterTrend, 'down');
+  assert.ok(state.lastMeterRatePerMin < 0);
+
+  // 5. Different group (even if gap were small): decreases
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 250,
+      distanceRemainingKm: 21,
+      gapToProtectedLeaderMeters: 4.0,
+      aheadOfProtectedLeader: false,
+      inSameGroupAsProtectedLeader: false,
+      protectedLeaderInPlayerDraft: false,
+      protectedLeaderActive: true,
+    },
+    60,
+    1.0
+  );
+  assert.ok(state.protectScore < afterFarGapScore, 'different group decreases score');
+  assert.equal(state.lastMeterTrend, 'down');
+  assert.equal(state.lastMeterReason, 'SPLIT GROUP');
+});
+

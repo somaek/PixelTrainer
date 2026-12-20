@@ -1778,20 +1778,26 @@ export function applyBlockedPowerGovernor(
         : isActivePushIntent
         ? 12
         : 28;
-      const canTriggerPassSteer =
+      const canBuildSurgeIntent =
         !blockedByOwnFollowTarget &&
         !manualSideActive &&
         !isLockedTrainOrChaseFollower &&
         !isTrainSlot0Pilot &&
-        hasOpenEscape &&
         surplusW >= minSurplusW;
+      const canTriggerPassSteer = canBuildSurgeIntent && hasOpenEscape;
 
-      if (canTriggerPassSteer) {
+      if (canBuildSurgeIntent) {
         const useSustainGate = Boolean(self.isPlayer && self.isTrainerControlled);
         if (useSustainGate) {
-          self.surgeSlipSurplusSec = (self.surgeSlipSurplusSec ?? 0) + dt;
+          self.surgeSlipSurplusSec = Math.min(
+            blockedCfg.surgeSlipSustainSec + 0.5,
+            (self.surgeSlipSurplusSec ?? 0) + dt
+          );
         }
-        if (!useSustainGate || (self.surgeSlipSurplusSec ?? 0) >= blockedCfg.surgeSlipSustainSec) {
+        if (
+          canTriggerPassSteer &&
+          (!useSustainGate || (self.surgeSlipSurplusSec ?? 0) >= blockedCfg.surgeSlipSustainSec)
+        ) {
           const existingSide = self.surgeSlipSide ?? 0;
           const existingStillOpen =
             (existingSide === -1 && leftOpen) || (existingSide === 1 && rightOpen);

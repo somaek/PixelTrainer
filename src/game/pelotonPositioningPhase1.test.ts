@@ -530,3 +530,78 @@ test('Phase 1.5: Sticky Teammate Wheel-Tether mirrors lane, blocks AI cut-ins, d
   updatePlayerTeammateTether([mate, player], dt);
   assert.equal(player.tetheredTeammateId, null, 'drops immediately when teammate bonks');
 });
+
+test('Phase 1.6: Boxed-in player putting out big watts parts passive wall, arms Surge-to-Slip, and unclamps power to move up', () => {
+  const dt = 1 / 30;
+  const spline = new CourseSpline3D(FLAT_ROUTE);
+  const positioning = new PackPositioning3D();
+
+  // 3-wide passive peloton wall boxing the human player in on both sides
+  const blocker = makeRider({
+    id: 'wall-mid',
+    team: 'Rival 1',
+    distance: 1002.15,
+    speed: 11.4,
+    power: 230,
+    targetPower: 230,
+    lane3dM: 0.0,
+  });
+  const leftWall = makeRider({
+    id: 'wall-left',
+    team: 'Rival 2',
+    distance: 1000.2,
+    speed: 11.4,
+    power: 230,
+    targetPower: 230,
+    lane3dM: -0.78,
+  });
+  const rightWall = makeRider({
+    id: 'wall-right',
+    team: 'Rival 3',
+    distance: 1000.2,
+    speed: 11.4,
+    power: 230,
+    targetPower: 230,
+    lane3dM: 0.78,
+  });
+  const player = makeRider({
+    id: 'player',
+    isPlayer: true,
+    isTrainerControlled: true,
+    team: 'User Squad',
+    isUserTeam: true,
+    distance: 1000.0,
+    speed: 11.4,
+    power: 560,
+    targetPower: 560,
+    lane3dM: 0.0,
+    draftBenefit: 0.42,
+  });
+
+  const riders = [blocker, leftWall, rightWall, player];
+  let sawBoxedIn = false;
+  let sawUnclampedMoveUp = false;
+
+  for (let i = 0; i < 90; i++) {
+    player.desiredPowerWatts = 560;
+    player.power = 560;
+    applyBlockedPowerGovernor(riders, { dtSeconds: dt });
+    if (player.isBoxedIn) sawBoxedIn = true;
+    if (!player.isBoxedIn && !player.isBlockedPowerGoverned && player.power >= 500) {
+      sawUnclampedMoveUp = true;
+    }
+    positioning.update(riders, spline, dt, 20000, false);
+  }
+
+  assert.equal(sawBoxedIn, true, 'starts genuinely boxed in behind the 3-wide wall');
+  assert.equal(
+    sawUnclampedMoveUp,
+    true,
+    `boxed-in player pushing big watts breaks out and unclamps power (finalLane=${(player.lane3dM ?? 0).toFixed(2)}m, blockerLane=${(blocker.lane3dM ?? 0).toFixed(2)}m, isBoxedIn=${player.isBoxedIn})`
+  );
+  assert.ok(
+    Math.abs((player.lane3dM ?? 0) - (blocker.lane3dM ?? 0)) > 0.55,
+    `player shifts cleanly out of blocker lane (latDiff=${Math.abs((player.lane3dM ?? 0) - (blocker.lane3dM ?? 0)).toFixed(2)}m)`
+  );
+});
+

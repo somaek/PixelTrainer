@@ -208,6 +208,10 @@ export interface PackRiderSpatialState {
   surgeSlipSide: -1 | 0 | 1;
   surgeSlipTimerSec: number;
   surgeSlipBlockerId: string | null;
+  isBoxedIn: boolean;
+  hasPlayerSurgeIntent: boolean;
+  boxEscapeSide: -1 | 0 | 1;
+  boxEscapeCommitSec: number;
   tetheredTeammateId: string | null;
   hasTrailingTetheredPlayer: boolean;
   rotateOffTargetRiderId: string | null;
@@ -651,6 +655,22 @@ export class PackPositioning3D {
       st.surgeSlipSide = rider.surgeSlipSide ?? 0;
       st.surgeSlipTimerSec = rider.surgeSlipTimerSec ?? 0;
       st.surgeSlipBlockerId = rider.surgeSlipBlockerId ?? null;
+      st.isBoxedIn = rider.isBoxedIn === true;
+      st.hasPlayerSurgeIntent = Boolean(
+        st.isPlayer &&
+          !rider.hasFinished &&
+          (rider.isMovingUp ||
+            st.isPushingThroughTraffic ||
+            (st.isBoxedIn && desiredPower >= power + 25) ||
+            (rider.surgeSlipSurplusSec ?? 0) > 0.05)
+      );
+      if (st.boxEscapeCommitSec > 0) {
+        st.boxEscapeCommitSec = Math.max(0, st.boxEscapeCommitSec - dt);
+      }
+      if (!st.isBoxedIn && st.surgeSlipTimerSec <= 0) {
+        st.boxEscapeSide = 0;
+        st.boxEscapeCommitSec = 0;
+      }
       st.tetheredTeammateId = rider.tetheredTeammateId ?? null;
       st.hasTrailingTetheredPlayer = false;
       st.isYieldingCorridor = false;
@@ -1062,6 +1082,7 @@ export class PackPositioning3D {
           st.activeDutyFilterActive ||
           st.surgeSlipTimerSec > 0 ||
           st.isPushingThroughTraffic ||
+          (st.isPlayer && st.isBoxedIn && st.hasPlayerSurgeIntent) ||
           st.isAttacking ||
           st.isChasing ||
           st.isSprinting ||
@@ -1728,6 +1749,7 @@ export class PackPositioning3D {
         !st.effectiveRotatingOff &&
         !st.activeDutyFilterActive &&
         st.surgeSlipTimerSec <= 0 &&
+        !(st.isPlayer && st.isBoxedIn && st.hasPlayerSurgeIntent) &&
         st.sprintTrainStatus !== 'FORMING_TRAIN' &&
         st.sprintTrainStatus !== 'PEELING_OFF';
       st.isDraftingOrCruising = isDraftingOrCruising;
@@ -1759,6 +1781,7 @@ export class PackPositioning3D {
         st.isActivelyChasing ||
         st.activeDutyFilterActive ||
         st.surgeSlipTimerSec > 0 ||
+        (st.isPlayer && st.isBoxedIn && st.hasPlayerSurgeIntent) ||
         (st.isPlayer && st.tetheredTeammateId !== null)
       ) {
         if (
@@ -2508,6 +2531,64 @@ export class PackPositioning3D {
           edgeSafeMax
         );
         st.targetLaneM = clamp(slipLaneM, minLane, maxLane);
+        return true;
+      }
+
+      // Tier 2A (Human Boxed-In Surge Escape): When truly walled in on both sides while putting out
+      // big watts, steer decisively toward the less-congested escape side instead of gluing to the
+      // blocker's draft wake so passive neighbors part and Surge-to-Slip can fire cleanly.
+      if (
+        st.isPlayer &&
+        st.isBoxedIn &&
+        st.hasPlayerSurgeIntent &&
+        st.playerLaneSideDir === 0 &&
+        !st.effectiveRotatingOff &&
+        st.tetheredTeammateId === null
+      ) {
+        st.draftLeaderId = null;
+        st.draftStickTimerSec = 0;
+        st.passTargetId = null;
+        st.passSide = 0;
+        if (st.boxEscapeSide === 0 || st.boxEscapeCommitSec <= 0) {
+          let leftCongestion = 0;
+          let rightCongestion = 0;
+          for (let r2 = rank - 1; r2 >= 0; r2--) {
+            const otherSt = this.activeStates[this.sortedIndices[r2]]!;
+            if (st.smoothBaseDistM - otherSt.smoothBaseDistM > 1.8) break;
+            if (otherSt.effectiveRotatingOff) continue;
+            const dx = otherSt.laneM - st.laneM;
+            if (dx < -0.20) leftCongestion += 1;
+            else if (dx > 0.20) rightCongestion += 1;
+          }
+          for (let r2 = rank + 1; r2 < count; r2++) {
+            const otherSt = this.activeStates[this.sortedIndices[r2]]!;
+            if (otherSt.smoothBaseDistM - st.smoothBaseDistM > 6.0) break;
+            if (otherSt.effectiveRotatingOff) continue;
+            const dx = otherSt.laneM - st.laneM;
+            if (dx < -0.20) leftCongestion += 1;
+            else if (dx > 0.20) rightCongestion += 1;
+          }
+          const spaceLeft = st.laneM - edgeSafeMin;
+          const spaceRight = edgeSafeMax - st.laneM;
+          let chosenSide: -1 | 1;
+          if (spaceLeft < 1.05 && spaceRight >= 1.05) {
+            chosenSide = 1;
+          } else if (spaceRight < 1.05 && spaceLeft >= 1.05) {
+            chosenSide = -1;
+          } else if (leftCongestion !== rightCongestion) {
+            chosenSide = leftCongestion < rightCongestion ? -1 : 1;
+          } else {
+            chosenSide = spaceRight >= spaceLeft ? 1 : -1;
+          }
+          st.boxEscapeSide = chosenSide;
+          st.boxEscapeCommitSec = 0.85;
+        }
+        const escapeLaneM = clamp(
+          st.laneM + st.boxEscapeSide * 1.45,
+          edgeSafeMin,
+          edgeSafeMax
+        );
+        st.targetLaneM = clamp(escapeLaneM, minLane, maxLane);
         return true;
       }
 
@@ -4239,24 +4320,22 @@ export class PackPositioning3D {
         let approachingDistM = Infinity;
         let approachingIsTrain = false;
         let approachingIsActiveDuty = false;
+        let approachingIsPlayerEscape = false;
+        let approachingPlayerEscapeSide: -1 | 0 | 1 = 0;
         let approachingTrainNormX = 0;
-        if (hasActiveSprintTrainRider || hasActiveChaseCoalitionRider || hasActiveDutyFilteringRider) {
-          for (let rFwd = rank + 1; rFwd < count; rFwd++) {
-            const fwdSt = this.activeStates[this.sortedIndices[rFwd]]!;
-            if (fwdSt.visualDistM - st.visualDistM > 2.6) break;
-            const dzBehind = st.smoothBaseDistM - fwdSt.smoothBaseDistM;
-            const fwdIsTrainOrSurf =
-              fwdSt.isInActiveSprintTrain ||
-              (fwdSt.sprintTrainStatus === 'WHEEL_SURFING' && !fwdSt.isYieldedWheelSurfer);
-            if (
-              dzBehind < -2.1 ||
-              fwdSt.effectiveRotatingOff ||
-              (!fwdIsTrainOrSurf &&
-                !fwdSt.isActivelyChasing &&
-                !fwdSt.activeDutyFilterActive)
-            ) {
-              continue;
-            }
+        for (let rFwd = rank + 1; rFwd < count; rFwd++) {
+          const fwdSt = this.activeStates[this.sortedIndices[rFwd]]!;
+          if (fwdSt.visualDistM - st.visualDistM > 2.6) break;
+          if (fwdSt.effectiveRotatingOff) continue;
+          const dzBehind = st.smoothBaseDistM - fwdSt.smoothBaseDistM;
+          const fwdIsTrainOrSurf =
+            fwdSt.isInActiveSprintTrain ||
+            (fwdSt.sprintTrainStatus === 'WHEEL_SURFING' && !fwdSt.isYieldedWheelSurfer);
+          if (
+            (hasActiveSprintTrainRider || hasActiveChaseCoalitionRider || hasActiveDutyFilteringRider) &&
+            dzBehind >= -2.1 &&
+            (fwdIsTrainOrSurf || fwdSt.isActivelyChasing || fwdSt.activeDutyFilterActive)
+          ) {
             if (Math.abs(fwdSt.laneM - st.laneM) <= 1.18) {
               const effDist = Math.max(0, dzBehind);
               if (effDist < approachingDistM) {
@@ -4265,6 +4344,8 @@ export class PackPositioning3D {
                 approachingIsTrain = true;
                 approachingIsActiveDuty =
                   !fwdIsTrainOrSurf && !fwdSt.isActivelyChasing && fwdSt.activeDutyFilterActive;
+                approachingIsPlayerEscape = false;
+                approachingPlayerEscapeSide = 0;
                 approachingTrainNormX = fwdIsTrainOrSurf
                   ? fwdSt.sprintTrainLaneNormX
                   : fwdSt.activeDutyFilterActive && fwdSt.activeDutyFilterSide !== 0
@@ -4273,6 +4354,33 @@ export class PackPositioning3D {
                   ? fwdSt.chaseFilterSide * 0.9
                   : fwdSt.chaseLaneNormX;
               }
+            }
+            continue;
+          }
+          const fwdIsPlayerEscape =
+            fwdSt.isPlayer &&
+            (fwdSt.surgeSlipTimerSec > 0 ||
+              fwdSt.playerLaneSideDir !== 0 ||
+              (fwdSt.isBoxedIn && fwdSt.hasPlayerSurgeIntent) ||
+              (fwdSt.isPushingThroughTraffic && fwdSt.hasPlayerSurgeIntent));
+          if (
+            fwdIsPlayerEscape &&
+            dzBehind >= -1.25 &&
+            Math.abs(fwdSt.laneM - st.laneM) <= 1.15
+          ) {
+            const effDist = Math.max(0, dzBehind);
+            if (effDist < approachingDistM) {
+              approachingDistM = effDist;
+              approachingLaneM = fwdSt.laneM;
+              approachingIsTrain = false;
+              approachingIsActiveDuty = false;
+              approachingIsPlayerEscape = true;
+              approachingPlayerEscapeSide =
+                fwdSt.playerLaneSideDir !== 0
+                  ? fwdSt.playerLaneSideDir
+                  : fwdSt.surgeSlipSide !== 0
+                  ? fwdSt.surgeSlipSide
+                  : fwdSt.boxEscapeSide;
             }
           }
         }
@@ -4311,6 +4419,8 @@ export class PackPositioning3D {
                 approachingIsTrain = true;
                 approachingIsActiveDuty =
                   !backIsTrainOrSurf && !backSt.isActivelyChasing && backSt.activeDutyFilterActive;
+                approachingIsPlayerEscape = false;
+                approachingPlayerEscapeSide = 0;
                 approachingTrainNormX = backIsTrainOrSurf
                   ? backSt.sprintTrainLaneNormX
                   : backSt.activeDutyFilterActive && backSt.activeDutyFilterSide !== 0
@@ -4318,6 +4428,36 @@ export class PackPositioning3D {
                   : backSt.chaseFilterSide !== 0
                   ? backSt.chaseFilterSide * 0.9
                   : backSt.chaseLaneNormX;
+              }
+            }
+            continue;
+          }
+
+          const backIsPlayerEscape =
+            backSt.isPlayer &&
+            (backSt.surgeSlipTimerSec > 0 ||
+              backSt.playerLaneSideDir !== 0 ||
+              (backSt.isBoxedIn && backSt.hasPlayerSurgeIntent) ||
+              (backSt.isPushingThroughTraffic && backSt.hasPlayerSurgeIntent));
+          if (backIsPlayerEscape) {
+            if (
+              dzBehind >= -1.25 &&
+              dzBehind <= 5.2 &&
+              Math.abs(backSt.laneM - st.laneM) <= 1.15
+            ) {
+              const effDist = Math.max(0, dzBehind);
+              if (effDist < approachingDistM) {
+                approachingDistM = effDist;
+                approachingLaneM = backSt.laneM;
+                approachingIsTrain = false;
+                approachingIsActiveDuty = false;
+                approachingIsPlayerEscape = true;
+                approachingPlayerEscapeSide =
+                  backSt.playerLaneSideDir !== 0
+                    ? backSt.playerLaneSideDir
+                    : backSt.surgeSlipSide !== 0
+                    ? backSt.surgeSlipSide
+                    : backSt.boxEscapeSide;
               }
             }
             continue;
@@ -4338,6 +4478,8 @@ export class PackPositioning3D {
             approachingLaneM = backSt.laneM;
             approachingIsTrain = false;
             approachingIsActiveDuty = false;
+            approachingIsPlayerEscape = false;
+            approachingPlayerEscapeSide = 0;
           }
         }
         if (approachingDistM < Infinity) {
@@ -4351,6 +4493,12 @@ export class PackPositioning3D {
               : bandCenter >= approachingLaneM
               ? 1
               : -1
+            : approachingIsPlayerEscape &&
+              Math.abs(st.laneM - approachingLaneM) <= 0.14 &&
+              approachingPlayerEscapeSide !== 0
+            ? approachingPlayerEscapeSide > 0
+              ? -1
+              : 1
             : Math.abs(st.laneM - approachingLaneM) > 0.08
             ? st.laneM >= approachingLaneM
               ? 1
@@ -4364,16 +4512,24 @@ export class PackPositioning3D {
             ? Math.max(0.64, dutyCfg.passiveYieldStepM * 0.85)
             : approachingIsTrain
             ? 0.64
+            : approachingIsPlayerEscape
+            ? 0.64
             : 0.55;
           const yieldShift = baseShift + urgency * 0.34;
           const yieldedLane = approachingLaneM + yieldDir * yieldShift;
+          const yieldMinClamp = approachingIsPlayerEscape
+            ? Math.max(edgeSafeMin, envMin - 0.55)
+            : envMin;
+          const yieldMaxClamp = approachingIsPlayerEscape
+            ? Math.min(edgeSafeMax, envMax + 0.55)
+            : envMax;
           if ((desiredLane - approachingLaneM) * yieldDir < yieldShift) {
-            desiredLane = clamp(yieldedLane, envMin, envMax);
-            if (approachingIsTrain || approachingIsActiveDuty) {
+            desiredLane = clamp(yieldedLane, yieldMinClamp, yieldMaxClamp);
+            if (approachingIsTrain || approachingIsActiveDuty || approachingIsPlayerEscape) {
               st.isYieldingCorridor = true;
             }
           } else if (
-            (approachingIsTrain || approachingIsActiveDuty) &&
+            (approachingIsTrain || approachingIsActiveDuty || approachingIsPlayerEscape) &&
             (st.laneM - approachingLaneM) * yieldDir < yieldShift
           ) {
             st.isYieldingCorridor = true;
@@ -4409,6 +4565,7 @@ export class PackPositioning3D {
         st.isChasing ||
         st.isPushingThroughTraffic ||
         st.surgeSlipTimerSec > 0 ||
+        (st.isPlayer && st.isBoxedIn && st.hasPlayerSurgeIntent) ||
         st.effectiveRotatingOff ||
         st.passTargetId !== null ||
         isNarrowingIn ||
@@ -4451,7 +4608,9 @@ export class PackPositioning3D {
       const steerGain =
         isTrainOrSurfActive || st.isActivelyChasing
           ? 5.0
-          : st.isSprinting || st.surgeSlipTimerSec > 0
+          : st.isSprinting ||
+            st.surgeSlipTimerSec > 0 ||
+            (st.isPlayer && st.isBoxedIn && st.hasPlayerSurgeIntent)
           ? 3.8
           : st.isChaingang &&
             (st.chaingangPhase === 'CROSSING_TOP' || st.chaingangPhase === 'CROSSING_BOTTOM')
@@ -4745,10 +4904,23 @@ export class PackPositioning3D {
               !aInActiveChase &&
               !aActiveDuty &&
               !aTethered;
+            const aPlayerEscape =
+              a.isPlayer &&
+              !a.effectiveRotatingOff &&
+              (a.surgeSlipTimerSec > 0 ||
+                a.playerLaneSideDir !== 0 ||
+                (a.isBoxedIn && a.hasPlayerSurgeIntent));
+            const bPlayerEscape =
+              b.isPlayer &&
+              !b.effectiveRotatingOff &&
+              (b.surgeSlipTimerSec > 0 ||
+                b.playerLaneSideDir !== 0 ||
+                (b.isBoxedIn && b.hasPlayerSurgeIntent));
             const aPriority =
               a.isMovingUp ||
               a.isPushingThroughTraffic ||
               a.surgeSlipTimerSec > 0 ||
+              aPlayerEscape ||
               a.isAttacking ||
               a.isChasing ||
               a.isSprinting ||
@@ -4760,6 +4932,7 @@ export class PackPositioning3D {
               b.isMovingUp ||
               b.isPushingThroughTraffic ||
               b.surgeSlipTimerSec > 0 ||
+              bPlayerEscape ||
               b.isAttacking ||
               b.isChasing ||
               b.isSprinting ||
@@ -4866,6 +5039,13 @@ export class PackPositioning3D {
             } else if (bCanStealAWheel) {
               wA = 0.88;
               wB = 0.12;
+            } else if (aPlayerEscape && !bPriority) {
+              // Surging / slipping / manually-steering human player parts passive pack-sitters cleanly instead of getting pinned
+              wA = 0.22;
+              wB = 0.78;
+            } else if (bPlayerEscape && !aPriority) {
+              wA = 0.78;
+              wB = 0.22;
             } else if (aPriority && !bPriority) {
               wA = bHoldingWheel ? 0.72 : 0.20;
               wB = 1.0 - wA;
@@ -5319,6 +5499,18 @@ export class PackPositioning3D {
               a.isHoldingLeaderNose && !a.effectiveRotatingOff && a.teamKey !== b.teamKey;
             const bNoseProtRender =
               b.isHoldingLeaderNose && !b.effectiveRotatingOff && a.teamKey !== b.teamKey;
+            const aPlayerEscapeRender =
+              a.isPlayer &&
+              !a.effectiveRotatingOff &&
+              (a.surgeSlipTimerSec > 0 ||
+                a.playerLaneSideDir !== 0 ||
+                (a.isBoxedIn && a.hasPlayerSurgeIntent));
+            const bPlayerEscapeRender =
+              b.isPlayer &&
+              !b.effectiveRotatingOff &&
+              (b.surgeSlipTimerSec > 0 ||
+                b.playerLaneSideDir !== 0 ||
+                (b.isBoxedIn && b.hasPlayerSurgeIntent));
             const protHardW = TEAM_TACTICS_CONFIG.protect.hardCoreWeightVsRival;
             wA =
               aTrain && !bTrain
@@ -5336,6 +5528,10 @@ export class PackPositioning3D {
                 : aTetherRender && !bTetherRender
                 ? 0.22
                 : bTetherRender && !aTetherRender
+                ? 0.78
+                : aPlayerEscapeRender && !bPlayerEscapeRender
+                ? 0.22
+                : bPlayerEscapeRender && !aPlayerEscapeRender
                 ? 0.78
                 : aNoseProtRender && !bNoseProtRender
                 ? protHardW
@@ -5863,6 +6059,10 @@ export class PackPositioning3D {
         surgeSlipSide: 0,
         surgeSlipTimerSec: 0,
         surgeSlipBlockerId: null,
+        isBoxedIn: false,
+        hasPlayerSurgeIntent: false,
+        boxEscapeSide: 0,
+        boxEscapeCommitSec: 0,
         tetheredTeammateId: null,
         hasTrailingTetheredPlayer: false,
         rotateOffTargetRiderId: null,
