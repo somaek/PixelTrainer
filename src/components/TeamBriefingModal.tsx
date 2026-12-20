@@ -129,6 +129,9 @@ interface TeamBriefingModalProps {
   stepBadgeLabel?: string;
   backLabel?: string;
   launchLabel?: string;
+  careerAssignedRole?: StageRaceTeamRole | null;
+  careerReadOnlyJobs?: boolean;
+  careerLockedSquad?: boolean;
 }
 
 interface BriefingSlotRider {
@@ -300,6 +303,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   stepBadgeLabel,
   backLabel,
   launchLabel,
+  careerAssignedRole = null,
+  careerReadOnlyJobs = false,
+  careerLockedSquad = false,
 }) => {
   const isGroupRide = mode === 'group-ride';
   const isWorldChamp = mode === 'world-championships';
@@ -1974,16 +1980,18 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={handleAutoAssignBestTactics}
-                        className="pixel-btn text-[11px] py-0.5 px-2.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
-                        title="Automatically recommend stage jobs based on route profile & standings"
-                      >
-                        AUTO-ASSIGN
-                      </button>
+                      {!careerReadOnlyJobs && (
+                        <button
+                          type="button"
+                          onClick={handleAutoAssignBestTactics}
+                          className="pixel-btn text-[11px] py-0.5 px-2.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer whitespace-nowrap"
+                          title="Automatically recommend stage jobs based on route profile & standings"
+                        >
+                          AUTO-ASSIGN
+                        </button>
+                      )}
 
-                      {squadSlots.length >= 2 && (
+                      {!careerLockedSquad && squadSlots.length >= 2 && (
                         <button
                           type="button"
                           data-testid="briefing-domestique-mode-btn"
@@ -1999,7 +2007,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         </button>
                       )}
 
-                      {squadSlots.length >= 2 && (
+                      {!careerLockedSquad && squadSlots.length >= 2 && (
                         <button
                           type="button"
                           onClick={() => {
@@ -2035,9 +2043,12 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         <select
                           id="briefing-protected-sprinter-select"
                           data-testid="briefing-protected-sprinter-select"
+                          disabled={Boolean(careerReadOnlyJobs)}
                           value={effectiveProtectedSprinterId || ''}
                           onChange={(e) => handleSelectProtectedSprinter(e.target.value)}
-                          className="bg-[#0B0F1A] border border-[#3A4D73] px-2 py-0.5 text-xs font-bold text-slate-100 focus:outline-none focus:border-[#00E5FF] cursor-pointer"
+                          className={`bg-[#0B0F1A] border border-[#3A4D73] px-2 py-0.5 text-xs font-bold text-slate-100 focus:outline-none focus:border-[#00E5FF] ${
+                            careerReadOnlyJobs ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'
+                          }`}
                         >
                           <option value="">Auto (Top Sprint)</option>
                           {squadSlots.map((slot) => {
@@ -2056,7 +2067,25 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     </div>
                   )}
 
-                  {isDomestiqueMode && (
+                  {careerLockedSquad && careerAssignedRole && (
+                    <div
+                      data-testid="briefing-career-role-banner"
+                      className={`px-2 py-1 border font-mono text-[11px] flex-shrink-0 ${
+                        careerReadOnlyJobs
+                          ? 'bg-[#A855F7]/15 border-[#D8B4FE]/70 text-purple-200'
+                          : 'bg-[#FFD700]/15 border-[#FFD700]/70 text-amber-200'
+                      }`}
+                    >
+                      <strong className={careerReadOnlyJobs ? 'text-[#E9D5FF]' : 'text-[#FFD700]'}>
+                        CAREER MODE · {careerAssignedRole.toUpperCase()}:
+                      </strong>{' '}
+                      {careerReadOnlyJobs
+                        ? 'AI DS has assigned read-only stage jobs. Follow live DS radio orders during the race.'
+                        : 'Squad locked to your Career roster. Review or adjust teammate stage jobs below.'}
+                    </div>
+                  )}
+
+                  {!careerLockedSquad && isDomestiqueMode && (
                     <div
                       data-testid="briefing-domestique-mode-banner"
                       className="px-2 py-1 bg-[#00E5FF]/15 border border-[#00E5FF]/60 text-cyan-200 font-mono text-[11px] flex-shrink-0"
@@ -2161,7 +2190,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                   >
                                     YOU
                                   </span>
-                                ) : (
+                                ) : !careerLockedSquad ? (
                                   <button
                                     type="button"
                                     data-testid={`briefing-ride-as-you-slot-${idx}`}
@@ -2171,7 +2200,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                   >
                                     Ride
                                   </button>
-                                )}
+                                ) : null}
                                 <span className="shrink-0">{getCountryFlag(slot.nationality)}</span>
                                 <span className="font-bold text-[13px] text-slate-100 truncate">
                                   {slot.name}
@@ -2197,6 +2226,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                               <select
                                 id={`job-select-${slot.id}`}
                                 aria-label={`Stage job for ${slot.name}`}
+                                disabled={Boolean(careerReadOnlyJobs)}
                                 value={selectedJob}
                                 onChange={(e) => {
                                   soundManager.playClick();
@@ -2206,7 +2236,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                     [slot.id]: nextJob,
                                   }));
                                 }}
-                                className="w-40 sm:w-44 shrink-0 bg-[#0B0F1A] border border-[#3A4D73] px-2 py-0.5 text-xs font-bold text-slate-100 focus:outline-none focus:border-[#00E5FF] cursor-pointer"
+                                className={`w-40 sm:w-44 shrink-0 bg-[#0B0F1A] border border-[#3A4D73] px-2 py-0.5 text-xs font-bold text-slate-100 focus:outline-none focus:border-[#00E5FF] ${
+                                  careerReadOnlyJobs ? 'opacity-75 cursor-not-allowed' : 'cursor-pointer'
+                                }`}
                               >
                                 {jobOptions.map((opt) => (
                                   <option key={opt.id} value={opt.id}>

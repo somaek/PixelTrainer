@@ -35,6 +35,14 @@ export interface CareerRaceDebriefData {
   debriefNotes: string[];
   newJerseyEarned?: 'national' | 'world' | null;
   offSeasonReady?: boolean;
+  isStageRace?: boolean;
+  stageNumber?: number;
+  totalStages?: number;
+  overnightFatigueRecovery?: number;
+  isRestDay?: boolean;
+  overnightGlycogenPct?: number;
+  finalGcRank?: number;
+  finalClassificationSummary?: string;
 }
 
 interface CareerDebriefCardProps {
@@ -174,6 +182,38 @@ export const CareerDebriefCard: React.FC<CareerDebriefCardProps> = ({
               Reputation: {race.reputationDelta >= 0 ? `+${race.reputationDelta}` : race.reputationDelta}
             </span>
           </div>
+
+          {race.isStageRace && !race.finalClassificationSummary && race.overnightGlycogenPct !== undefined && (
+            race.isRestDay ? (
+              <div
+                data-testid="career-debrief-rest-day"
+                className="px-2.5 py-1.5 bg-emerald-500/20 border-2 border-emerald-400 text-emerald-200 text-xs font-bold flex items-center gap-1.5"
+              >
+                <Award className="w-4 h-4 shrink-0 text-[#FFD700]" />
+                REST DAY AFTER STAGE {race.stageNumber ?? 5}: {race.overnightFatigueRecovery ?? -15} FATIGUE · 100% GLYCOGEN RESET
+              </div>
+            ) : (
+              <div
+                data-testid="career-debrief-overnight"
+                className="px-2.5 py-1 bg-[#121824] border border-[#00E5FF]/50 text-[#00E5FF] text-[11px] font-bold flex flex-wrap items-center justify-between gap-2 tabular-nums"
+              >
+                <span>OVERNIGHT RECOVERY: {race.overnightFatigueRecovery ?? -5} FATIGUE</span>
+                <span className={race.overnightGlycogenPct < 100 ? 'text-amber-300' : 'text-emerald-300'}>
+                  NEXT STAGE GLYCOGEN: {Math.round(race.overnightGlycogenPct)}%
+                </span>
+              </div>
+            )
+          )}
+
+          {race.finalClassificationSummary && (
+            <div
+              data-testid="career-debrief-tour-finale"
+              className="px-2.5 py-1.5 bg-[#FFD700]/20 border-2 border-[#FFD700] text-[#FFD700] text-xs font-bold flex items-center gap-1.5"
+            >
+              <Trophy className="w-4 h-4 shrink-0" />
+              <span>TOUR FINALE: {race.finalClassificationSummary}</span>
+            </div>
+          )}
 
           {race.newJerseyEarned && (
             <div className="px-2.5 py-1.5 bg-[#FFD700]/20 border-2 border-[#FFD700] text-[#FFD700] text-xs font-bold flex items-center gap-1.5">

@@ -543,7 +543,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
           {careerRaceDebrief && (
             <CareerDebriefCard
               race={careerRaceDebrief}
-              onReturnToCareerHub={isFinalTourStage ? onReturnToCareerHub : undefined}
+              onReturnToCareerHub={undefined}
             />
           )}
 
@@ -842,7 +842,9 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                 data-testid="tour-results-exit-btn"
                 onClick={() => {
                   soundManager.playClick();
-                  if (onReturnToSeasonHub) {
+                  if (onReturnToCareerHub) {
+                    onReturnToCareerHub();
+                  } else if (onReturnToSeasonHub) {
                     onReturnToSeasonHub();
                   } else {
                     onSaveAndExitToTitle();
@@ -850,7 +852,11 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                 }}
                 className="pixel-btn text-[13px] py-2 px-4 bg-[#243049] hover:bg-[#2F3E5E] text-slate-100 border-[#3A4D73] font-bold cursor-pointer whitespace-nowrap"
               >
-                {onReturnToSeasonHub
+                {onReturnToCareerHub
+                  ? isFinalTourStage
+                    ? '← CAREER HUB'
+                    : '💾 SAVE & RETURN TO CAREER HUB'
+                  : onReturnToSeasonHub
                   ? isFinalTourStage
                     ? '← SEASON HUB'
                     : '💾 SAVE & EXIT TO SEASON HUB'
@@ -860,7 +866,19 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
               </button>
 
               {isFinalTourStage ? (
-                onReturnToSeasonHub ? (
+                onReturnToCareerHub ? (
+                  <button
+                    type="button"
+                    data-testid="tour-return-career-hub-btn"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onReturnToCareerHub();
+                    }}
+                    className="pixel-btn text-[13px] py-2 px-5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer shadow-md whitespace-nowrap"
+                  >
+                    🏆 RETURN TO CAREER HUB →
+                  </button>
+                ) : onReturnToSeasonHub ? (
                   <button
                     type="button"
                     data-testid="tour-return-season-hub-btn"
@@ -894,7 +912,9 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
                   }}
                   className="pixel-btn text-[13px] py-2 px-5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold cursor-pointer shadow-md whitespace-nowrap"
                 >
-                  NEXT STAGE: {nextStage?.name || `STAGE ${saveData.currentStageIndex + 1}`} →
+                  {onReturnToCareerHub
+                    ? `CONTINUE TO STAGE ${saveData.currentStageIndex + 1}${nextStage?.name ? `: ${nextStage.name}` : ''} →`
+                    : `NEXT STAGE: ${nextStage?.name || `STAGE ${saveData.currentStageIndex + 1}`} →`}
                 </button>
               )}
             </div>

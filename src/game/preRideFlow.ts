@@ -24,6 +24,7 @@ export type PendingLaunchReturnTarget =
   | 'briefing'
   | 'saved-rides'
   | 'season-hub'
+  | 'career-hub'
   | 'title';
 
 export type PendingRideLaunch =
@@ -83,7 +84,7 @@ export type PendingRideLaunch =
       saveData: StageRaceSaveData;
       route: CourseRoute;
       division: TourDivision;
-      returnTo: 'saved-rides' | 'season-hub';
+      returnTo: 'saved-rides' | 'season-hub' | 'career-hub';
     }
   | {
       kind: 'resume-single-ride';

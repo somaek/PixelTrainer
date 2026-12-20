@@ -313,7 +313,10 @@ export function extractCareerSlotsFromBundle(
   for (let i = 0; i < CAREER_SLOT_COUNT; i++) {
     const item = bundle.careerSlots[i];
     if (isValidCareerSaveState(item)) {
-      result[i] = item;
+      result[i] = {
+        ...item,
+        activeCareerStageRace: item.activeCareerStageRace ?? null,
+      };
     }
   }
   return result;
@@ -406,6 +409,8 @@ export function computeCloudBundleRevisionHash(
             rep: c.reputation,
             retired: c.retired,
             updatedAt: c.updatedAt ?? 0,
+            activeStageIdx: c.activeCareerStageRace?.stageIndex ?? null,
+            activeStageEventId: c.activeCareerStageRace?.eventId ?? null,
           }
         : null
     );
@@ -532,7 +537,10 @@ export function collectLocalCloudSaveBundle(
         if (Array.isArray(parsedCareers)) {
           for (let i = 0; i < CAREER_SLOT_COUNT; i++) {
             if (isValidCareerSaveState(parsedCareers[i])) {
-              careerSlots[i] = parsedCareers[i];
+              careerSlots[i] = {
+                ...parsedCareers[i],
+                activeCareerStageRace: parsedCareers[i].activeCareerStageRace ?? null,
+              };
             }
           }
         }

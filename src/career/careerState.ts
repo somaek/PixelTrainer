@@ -10,12 +10,13 @@ import {
   toProRiderStatsPatch,
   toTourDivision,
   type Division,
+  type DsGrade,
   type RiderProgressionStats,
   type StatKey,
 } from './careerProgression.ts';
 import { calculateCompoundScore, calculateRiderRating } from '../game/roster.ts';
 import type { ProRiderDefinition } from '../game/rosterData.ts';
-import type { SeasonSaveData, StageRaceTeamRole } from '../game/types.ts';
+import type { SeasonSaveData, StageRaceSaveData, StageRaceTeamRole } from '../game/types.ts';
 
 export type SeasonState = SeasonSaveData;
 
@@ -117,6 +118,44 @@ export interface CareerOffSeasonNewsSummary {
   headlines: string[];
 }
 
+export interface CareerStageDebriefEntry {
+  stageNumber: number;
+  stageName: string;
+  finishRank: number;
+  dsGrade: DsGrade;
+  compliancePct: number;
+  xpEarned: number;
+  specificXp: number;
+  flexXp: number;
+  targetStat: StatKey;
+  dsTrustDelta: number;
+  reputationDelta: number;
+  fatigueAfterStage: number;
+  overnightFatigueRecovery: number;
+  isRestDay: boolean;
+  overnightGlycogenPct: number; // 80..100
+  debriefNotes: string[];
+}
+
+export interface CareerActiveStageRaceState {
+  eventId: string;
+  eventName: string;
+  stageIndex: number; // 0-based index of next stage to ride (0..totalStages)
+  totalStages: number;
+  assignedRole: StageRaceTeamRole;
+  reconBuffActive: boolean;
+  competitionMultiplier: 1 | 1.5 | 2 | 4;
+  preRaceRatingRank: number;
+  fieldSize: number;
+  expectedRank: number;
+  stageRaceSave: StageRaceSaveData;
+  accumulatedXp: number;
+  accumulatedTrustDelta: number;
+  accumulatedRepDelta: number;
+  stageDebriefs: CareerStageDebriefEntry[];
+  overnightGlycogenPct: number; // 80..100
+}
+
 export interface CareerSaveState {
   version: 1;
   slotId: string;
@@ -141,6 +180,7 @@ export interface CareerSaveState {
   activeJerseys: CareerChampionshipJersey[];
   worldRosterOverlay: WorldRosterOverlay;
   activeSeasonState: SeasonState | null;
+  activeCareerStageRace?: CareerActiveStageRaceState | null;
   schedule: CareerScheduleItem[];
   careerHistory: CareerSeasonSummary[];
   pendingContractOffers: ContractOffer[] | null;
@@ -522,6 +562,7 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
       regens: [],
     },
     activeSeasonState: null,
+    activeCareerStageRace: null,
     schedule: [],
     careerHistory: [],
     pendingContractOffers: null,

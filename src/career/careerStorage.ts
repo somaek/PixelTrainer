@@ -74,6 +74,13 @@ function getStorage(storageArg?: StorageLike | null): StorageLike | null {
   return storageArg ?? appHeavyStorage;
 }
 
+export function normalizeCareerSaveState(raw: CareerSaveState): CareerSaveState {
+  return {
+    ...raw,
+    activeCareerStageRace: raw.activeCareerStageRace ?? null,
+  };
+}
+
 export function loadCareerSlots(
   storageArg?: StorageLike | null
 ): CareerSaveSlots {
@@ -87,7 +94,7 @@ export function loadCareerSlots(
     if (!Array.isArray(parsed)) return result;
     for (let i = 0; i < CAREER_SLOT_COUNT; i++) {
       if (isValidCareerSaveState(parsed[i])) {
-        result[i] = parsed[i];
+        result[i] = normalizeCareerSaveState(parsed[i]);
       }
     }
   } catch {

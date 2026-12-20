@@ -442,3 +442,60 @@ test('intervals accept optional activeIntervalTarget override on tick sample', (
   assert.equal(hud.status, 'in-zone');
   assert.equal(hud.inZoneRatio, 1);
 });
+
+test('5-minute training guard returns eligibleForRewards=false at 0:30 and 4:59, true at 5:00', () => {
+  const refCp = 300;
+  const steadySample: TrainingTickSample = {
+    powerWatts: 195,
+    isOnFront: false,
+    isDrafting: true,
+    draftEfficiency: 0.85,
+    gapToGroupMeters: 1.5,
+  };
+
+  // 0:30 active time (after 60s warmup) -> ineligible
+  let state30 = createTrainingTrackerState('z2_group', refCp);
+  state30 = advanceTicks(state30, steadySample, 30, 1.0);
+  const res30 = finalizeTrainingSession(state30, {
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+  });
+  assert.equal(res30.eligibleForRewards, false);
+  assert.equal(res30.reward.eligibleForRewards, false);
+  assert.equal(res30.reward.totalXp, 0);
+  assert.equal(res30.reward.specificXp, 0);
+  assert.equal(res30.reward.flexXp, 0);
+  assert.equal(res30.reward.fatigueDelta, 0);
+  assert.equal(res30.reward.dsTrustDelta, 0);
+  assert.equal(res30.reconBuffEarned, false);
+  assert.equal(res30.completedGoals.length, 0);
+
+  // 4:59 active time (299s) -> still strictly ineligible
+  let state299 = createTrainingTrackerState('z2_group', refCp);
+  state299 = advanceTicks(state299, steadySample, 299, 1.0);
+  assert.equal(getTrainingHudSnapshot(state299).activeSeconds, 299);
+  const res299 = finalizeTrainingSession(state299, {
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+  });
+  assert.equal(res299.eligibleForRewards, false);
+  assert.equal(res299.reward.totalXp, 0);
+  assert.equal(res299.reward.fatigueDelta, 0);
+  assert.equal(res299.reward.dsTrustDelta, 0);
+  assert.equal(res299.reconBuffEarned, false);
+  assert.equal(res299.completedGoals.length, 0);
+
+  // 5:00 active time (300s) -> eligible with positive scaled rewards
+  let state300 = createTrainingTrackerState('z2_group', refCp);
+  state300 = advanceTicks(state300, steadySample, 300, 1.0);
+  assert.equal(getTrainingHudSnapshot(state300).activeSeconds, 300);
+  const res300 = finalizeTrainingSession(state300, {
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+  });
+  assert.equal(res300.eligibleForRewards, true);
+  assert.equal(res300.reward.eligibleForRewards, true);
+  assert.ok(res300.reward.totalXp > 0);
+  assert.equal(res300.reward.specificXp + res300.reward.flexXp, res300.reward.totalXp);
+  assert.ok(res300.reward.fatigueDelta < 0);
+});

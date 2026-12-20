@@ -29,6 +29,7 @@ export const PERSONAL_CDA_FLOOR = 0.258;
 export const MAX_WEIGHT_DELTA_KG = 4.0;
 export const BULK_UP_XP_COST = 100;
 export const BULK_UP_WEIGHT_STEP_KG = 0.2;
+export const MIN_BANKABLE_TRAINING_MINUTES = 5;
 
 export interface RiderProgressionStats {
   division: Division;
@@ -58,6 +59,7 @@ export interface StatUpgradeCost {
 }
 
 export interface TrainingRewardResult {
+  eligibleForRewards: boolean;
   totalXp: number;
   specificXp: number;
   flexXp: number;
@@ -204,6 +206,17 @@ export function getTrainingTargetStat(type: TrainingSessionType): StatKey {
 }
 
 export function calculateTrainingReward(m: TrainingRideMetrics): TrainingRewardResult {
+  if (m.activeMinutes < MIN_BANKABLE_TRAINING_MINUTES) {
+    return {
+      eligibleForRewards: false,
+      totalXp: 0,
+      specificXp: 0,
+      flexXp: 0,
+      fatigueDelta: 0,
+      dsTrustDelta: 0,
+    };
+  }
+
   const durationFactor = clamp(m.activeMinutes / 45, 0.35, 1.8);
   const disciplineMult = clamp(0.7 + ((m.inZoneRatio - 0.5) / 0.4) * 0.7, 0.7, 1.4);
   const dimReturn = m.sessionsAlreadyInBlock < 2 ? 1.0 : m.sessionsAlreadyInBlock < 4 ? 0.5 : 0.2;
@@ -237,7 +250,7 @@ export function calculateTrainingReward(m: TrainingRideMetrics): TrainingRewardR
       ? (m.rodeWithTeamLeader ? 2 : 1) + Math.min(2, m.pacelineGoalsHit)
       : 0;
 
-  return { totalXp, specificXp, flexXp, fatigueDelta, dsTrustDelta };
+  return { eligibleForRewards: true, totalXp, specificXp, flexXp, fatigueDelta, dsTrustDelta };
 }
 
 export function calculateRaceReward(input: RaceRewardInput): RaceRewardResult {

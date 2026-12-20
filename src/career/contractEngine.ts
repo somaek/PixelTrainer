@@ -348,6 +348,7 @@ export function acceptContractOffer(
     activeJerseys,
     worldRosterOverlay: nextOverlay,
     activeSeasonState: null,
+    activeCareerStageRace: null,
     schedule: [],
     pendingContractOffers: null,
   };

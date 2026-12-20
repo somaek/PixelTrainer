@@ -767,3 +767,32 @@ test('3-season career simulation: Women ~68-rated Neo-Pro (58 kg, 168 cm) follow
   assert.ok(s3.stats.personalCda >= PERSONAL_CDA_FLOOR);
   assert.ok(s3.effectiveCda >= EFFECTIVE_CDA_FLOOR);
 });
+
+test('calculateTrainingReward enforces MIN_BANKABLE_TRAINING_MINUTES (4.9m ineligible, 5.0m eligible)', () => {
+  const shortRide = calculateTrainingReward({
+    type: 'z2_group',
+    activeMinutes: 4.9,
+    inZoneRatio: 0.95,
+    pacelineGoalsHit: 2,
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+  });
+  assert.equal(shortRide.eligibleForRewards, false);
+  assert.equal(shortRide.totalXp, 0);
+  assert.equal(shortRide.specificXp, 0);
+  assert.equal(shortRide.flexXp, 0);
+  assert.equal(shortRide.fatigueDelta, 0);
+  assert.equal(shortRide.dsTrustDelta, 0);
+
+  const validRide = calculateTrainingReward({
+    type: 'z2_group',
+    activeMinutes: 5.0,
+    inZoneRatio: 0.95,
+    pacelineGoalsHit: 0,
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+  });
+  assert.equal(validRide.eligibleForRewards, true);
+  assert.ok(validRide.totalXp > 0);
+  assert.equal(validRide.specificXp + validRide.flexXp, validRide.totalXp);
+});

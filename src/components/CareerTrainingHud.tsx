@@ -3,9 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React from 'react';
-import { Check, Flag } from 'lucide-react';
-import type { TrainingSessionType } from '../career/careerProgression.ts';
+import React, { useEffect, useState } from 'react';
+import { Check, Flag, LogOut } from 'lucide-react';
+import {
+  MIN_BANKABLE_TRAINING_MINUTES,
+  type TrainingSessionType,
+} from '../career/careerProgression.ts';
 import type { TrainingHudSnapshot } from '../career/trainingDisciplineTracker.ts';
 
 interface CareerTrainingHudProps {
@@ -15,6 +18,7 @@ interface CareerTrainingHudProps {
   targetWattsMax: number;
   targetDurationMin: number;
   onFinishTrainingEarly?: () => void;
+  onExitTrainingWithoutSaving?: () => void;
 }
 
 const SESSION_LABELS: Record<TrainingSessionType, string> = {
@@ -26,6 +30,13 @@ const SESSION_LABELS: Record<TrainingSessionType, string> = {
   recon: 'COURSE RECON',
 };
 
+function formatCountdown(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.ceil(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
 export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
   snapshot,
   sessionType,
@@ -33,7 +44,21 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
   targetWattsMax,
   targetDurationMin,
   onFinishTrainingEarly,
+  onExitTrainingWithoutSaving,
 }) => {
+  const [confirmEarlyExit, setConfirmEarlyExit] = useState(false);
+
+  const minBankSeconds = MIN_BANKABLE_TRAINING_MINUTES * 60;
+  const elapsedActiveSec = snapshot ? snapshot.activeSeconds : 0;
+  const remainingSec = Math.max(0, Math.ceil(minBankSeconds - elapsedActiveSec));
+  const canBank = remainingSec === 0;
+
+  useEffect(() => {
+    if (canBank && confirmEarlyExit) {
+      setConfirmEarlyExit(false);
+    }
+  }, [canBank, confirmEarlyExit]);
+
   if (!snapshot) return null;
 
   const pct = Math.round(snapshot.inZoneRatio * 100);
@@ -126,15 +151,61 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
         ))}
       </div>
 
-      {onFinishTrainingEarly && (
-        <button
-          type="button"
-          onClick={onFinishTrainingEarly}
-          className="mt-2 w-full py-1 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] hover:border-[#FFD700] text-[10px] font-bold text-slate-200 flex items-center justify-center gap-1 cursor-pointer"
-        >
-          <Flag className="w-3 h-3 text-[#FFD700]" />
-          END &amp; BANK XP
-        </button>
+      {(onFinishTrainingEarly || onExitTrainingWithoutSaving) && (
+        canBank ? (
+          <button
+            type="button"
+            data-testid="career-training-bank-btn"
+            onClick={() => {
+              setConfirmEarlyExit(false);
+              onFinishTrainingEarly?.();
+            }}
+            className="mt-2 w-full py-1.5 bg-gradient-to-b from-[#FFD700] to-[#F59E0B] hover:from-[#FFE44D] hover:to-[#FBBF24] border border-[#FFF3A0] text-[10px] font-bold text-[#121824] flex items-center justify-center gap-1 cursor-pointer shadow-sm"
+          >
+            <Flag className="w-3 h-3" />
+            END &amp; BANK XP
+          </button>
+        ) : confirmEarlyExit ? (
+          <div
+            data-testid="career-training-early-exit-confirm"
+            className="mt-2 p-2 bg-[#1A2234] border border-amber-400/80 space-y-1.5 text-[10px]"
+          >
+            <div className="text-amber-200 leading-tight">
+              Ride at least 5:00 to earn Career XP &amp; recovery. Exit without banking?
+            </div>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                data-testid="career-training-keep-riding-btn"
+                onClick={() => setConfirmEarlyExit(false)}
+                className="flex-1 py-1 bg-emerald-600/80 hover:bg-emerald-500 border border-emerald-400 text-white font-bold cursor-pointer"
+              >
+                Keep Riding
+              </button>
+              <button
+                type="button"
+                data-testid="career-training-confirm-exit-btn"
+                onClick={() => {
+                  setConfirmEarlyExit(false);
+                  (onExitTrainingWithoutSaving ?? onFinishTrainingEarly)?.();
+                }}
+                className="flex-1 py-1 bg-red-600/80 hover:bg-red-500 border border-red-400 text-white font-bold cursor-pointer"
+              >
+                Exit Without Saving
+              </button>
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            data-testid="career-training-early-exit-btn"
+            onClick={() => setConfirmEarlyExit(true)}
+            className="mt-2 w-full py-1 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-[10px] font-bold text-slate-300 flex items-center justify-center gap-1 cursor-pointer tabular-nums"
+          >
+            <LogOut className="w-3 h-3 text-slate-400" />
+            Exit (No XP — {formatCountdown(remainingSec)} to bank)
+          </button>
+        )
       )}
     </div>
   );

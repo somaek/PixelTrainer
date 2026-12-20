@@ -5,12 +5,14 @@
 
 import {
   calculateTrainingReward,
+  MIN_BANKABLE_TRAINING_MINUTES,
   type TrainingRewardResult,
   type TrainingRideMetrics,
   type TrainingSessionType,
 } from './careerProgression.ts';
 import type { UserPowerProfile } from '../game/types.ts';
 
+export { MIN_BANKABLE_TRAINING_MINUTES };
 export const TRAINING_WARMUP_SECONDS = 60;
 export const TRAINING_GRACE_BUFFER_SECONDS = 5.0;
 export const TRAINING_GRACE_RECOVERY_RATE = 2.5; // Restores full 5s buffer after 2s back in-zone
@@ -76,6 +78,7 @@ export interface TrainingHudSnapshot {
   status: TrainingHudStatus;
   inZoneRatio: number;
   activeMinutes: number;
+  activeSeconds: number;
   surgeWarningActive: boolean;
   goals: PacelineGoalProgress[];
 }
@@ -113,6 +116,7 @@ export interface TrainingFinalizeContext {
 }
 
 export interface FinalizedTrainingSession {
+  eligibleForRewards: boolean;
   metrics: TrainingRideMetrics;
   reward: TrainingRewardResult;
   completedGoals: PacelineGoalId[];
@@ -520,6 +524,7 @@ export function getTrainingHudSnapshot(
     status: state.lastStatus,
     inZoneRatio: Number(computeEffectiveInZoneRatio(state).toFixed(4)),
     activeMinutes: Number((state.activeSeconds / 60).toFixed(2)),
+    activeSeconds: Number(state.activeSeconds.toFixed(1)),
     surgeWarningActive: state.surgeWarningActive,
     goals: getTrainingGoalsProgress(state),
   };
@@ -529,10 +534,38 @@ export function finalizeTrainingSession(
   state: TrainingTrackerState,
   context: TrainingFinalizeContext
 ): FinalizedTrainingSession {
-  const goals = getTrainingGoalsProgress(state);
-  const completedGoals = goals.filter((g) => g.completed).map((g) => g.id);
   const inZoneRatio = Number(computeEffectiveInZoneRatio(state).toFixed(4));
   const activeMinutes = Number((state.activeSeconds / 60).toFixed(2));
+  // Check exact elapsed active seconds so 4:59 (299s) never rounds up to 5.0m
+  const eligibleForRewards = state.activeSeconds >= MIN_BANKABLE_TRAINING_MINUTES * 60;
+
+  if (!eligibleForRewards) {
+    const metrics: TrainingRideMetrics = {
+      type: state.type,
+      activeMinutes,
+      inZoneRatio,
+      pacelineGoalsHit: 0,
+      sessionsAlreadyInBlock: context.sessionsAlreadyInBlock,
+      rodeWithTeamLeader: context.rodeWithTeamLeader,
+    };
+    return {
+      eligibleForRewards: false,
+      metrics,
+      reward: {
+        eligibleForRewards: false,
+        totalXp: 0,
+        specificXp: 0,
+        flexXp: 0,
+        fatigueDelta: 0,
+        dsTrustDelta: 0,
+      },
+      completedGoals: [],
+      reconBuffEarned: false,
+    };
+  }
+
+  const goals = getTrainingGoalsProgress(state);
+  const completedGoals = goals.filter((g) => g.completed).map((g) => g.id);
 
   const metrics: TrainingRideMetrics = {
     type: state.type,
@@ -550,6 +583,7 @@ export function finalizeTrainingSession(
     inZoneRatio >= RECON_BUFF_MIN_IN_ZONE_RATIO;
 
   return {
+    eligibleForRewards: true,
     metrics,
     reward,
     completedGoals,
