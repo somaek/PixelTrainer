@@ -271,7 +271,10 @@ interface BleDeviceLike {
   addEventListener: (type: string, listener: () => void) => void;
 }
 
-class BluetoothCyclingManager {
+export const ERG_MIN_WATTS = 30;
+export const ERG_MAX_WATTS = 1200;
+
+export class BluetoothCyclingManager {
   private state: BluetoothTelemetryState = {
     supported: isWebBluetoothSupported(),
     trainerStatus: 'disconnected',
@@ -287,6 +290,8 @@ class BluetoothCyclingManager {
     heartRateBpm: null,
     lastPowerPacketMs: 0,
     lastHrPacketMs: 0,
+    trainerControlMode: 'sim',
+    ergTargetWatts: null,
   };
 
   private listeners = new Set<(state: BluetoothTelemetryState) => void>();
@@ -298,6 +303,8 @@ class BluetoothCyclingManager {
   private prevCrank: CrankRevState | undefined;
 
   private controlWriteQueue: Promise<void> = Promise.resolve();
+  private controlMode: 'sim' | 'erg' = 'sim';
+  private lastSentErgWatts: number | null = null;
   private lastSimSentMs = 0;
   private lastSimUiEmitMs = 0;
   private lastSentGradeRaw = Number.NaN;
@@ -306,6 +313,29 @@ class BluetoothCyclingManager {
 
   public getState(): BluetoothTelemetryState {
     return { ...this.state, supported: isWebBluetoothSupported() };
+  }
+
+  public getControlMode(): 'sim' | 'erg' {
+    return this.controlMode;
+  }
+
+  /**
+   * Test hook for unit tests to inject a mock FTMS Control Point characteristic without Web Bluetooth.
+   */
+  public attachTestFtmsControl(char: BleCharacteristicLike | null): void {
+    this.ftmsControlChar = char;
+    this.controlMode = 'sim';
+    this.lastSentErgWatts = null;
+    this.lastSentGradeRaw = Number.NaN;
+    this.lastSentCrr = Number.NaN;
+    this.lastSentCwRaw = Number.NaN;
+    this.lastSimSentMs = 0;
+    this.emit({
+      trainerStatus: char ? 'connected' : 'disconnected',
+      supportsSimControl: Boolean(char),
+      trainerControlMode: 'sim',
+      ergTargetWatts: null,
+    });
   }
 
   public subscribe(listener: (state: BluetoothTelemetryState) => void): () => void {
@@ -373,6 +403,8 @@ class BluetoothCyclingManager {
         if (this.trainerDevice === device) {
           this.ftmsControlChar = null;
           this.trainerServer = null;
+          this.controlMode = 'sim';
+          this.lastSentErgWatts = null;
           this.emit({
             trainerStatus: 'disconnected',
             trainerName: null,
@@ -380,6 +412,8 @@ class BluetoothCyclingManager {
             rawPowerWatts: 0,
             cadenceRpm: null,
             trainerSpeedKph: null,
+            trainerControlMode: 'sim',
+            ergTargetWatts: null,
           });
         }
       });
@@ -579,6 +613,8 @@ class BluetoothCyclingManager {
     this.trainerDevice = null;
     this.trainerServer = null;
     this.ftmsControlChar = null;
+    this.controlMode = 'sim';
+    this.lastSentErgWatts = null;
     this.emit({
       trainerStatus: 'disconnected',
       trainerName: null,
@@ -587,6 +623,8 @@ class BluetoothCyclingManager {
       rawPowerWatts: 0,
       cadenceRpm: null,
       trainerSpeedKph: null,
+      trainerControlMode: 'sim',
+      ergTargetWatts: null,
     });
   }
 
@@ -604,6 +642,58 @@ class BluetoothCyclingManager {
       hrError: null,
       heartRateBpm: null,
     });
+  }
+
+  /**
+   * Sends FTMS Control Point opcode 0x05 (Set Target Power / ERG Mode).
+   * Suppresses SIM grade packets (0x11) until exitErgMode() is called.
+   */
+  public async sendTargetPower(watts: number): Promise<boolean> {
+    const safeRaw = Number.isFinite(watts) ? watts : ERG_MIN_WATTS;
+    const clamped = Math.round(Math.max(ERG_MIN_WATTS, Math.min(ERG_MAX_WATTS, safeRaw)));
+    this.controlMode = 'erg';
+    this.lastSentErgWatts = clamped;
+    this.emit({ trainerControlMode: 'erg', ergTargetWatts: clamped });
+
+    if (
+      this.state.trainerStatus !== 'connected' ||
+      !this.state.supportsSimControl ||
+      !this.ftmsControlChar
+    ) {
+      return false;
+    }
+
+    const payload = encodeFtmsTargetPower(clamped);
+    await this.writeControlPoint(payload);
+    return true;
+  }
+
+  /**
+   * Exits FTMS ERG Mode back to SIM Mode and immediately sends a neutral 0% grade packet
+   * so the smart trainer never stays locked at a fixed wattage after a workout or pause.
+   */
+  public exitErgMode(): void {
+    const wasErg = this.controlMode === 'erg' || this.lastSentErgWatts !== null;
+    this.controlMode = 'sim';
+    this.lastSentErgWatts = null;
+    this.lastSentGradeRaw = Number.NaN;
+    this.lastSentCrr = Number.NaN;
+    this.lastSentCwRaw = Number.NaN;
+    this.lastSimSentMs = 0;
+
+    if (wasErg || this.state.trainerControlMode === 'erg') {
+      this.emit({ trainerControlMode: 'sim', ergTargetWatts: null });
+    }
+
+    if (
+      wasErg &&
+      this.state.trainerStatus === 'connected' &&
+      this.state.supportsSimControl &&
+      this.ftmsControlChar
+    ) {
+      const neutralPayload = encodeFtmsSimulationParameters({ gradeDecimal: 0 });
+      void this.writeControlPoint(neutralPayload);
+    }
   }
 
   /**
@@ -681,6 +771,8 @@ class BluetoothCyclingManager {
       this.emit({ simTelemetry: nextSim });
     }
 
+    // Never fight ERG target-power commands with SIM grade packets.
+    if (this.controlMode === 'erg') return;
     if (this.state.trainerStatus !== 'connected' || !this.state.supportsSimControl) return;
 
     const gradeRaw = Math.round(scaledGradePercent * 100);

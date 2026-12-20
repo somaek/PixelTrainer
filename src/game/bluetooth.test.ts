@@ -171,3 +171,77 @@ test('encodeFtmsSimulationParameters scales Cw by gearScaleFactor^2 on flat/desc
   assert.equal(climbView.getUint8(6), Math.round(baseCw * 100)); // base Cw untouched on steep climbs
 });
 
+test('BluetoothCyclingManager ERG mode clamps target watts, suppresses SIM 0x11 writes, and resets on exitErgMode()', async () => {
+  const { BluetoothCyclingManager, ERG_MAX_WATTS, ERG_MIN_WATTS } = await import('./bluetooth.ts');
+
+  const writes: Uint8Array[] = [];
+  const mockChar = {
+    writeValueWithResponse: async (data: BufferSource) => {
+      const view =
+        data instanceof ArrayBuffer
+          ? new Uint8Array(data)
+          : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      writes.push(view.slice());
+    },
+  };
+
+  const mgr = new BluetoothCyclingManager();
+  mgr.attachTestFtmsControl(mockChar as unknown as Parameters<typeof mgr.attachTestFtmsControl>[0]);
+  assert.equal(mgr.getControlMode(), 'sim');
+
+  // Clamp low
+  const sentLow = await mgr.sendTargetPower(5);
+  assert.equal(sentLow, true);
+  assert.equal(mgr.getControlMode(), 'erg');
+  assert.equal(mgr.getState().trainerControlMode, 'erg');
+  assert.equal(mgr.getState().ergTargetWatts, ERG_MIN_WATTS);
+  assert.equal(writes.at(-1)?.[0], 0x05);
+  assert.equal(new DataView(writes.at(-1)!.buffer).getInt16(1, true), ERG_MIN_WATTS);
+
+  // Clamp high
+  await mgr.sendTargetPower(2500);
+  assert.equal(mgr.getState().ergTargetWatts, ERG_MAX_WATTS);
+  assert.equal(writes.at(-1)?.[0], 0x05);
+  assert.equal(new DataView(writes.at(-1)!.buffer).getInt16(1, true), ERG_MAX_WATTS);
+
+  // Normal watts
+  await mgr.sendTargetPower(265);
+  assert.equal(writes.at(-1)?.[0], 0x05);
+  assert.equal(new DataView(writes.at(-1)!.buffer).getInt16(1, true), 265);
+
+  const countBeforeSim = writes.length;
+  // While in ERG mode, SIM 0x11 updates must be suppressed
+  mgr.sendSimulationUpdate({
+    gradeDecimal: 0.08,
+    crr: CRR_COBBLES,
+    draftBenefit: 0.1,
+    gradeScalePercent: 100,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(writes.length, countBeforeSim, 'SIM 0x11 packets must be suppressed while in ERG mode');
+
+  // exitErgMode() switches back to SIM and sends neutral 0% grade 0x11 packet
+  mgr.exitErgMode();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(mgr.getControlMode(), 'sim');
+  assert.equal(mgr.getState().trainerControlMode, 'sim');
+  assert.equal(mgr.getState().ergTargetWatts, null);
+  assert.equal(writes.length, countBeforeSim + 1);
+  const neutralPacket = writes.at(-1)!;
+  assert.equal(neutralPacket[0], 0x11);
+  assert.equal(new DataView(neutralPacket.buffer).getInt16(3, true), 0);
+
+  // Subsequent SIM updates flow again
+  mgr.sendSimulationUpdate({
+    gradeDecimal: 0.05,
+    crr: CRR_TARMAC,
+    draftBenefit: 0,
+    gradeScalePercent: 100,
+  });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(writes.length, countBeforeSim + 2);
+  assert.equal(writes.at(-1)?.[0], 0x11);
+  assert.equal(new DataView(writes.at(-1)!.buffer).getInt16(3, true), 500);
+});
+
+

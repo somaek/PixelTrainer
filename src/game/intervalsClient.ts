@@ -16,6 +16,7 @@ export interface IntervalsStatus {
   configured: boolean;
   connected: boolean;
   athlete: IntervalsAthlete | null;
+  scope?: string | null;
   callbackUrl: string | null;
   offlineReason?: string;
 }
@@ -23,6 +24,42 @@ export interface IntervalsStatus {
 export interface IntervalsEstimatesResponse extends IntervalsPowerEstimateResult {
   athlete: IntervalsAthlete;
 }
+
+export interface IntervalsCalendarWorkoutEvent {
+  id: string;
+  name: string;
+  start_date_local: string;
+  description: string;
+  moving_time: number | null;
+  icu_training_load: number | null;
+  workout_doc: Record<string, unknown> | null;
+  type: string;
+}
+
+export interface IntervalsLibraryWorkoutItem {
+  id: string;
+  name: string;
+  description: string;
+  moving_time: number | null;
+  icu_training_load: number | null;
+  workout_doc: Record<string, unknown> | null;
+  type: string;
+  folder_id: string | null;
+  folder_name?: string;
+}
+
+export interface IntervalsLibraryFolder {
+  id: string;
+  name: string;
+  type: string;
+  shared: boolean;
+  workouts: IntervalsLibraryWorkoutItem[];
+}
+
+export type IntervalsWorkoutFetchResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; needsReauth: true; requiredScopes: string[]; error: string }
+  | { ok: false; needsReauth: false; status: number; error: string };
 
 export interface IntervalsUploadResponse {
   ok: true;
@@ -114,6 +151,7 @@ export async function fetchIntervalsStatus(): Promise<IntervalsStatus> {
               name: String(athleteObj.name || athleteObj.id),
             }
           : null,
+      scope: typeof data.scope === 'string' ? data.scope : null,
       callbackUrl: typeof data.callbackUrl === 'string' ? data.callbackUrl : null,
     };
   } catch {
@@ -321,5 +359,118 @@ export async function uploadFitToIntervals(params: {
         ? data.activityUrl
         : 'https://intervals.icu/',
     name: typeof data.name === 'string' ? data.name : params.name,
+  };
+}
+
+function handleWorkoutFetchError<T>(
+  res: Response,
+  data: Record<string, unknown> | null,
+  fallbackLabel: string
+): IntervalsWorkoutFetchResult<T> {
+  if (res.status === 403 && data?.needsReauth === true) {
+    // Intentionally keep inMemorySessionToken alive so existing FIT uploads continue working.
+    const requiredScopes = Array.isArray(data.requiredScopes)
+      ? data.requiredScopes.map((s) => String(s))
+      : ['ACTIVITY:WRITE', 'SETTINGS:READ', 'CALENDAR:READ', 'LIBRARY:READ'];
+    return {
+      ok: false,
+      needsReauth: true,
+      requiredScopes,
+      error:
+        typeof data.error === 'string'
+          ? data.error
+          : 'Reconnect Intervals.icu to grant Calendar and Library workout read access.',
+    };
+  }
+  return {
+    ok: false,
+    needsReauth: false,
+    status: res.status,
+    error:
+      (data && typeof data.error === 'string' && data.error) ||
+      `${fallbackLabel} (HTTP ${res.status}).`,
+  };
+}
+
+export async function fetchIntervalsCalendarWorkouts(opts?: {
+  oldest?: string;
+  newest?: string;
+}): Promise<IntervalsWorkoutFetchResult<IntervalsCalendarWorkoutEvent[]>> {
+  if (isOfflineDesktopRuntime()) {
+    return {
+      ok: false,
+      needsReauth: false,
+      status: 0,
+      error: 'Intervals.icu workout sync requires the web server.',
+    };
+  }
+  const query = new URLSearchParams();
+  if (opts?.oldest) query.set('oldest', opts.oldest);
+  if (opts?.newest) query.set('newest', opts.newest);
+  const qs = query.toString();
+  const res = await fetch(`/api/intervals/workouts/calendar${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildAuthHeaders({ Accept: 'application/json' }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data || data.ok === false) {
+    return handleWorkoutFetchError(res, data, 'Could not load planned workouts');
+  }
+  return {
+    ok: true,
+    data: Array.isArray(data.events) ? (data.events as IntervalsCalendarWorkoutEvent[]) : [],
+  };
+}
+
+export async function fetchIntervalsLibraryWorkouts(): Promise<
+  IntervalsWorkoutFetchResult<IntervalsLibraryFolder[]>
+> {
+  if (isOfflineDesktopRuntime()) {
+    return {
+      ok: false,
+      needsReauth: false,
+      status: 0,
+      error: 'Intervals.icu workout sync requires the web server.',
+    };
+  }
+  const res = await fetch('/api/intervals/workouts/library', {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildAuthHeaders({ Accept: 'application/json' }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data || data.ok === false) {
+    return handleWorkoutFetchError(res, data, 'Could not load workout library');
+  }
+  return {
+    ok: true,
+    data: Array.isArray(data.folders) ? (data.folders as IntervalsLibraryFolder[]) : [],
+  };
+}
+
+export async function fetchIntervalsLibraryWorkoutById(
+  workoutId: string
+): Promise<IntervalsWorkoutFetchResult<IntervalsLibraryWorkoutItem>> {
+  if (isOfflineDesktopRuntime()) {
+    return {
+      ok: false,
+      needsReauth: false,
+      status: 0,
+      error: 'Intervals.icu workout sync requires the web server.',
+    };
+  }
+  const res = await fetch(`/api/intervals/workouts/library/${encodeURIComponent(workoutId)}`, {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildAuthHeaders({ Accept: 'application/json' }),
+  });
+  const data = await parseJsonSafe(res);
+  if (!res.ok || !data || data.ok === false || !data.workout) {
+    return handleWorkoutFetchError(res, data, 'Could not load workout details');
+  }
+  return {
+    ok: true,
+    data: data.workout as IntervalsLibraryWorkoutItem,
   };
 }

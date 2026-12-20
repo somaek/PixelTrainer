@@ -12,7 +12,13 @@ import {
 
 const DEFAULT_PORT = Number(process.env.PORT) || 3000;
 const INTERVALS_ORIGIN = 'https://intervals.icu';
-const INTERVALS_OAUTH_SCOPES = 'ACTIVITY:WRITE,SETTINGS:READ';
+export const REQUIRED_WORKOUT_SCOPES = [
+  'ACTIVITY:WRITE',
+  'SETTINGS:READ',
+  'CALENDAR:READ',
+  'LIBRARY:READ',
+];
+export const INTERVALS_OAUTH_SCOPES = REQUIRED_WORKOUT_SCOPES.join(',');
 const SESSION_COOKIE_NAME = 'chasse_intervals_session';
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const OAUTH_STATE_FUTURE_SKEW_MS = 60 * 1000;
@@ -513,6 +519,172 @@ async function fetchIntervalsJson(urlPath, accessToken) {
   return { status: response.status, ok: true, data };
 }
 
+const CYCLING_WORKOUT_TYPES = new Set([
+  'ride',
+  'virtualride',
+  'gravelride',
+  'mountainbikeride',
+  'ebikeride',
+  'handcycle',
+  'velomobile',
+]);
+
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function formatUtcIsoDate(date) {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function resolveDefaultCalendarDateRange(rawOldest, rawNewest, now = new Date()) {
+  const defaultOldest = formatUtcIsoDate(now);
+  const plus7 = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+  const defaultNewest = formatUtcIsoDate(plus7);
+  const oldest =
+    typeof rawOldest === 'string' && ISO_DATE_PATTERN.test(rawOldest.trim())
+      ? rawOldest.trim()
+      : defaultOldest;
+  const newest =
+    typeof rawNewest === 'string' && ISO_DATE_PATTERN.test(rawNewest.trim())
+      ? rawNewest.trim()
+      : defaultNewest;
+  return { oldest, newest };
+}
+
+export function isCyclingWorkoutType(rawType, hasWorkoutDoc) {
+  const normalized = String(rawType || '').trim().toLowerCase();
+  if (!normalized) {
+    return Boolean(hasWorkoutDoc);
+  }
+  return CYCLING_WORKOUT_TYPES.has(normalized);
+}
+
+export function buildWorkoutReauthResponse() {
+  return {
+    ok: false,
+    needsReauth: true,
+    requiredScopes: [...REQUIRED_WORKOUT_SCOPES],
+    error: 'Reconnect Intervals.icu to grant Calendar and Library workout read access.',
+  };
+}
+
+export function normalizeIntervalsCalendarEvents(rawEvents) {
+  if (!Array.isArray(rawEvents)) return [];
+  const out = [];
+  for (const ev of rawEvents) {
+    if (!ev || typeof ev !== 'object') continue;
+    const workoutDoc =
+      ev.workout_doc && typeof ev.workout_doc === 'object' ? ev.workout_doc : null;
+    if (!isCyclingWorkoutType(ev.type, Boolean(workoutDoc))) continue;
+    const hasDescription = typeof ev.description === 'string' && ev.description.trim().length > 0;
+    if (!workoutDoc && !hasDescription) continue;
+
+    out.push({
+      id: ev.id !== undefined && ev.id !== null ? String(ev.id) : '',
+      name: String(ev.name || 'Planned Workout'),
+      start_date_local: String(ev.start_date_local || ''),
+      description: typeof ev.description === 'string' ? ev.description : '',
+      moving_time:
+        typeof ev.moving_time === 'number' && Number.isFinite(ev.moving_time)
+          ? ev.moving_time
+          : null,
+      icu_training_load:
+        typeof ev.icu_training_load === 'number' && Number.isFinite(ev.icu_training_load)
+          ? ev.icu_training_load
+          : null,
+      workout_doc: workoutDoc,
+      type: String(ev.type || ''),
+    });
+  }
+  return out;
+}
+
+export function normalizeIntervalsLibraryWorkout(raw, folderName) {
+  if (!raw || typeof raw !== 'object') return null;
+  const workoutDoc =
+    raw.workout_doc && typeof raw.workout_doc === 'object' ? raw.workout_doc : null;
+  if (!isCyclingWorkoutType(raw.type, Boolean(workoutDoc))) return null;
+  return {
+    id: raw.id !== undefined && raw.id !== null ? String(raw.id) : '',
+    name: String(raw.name || 'Workout'),
+    description: typeof raw.description === 'string' ? raw.description : '',
+    moving_time:
+      typeof raw.moving_time === 'number' && Number.isFinite(raw.moving_time)
+        ? raw.moving_time
+        : null,
+    icu_training_load:
+      typeof raw.icu_training_load === 'number' && Number.isFinite(raw.icu_training_load)
+        ? raw.icu_training_load
+        : null,
+    workout_doc: workoutDoc,
+    type: String(raw.type || ''),
+    folder_id:
+      raw.folder_id !== undefined && raw.folder_id !== null ? String(raw.folder_id) : null,
+    ...(folderName ? { folder_name: folderName } : {}),
+  };
+}
+
+export function groupIntervalsLibraryWorkouts(rawFolders, rawWorkouts) {
+  const folderMap = new Map();
+  if (Array.isArray(rawFolders)) {
+    for (const f of rawFolders) {
+      if (!f || typeof f !== 'object' || f.id === undefined || f.id === null) continue;
+      const id = String(f.id);
+      const name = String(f.name || 'Folder');
+      const fType = String(f.type || 'FOLDER');
+      const shared = Boolean(
+        f.shared_with_count > 0 ||
+          f.visibility === 'PUBLIC' ||
+          fType === 'PLAN' ||
+          (Array.isArray(f.shared_with) && f.shared_with.length > 0) ||
+          f.owner_id
+      );
+      folderMap.set(id, {
+        id,
+        name,
+        type: fType,
+        shared,
+        workouts: [],
+      });
+    }
+  }
+
+  const unfiled = {
+    id: '__unfiled__',
+    name: 'Unfiled',
+    type: 'FOLDER',
+    shared: false,
+    workouts: [],
+  };
+
+  if (Array.isArray(rawWorkouts)) {
+    for (const w of rawWorkouts) {
+      const fid =
+        w && typeof w === 'object' && w.folder_id !== undefined && w.folder_id !== null
+          ? String(w.folder_id)
+          : null;
+      const bucket = fid && folderMap.has(fid) ? folderMap.get(fid) : unfiled;
+      const normalized = normalizeIntervalsLibraryWorkout(w, bucket.name);
+      if (normalized) {
+        bucket.workouts.push(normalized);
+      }
+    }
+  }
+
+  const folders = [];
+  for (const folder of folderMap.values()) {
+    if (folder.workouts.length > 0) {
+      folders.push(folder);
+    }
+  }
+  if (unfiled.workouts.length > 0) {
+    folders.push(unfiled);
+  }
+  return folders;
+}
+
 /**
  * Restores the original route path when Vercel rewrites `/api/intervals/*` or
  * `/auth/intervals/callback` to `/api/index?__route=...`.
@@ -963,6 +1135,174 @@ export function registerIntervalsRoutes(app) {
       }
     }
   );
+
+  // 7. Read-only Intervals.icu planned workout calendar (defaults today -> +7 days)
+  app.get('/api/intervals/workouts/calendar', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = resolveSessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({
+        ok: false,
+        error: 'Not connected to Intervals.icu. Please connect your account first.',
+        reconnectRequired: true,
+      });
+      return;
+    }
+
+    const { oldest, newest } = resolveDefaultCalendarDateRange(req.query.oldest, req.query.newest);
+    try {
+      const upstream = await fetchIntervalsJson(
+        `/api/v1/athlete/0/events?oldest=${encodeURIComponent(oldest)}&newest=${encodeURIComponent(newest)}&category=WORKOUT&resolve=true`,
+        session.accessToken
+      );
+
+      // Do NOT revoke/clear the session cookie so existing FIT upload sessions keep working.
+      if (upstream.status === 401 || upstream.status === 403) {
+        res.status(403).json(buildWorkoutReauthResponse());
+        return;
+      }
+
+      if (!upstream.ok) {
+        res
+          .status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502)
+          .json({
+            ok: false,
+            needsReauth: false,
+            error: `Could not load planned workouts from Intervals.icu (HTTP ${upstream.status}).`,
+          });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        oldest,
+        newest,
+        events: normalizeIntervalsCalendarEvents(upstream.data),
+      });
+    } catch (err) {
+      console.error('[Intervals Calendar Workouts] Failed:', err);
+      res.status(502).json({
+        ok: false,
+        needsReauth: false,
+        error: 'Unable to reach Intervals.icu right now. Please try again in a moment.',
+      });
+    }
+  });
+
+  // 8. Read-only Intervals.icu workout library grouped by personal/shared/plan folders
+  app.get('/api/intervals/workouts/library', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = resolveSessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({
+        ok: false,
+        error: 'Not connected to Intervals.icu. Please connect your account first.',
+        reconnectRequired: true,
+      });
+      return;
+    }
+
+    try {
+      const [foldersRes, workoutsRes] = await Promise.all([
+        fetchIntervalsJson('/api/v1/athlete/0/folders', session.accessToken),
+        fetchIntervalsJson('/api/v1/athlete/0/workouts', session.accessToken),
+      ]);
+
+      if (
+        foldersRes.status === 401 ||
+        foldersRes.status === 403 ||
+        workoutsRes.status === 401 ||
+        workoutsRes.status === 403
+      ) {
+        res.status(403).json(buildWorkoutReauthResponse());
+        return;
+      }
+
+      if (!workoutsRes.ok) {
+        res
+          .status(workoutsRes.status >= 400 && workoutsRes.status < 500 ? workoutsRes.status : 502)
+          .json({
+            ok: false,
+            needsReauth: false,
+            error: `Could not load workout library from Intervals.icu (HTTP ${workoutsRes.status}).`,
+          });
+        return;
+      }
+
+      const rawFolders = foldersRes.ok && Array.isArray(foldersRes.data) ? foldersRes.data : [];
+      const folders = groupIntervalsLibraryWorkouts(rawFolders, workoutsRes.data);
+      res.json({ ok: true, folders });
+    } catch (err) {
+      console.error('[Intervals Library Workouts] Failed:', err);
+      res.status(502).json({
+        ok: false,
+        needsReauth: false,
+        error: 'Unable to reach Intervals.icu right now. Please try again in a moment.',
+      });
+    }
+  });
+
+  // 9. Read-only single library workout lookup (loads full workout_doc on demand)
+  app.get('/api/intervals/workouts/library/:id', async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const session = resolveSessionFromRequest(req);
+    if (!session) {
+      res.status(401).json({
+        ok: false,
+        error: 'Not connected to Intervals.icu. Please connect your account first.',
+        reconnectRequired: true,
+      });
+      return;
+    }
+
+    const workoutId = String(req.params.id || '').trim();
+    if (!workoutId || !/^[a-zA-Z0-9_-]{1,64}$/.test(workoutId)) {
+      res.status(400).json({ ok: false, needsReauth: false, error: 'Invalid workout ID.' });
+      return;
+    }
+
+    try {
+      const upstream = await fetchIntervalsJson(
+        `/api/v1/athlete/0/workouts/${encodeURIComponent(workoutId)}`,
+        session.accessToken
+      );
+
+      if (upstream.status === 401 || upstream.status === 403) {
+        res.status(403).json(buildWorkoutReauthResponse());
+        return;
+      }
+
+      if (!upstream.ok) {
+        res
+          .status(upstream.status >= 400 && upstream.status < 500 ? upstream.status : 502)
+          .json({
+            ok: false,
+            needsReauth: false,
+            error: `Could not load workout ${workoutId} from Intervals.icu (HTTP ${upstream.status}).`,
+          });
+        return;
+      }
+
+      const normalized = normalizeIntervalsLibraryWorkout(upstream.data);
+      if (!normalized) {
+        res.status(404).json({
+          ok: false,
+          needsReauth: false,
+          error: 'Workout not found or is not a cycling workout.',
+        });
+        return;
+      }
+
+      res.json({ ok: true, workout: normalized });
+    } catch (err) {
+      console.error('[Intervals Library Workout Detail] Failed:', err);
+      res.status(502).json({
+        ok: false,
+        needsReauth: false,
+        error: 'Unable to reach Intervals.icu right now. Please try again in a moment.',
+      });
+    }
+  });
 
   // Express error handler (including payload too large)
   app.use((err, _req, res, next) => {

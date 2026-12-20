@@ -67,6 +67,9 @@ import {
   getSortedSprintStandings,
 } from '../game/stageRace.ts';
 import type { CourseRoute, SeasonCalendarEvent } from '../game/types.ts';
+import type { IntervalsStatus } from '../game/intervalsClient.ts';
+import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.ts';
+import { CareerIntervalsWorkoutsPanel } from './CareerIntervalsWorkoutsPanel.tsx';
 import { soundManager } from '../game/audio.ts';
 
 export interface CareerTrainingLaunchRequest {
@@ -75,11 +78,16 @@ export interface CareerTrainingLaunchRequest {
   rodeWithTeamLeader: boolean;
   targetEventId: string;
   reconRoute?: CourseRoute;
+  structuredWorkout?: ParsedStructuredWorkout;
+  grantReconBuff?: boolean;
 }
 
 interface CareerHubModalProps {
   isOpen: boolean;
   career: CareerSaveState | null;
+  intervalsStatus?: IntervalsStatus;
+  onConnectIntervals?: () => Promise<boolean>;
+  referenceCpWatts?: number;
   onUpdateCareer: (next: CareerSaveState) => void;
   onLaunchCareerRace: (item: CareerScheduleItem) => void;
   onLaunchCareerTraining: (req: CareerTrainingLaunchRequest) => void;
@@ -104,6 +112,9 @@ const STAT_META: Array<{ key: StatKey; label: string; unit: string }> = [
 export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   isOpen,
   career,
+  intervalsStatus,
+  onConnectIntervals,
+  referenceCpWatts,
   onUpdateCareer,
   onLaunchCareerRace,
   onLaunchCareerTraining,
@@ -1499,6 +1510,40 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   </button>
                 </div>
               </div>
+
+              <CareerIntervalsWorkoutsPanel
+                intervalsStatus={intervalsStatus}
+                onConnectIntervals={onConnectIntervals}
+                referenceCpWatts={referenceCpWatts ?? career.playerStats.criticalPower}
+                nextEventName={nextUpcomingEvent?.eventName ?? 'Next Event'}
+                nextEventReconRoute={
+                  nextUpcomingEvent
+                    ? (() => {
+                        const cal = findMatchingSeasonEvent(nextUpcomingEvent);
+                        return cal?.route ?? cal?.tour?.stages?.[0]?.route ?? undefined;
+                      })()
+                    : undefined
+                }
+                squadLeaderName={squadLeaderName}
+                disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
+                onLaunchStructuredWorkout={({ workout, rideAsRecon, rodeWithTeamLeader }) => {
+                  const cal =
+                    rideAsRecon && nextUpcomingEvent
+                      ? findMatchingSeasonEvent(nextUpcomingEvent)
+                      : undefined;
+                  onLaunchCareerTraining({
+                    type: workout.classifiedType,
+                    durationMinutes: Math.max(5, Math.round(workout.totalDurationSec / 60)),
+                    rodeWithTeamLeader,
+                    targetEventId: nextUpcomingEvent?.eventId ?? '',
+                    reconRoute: rideAsRecon
+                      ? cal?.route ?? cal?.tour?.stages?.[0]?.route ?? undefined
+                      : undefined,
+                    structuredWorkout: workout,
+                    grantReconBuff: rideAsRecon,
+                  });
+                }}
+              />
             </div>
           )}
 

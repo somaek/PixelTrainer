@@ -154,15 +154,15 @@ export function getTrainingZoneBand(
   type: TrainingSessionType,
   activeIntervalTarget?: ActiveIntervalTarget
 ): TrainingZoneBand {
-  if (
-    activeIntervalTarget &&
-    (type === 'intervals_threshold' ||
-      type === 'intervals_vo2' ||
-      type === 'intervals_sprint')
-  ) {
+  if (activeIntervalTarget) {
     const minPctCp = Math.max(0, activeIntervalTarget.minPctCp);
     const maxPctCp = Math.max(minPctCp, activeIntervalTarget.maxPctCp);
-    const surgeMargin = maxPctCp >= 2.0 ? 0.50 : 0.15;
+    const surgeMargin =
+      type === 'z2_group' || type === 'recon'
+        ? 0.06
+        : maxPctCp >= 2.0
+          ? 0.50
+          : 0.15;
     return {
       minPctCp,
       maxPctCp,

@@ -329,7 +329,8 @@ export function computePacelineCruiseSpeedMps(
     Pick<RiderState, 'criticalPower' | 'weightKg' | 'bikeWeightKg' | 'cdaBase' | 'currentGradient' | 'hasFinished'>
   >,
   order?: TeamOrder,
-  gradientOverride?: number
+  gradientOverride?: number,
+  targetPctCpOverride?: number
 ): number {
   const active = riders.filter((r) => !r.hasFinished);
   const sample = active.length > 0 ? active : riders;
@@ -355,7 +356,10 @@ export function computePacelineCruiseSpeedMps(
       ? gradientOverride
       : gradSum / sample.length;
 
-  const mult = getGroupRidePullMultiplier(order);
+  const mult =
+    typeof targetPctCpOverride === 'number' && Number.isFinite(targetPctCpOverride)
+      ? Math.max(0.40, Math.min(1.35, targetPctCpOverride))
+      : getGroupRidePullMultiplier(order);
   const pullPower = Math.max(80, avgCp * mult);
   const pullSteadyMps = estimateSteadyStateSpeedMps({
     powerWatts: pullPower,
@@ -906,6 +910,7 @@ export function stepChaingangGroup(params: {
   style?: TrainingStyle;
   pacelineOrder?: TeamOrder;
   pullDurationSec?: number;
+  targetPctCpOverride?: number;
 }): ChaingangStepResult {
   const {
     riders,
@@ -916,6 +921,7 @@ export function stepChaingangGroup(params: {
     style: styleOverride,
     pacelineOrder: pacelineOrderOverride,
     pullDurationSec: pullDurationOverride,
+    targetPctCpOverride,
   } = params;
   const dt = Math.max(0, Math.min(0.25, Number.isFinite(dtSeconds) ? dtSeconds : 0));
 
@@ -1183,7 +1189,12 @@ export function stepChaingangGroup(params: {
 
   // Compute live terrain-adjusted cruise speed smoothed gently so gradient ripples stay buttery
   const targetCruise = isPaceline
-    ? computePacelineCruiseSpeedMps(activeRiders, resolvedPacelineOrder)
+    ? computePacelineCruiseSpeedMps(
+        activeRiders,
+        resolvedPacelineOrder,
+        undefined,
+        targetPctCpOverride
+      )
     : computeChaingangCruiseSpeedMps(activeRiders, intensity);
   const cruiseAlpha = dt > 0 ? 1 - Math.exp(-dt * 0.45) : 1;
   const cruiseSpeedMps =

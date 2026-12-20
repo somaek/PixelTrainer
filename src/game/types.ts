@@ -1330,6 +1330,8 @@ export interface BluetoothTelemetryState {
   lastPowerPacketMs: number;
   lastHrPacketMs: number;
   simTelemetry?: FtmsSimTelemetry;
+  trainerControlMode?: 'sim' | 'erg';
+  ergTargetWatts?: number | null;
 }
 
 // ==========================================

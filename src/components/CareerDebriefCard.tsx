@@ -15,6 +15,7 @@ export interface CareerTrainingDebriefData {
   completedGoals: PacelineGoalId[];
   targetStat: StatKey;
   specificXp: number;
+  specificXpBreakdown?: Partial<Record<StatKey, number>>;
   flexXp: number;
   totalXp: number;
   fatigueDelta: number;
@@ -99,10 +100,24 @@ export const CareerDebriefCard: React.FC<CareerDebriefCardProps> = ({
               </div>
             </div>
             <div className="bg-[#121824] border border-[#2C3B59] p-1.5">
-              <div className="text-[10px] text-slate-400">{STAT_LABELS[training.targetStat]} / FLEX</div>
-              <div className="font-bold text-[#00E5FF] tabular-nums">
-                +{training.specificXp} / +{training.flexXp}
-              </div>
+              {training.specificXpBreakdown && Object.keys(training.specificXpBreakdown).length > 1 ? (
+                <>
+                  <div className="text-[10px] text-slate-400">SPLIT / +{training.flexXp} FLEX</div>
+                  <div className="font-bold text-[#00E5FF] text-[10px] leading-tight tabular-nums">
+                    {(Object.entries(training.specificXpBreakdown) as Array<[StatKey, number]>)
+                      .filter(([, xp]) => xp > 0)
+                      .map(([stat, xp]) => `+${xp} ${STAT_LABELS[stat]}`)
+                      .join(' · ')}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-[10px] text-slate-400">{STAT_LABELS[training.targetStat]} / FLEX</div>
+                  <div className="font-bold text-[#00E5FF] tabular-nums">
+                    +{training.specificXp} / +{training.flexXp}
+                  </div>
+                </>
+              )}
             </div>
             <div className="bg-[#121824] border border-[#2C3B59] p-1.5">
               <div className="text-[10px] text-slate-400">FATIGUE</div>

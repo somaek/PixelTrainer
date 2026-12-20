@@ -24,6 +24,7 @@ export interface FitBackupSummaryRecord {
   id: string;
   filename: string;
   routeName: string;
+  workoutTitle?: string;
   routeId: string;
   rideMode: FitBackupRideMode;
   createdAt: number;
@@ -237,7 +238,7 @@ export function buildFitBackupId(session: Pick<FitRideSession, 'serialNumber' | 
 
 export function buildIntervalsActivityMetadata(record: Pick<
   FitBackupSummaryRecord,
-  'id' | 'routeName' | 'rideMode' | 'summary'
+  'id' | 'routeName' | 'workoutTitle' | 'rideMode' | 'summary'
 >): {
   name: string;
   description: string;
@@ -253,6 +254,7 @@ export function buildIntervalsActivityMetadata(record: Pick<
       : 'Race';
 
   const cleanRoute = (record.routeName || 'Virtual Ride').replace(/\.gpx$/i, '').trim();
+  const cleanWorkoutTitle = (record.workoutTitle || '').trim();
   const km = (record.summary.distanceMeters / 1000).toFixed(1);
   const npPart =
     record.summary.normalizedPowerWatts > 0
@@ -262,7 +264,7 @@ export function buildIntervalsActivityMetadata(record: Pick<
     record.summary.avgPowerWatts > 0 ? ` · Avg ${record.summary.avgPowerWatts}W` : '';
 
   return {
-    name: `Chasse Patate — ${cleanRoute}`,
+    name: cleanWorkoutTitle || `Chasse Patate — ${cleanRoute}`,
     description: `${modeLabel} · ${km} km${avgPart}${npPart}`,
     externalId: `chasse-patate-${record.id}`,
   };
@@ -307,6 +309,7 @@ export async function saveFitBackupToVault(
     id,
     filename,
     routeName: session.routeName || 'Chasse Patate Ride',
+    ...(session.workoutTitle ? { workoutTitle: session.workoutTitle } : {}),
     routeId: session.routeId || 'custom',
     rideMode,
     createdAt: params.createdAt ?? Date.now(),

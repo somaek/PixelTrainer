@@ -57,6 +57,7 @@ export interface FitRideSession {
   version: 1;
   routeId: string;
   routeName: string;
+  workoutTitle?: string;
   routeTotalDistanceMeters: number;
   riderName?: string;
   ftpWatts: number;
@@ -802,6 +803,7 @@ export class FitRecorder {
   public start(params: {
     routeId: string;
     routeName: string;
+    workoutTitle?: string;
     routeTotalDistanceMeters: number;
     trackPoints?: GpxTrackPoint[];
     ftpWatts: number;
@@ -821,6 +823,7 @@ export class FitRecorder {
       version: 1,
       routeId: params.routeId,
       routeName: params.routeName,
+      ...(params.workoutTitle ? { workoutTitle: params.workoutTitle } : {}),
       routeTotalDistanceMeters: params.routeTotalDistanceMeters,
       riderName: params.riderName,
       ftpWatts: Math.max(0, Math.round(params.ftpWatts)),

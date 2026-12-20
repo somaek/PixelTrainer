@@ -305,3 +305,167 @@ test('Intervals serverless helpers: stateless OAuth state, Bearer unseal, Vercel
   }
 });
 
+test('Intervals OAuth workout scopes, proxy routes, 403 needsReauth cookie preservation, and workoutTitle metadata', async () => {
+  const prevSecret = process.env.INTERVALS_CLIENT_SECRET;
+  const origFetch = globalThis.fetch;
+  process.env.INTERVALS_CLIENT_SECRET = 'unit-test-intervals-workout-secret';
+
+  try {
+    const mod = await import('../../server/intervalsApp.mjs');
+    assert.equal(
+      mod.INTERVALS_OAUTH_SCOPES,
+      'ACTIVITY:WRITE,SETTINGS:READ,CALENDAR:READ,LIBRARY:READ'
+    );
+    const scopeAreas = mod.INTERVALS_OAUTH_SCOPES.split(',').map((s: string) => s.split(':')[0]);
+    assert.equal(new Set(scopeAreas).size, scopeAreas.length, 'must keep strictly one scope per area');
+
+    // Verify workoutTitle preference in buildIntervalsActivityMetadata
+    const adapter = createMemoryFitBackupAdapter();
+    const withTitle = await saveFitBackupToVault(
+      {
+        session: { ...makeSampleSession(1), workoutTitle: 'Threshold 2x20' },
+        rideMode: 'single_race',
+        createdAt: 1730001000000,
+      },
+      adapter
+    );
+    assert.ok(withTitle);
+    assert.equal(buildIntervalsActivityMetadata(withTitle).name, 'Threshold 2x20');
+
+    const withoutTitle = await saveFitBackupToVault(
+      {
+        session: makeSampleSession(2),
+        rideMode: 'single_race',
+        createdAt: 1730001001000,
+      },
+      adapter
+    );
+    assert.ok(withoutTitle);
+    assert.match(buildIntervalsActivityMetadata(withoutTitle).name, /^Chasse Patate — Alpine Stage 2/);
+
+    // Spin up express app on ephemeral local port with mocked fetch
+    const app = mod.createIntervalsApp();
+    const server = await new Promise<import('node:http').Server>((resolve, reject) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      s.on('error', reject);
+    });
+
+    try {
+      const addr = server.address();
+      assert.ok(addr && typeof addr === 'object');
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      const sealed = mod.sealSessionCookie({
+        sessionId: 'workout-proxy-sess-1',
+        accessToken: 'tok-workout-test',
+        scope: mod.INTERVALS_OAUTH_SCOPES,
+        athlete: { id: 'i777', name: 'Workout Tester' },
+        createdAt: Date.now(),
+      });
+      const cookieHeader = `chasse_intervals_session=${sealed}`;
+
+      // Case 1: Calendar & Library 200 OK
+      globalThis.fetch = (async (url: string | URL | Request) => {
+        const u = String(url);
+        if (u.includes('/events?')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 101,
+                name: 'VO2 Builders',
+                start_date_local: '2026-12-21T07:00:00',
+                type: 'VirtualRide',
+                moving_time: 3600,
+                workout_doc: { steps: [{ duration: 600, power: { units: '%ftp', value: 70 } }] },
+              },
+              {
+                id: 102,
+                name: 'Morning Run',
+                start_date_local: '2026-12-21T08:00:00',
+                type: 'Run',
+                moving_time: 1800,
+              },
+            ]),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (u.endsWith('/folders')) {
+          return new Response(
+            JSON.stringify([{ id: 7, name: 'Winter Base', type: 'FOLDER' }]),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        if (u.endsWith('/workouts')) {
+          return new Response(
+            JSON.stringify([
+              {
+                id: 501,
+                folder_id: 7,
+                name: 'Z2 Aerobic 60',
+                type: 'Ride',
+                moving_time: 3600,
+                workout_doc: { steps: [{ duration: 3600, power: { units: '%ftp', value: 65 } }] },
+              },
+            ]),
+            { status: 200, headers: { 'content-type': 'application/json' } }
+          );
+        }
+        return new Response('not found', { status: 404 });
+      }) as typeof fetch;
+
+      const calRes = await origFetch(
+        `${baseUrl}/api/intervals/workouts/calendar?oldest=2026-12-20&newest=2026-12-27`,
+        { headers: { cookie: cookieHeader } }
+      );
+      assert.equal(calRes.status, 200);
+      const calJson = (await calRes.json()) as { ok: boolean; events: Array<{ id: number; name: string }> };
+      assert.equal(calJson.ok, true);
+      assert.equal(calJson.events.length, 1); // Run filtered out
+      assert.equal(calJson.events[0].name, 'VO2 Builders');
+
+      const libRes = await origFetch(`${baseUrl}/api/intervals/workouts/library`, {
+        headers: { cookie: cookieHeader },
+      });
+      assert.equal(libRes.status, 200);
+      const libJson = (await libRes.json()) as {
+        ok: boolean;
+        folders: Array<{ name: string; workouts: Array<{ name: string }> }>;
+      };
+      assert.equal(libJson.ok, true);
+      assert.equal(libJson.folders[0].name, 'Winter Base');
+      assert.equal(libJson.folders[0].workouts[0].name, 'Z2 Aerobic 60');
+
+      // Case 2: Upstream 403 -> HTTP 403 needsReauth: true WITHOUT clearing session cookie
+      globalThis.fetch = (async () =>
+        new Response('Forbidden', { status: 403 })) as typeof fetch;
+
+      const reauthRes = await origFetch(`${baseUrl}/api/intervals/workouts/calendar`, {
+        headers: { cookie: cookieHeader },
+      });
+      assert.equal(reauthRes.status, 403);
+      const setCookie = reauthRes.headers.get('set-cookie') || '';
+      assert.equal(setCookie.includes('chasse_intervals_session=;'), false, 'must NOT clear session cookie');
+      const reauthJson = (await reauthRes.json()) as {
+        ok: boolean;
+        needsReauth: boolean;
+        requiredScopes: string[];
+      };
+      assert.equal(reauthJson.ok, false);
+      assert.equal(reauthJson.needsReauth, true);
+      assert.deepEqual(reauthJson.requiredScopes, [
+        'ACTIVITY:WRITE',
+        'SETTINGS:READ',
+        'CALENDAR:READ',
+        'LIBRARY:READ',
+      ]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevSecret === undefined) delete process.env.INTERVALS_CLIENT_SECRET;
+    else process.env.INTERVALS_CLIENT_SECRET = prevSecret;
+  }
+});
+
+
