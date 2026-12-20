@@ -212,11 +212,18 @@ export function calculateTrainingReward(m: TrainingRideMetrics): TrainingRewardR
   const specificXp = Math.round(totalXp * 0.4);
   const flexXp = totalXp - specificXp;
 
-  // Z2 recovers fatigue only when ridden with discipline (high inZoneRatio)
+  // Z2 recovers fatigue only when ridden with discipline (inZoneRatio >= 0.65)
   let fatigueDelta = 0;
   if (m.type === 'z2_group') {
-    const rawRecovery = Math.round(-16 * clamp(m.activeMinutes / 45, 0.4, 1.2) * m.inZoneRatio);
-    fatigueDelta = m.sessionsAlreadyInBlock < 2 ? rawRecovery : Math.max(-5, rawRecovery);
+    const z2DurationScale = clamp(m.activeMinutes / 45, 0.4, 1.2);
+    if (m.inZoneRatio >= 0.65) {
+      const rawRecovery = Math.round(-16 * z2DurationScale * m.inZoneRatio);
+      fatigueDelta = m.sessionsAlreadyInBlock < 2 ? rawRecovery : Math.max(-5, rawRecovery);
+    } else if (m.inZoneRatio >= 0.55) {
+      fatigueDelta = 0;
+    } else {
+      fatigueDelta = Math.round(3 * z2DurationScale);
+    }
   } else if (m.type === 'chaingang') {
     fatigueDelta = Math.round(6 * durationFactor);
   } else if (m.type === 'recon') {

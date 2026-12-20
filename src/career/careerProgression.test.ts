@@ -298,12 +298,30 @@ test('disciplined 45-min z2_group yields ~185-235 XP, negative fatigueDelta, and
   assert.equal(reward.dsTrustDelta, 4); // leader (+2) + 2 paceline goals (+2)
 });
 
-test('surging/low-discipline z2_group slashes XP, drops dsTrustDelta to 0, and reduces fatigue recovery', () => {
+test('surging/low-discipline z2_group slashes XP, drops dsTrustDelta to 0, and removes fatigue recovery', () => {
   const disciplined = calculateTrainingReward({
     type: 'z2_group',
     activeMinutes: 45,
     inZoneRatio: 0.92,
     pacelineGoalsHit: 2,
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+  });
+
+  const borderlineRecovery = calculateTrainingReward({
+    type: 'z2_group',
+    activeMinutes: 45,
+    inZoneRatio: 0.65,
+    pacelineGoalsHit: 0,
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+  });
+
+  const flatFatigue = calculateTrainingReward({
+    type: 'z2_group',
+    activeMinutes: 45,
+    inZoneRatio: 0.60,
+    pacelineGoalsHit: 0,
     sessionsAlreadyInBlock: 0,
     rodeWithTeamLeader: true,
   });
@@ -320,10 +338,12 @@ test('surging/low-discipline z2_group slashes XP, drops dsTrustDelta to 0, and r
   assert.equal(surging.totalXp, 98);
   assert.ok(surging.totalXp < disciplined.totalXp * 0.5);
   assert.equal(surging.dsTrustDelta, 0);
-  assert.equal(surging.fatigueDelta, -7);
+  assert.equal(borderlineRecovery.fatigueDelta, -10);
+  assert.equal(flatFatigue.fatigueDelta, 0);
+  assert.equal(surging.fatigueDelta, 3);
   assert.ok(
     surging.fatigueDelta > disciplined.fatigueDelta,
-    'low-discipline Z2 should recover significantly less fatigue'
+    'low-discipline Z2 must not recover fatigue'
   );
 });
 
