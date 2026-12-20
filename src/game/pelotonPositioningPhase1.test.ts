@@ -605,3 +605,226 @@ test('Phase 1.6: Boxed-in player putting out big watts parts passive wall, arms 
   );
 });
 
+test('Calm Overhaul 1: Cruising Surge-to-Slip is debounced for AI & manual human, requires 65W behind locked/draft wheel, and attackers stay instant', () => {
+  const dt = 0.05;
+  const frontWheel = makeRider({
+    id: 'front-wheel',
+    team: 'Rival',
+    distance: 1002.4,
+    speed: 11.5,
+    power: 240,
+    targetPower: 240,
+    lane3dM: 0.0,
+  });
+
+  // 1. Cruising AI behind its own draftLeaderId: brief 0.25s ripple must NOT fire Surge-to-Slip
+  const cruisingAi = makeRider({
+    id: 'cruising-ai',
+    team: 'Rival B',
+    targetRole: 'draft',
+    distance: 1000.0,
+    speed: 11.5,
+    power: 350,
+    targetPower: 350,
+    lane3dM: 0.0,
+    draftBenefit: 0.40,
+    draftLeaderId: 'front-wheel',
+    wheelLockLeaderId: 'front-wheel',
+  });
+  for (let i = 0; i < 5; i++) {
+    cruisingAi.desiredPowerWatts = 350;
+    cruisingAi.power = 350;
+    applyBlockedPowerGovernor([frontWheel, cruisingAi], { dtSeconds: dt });
+  }
+  assert.equal(cruisingAi.surgeSlipSide ?? 0, 0, 'brief 0.25s AI ripple does not trigger Surge-to-Slip');
+
+  // 2. Cruising AI with < 65W surplus behind its own locked wheel stays tucked even when sustained
+  // Match wattage at 11.5 m/s in 40% draft is ~175-205W, so use +45W above required match watts.
+  const probeRider = makeRider({
+    id: 'probe',
+    team: 'Rival B',
+    targetRole: 'draft',
+    distance: 1000.0,
+    speed: 11.5,
+    power: 200,
+    targetPower: 200,
+    lane3dM: 0.0,
+    draftBenefit: 0.40,
+  });
+  probeRider.desiredPowerWatts = 200;
+  applyBlockedPowerGovernor([frontWheel, probeRider], { dtSeconds: dt });
+  const matchW = probeRider.power;
+  const sub65W = matchW + 45;
+  cruisingAi.surgeSlipSurplusSec = 0;
+  cruisingAi.surgeSlipSide = 0;
+  cruisingAi.surgeSlipTimerSec = 0;
+  for (let i = 0; i < 20; i++) {
+    cruisingAi.desiredPowerWatts = sub65W;
+    cruisingAi.power = sub65W;
+    applyBlockedPowerGovernor([frontWheel, cruisingAi], { dtSeconds: dt });
+  }
+  assert.equal(cruisingAi.surgeSlipSide ?? 0, 0, 'sub-65W surplus behind own wheelLockLeaderId stays locked');
+  assert.equal(cruisingAi.isBlockedPowerGoverned, true, 'sub-65W cruising ripple matches wheel without push tax');
+
+  // 3. Cruising AI with >= 65W sustained surplus DOES break out after 0.40s sustain gate
+  const highSurplusW = matchW + 95;
+  for (let i = 0; i < 12; i++) {
+    cruisingAi.desiredPowerWatts = highSurplusW;
+    cruisingAi.power = highSurplusW;
+    applyBlockedPowerGovernor([frontWheel, cruisingAi], { dtSeconds: dt });
+  }
+  assert.notEqual(cruisingAi.surgeSlipSide ?? 0, 0, 'sustained >=65W surplus breaks out after sustain gate');
+
+  // 4. Manual/Sim human cruising rider is also debounced for 0.25s
+  const cruisingManualHuman = makeRider({
+    id: 'player',
+    isPlayer: true,
+    isTrainerControlled: false,
+    team: 'User Squad',
+    targetRole: 'draft',
+    distance: 1000.0,
+    speed: 11.5,
+    power: highSurplusW,
+    targetPower: highSurplusW,
+    lane3dM: 0.0,
+    draftBenefit: 0.40,
+    wheelLockLeaderId: 'front-wheel',
+  });
+  for (let i = 0; i < 5; i++) {
+    cruisingManualHuman.desiredPowerWatts = highSurplusW;
+    cruisingManualHuman.power = highSurplusW;
+    applyBlockedPowerGovernor([frontWheel, cruisingManualHuman], { dtSeconds: dt });
+  }
+  assert.equal(cruisingManualHuman.surgeSlipSide ?? 0, 0, 'manual/sim cruising human 0.25s ripple is debounced');
+
+  // 5. Active attacker fires instant Pass-First Surge-to-Slip on tick 1
+  const attacker = makeRider({
+    id: 'attacker',
+    team: 'Rival C',
+    targetRole: 'attack',
+    distance: 1000.0,
+    speed: 11.5,
+    power: highSurplusW,
+    targetPower: highSurplusW,
+    lane3dM: 0.0,
+    draftBenefit: 0.40,
+  });
+  attacker.desiredPowerWatts = highSurplusW;
+  applyBlockedPowerGovernor([frontWheel, attacker], { dtSeconds: dt });
+  assert.notEqual(attacker.surgeSlipSide ?? 0, 0, 'attacking rider still gets instant Pass-First Surge-to-Slip');
+});
+
+test('Calm Overhaul 2: Human teammate tether holds deadband (<=0.12m) calmly and wakes on >=0.35m lane change', () => {
+  const dt = 1 / 30;
+  const spline = new CourseSpline3D(FLAT_ROUTE);
+  const positioning = new PackPositioning3D();
+
+  const mate = makeRider({
+    id: 'mate-calm',
+    name: 'Mate',
+    team: 'User Squad',
+    isUserTeam: true,
+    distance: 1002.6,
+    speed: 12.0,
+    power: 300,
+    targetPower: 300,
+    lane3dM: 0.0,
+  });
+  const player = makeRider({
+    id: 'player',
+    isPlayer: true,
+    team: 'User Squad',
+    isUserTeam: true,
+    distance: 1000.0,
+    speed: 12.0,
+    power: 240,
+    targetPower: 240,
+    lane3dM: 0.08, // within 0.12m deadband
+  });
+
+  // Prime tether & initial state
+  updatePlayerTeammateTether([mate, player], dt);
+  assert.equal(player.tetheredTeammateId, 'mate-calm');
+  positioning.update([mate, player], spline, dt, 20000, false);
+  const mateSt = positioning.getRiderSpatialState('mate-calm')! as unknown as {
+    laneM: number;
+    laneVelMps: number;
+  };
+  const playerSt = positioning.getRiderSpatialState('player')!;
+  const preCalmLane = playerSt.laneM;
+
+  // Small <=0.12m wobble on teammate keeps player holding lane with calm flag (isTetherLaneChangeActive=false)
+  mateSt.laneM = preCalmLane + 0.08; // dLat = 0.08m <= 0.12m deadband
+  mateSt.laneVelMps = 0.10; // below 0.25 m/s velocity-lead threshold
+  positioning.update([mate, player], spline, dt, 20000, false);
+  const stCalm = positioning.getRiderSpatialState('player')!;
+  assert.equal(stCalm.isTetherLaneChangeActive, false, 'small <=0.12m offset stays calm');
+  assert.ok(Math.abs(stCalm.targetLaneM - preCalmLane) < 1e-4, 'targetLaneM holds steady inside 0.12m deadband');
+
+  // Real >=0.35m teammate lane change activates responsive mirroring
+  mateSt.laneM = preCalmLane + 0.60; // dLat = 0.60m >= 0.35m
+  positioning.update([mate, player], spline, dt, 20000, false);
+  const stActive = positioning.getRiderSpatialState('player')!;
+  assert.equal(stActive.isTetherLaneChangeActive, true, 'real >=0.35m lane change lifts calm tether caps');
+  assert.ok(stActive.targetLaneM > preCalmLane + 0.3, 'player mirrors real teammate lane change');
+});
+
+test('Calm Overhaul 3: Human domestique seeking protected leader from behind suppresses tether onto non-leader teammates', () => {
+  const dt = 1 / 30;
+  const protectedLeader = makeRider({
+    id: 'team-l1',
+    name: 'Protected Leader',
+    team: 'User Squad',
+    isUserTeam: true,
+    teamRole: 'leader',
+    targetRole: 'draft',
+    distance: 1008.0, // 8.0m ahead -> signedLongToLeader = -8.0m in [-25, 0.4)
+    speed: 12.0,
+    lane3dM: 0.5,
+  });
+  const randomTeammate = makeRider({
+    id: 'other-mate',
+    name: 'Other Mate',
+    team: 'User Squad',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    targetRole: 'draft',
+    distance: 1002.6, // right inside normal tether acquire pocket
+    speed: 12.0,
+    lane3dM: 0.0,
+  });
+  const player = makeRider({
+    id: 'player',
+    isPlayer: true,
+    team: 'User Squad',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    careerProtectedLeaderId: 'team-l1',
+    activeDomestiqueDsOrderId: 'protect-escort',
+    careerFreeRoleUnlocked: false,
+    distance: 1000.0,
+    speed: 12.0,
+    lane3dM: 0.0,
+    tetheredTeammateId: 'other-mate', // pre-existing tether should be cleared
+  });
+
+  updatePlayerTeammateTether([protectedLeader, randomTeammate, player], dt);
+  assert.equal(
+    player.tetheredTeammateId,
+    null,
+    'clears non-leader tether and refuses to re-acquire while seeking protected leader from behind'
+  );
+
+  // When Earned Free Role is unlocked, normal teammate tether resumes
+  player.careerFreeRoleUnlocked = true;
+  updatePlayerTeammateTether([protectedLeader, randomTeammate, player], dt);
+  assert.equal(
+    player.tetheredTeammateId,
+    'other-mate',
+    'normal teammate tether resumes once careerFreeRoleUnlocked disables escort seeking'
+  );
+});
+
+

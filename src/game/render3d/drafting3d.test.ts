@@ -603,5 +603,109 @@ test('Integration: Pass-First sprinter steers around wallCenter into open right 
   assert.ok(sprinter.distance > wallCenter.distance + 2.0, 'sprinter surged cleanly past blocker');
 });
 
+test('apply3DSoftWheelLockAndBlocking: 0.35m hysteresis + 0.50s dwell prevent wheel-lock ping-ponging', () => {
+  const dt = 0.1;
+  const leadA = makeRider({
+    id: 'lead-a',
+    distance: 1002.4,
+    speed: 12.0,
+    power: 280,
+    lane3dM: 0.0,
+  });
+  const leadB = makeRider({
+    id: 'lead-b',
+    distance: 1002.2, // 0.20m closer than leadA (< 0.35m hysteresis)
+    speed: 12.0,
+    power: 280,
+    lane3dM: 0.05,
+  });
+  const follower = makeRider({
+    id: 'follower',
+    distance: 1000.0,
+    speed: 12.0,
+    power: 220,
+    targetRole: 'draft',
+    lane3dM: 0.0,
+    wheelLockLeaderId: 'lead-a',
+    wheelLockDwellSec: 0.6, // dwell satisfied, still must obey 0.35m margin
+  });
+
+  apply3DSoftWheelLockAndBlocking([leadA, leadB, follower], dt);
+  assert.equal(
+    follower.wheelLockLeaderId,
+    'lead-a',
+    'keeps existing wheel-lock when challenger is only 0.20m closer (< 0.35m hysteresis)'
+  );
+
+  // Even with a 0.60m closer challenger, minimum 0.50s dwell holds the existing wheel
+  leadB.distance = 1001.8; // 0.60m closer
+  follower.wheelLockDwellSec = 0.20;
+  apply3DSoftWheelLockAndBlocking([leadA, leadB, follower], dt);
+  assert.equal(
+    follower.wheelLockLeaderId,
+    'lead-a',
+    'keeps existing wheel-lock while dwell < 0.50s'
+  );
+
+  // Once dwell >= 0.50s AND gap advantage > 0.35m, switches cleanly and resets dwell
+  follower.wheelLockDwellSec = 0.55;
+  apply3DSoftWheelLockAndBlocking([leadA, leadB, follower], dt);
+  assert.equal(
+    follower.wheelLockLeaderId,
+    'lead-b',
+    'switches to challenger once dwell >= 0.50s and advantage > 0.35m'
+  );
+  assert.equal(follower.wheelLockDwellSec, dt, 'dwell resets on switch');
+  // Verify physical wheelGap is computed from actual centerGap (1.8m - 1.75m = 0.05m)
+  assert.ok(Math.abs((follower.wheelLockGapM ?? -1) - 0.05) < 0.01);
+});
+
+test('apply3DSoftWheelLockAndBlocking: eligible leader gives +0.35m tie-break preference to protectTargetKey', () => {
+  const dt = 0.05;
+  const rivalCloser = makeRider({
+    id: 'rival-closer',
+    team: 'Rival Squad',
+    distance: 1002.40,
+    speed: 12.0,
+    power: 280,
+    lane3dM: 0.0,
+  });
+  const protector = makeRider({
+    id: 'alpha-prot',
+    team: 'Team Alpha',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    distance: 1002.65, // 0.25m further ahead than rival, inside +0.35m tie-break
+    speed: 12.0,
+    power: 280,
+    lane3dM: 0.0,
+  });
+  const leader = makeRider({
+    id: 'alpha-leader',
+    team: 'Team Alpha',
+    teamRole: 'leader',
+    raceMode: 'team',
+    targetRole: 'draft',
+    protectTargetKey: 'alpha-prot',
+    distance: 1000.0,
+    speed: 12.0,
+    power: 220,
+    lane3dM: 0.0,
+  });
+
+  apply3DSoftWheelLockAndBlocking([rivalCloser, protector, leader], dt);
+  assert.equal(
+    leader.wheelLockLeaderId,
+    'alpha-prot',
+    'leader prefers protecting domestique within +0.35m tie-break over slightly closer rival'
+  );
+  // Physical wheelGap must be actual distance (2.65 - 1.75 = 0.90m), NOT biased by tie-break!
+  assert.ok(
+    Math.abs((leader.wheelLockGapM ?? -1) - 0.90) < 0.01,
+    `wheelGap uses physical centerGap (got ${leader.wheelLockGapM})`
+  );
+});
+
+
 
 

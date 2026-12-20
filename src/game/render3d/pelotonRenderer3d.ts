@@ -15,6 +15,8 @@ import {
   type TurnCurvatureSample3D,
 } from './courseSpline3d.ts';
 import { PackPositioning3D, type PackRiderPlacement3D } from './packPositioning3d.ts';
+import { applySteerVelocityDeadband } from '../pelotonPositioningConfig.ts';
+export { applySteerVelocityDeadband };
 import {
   createRoadProfileSample3D,
   sampleRoadCrownElevationOffset,
@@ -1972,11 +1974,12 @@ export class PelotonRenderer3D {
       this.tmpBasisMat.makeBasis(this.tmpLeftAxis, this.tmpUpAxis, this.tmpFwdAxis);
       this.tmpTargetRootQuat.setFromRotationMatrix(this.tmpBasisMat);
 
-      // Subtle forward-looking steering yaw coupled to smoothed lateral velocity
+      // Subtle forward-looking steering yaw coupled to deadbanded lateral velocity
       const rollingSpeedMps = speed;
       const speedBlend = clamp(speed / 2.0, 0, 1);
+      const deadbandedLaneVel = applySteerVelocityDeadband(state.laneVelMps);
       const smoothedLaneYaw = clamp(
-        (state.laneVelMps / Math.max(4.5, speed)) * speedBlend,
+        (deadbandedLaneVel / Math.max(4.5, speed)) * speedBlend,
         -0.15,
         0.15
       );

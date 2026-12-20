@@ -486,8 +486,14 @@ export interface RiderState {
   isWheelLocked3D?: boolean; // True when rider is softly locked/blocked on a leader wheel in 3D mode
   wheelLockLeaderId?: string | null; // Leader rider ID whose wheel this rider is softly locked onto in 3D mode
   wheelLockGapM?: number; // Live wheel-to-wheel open gap in meters behind wheelLockLeaderId
+  wheelLockDwellSec?: number; // Continuous dwell time (s) locked onto current wheelLockLeaderId for switch hysteresis
   wheelLockBreakoutTimer?: number; // Remaining seconds of breakout release cooldown after surging past threshold
   wheelLockSurgeTimer?: number; // Sustained surge accumulator (seconds) above acceleration-delta breakout threshold
+  draftLeaderId?: string | null; // Active 3D draft-seeking leader ID synced back from PackPositioning3D
+  protectTargetKey?: string | null; // Resolved protecting domestique ID ahead of an eligible leader (synced from PackPositioning3D)
+  careerProtectedLeaderId?: string | null; // Explicit Career Mode protected leader rider ID for human domestique steering
+  activeDomestiqueDsOrderId?: string | null; // Live DomestiqueDsOrder id for human domestique leader-seeking eligibility
+  careerFreeRoleUnlocked?: boolean; // True once Career Mode Earned Free Role is unlocked (suppresses escort steering)
   desiredPowerWatts?: number; // Unthrottled desired effort (Watts) before Blocked Power Governor clamping
   physioPowerWatts?: number; // Effective physiological wattage charged to W' / metabolism after blocked/braking/speed-cap parity
   isBlockedPowerGoverned?: boolean; // True while boxed in inside a forward blocker cone and throttled down in the draft

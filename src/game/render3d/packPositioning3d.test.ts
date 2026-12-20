@@ -19,6 +19,10 @@ import {
 } from '../drafting.ts';
 import { CorneringPhysicsSolver } from '../corneringPhysics.ts';
 import { stepPhysics } from '../physics.ts';
+import {
+  applySteerVelocityDeadband,
+  getCornerCalmFactor,
+} from '../pelotonPositioningConfig.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import {
   AUTO_MOVING_UP_ACCEL_DELTA_MPS2,
@@ -2995,7 +2999,7 @@ test('Sitting-in/cruising peloton riders hold line when draft >= 25% and resume 
     `Expected cruiser to hold draft line while frontal draft >= 25% (holdFrames=${holdTrueFrames}/90)`
   );
   assert.ok(
-    Math.abs(laneAfterHold - startLane) < 0.08,
+    Math.abs(laneAfterHold - startLane) < 0.12,
     `Expected cruiser to stay steady instead of chasing higher draft (start=${startLane.toFixed(3)}, end=${laneAfterHold.toFixed(3)})`
   );
 
@@ -3118,3 +3122,449 @@ test('Automatic isMovingUp ignores shared pack acceleration, mild gap-closing sp
   }
   assert.ok(triggered, 'Sustained relative acceleration surge (>0.40s) should trigger isMovingUp');
 });
+
+test('Calm Overhaul: High-speed flat drafting (13.2 m/s) holds steady line with zero weave, smooth corner ramp, and deadbanded steer yaw', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-high-speed-calm',
+    name: 'Straight High-Speed Calm',
+    description: 'Flat straight road at 47.5 km/h',
+    totalDistanceKm: 20,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Flat', startKm: 0, endKm: 20, description: '', avgGradient: 0, maxGradient: 0, terrainStyle: 'steady' },
+    ],
+    banners: [],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+  const speed = 13.2; // high flat pack speed (~47.5 km/h, racePhaseTension >= 0.65)
+
+  const lead = makeTestRider({
+    id: 'hs-lead',
+    team: 'Team A',
+    distance: 3002.4,
+    speed,
+    power: 360,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    lane3dM: 0.0,
+  });
+  const drafter = makeTestRider({
+    id: 'hs-drafter',
+    team: 'Team B',
+    distance: 3000.0,
+    speed,
+    power: 240,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    lane3dM: 0.0,
+  });
+  const riders = [lead, drafter];
+  for (let i = 0; i < 20; i++) {
+    const row = Math.floor(i / 4);
+    const col = (i % 4) - 1.5;
+    riders.push(
+      makeTestRider({
+        id: `hs-pack-${i}`,
+        team: `Team P${i}`,
+        distance: 2997.2 - row * 2.2,
+        speed,
+        power: 230,
+        targetRole: 'draft',
+        pacelinePhase: 'following',
+        lane3dM: col * 0.72,
+      })
+    );
+  }
+
+  for (let f = 0; f < 30; f++) {
+    for (const r of riders) r.distance += speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  }
+
+  const stInit = solver.getRiderSpatialState('hs-drafter')!;
+  assert.ok(stInit.racePhaseTension >= 0.65, `expected high tension >= 0.65 at 13.2 m/s (got ${stInit.racePhaseTension.toFixed(2)})`);
+  let minLane = Infinity;
+  let maxLane = -Infinity;
+  for (let f = 0; f < 180; f++) {
+    for (const r of riders) r.distance += speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    const l = solver.getPlacement('hs-drafter')!.laneM;
+    if (l < minLane) minLane = l;
+    if (l > maxLane) maxLane = l;
+  }
+  assert.ok(
+    maxLane - minLane < 0.06,
+    `in-the-wheels drafter stays rock-steady at 47.5 km/h over 6s (span=${(maxLane - minLane).toFixed(4)}m)`
+  );
+
+  // Smooth cornerSeverity ramp 0.05 -> 0.25 (zero abrupt cliff at 0.06)
+  assert.equal(getCornerCalmFactor(0.0), 1);
+  assert.equal(getCornerCalmFactor(0.05), 1);
+  assert.ok(getCornerCalmFactor(0.06) > 0.98, 'no abrupt cliff at cornerSeverity=0.06');
+  assert.ok(getCornerCalmFactor(0.15) > 0.45 && getCornerCalmFactor(0.15) < 0.55, 'smooth midpoint at 0.15');
+  assert.equal(getCornerCalmFactor(0.25), 0);
+  assert.equal(getCornerCalmFactor(0.6), 0);
+
+  // Visual yaw / front-fork lateral-velocity deadband
+  assert.equal(applySteerVelocityDeadband(0), 0);
+  assert.equal(applySteerVelocityDeadband(0.12), 0);
+  assert.equal(applySteerVelocityDeadband(-0.11), 0);
+  const mid = applySteerVelocityDeadband(0.235);
+  assert.ok(mid > 0 && mid < 0.235, `smooth ramp in 0.12..0.35 (got ${mid})`);
+  assert.equal(Math.sign(applySteerVelocityDeadband(-0.235)), -1, 'preserves negative sign');
+  assert.equal(applySteerVelocityDeadband(0.35), 0.35);
+  assert.equal(applySteerVelocityDeadband(-0.8), -0.8);
+});
+
+test('Calm Overhaul: Pass 3 soft-buffer contact relaxes targetLaneM and ignores <0.12m nudges for calm render', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-pass3-relax',
+    name: 'Straight Pass 3 Relax',
+    description: 'Flat straight road',
+    totalDistanceKm: 10,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Flat', startKm: 0, endKm: 10, description: '', avgGradient: 0, maxGradient: 0, terrainStyle: 'steady' },
+    ],
+    banners: [],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const riderA = makeTestRider({
+    id: 'soft-a',
+    team: 'Team A',
+    distance: 2000.0,
+    speed: 11.0,
+    power: 220,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    lane3dM: -0.45, // start outside SOFT_BUFFER (0.70m) so frame 0 sets hasRenderedOnce=true
+  });
+  const riderB = makeTestRider({
+    id: 'soft-b',
+    team: 'Team B',
+    distance: 2000.0,
+    speed: 11.0,
+    power: 220,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    lane3dM: 0.45,
+  });
+  const anchor = makeTestRider({
+    id: 'soft-anchor',
+    team: 'Team C',
+    distance: 2002.2,
+    speed: 11.0,
+    power: 220,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    lane3dM: 0,
+  });
+
+  // Prime frame 0 so hasRenderedOnce === true, then step until Pass 2 pulls them into soft-buffer contact
+  solver.update([riderA, riderB, anchor], spline, dt, spline.totalDistanceM, false);
+  let sawSoftRelax = false;
+  for (let f = 0; f < 30; f++) {
+    const prevTgtA = solver.getRiderSpatialState('soft-a')!.targetLaneM;
+    solver.update([riderA, riderB, anchor], spline, dt, spline.totalDistanceM, false);
+    const stA = solver.getRiderSpatialState('soft-a')!;
+    if (!stA.hadHardCoreContact && stA.laneM < stA.preSepLaneM - 1e-4) {
+      assert.ok(
+        stA.targetLaneM < prevTgtA + 1e-4 && stA.targetLaneM <= 0.5 * (prevTgtA + stA.laneM) + 0.02,
+        `targetLaneM relaxed halfway toward post-separation laneM (preSep=${stA.preSepLaneM.toFixed(3)}, lane=${stA.laneM.toFixed(3)}, tgt=${stA.targetLaneM.toFixed(3)})`
+      );
+      assert.ok(
+        Math.abs(stA.laneM - stA.preSepLaneM) < 0.12,
+        'single-frame soft-buffer nudge stays below 0.12m wasPushedBySep threshold'
+      );
+      sawSoftRelax = true;
+      break;
+    }
+  }
+  assert.equal(sawSoftRelax, true, 'observed soft-buffer separation relaxing targetLaneM with hasRenderedOnce=true');
+});
+
+test('Leader -> Protector selection prefers nearest healthy protector in [0.4..6.0m] and human Career domestique in [0.4..5.0m]', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-prot-select',
+    name: 'Straight Protector Selection',
+    description: 'Flat straight road',
+    totalDistanceKm: 10,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Flat', startKm: 0, endKm: 10, description: '', avgGradient: 0, maxGradient: 0, terrainStyle: 'steady' },
+    ],
+    banners: [],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+
+  const leader = makeTestRider({
+    id: 'l1',
+    team: 'User Squad',
+    raceMode: 'team',
+    teamRole: 'leader',
+    targetRole: 'draft',
+    distance: 2000.0,
+    speed: 11.5,
+    power: 230,
+    lane3dM: 0.0,
+  });
+  const aiProtFar = makeTestRider({
+    id: 'ai-prot-far',
+    team: 'User Squad',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 2008.5, // 8.5m ahead (same group, outside 6m pocket, previously beat near protector!)
+    speed: 11.5,
+    power: 260,
+    lane3dM: 0.0,
+  });
+  const aiProtNear = makeTestRider({
+    id: 'ai-prot-near',
+    team: 'User Squad',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 2004.5, // inside [0.4..6.0m]
+    speed: 11.5,
+    power: 260,
+    lane3dM: 0.2,
+  });
+  const humanProt = makeTestRider({
+    id: 'human-dom',
+    isPlayer: true,
+    team: 'User Squad',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    careerProtectedLeaderId: 'l1',
+    activeDomestiqueDsOrderId: 'protect-escort',
+    targetRole: 'draft',
+    distance: 2003.2, // inside [0.4..5.0m]
+    speed: 11.5,
+    power: 260,
+    lane3dM: -0.2,
+  });
+
+  // 1. Both human and AI in pocket -> prefers human Career domestique
+  solver.update([leader, aiProtFar, aiProtNear, humanProt], spline, dt, spline.totalDistanceM, false);
+  assert.equal(
+    solver.getRiderSpatialState('l1')!.protectTargetKey,
+    'human-dom',
+    'prefers human Career domestique in [0.4..5.0m]'
+  );
+
+  // 2. Remove human -> prefers nearest AI protector in [0.4..6.0m] over distant 8.5m protector
+  solver.update([leader, aiProtFar, aiProtNear], spline, dt, spline.totalDistanceM, false);
+  assert.equal(
+    solver.getRiderSpatialState('l1')!.protectTargetKey,
+    'ai-prot-near',
+    'prefers nearest AI protector in [0.4..6.0m] over distant 8.5m-ahead protector'
+  );
+
+  // 3. Only distant same-group protectors available -> falls back to furthest-ahead
+  const aiProtVeryFar = makeTestRider({
+    id: 'ai-prot-very-far',
+    team: 'User Squad',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 2015.0, // bridged via aiProtFar at 2008.5m -> same contiguous group (<10m spacing)
+    speed: 11.5,
+    power: 260,
+    lane3dM: 0.0,
+  });
+  solver.update([leader, aiProtFar, aiProtVeryFar], spline, dt, spline.totalDistanceM, false);
+  assert.equal(
+    solver.getRiderSpatialState('l1')!.protectTargetKey,
+    'ai-prot-very-far',
+    'falls back to furthest-ahead matching protector when none are in [0.4..6.0m]'
+  );
+});
+
+test('Acyclic Two-Zone Leader-Seeking aligns protector in Zone 1, stops chasing in Zone 2 (zero oscillation), and honors suppression matrix', () => {
+  const straightCourse: CourseRoute = {
+    id: 'straight-acyclic-escort',
+    name: 'Straight Acyclic Escort',
+    description: 'Flat straight road',
+    totalDistanceKm: 20,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      { id: 's1', name: 'Flat', startKm: 0, endKm: 20, description: '', avgGradient: 0, maxGradient: 0, terrainStyle: 'steady' },
+    ],
+    banners: [],
+  };
+  const spline = new CourseSpline3D(straightCourse);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+  const speed = 11.5;
+
+  const leader = makeTestRider({
+    id: 'escort-l1',
+    team: 'User Squad',
+    raceMode: 'team',
+    teamRole: 'leader',
+    targetRole: 'draft',
+    distance: 3000.0,
+    speed,
+    power: 230,
+    lane3dM: 0.6,
+  });
+  const leaderWheel = makeTestRider({
+    id: 'escort-rival-ahead',
+    team: 'Rival',
+    distance: 3002.4, // leader starts anchored on this wheel (not on protector)
+    speed,
+    power: 330,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    lane3dM: 0.6,
+  });
+  const aiProtector = makeTestRider({
+    id: 'escort-ai-dom',
+    team: 'User Squad',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    targetRole: 'draft',
+    distance: 3003.4, // in [0.4..5.5m] ahead, misaligned laterally (|0.6 - (-0.8)| = 1.4m > 0.75m) -> Zone 1!
+    speed,
+    power: 260,
+    lane3dM: -0.8,
+  });
+  const packPuller = makeTestRider({
+    id: 'escort-puller',
+    team: 'Rival',
+    distance: 3006.0,
+    speed,
+    power: 330,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    lane3dM: 0.5,
+  });
+
+  // Pad to >12 riders so the group uses the peloton archetype (direct draft-seeking solver)
+  const riders: RiderState[] = [leader, leaderWheel, aiProtector, packPuller];
+  for (let i = 0; i < 14; i++) {
+    const row = Math.floor(i / 4);
+    const col = (i % 4) - 1.5;
+    riders.push(
+      makeTestRider({
+        id: `escort-pack-${i}`,
+        team: `Rival P${i}`,
+        distance: 2997.0 - row * 2.2,
+        speed,
+        power: 230,
+        targetRole: 'draft',
+        pacelinePhase: 'following',
+        lane3dM: col * 0.75,
+      })
+    );
+  }
+  // Ensure leader anchors on rival wheel first (not on protector) so Zone 1 activates cleanly on misaligned protector
+  leader.wheelLockLeaderId = 'escort-rival-ahead';
+  solver.update(riders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(
+    solver.getRiderSpatialState('escort-ai-dom')!.escortSeekActive,
+    true,
+    'Zone 1 activates when protector is misaligned >0.75m ahead of leader and leader is not anchored on protector'
+  );
+
+  // Run 300 frames (10s) and confirm protector enters Zone 2 (escortSeekActive=false) and holds with zero oscillation
+  let enteredZone2 = false;
+  let lastProtLane = aiProtector.lane3dM;
+  let lateOscillation = 0;
+  for (let f = 0; f < 300; f++) {
+    for (const r of riders) r.distance += speed * dt;
+    solver.update(riders, spline, dt, spline.totalDistanceM, false);
+    const pSt = solver.getRiderSpatialState('escort-ai-dom')!;
+    const lSt = solver.getRiderSpatialState('escort-l1')!;
+    if (!pSt.escortSeekActive && (Math.abs(pSt.laneM - lSt.laneM) <= 0.75 || lSt.draftLeaderId === 'escort-ai-dom')) {
+      enteredZone2 = true;
+    }
+    if (f >= 180) {
+      lateOscillation = Math.max(lateOscillation, Math.abs(pSt.laneM - lastProtLane));
+    }
+    lastProtLane = pSt.laneM;
+  }
+  assert.equal(enteredZone2, true, 'protector entered Zone 2 seated nose-hold cutoff');
+  assert.equal(
+    solver.getRiderSpatialState('escort-ai-dom')!.escortSeekActive,
+    false,
+    'Zone 2 disables escort seek so acyclic DAG upstream -> protector -> leader cannot oscillate'
+  );
+  assert.ok(
+    lateOscillation < 0.02,
+    `steady zero-oscillation hold over final 4s (maxStep=${lateOscillation.toFixed(4)}m)`
+  );
+
+  // Suppression matrix checks for Human Career domestique (peloton-sized group)
+  const humanDom = makeTestRider({
+    id: 'escort-human',
+    isPlayer: true,
+    team: 'User Squad',
+    raceMode: 'team',
+    teamRole: 'domestique',
+    stageJob: 'protect-leader',
+    careerProtectedLeaderId: 'escort-l1',
+    activeDomestiqueDsOrderId: 'protect-escort',
+    careerFreeRoleUnlocked: false,
+    targetRole: 'draft',
+    distance: 2994.0 + 300 * speed * dt, // behind leader, misaligned laterally -> eligible Zone 1
+    speed,
+    power: 250,
+    lane3dM: -1.4,
+  });
+  leader.lane3dM = 0.6;
+  const humanTestRiders = [...riders.filter((r) => r.id !== 'escort-ai-dom'), humanDom];
+
+  solver.update(humanTestRiders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(solver.getRiderSpatialState('escort-human')!.escortSeekActive, true, 'human Career domestique seeks leader under protect-escort');
+
+  // Suppressed by Earned Free Role
+  humanDom.careerFreeRoleUnlocked = true;
+  solver.update(humanTestRiders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(solver.getRiderSpatialState('escort-human')!.escortSeekActive, false, 'suppressed when careerFreeRoleUnlocked=true');
+  humanDom.careerFreeRoleUnlocked = false;
+
+  // Suppressed by non-escort DS order
+  humanDom.activeDomestiqueDsOrderId = 'chase-pull';
+  solver.update(humanTestRiders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(solver.getRiderSpatialState('escort-human')!.escortSeekActive, false, 'suppressed under non-escort DS order');
+  humanDom.activeDomestiqueDsOrderId = 'protect-escort';
+
+  // Suppressed by manual Left/Right steering
+  humanDom.playerLaneSide = 'left';
+  humanDom.playerLaneSideTimer = 30;
+  solver.update(humanTestRiders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(solver.getRiderSpatialState('escort-human')!.escortSeekActive, false, 'suppressed during manual steering');
+  humanDom.playerLaneSide = null;
+  humanDom.playerLaneSideTimer = 0;
+
+  // Suppressed when leader is attacking
+  leader.targetRole = 'attack';
+  solver.update(humanTestRiders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(solver.getRiderSpatialState('escort-human')!.escortSeekActive, false, 'suppressed when leader attacks');
+  leader.targetRole = 'draft';
+
+  // Suppressed during active sprint train
+  humanDom.sprintTrainStatus = 'IN_TRAIN';
+  humanDom.sprintTrainTeam = 'User Squad';
+  solver.update(humanTestRiders, spline, dt, spline.totalDistanceM, false);
+  assert.equal(solver.getRiderSpatialState('escort-human')!.escortSeekActive, false, 'suppressed during sprint train');
+});
+

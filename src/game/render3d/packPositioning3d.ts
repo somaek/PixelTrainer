@@ -9,6 +9,7 @@ import {
   CROSSWIND_ECHELON_MIN_SKEW,
   evalSingleRiderWake3D,
   getPacelineRotationState,
+  isEscortDomestiqueDsOrder,
   isLeaderEligibleForProtectWheel,
   REALISTIC_3D_MAX_GAP_M,
   REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
@@ -22,8 +23,10 @@ import {
 import { getEffectivePlayerLaneSide } from '../playerLaneSide.ts';
 import {
   PELOTON_POSITIONING_CONFIG,
+  applySteerVelocityDeadband,
   computeRacePhaseTension,
   findDistanceToNextChokeM,
+  getCornerCalmFactor,
   getPhaseBumpToleranceScale,
   getPhasePackEnvelopeRatio,
 } from '../pelotonPositioningConfig.ts';
@@ -157,6 +160,15 @@ export interface PackRiderSpatialState {
   isProtectWheelEligible: boolean;
   protectTargetIdx: number;
   protectTargetKey: string | null;
+  isBonked: boolean;
+  hasFinished: boolean;
+  careerProtectedLeaderId: string | null;
+  activeDomestiqueDsOrderId: string | null;
+  careerFreeRoleUnlocked: boolean;
+  isTetherLaneChangeActive: boolean;
+  escortLeaderIdx: number;
+  escortLeaderKey: string | null;
+  escortSeekActive: boolean;
 
   isGroupRide: boolean;
   isBotErgRacePack: boolean;
@@ -340,6 +352,7 @@ export class PackPositioning3D {
   private readonly candidateTopWakeIndices = new Int32Array(MAX_DRAFT_CANDIDATES);
   private readonly candidateLeaderIndices = new Int32Array(MAX_DRAFT_CANDIDATES);
   private readonly candidateIsWorkingAhead = new Uint8Array(MAX_DRAFT_CANDIDATES);
+  private readonly candidateIsMidpoint = new Uint8Array(MAX_DRAFT_CANDIDATES);
   private readonly candidateFrontalWake = new Float64Array(MAX_DRAFT_CANDIDATES);
   private readonly candidateOverlap = new Float64Array(MAX_DRAFT_CANDIDATES);
   private readonly nearestUpIdx = new Int32Array(8);
@@ -790,6 +803,15 @@ export class PackPositioning3D {
         isLeaderEligibleForProtectWheel(rider);
       st.protectTargetIdx = -1;
       st.protectTargetKey = null;
+      st.isBonked = rider.isBonked === true;
+      st.hasFinished = rider.hasFinished === true;
+      st.careerProtectedLeaderId = rider.careerProtectedLeaderId ?? null;
+      st.activeDomestiqueDsOrderId = rider.activeDomestiqueDsOrderId ?? null;
+      st.careerFreeRoleUnlocked = rider.careerFreeRoleUnlocked === true;
+      st.isTetherLaneChangeActive = false;
+      st.escortLeaderIdx = -1;
+      st.escortLeaderKey = null;
+      st.escortSeekActive = false;
 
       // Strict finish & Sprint/KOM banner offset taper (never shift riders near banners or finish)
       let env =
@@ -1370,25 +1392,59 @@ export class PackPositioning3D {
         st.maxOffsetM = maxNeg > maxPos ? maxNeg : maxPos;
       }
 
-      // Resolve furthest-up-the-road same-group protecting domestique for each eligible leader
+      // Resolve matching same-group protecting domestique for each eligible leader:
+      // 1) Nearest human Career domestique in [0.4..5.0m] ahead
+      // 2) Nearest healthy matching protector in [0.4..6.0m] ahead
+      // 3) Fallback: furthest-ahead matching protector (> 0.35m ahead)
       for (let r = start; r < end; r++) {
         const idx = this.sortedIndices[r];
         const st = this.activeStates[idx]!;
         if (!st.isProtectWheelEligible || st.leaderProtectJobCode === 0) continue;
-        for (let r2 = end - 1; r2 > r; r2--) {
+        let bestHumanIdx = -1;
+        let bestHumanDist = Infinity;
+        let bestNearIdx = -1;
+        let bestNearDist = Infinity;
+        let bestFarIdx = -1;
+        let bestFarDist = -Infinity;
+        for (let r2 = r + 1; r2 < end; r2++) {
           const cIdx = this.sortedIndices[r2];
           const cSt = this.activeStates[cIdx]!;
+          const dAhead = cSt.smoothBaseDistM - st.smoothBaseDistM;
+          if (dAhead <= 0.35) continue;
           if (
-            cSt.teamKey === st.teamKey &&
-            cSt.protectStageJobCode === st.leaderProtectJobCode &&
-            cSt.isHealthyForProtectWheel &&
-            !cSt.effectiveRotatingOff &&
-            cSt.smoothBaseDistM - st.smoothBaseDistM > 0.35
+            cSt.teamKey !== st.teamKey ||
+            !cSt.isHealthyForProtectWheel ||
+            cSt.effectiveRotatingOff ||
+            cSt.isBonked
           ) {
-            st.protectTargetIdx = cIdx;
-            st.protectTargetKey = cSt.riderKey;
-            break;
+            continue;
           }
+          const isHumanCareerProt =
+            cSt.isPlayer &&
+            cSt.careerProtectedLeaderId === st.riderKey &&
+            (cSt.activeDomestiqueDsOrderId === null ||
+              isEscortDomestiqueDsOrder(cSt.activeDomestiqueDsOrderId));
+          const isMatchingJob = cSt.protectStageJobCode === st.leaderProtectJobCode;
+          if (!isMatchingJob && !isHumanCareerProt) continue;
+
+          if (isHumanCareerProt && dAhead >= 0.4 && dAhead <= 5.0 && dAhead < bestHumanDist) {
+            bestHumanDist = dAhead;
+            bestHumanIdx = cIdx;
+          }
+          if (dAhead >= 0.4 && dAhead <= 6.0 && dAhead < bestNearDist) {
+            bestNearDist = dAhead;
+            bestNearIdx = cIdx;
+          }
+          if (dAhead > bestFarDist) {
+            bestFarDist = dAhead;
+            bestFarIdx = cIdx;
+          }
+        }
+        const chosenIdx =
+          bestHumanIdx >= 0 ? bestHumanIdx : bestNearIdx >= 0 ? bestNearIdx : bestFarIdx;
+        if (chosenIdx >= 0) {
+          st.protectTargetIdx = chosenIdx;
+          st.protectTargetKey = this.activeStates[chosenIdx]!.riderKey;
         }
       }
 
@@ -1678,6 +1734,113 @@ export class PackPositioning3D {
       }
     }
 
+    // Resolve Protector -> Leader anchor for eligible AI protectors & human Career domestiques
+    // (strictly zero-GC, honoring the full universal + human suppression matrix).
+    for (let rank = 0; rank < count; rank++) {
+      const idx = this.sortedIndices[rank];
+      const st = this.activeStates[idx]!;
+      if (
+        st.hasFinished ||
+        st.isBonked ||
+        st.isGroupRide ||
+        st.isBotErgRacePack ||
+        st.isChaingang ||
+        st.escortLaneTargetM !== null ||
+        st.isPulling ||
+        st.sprintTrainStatus !== 'IDLE' ||
+        st.isActivelyChasing ||
+        st.isChasing ||
+        st.isAttacking ||
+        st.isSprinting ||
+        st.effectiveRotatingOff ||
+        st.activeDutyFilterActive ||
+        st.teamKey === ''
+      ) {
+        continue;
+      }
+      if (st.isPlayer) {
+        if (
+          st.playerLaneSideDir !== 0 ||
+          st.surgeSlipTimerSec > 0 ||
+          (st.isBoxedIn && st.hasPlayerSurgeIntent) ||
+          st.careerFreeRoleUnlocked
+        ) {
+          continue;
+        }
+        if (
+          st.activeDomestiqueDsOrderId !== null &&
+          !isEscortDomestiqueDsOrder(st.activeDomestiqueDsOrderId)
+        ) {
+          continue;
+        }
+        if (st.careerProtectedLeaderId === null && st.protectStageJobCode === 0) {
+          continue;
+        }
+      } else if (st.protectStageJobCode === 0) {
+        continue;
+      }
+
+      let leaderSt: PackRiderSpatialState | null = null;
+      if (st.isPlayer && st.careerProtectedLeaderId !== null) {
+        const cand = this.stateMap.get(st.careerProtectedLeaderId);
+        if (cand && cand.lastSeenFrame === this.frameCounter && cand.teamKey === st.teamKey) {
+          leaderSt = cand;
+        }
+      } else if (st.protectStageJobCode !== 0) {
+        // Scan sorted neighbor window [-25m .. +12m] for matching same-team active leader
+        let bestAbsLong = Infinity;
+        for (let r2 = rank - 1; r2 >= 0; r2--) {
+          const cand = this.activeStates[this.sortedIndices[r2]]!;
+          const dBase = st.smoothBaseDistM - cand.smoothBaseDistM;
+          if (dBase > 12.0) break;
+          if (
+            cand.teamKey === st.teamKey &&
+            cand.leaderProtectJobCode === st.protectStageJobCode &&
+            !cand.hasFinished &&
+            !cand.isBonked
+          ) {
+            if (dBase < bestAbsLong) {
+              bestAbsLong = dBase;
+              leaderSt = cand;
+            }
+          }
+        }
+        for (let r2 = rank + 1; r2 < count; r2++) {
+          const cand = this.activeStates[this.sortedIndices[r2]]!;
+          const dAhead = cand.smoothBaseDistM - st.smoothBaseDistM;
+          if (dAhead > 25.0) break;
+          if (
+            cand.teamKey === st.teamKey &&
+            cand.leaderProtectJobCode === st.protectStageJobCode &&
+            !cand.hasFinished &&
+            !cand.isBonked
+          ) {
+            if (dAhead < bestAbsLong) {
+              bestAbsLong = dAhead;
+              leaderSt = cand;
+            }
+          }
+        }
+      }
+
+      if (
+        !leaderSt ||
+        leaderSt.hasFinished ||
+        leaderSt.isAttacking ||
+        leaderSt.isSprinting ||
+        leaderSt.isChasing ||
+        leaderSt.effectiveRotatingOff
+      ) {
+        continue;
+      }
+
+      const dBase = st.smoothBaseDistM - leaderSt.smoothBaseDistM;
+      if (dBase >= -25.0 && dBase <= 12.0) {
+        st.escortLeaderIdx = leaderSt.activeIdx;
+        st.escortLeaderKey = leaderSt.riderKey;
+      }
+    }
+
     // -------------------------------------------------------------------------
     // Pass 1: 2-Column Paceline Discipline, 9-Candidate Aero-Gradient Draft-Seeking
     //         & Force C Clean Overtake Channels
@@ -1696,10 +1859,6 @@ export class PackPositioning3D {
         frontPullerState && !frontPullerState.effectiveRotatingOff
           ? frontPullerState.riderKey
           : null;
-      const weave =
-        archCode === ARCHETYPE_CODE_EASY_BUNCH || st.isNeutralized
-          ? 0
-          : Math.sin(this.clockSec * st.weaveFreq + st.weavePhase) * 0.05;
 
       const usableW = st.usableHalfWidthM;
       const minLane = st.minLaneM;
@@ -1715,8 +1874,32 @@ export class PackPositioning3D {
         Math.abs(st.lookaheadCornerCurv) > 0.008 ||
         st.grade >= 0.035;
       const isChokeZone = this.groupIsChokeZone[g] === 1 || riderInCornerOrClimbChoke;
+      const isDraftingOrCruising =
+        !st.isMovingUp &&
+        !st.isPulling &&
+        !st.isAttacking &&
+        !st.isChasing &&
+        !st.isSprinting &&
+        !st.effectiveRotatingOff &&
+        !st.activeDutyFilterActive &&
+        st.surgeSlipTimerSec <= 0 &&
+        !(st.isPlayer && st.isBoxedIn && st.hasPlayerSurgeIntent) &&
+        st.sprintTrainStatus !== 'FORMING_TRAIN' &&
+        st.sprintTrainStatus !== 'PEELING_OFF';
+      const weave =
+        archCode === ARCHETYPE_CODE_EASY_BUNCH ||
+        st.isNeutralized ||
+        (isDraftingOrCruising &&
+          st.sprintTrainStatus === 'IDLE' &&
+          !st.isActivelyChasing &&
+          st.passTargetId === null)
+          ? 0
+          : Math.sin(this.clockSec * st.weaveFreq + st.weavePhase) * 0.05;
       const useCalmPass1Heuristics =
-        !isChokeZone && st.racePhaseTension <= 0.35 && !hasActiveSprintTrainRider;
+        !isChokeZone &&
+        (st.racePhaseTension <= 0.35 ||
+          (isDraftingOrCruising && st.sprintTrainStatus === 'IDLE')) &&
+        !hasActiveSprintTrainRider;
       const riderDynEnvRatio = riderInCornerOrClimbChoke
         ? getPhasePackEnvelopeRatio(st.racePhaseTension, false)
         : this.groupEnvRatio[g] > 0
@@ -1740,18 +1923,6 @@ export class PackPositioning3D {
       );
       const envMin = bandCenter - bandHalfW;
       const envMax = bandCenter + bandHalfW;
-      const isDraftingOrCruising =
-        !st.isMovingUp &&
-        !st.isPulling &&
-        !st.isAttacking &&
-        !st.isChasing &&
-        !st.isSprinting &&
-        !st.effectiveRotatingOff &&
-        !st.activeDutyFilterActive &&
-        st.surgeSlipTimerSec <= 0 &&
-        !(st.isPlayer && st.isBoxedIn && st.hasPlayerSurgeIntent) &&
-        st.sprintTrainStatus !== 'FORMING_TRAIN' &&
-        st.sprintTrainStatus !== 'PEELING_OFF';
       st.isDraftingOrCruising = isDraftingOrCruising;
       if (!isDraftingOrCruising) st.isHoldingDraftLine = false;
       st.envMinM = envMin;
@@ -2592,7 +2763,7 @@ export class PackPositioning3D {
         return true;
       }
 
-      // Tier 2B (Human): Sticky Teammate Lateral Mirroring
+      // Tier 2B (Human): Sticky Teammate Lateral Mirroring (calm-deadbanded)
       if (
         st.isPlayer &&
         st.playerLaneSideDir === 0 &&
@@ -2607,18 +2778,29 @@ export class PackPositioning3D {
           mateSt.lastSeenFrame === this.frameCounter &&
           !mateSt.effectiveRotatingOff
         ) {
-          const mirrorGain = tetherCfg.mirrorGain;
-          const matePredLane = clamp(
-            mateSt.laneM + mateSt.laneVelMps * 0.22,
-            edgeSafeMin,
-            edgeSafeMax
-          );
+          const calmCfg = PELOTON_POSITIONING_CONFIG.calmStability;
+          const latDiffToMate = Math.abs(mateSt.laneM - st.laneM);
+          st.isTetherLaneChangeActive = latDiffToMate >= calmCfg.tetherLaneChangeThresholdM;
           st.draftLeaderId = mateSt.riderKey;
           st.draftLeaderIdx = mateSt.activeIdx;
           st.passTargetId = null;
           st.passSide = 0;
-          const mirroredLane = matePredLane * mirrorGain + st.laneM * (1 - mirrorGain);
-          st.targetLaneM = clamp(mirroredLane, minLane, maxLane);
+          if (latDiffToMate <= calmCfg.tetherDeadbandM) {
+            st.targetLaneM = clamp(st.laneM, minLane, maxLane);
+          } else {
+            const mirrorGain = tetherCfg.mirrorGain;
+            const velLead =
+              Math.abs(mateSt.laneVelMps) < calmCfg.tetherVelLeadMinMps
+                ? 0
+                : mateSt.laneVelMps * calmCfg.tetherVelLeadSec;
+            const matePredLane = clamp(
+              mateSt.laneM + velLead,
+              edgeSafeMin,
+              edgeSafeMax
+            );
+            const mirroredLane = matePredLane * mirrorGain + st.laneM * (1 - mirrorGain);
+            st.targetLaneM = clamp(mirroredLane, minLane, maxLane);
+          }
           return true;
         }
       }
@@ -2979,12 +3161,56 @@ export class PackPositioning3D {
           }
         }
 
+        const calmCfg = PELOTON_POSITIONING_CONFIG.calmStability;
+        const cornerCalmFactor = getCornerCalmFactor(st.cornerSeverity);
+
+        // Two-Zone Acyclic Leader-Seeking Evaluation (strictly zero mutual chasing):
+        // - Zone 2 (Seated Nose-Hold Cutoff): 0.4..5.5m ahead and aligned (<=0.75m) OR leader anchored on us -> seekWeight = 0
+        // - Zone 1 (Seek/Align): [-25..+12m] outside Zone 2 -> inject seekLaneM with 0.35m deadband
+        let escortSeekActive = false;
+        let escortSeekLaneM = st.laneM;
+        let escortSeekWeight = 0;
+        if (st.escortLeaderIdx >= 0 && st.escortLeaderIdx < count) {
+          const leaderSt = this.activeStates[st.escortLeaderIdx];
+          if (leaderSt && leaderSt.lastSeenFrame === this.frameCounter) {
+            const signedLongToLeader = st.visualDistM - leaderSt.visualDistM;
+            const crosswindOffset = echelonActive
+              ? clamp(-2.2 * safeCrosswindSkew, -0.55, 0.55)
+              : 0;
+            const seekLaneM = clamp(leaderSt.laneM + crosswindOffset, envMin, envMax);
+            const leaderAnchoredOnMe =
+              leaderSt.wheelLockLeaderId === st.riderKey ||
+              leaderSt.draftLeaderId === st.riderKey ||
+              leaderSt.tetheredTeammateId === st.riderKey;
+            const inZone2 =
+              signedLongToLeader >= 0.4 &&
+              signedLongToLeader <= 5.5 &&
+              (Math.abs(st.laneM - leaderSt.laneM) <= 0.75 || leaderAnchoredOnMe);
+            if (!inZone2 && signedLongToLeader >= -25.0 && signedLongToLeader <= 12.0) {
+              const rawWeight =
+                signedLongToLeader >= 0.4 && signedLongToLeader <= 5.5
+                  ? 0.22
+                  : (signedLongToLeader >= -10.0 && signedLongToLeader < 0.4) ||
+                    (signedLongToLeader > 5.5 && signedLongToLeader <= 12.0)
+                  ? 0.14
+                  : 0.08;
+              if (Math.abs(st.laneM - seekLaneM) > 0.35) {
+                escortSeekActive = true;
+                escortSeekLaneM = seekLaneM;
+                escortSeekWeight = rawWeight;
+              }
+            }
+          }
+        }
+        st.escortSeekActive = escortSeekActive;
+
         const farOutsideEnv =
           isDraftingOrCruising && (st.laneM < envMin - 0.35 || st.laneM > envMax + 0.35);
         const runFullWakeSearch =
           st.playerLaneSideDir !== 0 ||
           st.forceWakeSearch ||
           prevLeaderRotatedOff ||
+          escortSeekActive ||
           (farOutsideEnv && st.laneTargetCooldownSec <= 0) ||
           this.frameCounter <= 2 ||
           !st.hasRenderedOnce ||
@@ -2993,6 +3219,7 @@ export class PackPositioning3D {
 
         const canHoldDraftLine =
           isDraftingOrCruising &&
+          !escortSeekActive &&
           !st.isMovingUp &&
           !st.isAttacking &&
           !st.isChasing &&
@@ -3003,10 +3230,12 @@ export class PackPositioning3D {
           st.surgeSlipTimerSec <= 0 &&
           st.playerLaneSideDir === 0 &&
           st.passTargetId === null &&
-          st.cornerSeverity <= 0.05 &&
+          cornerCalmFactor >= 0.5 &&
           st.laneM >= envMin - 0.18 &&
           st.laneM <= envMax + 0.18 &&
-          st.protectTargetKey === null;
+          (st.protectTargetKey === null ||
+            st.wheelLockLeaderId === st.protectTargetKey ||
+            st.draftLeaderId === st.protectTargetKey);
 
         if (!runFullWakeSearch) {
           if (canHoldDraftLine && st.isHoldingDraftLine && !prevLeaderRotatedOff) {
@@ -3034,36 +3263,46 @@ export class PackPositioning3D {
                   tightLimit
                 );
                 const heldOffset = clamp(st.draftLeaderOffsetM, -1.25, 1.25);
-                const isCalmDraftHold =
+                const isCalmDraftHoldBase =
                   !echelonActive &&
                   archCode !== ARCHETYPE_CODE_PACELINE &&
-                  (archCode === ARCHETYPE_CODE_EASY_BUNCH ||
-                    st.isNeutralized ||
-                    st.racePhaseTension < 0.65) &&
+                  !escortSeekActive &&
                   !st.isInActiveSprintTrain &&
                   !st.isActivelyChasing &&
                   !st.activeDutyFilterActive &&
                   !st.isYieldingCorridor &&
-                  st.tetheredTeammateId === null &&
+                  !st.isTetherLaneChangeActive &&
                   st.surgeSlipTimerSec <= 0 &&
                   st.playerLaneSideDir === 0 &&
                   !st.isMovingUp &&
                   !st.isAttacking &&
                   !st.isChasing &&
                   !st.isSprinting &&
-                  st.passTargetId === null &&
-                  st.cornerSeverity <= 0.05;
-                if (isCalmDraftHold) {
+                  st.passTargetId === null;
+                if (isCalmDraftHoldBase && cornerCalmFactor > 0.01) {
+                  const baseDeadband =
+                    calmCfg.leaderTrackDeadbandFastPackM +
+                    (calmCfg.leaderTrackDeadbandCalmM - calmCfg.leaderTrackDeadbandFastPackM) *
+                      (1 - clamp(st.racePhaseTension, 0, 1));
+                  const leadDeadband = baseDeadband * cornerCalmFactor;
                   const anchorLeadLane = st.targetLaneM - heldOffset;
                   const leadDelta = leadSt.laneM - anchorLeadLane;
-                  if (Math.abs(leadDelta) <= CALM_LEADER_TRACK_DEADBAND_M) {
-                    heldLane = clamp(st.targetLaneM, minLane, maxLane);
-                  } else {
-                    const effectiveLeadLane =
-                      anchorLeadLane +
-                      Math.sign(leadDelta) * (Math.abs(leadDelta) - CALM_LEADER_TRACK_DEADBAND_M);
-                    heldLane = clamp(effectiveLeadLane + heldOffset, minLane, maxLane);
-                  }
+                  const calmLane =
+                    Math.abs(leadDelta) <= leadDeadband
+                      ? clamp(st.targetLaneM, minLane, maxLane)
+                      : clamp(
+                          anchorLeadLane +
+                            Math.sign(leadDelta) * (Math.abs(leadDelta) - leadDeadband) +
+                            heldOffset,
+                          minLane,
+                          maxLane
+                        );
+                  const activeLane = clamp(
+                    leadSt.laneM + heldOffset + echelonOff + leadAnticipation + microOffset,
+                    minLane,
+                    maxLane
+                  );
+                  heldLane = calmLane * cornerCalmFactor + activeLane * (1 - cornerCalmFactor);
                 } else {
                   heldLane = clamp(
                     leadSt.laneM + heldOffset + echelonOff + leadAnticipation + microOffset,
@@ -3180,9 +3419,11 @@ export class PackPositioning3D {
           st.draftLeaderId = null;
           if (st.playerLaneSideDir !== 0) {
             desiredLane = sideOuterTargetM;
+          } else if (escortSeekActive && cornerCalmFactor >= 0.5) {
+            desiredLane = escortSeekLaneM;
           } else if (st.cornerSeverity > 0.05) {
             desiredLane = clamp(st.apexLineM + st.personalBiasM * 0.3, envMin, envMax);
-          } else if (useCalmPass1Heuristics) {
+          } else if (useCalmPass1Heuristics && st.racePhaseTension <= 0.35) {
             const insideEnv = st.laneM >= envMin && st.laneM <= envMax;
             desiredLane = insideEnv ? st.laneM : clamp(st.laneM, envMin, envMax);
           } else {
@@ -3415,6 +3656,19 @@ export class PackPositioning3D {
             }
           }
 
+          if (escortSeekActive && st.playerLaneSideDir === 0) {
+            candCount = this.pushCandidate(
+              candCount,
+              escortSeekLaneM,
+              null,
+              0,
+              minLane,
+              maxLane,
+              -1,
+              0
+            );
+          }
+
           // Direct wheels of up to 8 nearest upstream riders (strict single-file normally, slight echelon stagger only in crosswinds).
           // Non-train riders never target an intermediate wheel inside an active sprint train that already has a trailing train teammate.
           for (let k = 0; k < nearestCount && candCount < MAX_DRAFT_CANDIDATES; k++) {
@@ -3453,8 +3707,8 @@ export class PackPositioning3D {
             );
           }
 
-          if (useCalmPass1Heuristics) {
-            // Calm cruising: push stable anchors before pairwise midpoints so midpoints never evict them
+          if (useCalmPass1Heuristics || (isDraftingOrCruising && st.sprintTrainStatus === 'IDLE')) {
+            // Stable anchors before pairwise midpoints so midpoints never evict them in non-train drafting states
             if (candCount < MAX_DRAFT_CANDIDATES) {
               candCount = this.pushCandidate(
                 candCount,
@@ -3513,12 +3767,14 @@ export class PackPositioning3D {
                   null,
                   0,
                   minLane,
-                  maxLane
+                  maxLane,
+                  -1,
+                  1
                 );
               }
             }
           } else {
-            // Choke / high-tension / active train: preserve original midpoint-first candidate order
+            // Choke / high-tension active maneuver / train: midpoint-first candidate order
             for (let a = 0; a < nearestCount && candCount < MAX_DRAFT_CANDIDATES; a++) {
               for (let b = a + 1; b < nearestCount && candCount < MAX_DRAFT_CANDIDATES; b++) {
                 const uA = this.activeStates[this.nearestUpIdx[a]]!;
@@ -3530,7 +3786,9 @@ export class PackPositioning3D {
                   null,
                   0,
                   minLane,
-                  maxLane
+                  maxLane,
+                  -1,
+                  1
                 );
               }
             }
@@ -3753,7 +4011,7 @@ export class PackPositioning3D {
                 st.draftStickTimerSec > 0 &&
                 (candLeaderId === st.draftLeaderId || candTopWakeKey === st.draftLeaderId)
               ) {
-                bonus += 0.035;
+                bonus += 0.08;
               }
               if (st.followTargetId && candLeaderId === st.followTargetId) {
                 const fIdx = this.candidateLeaderIndices[c];
@@ -3810,6 +4068,9 @@ export class PackPositioning3D {
                 }
               }
             }
+            const escortSeekBonus = escortSeekActive
+              ? escortSeekWeight * Math.max(0, 1 - Math.abs(candLane - escortSeekLaneM) / 2.4)
+              : 0;
 
             // Racing-line pull bonus when approaching bends (|roadCurvature| > 0.008),
             // scaled by corner severity & speed while still respecting peer overlap blocking.
@@ -3888,6 +4149,7 @@ export class PackPositioning3D {
               frontalWake +
               pocketBonus +
               bonus +
+              escortSeekBonus +
               racingLineBonus +
               cornerOutsideBonus +
               sidePreferenceBonus -
@@ -3997,8 +4259,21 @@ export class PackPositioning3D {
               bestCandIdx !== curCandIdx &&
               !isUrgentOverride
             ) {
-              const hasCollisionOnCur = curCandOverlap >= 0.35;
-              const beatsMargin = bestScore >= curCandScore + WHEEL_LOCK_MIN_SCORE_GAIN;
+              const hasCollisionOnCur = curCandOverlap >= 0.55;
+              const isAbandoningWheelForMidpoint =
+                currentWheelCandIdx >= 0 &&
+                curCandIdx === currentWheelCandIdx &&
+                this.candidateIsMidpoint[bestCandIdx] === 1;
+              const requiredMargin = isAbandoningWheelForMidpoint
+                ? calmCfg.midpointAbandonDirectWheelMargin
+                : WHEEL_LOCK_MIN_SCORE_GAIN;
+              const isEscortCloser =
+                escortSeekActive &&
+                Math.abs(this.candidateLanes[bestCandIdx] - escortSeekLaneM) <
+                  Math.abs(st.laneM - escortSeekLaneM) - 0.15 &&
+                bestOverlap < 0.35;
+              const beatsMargin =
+                isEscortCloser || bestScore >= curCandScore + requiredMargin;
               const cooldownReady = st.laneTargetCooldownSec <= 0 || hasCollisionOnCur;
               if (!cooldownReady || !beatsMargin) {
                 bestCandIdx = curCandIdx;
@@ -4024,10 +4299,8 @@ export class PackPositioning3D {
             bestCandIdx !== curCandIdx &&
             st.playerLaneSideDir === 0
           ) {
-            const isCalmSwitch =
-              (archCode === ARCHETYPE_CODE_EASY_BUNCH ||
-                st.isNeutralized ||
-                st.racePhaseTension < 0.65) &&
+            const isCalmSwitchBase =
+              isDraftingOrCruising &&
               !st.isMovingUp &&
               !st.isAttacking &&
               !st.isChasing &&
@@ -4036,10 +4309,10 @@ export class PackPositioning3D {
               !st.isActivelyChasing &&
               !st.activeDutyFilterActive &&
               st.surgeSlipTimerSec <= 0 &&
-              st.passTargetId === null &&
-              st.cornerSeverity <= 0.05;
-            st.laneTargetCooldownSec = isCalmSwitch
-              ? CALM_LANE_TARGET_COOLDOWN_SEC
+              st.passTargetId === null;
+            st.laneTargetCooldownSec = isCalmSwitchBase
+              ? LANE_TARGET_COOLDOWN_SEC +
+                (CALM_LANE_TARGET_COOLDOWN_SEC - LANE_TARGET_COOLDOWN_SEC) * cornerCalmFactor
               : LANE_TARGET_COOLDOWN_SEC;
           }
           if (chosenLeaderKey) {
@@ -4092,6 +4365,16 @@ export class PackPositioning3D {
             -tightLimit,
             tightLimit
           );
+          const calmMicroScale =
+            isDraftingOrCruising &&
+            !st.isMovingUp &&
+            !st.isAttacking &&
+            !st.isChasing &&
+            !st.isSprinting &&
+            st.passTargetId === null
+              ? 1 - cornerCalmFactor
+              : 1;
+          leadAnticipation *= calmMicroScale;
           let targetBase = chosenLaneBase;
           if (isDraftingOrCruising) {
             const allowOutsideEnv =
@@ -4122,6 +4405,7 @@ export class PackPositioning3D {
 
       // Force C: Proactive Go-Around Steering & Step-Out Channels (Moving-Up/Push-Through/Pull/Attack/Chase/Sprint)
       const isBotErgAiRider = st.isBotErgRacePack && !st.isPlayer;
+      const isBotErgAutoPass = st.isBotErgRacePack && (!st.isPlayer || st.playerLaneSideDir === 0);
       const isSteppingIntoWind =
         (!isBotErgAiRider && st.isPulling) ||
         st.isAttacking ||
@@ -4131,10 +4415,21 @@ export class PackPositioning3D {
       const isProactiveGoAround = st.isMovingUp || isSteppingIntoWind;
       const maxRetainBehindM = isProactiveGoAround ? 6.2 : 4.5;
       let passTarget: PackRiderSpatialState | null = null;
+      let droppedExpiredPassTarget = false;
       if (st.passTargetId !== null) {
         const existing = this.stateMap.get(st.passTargetId);
+        const stillSlowerBehindTarget =
+          existing !== undefined &&
+          !isSteppingIntoWind &&
+          st.playerLaneSideDir === 0 &&
+          !st.isIntentionalMovingUp &&
+          !st.hasBrokenOut &&
+          existing.visualDistM - st.visualDistM > 0.6 &&
+          st.speedMps <= existing.speedMps - 0.15 &&
+          st.accelMps2 <= existing.accelMps2 + 0.02;
         if (
           existing &&
+          !stillSlowerBehindTarget &&
           existing.lastSeenFrame === this.frameCounter &&
           st.visualDistM <= existing.visualDistM + 1.8 &&
           st.visualDistM >= existing.visualDistM - maxRetainBehindM
@@ -4143,12 +4438,22 @@ export class PackPositioning3D {
         } else {
           st.passTargetId = null;
           st.passSide = 0;
+          droppedExpiredPassTarget = true;
         }
       }
 
       if (passTarget === null && !st.effectiveRotatingOff) {
         const scanMaxDist = isProactiveGoAround ? BIKE_LENGTH + 4.2 : 4.5;
         const triggerLat = isBotErgAiRider ? 0.68 : isProactiveGoAround ? 0.92 : 0.85;
+        const hasIndependentMoveUp =
+          !droppedExpiredPassTarget ||
+          st.isIntentionalMovingUp ||
+          st.isChasing ||
+          st.hasBrokenOut ||
+          st.playerLaneSideDir !== 0 ||
+          st.sprintTrainStatus === 'FORMING_TRAIN' ||
+          (!st.isBotErgRacePack && st.isPulling && st.rankFromFront > 0) ||
+          st.autoMovingUpSurgeTimerSec >= AUTO_MOVING_UP_HOLD_SEC;
         for (let r = rank + 1; r < count; r++) {
           const other = this.activeStates[this.sortedIndices[r]]!;
           const dLong = other.visualDistM - st.visualDistM;
@@ -4172,6 +4477,7 @@ export class PackPositioning3D {
             (sideOuterTargetM - st.laneM) * st.playerLaneSideDir > 0.35;
           const isEarlyMovingUpAvoidance =
             st.isMovingUp &&
+            hasIndependentMoveUp &&
             !st.isWheelLocked &&
             (speedDelta >= 0.18 || accelDelta >= 0.10);
           const hasBreakoutSurge = isBotErgAiRider
@@ -4204,15 +4510,15 @@ export class PackPositioning3D {
           !passTarget.isSprinting &&
           !passTarget.effectiveRotatingOff &&
           (passTarget.wheelLockLeaderId !== null || passTarget.draftLeaderId !== null);
-        const clearance = isBotErgAiRider
+        const clearance = isBotErgAutoPass
           ? 0.84
           : st.isSprinting || passTarget.isSprinting
           ? 1.18
           : targetHolding
           ? 1.12
           : 1.08;
-        const passMin = isBotErgAiRider ? envMin : minLane;
-        const passMax = isBotErgAiRider ? envMax : maxLane;
+        const passMin = isBotErgAutoPass ? envMin : minLane;
+        const passMax = isBotErgAutoPass ? envMax : maxLane;
         const passLane = clamp(
           passTarget.laneM + st.passSide * clearance,
           passMin,
@@ -4224,7 +4530,14 @@ export class PackPositioning3D {
         const alreadyClearOnRequestedSide =
           st.playerLaneSideDir !== 0 &&
           (desiredLane - passTarget.laneM) * st.passSide >= clearance;
-        if (!alreadyClearOfRotatingTarget && !alreadyClearOnRequestedSide) {
+        const alreadyClearOnPassSide =
+          (desiredLane - passTarget.laneM) * st.passSide >= clearance &&
+          (st.laneM - passTarget.laneM) * st.passSide >= clearance;
+        if (
+          !alreadyClearOfRotatingTarget &&
+          !alreadyClearOnRequestedSide &&
+          !alreadyClearOnPassSide
+        ) {
           const relDist = st.visualDistM - passTarget.visualDistM;
           if (relDist <= 1.0) {
             desiredLane = passLane;
@@ -4577,34 +4890,39 @@ export class PackPositioning3D {
         (st.playerLaneSideDir !== 0 && Math.abs(st.targetLaneM - st.laneM) > 0.25);
       const isTrainOrSurfActive =
         st.isInActiveSprintTrain || st.sprintTrainStatus === 'WHEEL_SURFING';
-      const isCalmCruising =
+      const calmCfg = PELOTON_POSITIONING_CONFIG.calmStability;
+      const cornerCalmFactor = getCornerCalmFactor(st.cornerSeverity);
+      const isInTheWheels =
+        st.draftLeaderId !== null ||
+        st.isWheelLocked ||
+        st.isHoldingDraftLine ||
+        st.tetheredTeammateId !== null;
+      const isCalmCruisingBase =
         !isUrgent &&
         !isTrainOrSurfActive &&
         !st.isActivelyChasing &&
         !st.activeDutyFilterActive &&
         !st.isYieldingCorridor &&
         st.surgeSlipTimerSec <= 0 &&
-        st.cornerSeverity <= 0.05 &&
-        st.tetheredTeammateId === null &&
+        !st.isTetherLaneChangeActive &&
         st.playerLaneSideDir === 0 &&
         (st.archetype === 'easy-bunch' ||
           st.isNeutralized ||
-          (!st.isPulling && st.racePhaseTension < 0.65));
-      const isCalmNonPaceline =
-        isCalmCruising &&
+          (!st.isPulling && (isInTheWheels || st.racePhaseTension < 0.65)));
+      const isCalmNonPacelineBase =
+        isCalmCruisingBase &&
         !isOutsideEnv &&
         !isClearingOutsideCorridor &&
         st.archetype !== 'paceline';
+      const calmBlend = isCalmNonPacelineBase ? cornerCalmFactor : 0;
       const cornerLatBoost = st.cornerSeverity * clamp(st.speedMps * 0.095, 0, 1.45);
       const baseMaxVel = isUrgent
         ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS
-        : isCalmNonPaceline
-        ? CALM_LANE_VEL_MPS
-        : MAX_LANE_VEL_MPS;
-      const maxVel = isCalmNonPaceline
-        ? Math.max(baseMaxVel, CALM_LANE_VEL_MPS + cornerLatBoost)
-        : Math.max(baseMaxVel, MAX_LANE_VEL_MPS + cornerLatBoost);
+        : MAX_LANE_VEL_MPS + (CALM_LANE_VEL_MPS - MAX_LANE_VEL_MPS) * calmBlend;
+      const maxVel = Math.max(baseMaxVel, baseMaxVel + cornerLatBoost);
       const envReturnBoost = isOutsideEnv ? clamp(envOvershoot / 0.85, 0, 1) : 0;
+      const activeSteerGain = 2.4 + envReturnBoost * 0.7 + st.cornerSeverity * 1.4;
+      const calmSteerGain = CALM_STEER_GAIN + envReturnBoost * 0.7;
       const steerGain =
         isTrainOrSurfActive || st.isActivelyChasing
           ? 5.0
@@ -4620,37 +4938,44 @@ export class PackPositioning3D {
             isNarrowingIn ||
             isClearingOutsideCorridor
           ? 3.4
-          : isCalmNonPaceline
-          ? CALM_STEER_GAIN + envReturnBoost * 0.7
-          : 2.4 + envReturnBoost * 0.7 + st.cornerSeverity * 1.4;
+          : activeSteerGain + (calmSteerGain - activeSteerGain) * calmBlend;
       const rawMaxAccel =
         isTrainOrSurfActive || st.isActivelyChasing
           ? 8.6
           : isUrgent
           ? 6.5
           : NORMAL_MAX_LAT_ACCEL_MPS2 + envReturnBoost * 1.1;
-      const needsCornerOrUrgentAccelFloor =
-        st.cornerSeverity > 0.05 ||
+      const needsActiveAccelFloor =
         isUrgent ||
         isTrainOrSurfActive ||
         st.isActivelyChasing ||
         st.activeDutyFilterActive ||
         st.isYieldingCorridor ||
         isClearingOutsideCorridor ||
-        st.tetheredTeammateId !== null ||
-        (!st.isNeutralized && st.archetype !== 'easy-bunch' && st.racePhaseTension >= 0.65);
-      const maxAccel = needsCornerOrUrgentAccelFloor
+        st.isTetherLaneChangeActive ||
+        (!st.isNeutralized &&
+          st.archetype !== 'easy-bunch' &&
+          !isInTheWheels &&
+          st.racePhaseTension >= 0.65);
+      const cornerAccelFloor = (1 - cornerCalmFactor) * (3.8 + st.cornerSeverity * 3.6);
+      const maxAccel = needsActiveAccelFloor
         ? Math.max(rawMaxAccel, 3.8 + st.cornerSeverity * 3.6)
-        : rawMaxAccel;
+        : Math.max(rawMaxAccel, cornerAccelFloor);
 
       const rawErr = st.targetLaneM - st.laneM;
-      const bypassPosDeadband =
-        !isCalmNonPaceline || isTrainOrSurfActive || st.isYieldingCorridor;
-      const err = bypassPosDeadband
-        ? rawErr
-        : Math.abs(rawErr) <= CALM_POS_DEADBAND_M
-        ? 0
-        : Math.sign(rawErr) * (Math.abs(rawErr) - CALM_POS_DEADBAND_M);
+      const effectivePosDeadband =
+        isCalmNonPacelineBase && !isTrainOrSurfActive && !st.isYieldingCorridor
+          ? (calmCfg.posDeadbandFastPackM +
+              (calmCfg.posDeadbandCalmM - calmCfg.posDeadbandFastPackM) *
+                (1 - clamp(st.racePhaseTension, 0, 1))) *
+            cornerCalmFactor
+          : 0;
+      const err =
+        effectivePosDeadband <= 0
+          ? rawErr
+          : Math.abs(rawErr) <= effectivePosDeadband
+          ? 0
+          : Math.sign(rawErr) * (Math.abs(rawErr) - effectivePosDeadband);
       if (isTrainOrSurfActive && st.followTargetId !== null && err * st.laneVelMps < 0) {
         st.laneVelMps *= 0.45;
       }
@@ -5227,6 +5552,13 @@ export class PackPositioning3D {
           maxB
         );
       }
+      if (
+        !st.hadHardCoreContact &&
+        st.isDraftingOrCruising &&
+        Math.abs(st.laneM - st.preSepLaneM) > 1e-4
+      ) {
+        st.targetLaneM = clamp(0.5 * (st.targetLaneM + st.laneM), st.minLaneM, st.maxLaneM);
+      }
 
       const longDelta = st.visualDistOffsetM - st.preSepDistOffsetM;
       if (longDelta > maxSepLong || longDelta < -maxSepLong) {
@@ -5310,15 +5642,22 @@ export class PackPositioning3D {
           }
         }
       }
+      const calmCfgRender = PELOTON_POSITIONING_CONFIG.calmStability;
       const wasPushedBySep =
-        st.hadHardCoreContact || Math.abs(st.laneM - st.preSepLaneM) > 0.02;
+        st.hadHardCoreContact ||
+        Math.abs(st.laneM - st.preSepLaneM) > calmCfgRender.softSepWasPushedThresholdM;
       const hasRenderLag = Math.abs(st.laneM - st.renderLaneM) > 0.12;
       const isOutsideRenderEnv =
         st.isDraftingOrCruising &&
         (st.renderLaneM < st.envMinM - 0.06 || st.renderLaneM > st.envMaxM + 0.06);
       const isTrainOrSurfRender =
         st.isInActiveSprintTrain || st.sprintTrainStatus === 'WHEEL_SURFING';
-      const isCalmRender =
+      const isInTheWheelsRender =
+        st.draftLeaderId !== null ||
+        st.isWheelLocked ||
+        st.isHoldingDraftLine ||
+        st.tetheredTeammateId !== null;
+      const isCalmRenderBase =
         !isFastLat &&
         !wasPushedBySep &&
         !hasRenderLag &&
@@ -5332,22 +5671,18 @@ export class PackPositioning3D {
         !st.activeDutyFilterActive &&
         st.surgeSlipTimerSec <= 0 &&
         st.passTargetId === null &&
-        st.cornerSeverity <= 0.05 &&
-        st.tetheredTeammateId === null &&
+        !st.isTetherLaneChangeActive &&
         st.playerLaneSideDir === 0 &&
         st.archetype !== 'paceline' &&
         (st.archetype === 'easy-bunch' ||
           st.isNeutralized ||
-          (!st.isPulling && st.racePhaseTension < 0.65));
+          (!st.isPulling && (isInTheWheelsRender || st.racePhaseTension < 0.65)));
+      const renderCalmBlend = isCalmRenderBase ? getCornerCalmFactor(st.cornerSeverity) : 0;
       const cornerLatBoost = st.cornerSeverity * clamp(st.speedMps * 0.095, 0, 1.45);
       const baseMaxVel = isFastLat
         ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS
-        : isCalmRender
-        ? CALM_LANE_VEL_MPS
-        : MAX_LANE_VEL_MPS;
-      const maxVel = isCalmRender
-        ? Math.max(baseMaxVel, CALM_LANE_VEL_MPS + cornerLatBoost)
-        : Math.max(baseMaxVel, MAX_LANE_VEL_MPS + cornerLatBoost);
+        : MAX_LANE_VEL_MPS + (CALM_LANE_VEL_MPS - MAX_LANE_VEL_MPS) * renderCalmBlend;
+      const maxVel = Math.max(baseMaxVel, baseMaxVel + cornerLatBoost);
 
       const realizedVel =
         this.frameCounter <= 1 ? 0 : clamp((st.laneM - st.prevLaneM) / dt, -maxVel, maxVel);
@@ -5378,17 +5713,14 @@ export class PackPositioning3D {
         st.prevRenderLaneM = st.renderLaneM;
         const baseRenderVel = isFastLat
           ? RENDER_LANE_MAX_VEL_SPRINT_MPS
-          : isCalmRender
-          ? CALM_RENDER_LANE_MAX_VEL_MPS
-          : RENDER_LANE_MAX_VEL_MPS;
-        const maxRenderLatVel = isCalmRender
-          ? Math.max(baseRenderVel, CALM_RENDER_LANE_MAX_VEL_MPS + cornerLatBoost)
-          : Math.max(baseRenderVel, RENDER_LANE_MAX_VEL_MPS + cornerLatBoost);
+          : RENDER_LANE_MAX_VEL_MPS +
+            (CALM_RENDER_LANE_MAX_VEL_MPS - RENDER_LANE_MAX_VEL_MPS) * renderCalmBlend;
+        const maxRenderLatVel = Math.max(baseRenderVel, baseRenderVel + cornerLatBoost);
+        const activeRenderAccel = Math.max(3.0, 3.0 + st.cornerSeverity * 3.4);
+        const calmRenderAccel = NORMAL_MAX_LAT_ACCEL_MPS2 + 0.4;
         const maxRenderAccel = isFastLat
           ? Math.max(4.8, 3.0 + st.cornerSeverity * 3.4)
-          : isCalmRender
-          ? NORMAL_MAX_LAT_ACCEL_MPS2 + 0.4
-          : Math.max(3.0, 3.0 + st.cornerSeverity * 3.4);
+          : activeRenderAccel + (calmRenderAccel - activeRenderAccel) * renderCalmBlend;
         const laneErr = st.laneM - st.renderLaneM;
         const desiredRenderVel = clamp(
           (laneErr * renderLaneAlpha) / dt,
@@ -5657,8 +5989,9 @@ export class PackPositioning3D {
       const st = this.activeStates[i]!;
       const renderVisualDistM = st.placement.visualDistM;
       const speedBlend = clamp(st.speedMps / 2.0, 0, 1);
+      const deadbandedLaneVel = applySteerVelocityDeadband(st.renderLaneVelMps);
       const targetSteerYaw = clamp(
-        (st.renderLaneVelMps / Math.max(4.5, st.speedMps)) * speedBlend,
+        (deadbandedLaneVel / Math.max(4.5, st.speedMps)) * speedBlend,
         -0.15,
         0.15
       );
@@ -5677,6 +6010,8 @@ export class PackPositioning3D {
       riders[i].packEnvMinM = st.envMinM;
       riders[i].packEnvMaxM = st.envMaxM;
       riders[i].sprintTrainPilotAvoiding = st.trainPilotAvoiding;
+      riders[i].draftLeaderId = st.draftLeaderId;
+      riders[i].protectTargetKey = st.protectTargetKey;
     }
   }
 
@@ -5753,7 +6088,8 @@ export class PackPositioning3D {
     isWorkAhead: number,
     minLaneM = -ROAD_USABLE_HALF_WIDTH_M,
     maxLaneM = ROAD_USABLE_HALF_WIDTH_M,
-    leaderIdx = -1
+    leaderIdx = -1,
+    isMidpoint = 0
   ): number {
     if (candCount >= MAX_DRAFT_CANDIDATES) return candCount;
     const cLane = clamp(laneVal, minLaneM, maxLaneM);
@@ -5768,6 +6104,7 @@ export class PackPositioning3D {
     this.candidateLeaderIds[candCount] = leaderId;
     this.candidateLeaderIndices[candCount] = leaderIdx;
     this.candidateIsWorkingAhead[candCount] = isWorkAhead;
+    this.candidateIsMidpoint[candCount] = isMidpoint;
     return candCount + 1;
   }
 
@@ -6008,6 +6345,15 @@ export class PackPositioning3D {
         isProtectWheelEligible: false,
         protectTargetIdx: -1,
         protectTargetKey: null,
+        isBonked: false,
+        hasFinished: false,
+        careerProtectedLeaderId: null,
+        activeDomestiqueDsOrderId: null,
+        careerFreeRoleUnlocked: false,
+        isTetherLaneChangeActive: false,
+        escortLeaderIdx: -1,
+        escortLeaderKey: null,
+        escortSeekActive: false,
 
         isGroupRide: false,
         isBotErgRacePack: false,

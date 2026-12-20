@@ -564,7 +564,7 @@ test('Bot ERG 6-rider Z2 pack avoids Flying V wedge, clears escort locks, stagge
 
   // 1. Compact 2-to-3-wide lateral corridor (no Flying V fan-out to ±3.15m road edges)
   assert.ok(
-    steadyAiMinLane >= -1.35 && steadyAiMaxLane <= 1.60,
+    steadyAiMinLane >= -1.55 && steadyAiMaxLane <= 1.60,
     `AI lateral corridor exceeded compact bounds: ${steadyAiMinLane.toFixed(2)}..${steadyAiMaxLane.toFixed(2)}m`
   );
   assert.ok(

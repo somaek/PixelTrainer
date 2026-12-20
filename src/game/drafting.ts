@@ -110,6 +110,22 @@ export const WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2 = 0.32; // Immediate rele
 export const WHEEL_LOCK_3D_SURGE_HOLD_SEC = 0.16; // Brief debounce so micro-ripples stay locked
 export const WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS = 0.95; // Clear momentum overtaking differential (~3.4 km/h)
 export const WHEEL_LOCK_3D_BREAKOUT_COOLDOWN_SEC = 1.4;
+export const WHEEL_LOCK_3D_SWITCH_HYSTERESIS_M = 0.35; // Longitudinal margin required to switch off a still-valid locked wheel
+export const WHEEL_LOCK_3D_MIN_DWELL_SEC = 0.50; // Minimum dwell before switching wheelLockLeaderId
+export const WHEEL_LOCK_3D_PROTECT_TIEBREAK_M = 0.35; // Tie-break preference toward an eligible leader's protecting domestique
+
+/** DS order IDs under which a human Career domestique is eligible for leader-seeking escort steering. */
+export const ESCORT_DOMESTIQUE_DS_ORDER_IDS: ReadonlySet<string> = new Set([
+  'protect-escort',
+  'default-escort',
+  'wait-35m-leader',
+  'bridge-to-leader',
+  'drop-back-protector',
+]);
+
+export function isEscortDomestiqueDsOrder(orderId: string | null | undefined): boolean {
+  return typeof orderId === 'string' && ESCORT_DOMESTIQUE_DS_ORDER_IDS.has(orderId);
+}
 
 /**
  * Blocked Power Governor forward cone & lateral hitbox constants:
@@ -1116,41 +1132,104 @@ export function updatePlayerTeammateTether(
   const playerLane =
     typeof player.lane3dM === 'number' && Number.isFinite(player.lane3dM) ? player.lane3dM : 0;
 
-  // 1. Validate existing tether hold condition (immediately drop if teammate rotates off or bonks)
-  if (player.tetheredTeammateId) {
-    let currentMate: RiderState | null = null;
-    for (let i = 0; i < n; i++) {
-      if (riders[i].id === player.tetheredTeammateId) {
-        currentMate = riders[i];
-        break;
+  // When an eligible human domestique is actively seeking their protected leader from behind/beside,
+  // suppress tethering onto non-leader teammates so they don't hijack the rider away from their leader.
+  let seekingProtectedLeaderId: string | null = null;
+  const playerEligibleForEscortSeek =
+    !player.isBonked &&
+    !player.activeDutyFilterActive &&
+    (player.surgeSlipTimerSec ?? 0) <= 0 &&
+    !player.careerFreeRoleUnlocked &&
+    (player.activeDomestiqueDsOrderId
+      ? isEscortDomestiqueDsOrder(player.activeDomestiqueDsOrderId)
+      : player.stageJob === 'protect-leader' ||
+        player.stageJob === 'protect-secondary' ||
+        player.stageJob === 'protect-third');
+  if (playerEligibleForEscortSeek) {
+    let protectedLeader: RiderState | null = null;
+    if (player.careerProtectedLeaderId) {
+      for (let i = 0; i < n; i++) {
+        const cand = riders[i];
+        if (cand.id === player.careerProtectedLeaderId && cand.team === player.team) {
+          protectedLeader = cand;
+          break;
+        }
+      }
+    } else {
+      const targetLeaderRole =
+        player.stageJob === 'protect-leader'
+          ? 'leader'
+          : player.stageJob === 'protect-secondary'
+          ? 'secondary-leader'
+          : player.stageJob === 'protect-third'
+          ? 'third-leader'
+          : null;
+      if (targetLeaderRole !== null) {
+        for (let i = 0; i < n; i++) {
+          const cand = riders[i];
+          if (cand.id !== player.id && cand.team === player.team && cand.teamRole === targetLeaderRole) {
+            protectedLeader = cand;
+            break;
+          }
+        }
       }
     }
-    const mateInvalid =
-      !currentMate ||
-      currentMate.hasFinished ||
-      currentMate.isBonked ||
-      currentMate.team !== player.team ||
-      isRiderRotatingOff(currentMate) ||
-      currentMate.sprintTrainStatus === 'PEELING_OFF' ||
-      currentMate.chaseStatus === 'PEELING_OFF';
+    if (
+      protectedLeader &&
+      !protectedLeader.hasFinished &&
+      !isRiderRotatingOff(protectedLeader) &&
+      protectedLeader.targetRole !== 'attack' &&
+      (protectedLeader.sprintElapsedSeconds ?? 0) <= 0 &&
+      (protectedLeader.attackCommitTimer ?? 0) <= 0
+    ) {
+      const leaderDist = Number.isFinite(protectedLeader.distance) ? protectedLeader.distance : 0;
+      const signedLongToLeader = playerDist - leaderDist;
+      if (signedLongToLeader >= -25.0 && signedLongToLeader < 0.4) {
+        seekingProtectedLeaderId = protectedLeader.id;
+      }
+    }
+  }
 
-    if (mateInvalid) {
+  // 1. Validate existing tether hold condition (immediately drop if teammate rotates off or bonks)
+  if (player.tetheredTeammateId) {
+    if (seekingProtectedLeaderId !== null && player.tetheredTeammateId !== seekingProtectedLeaderId) {
       player.tetheredTeammateId = null;
       player.tetheredTeammateName = null;
     } else {
-      const mateDist = Number.isFinite(currentMate!.distance) ? currentMate!.distance : 0;
-      const mateLane =
-        typeof currentMate!.lane3dM === 'number' && Number.isFinite(currentMate!.lane3dM)
-          ? currentMate!.lane3dM
-          : 0;
-      const ds = mateDist - playerDist;
-      const dLat = Math.abs(mateLane - playerLane);
-      if (ds < cfg.holdLongMinM || ds > cfg.holdLongMaxM || dLat > cfg.holdLatMaxM) {
+      let currentMate: RiderState | null = null;
+      for (let i = 0; i < n; i++) {
+        if (riders[i].id === player.tetheredTeammateId) {
+          currentMate = riders[i];
+          break;
+        }
+      }
+      const mateInvalid =
+        !currentMate ||
+        currentMate.hasFinished ||
+        currentMate.isBonked ||
+        currentMate.team !== player.team ||
+        isRiderRotatingOff(currentMate) ||
+        currentMate.sprintTrainStatus === 'PEELING_OFF' ||
+        currentMate.chaseStatus === 'PEELING_OFF';
+
+      if (mateInvalid) {
         player.tetheredTeammateId = null;
         player.tetheredTeammateName = null;
       } else {
-        player.tetheredTeammateName = currentMate!.name;
-        return;
+        const mateDist = Number.isFinite(currentMate!.distance) ? currentMate!.distance : 0;
+        const mateLane =
+          typeof currentMate!.lane3dM === 'number' && Number.isFinite(currentMate!.lane3dM)
+            ? currentMate!.lane3dM
+            : 0;
+        const ds = mateDist - playerDist;
+        const dLat = Math.abs(mateLane - playerLane);
+        if (ds < cfg.holdLongMinM || ds > cfg.holdLongMaxM || dLat > cfg.holdLatMaxM) {
+          player.tetheredTeammateId = null;
+          player.tetheredTeammateName = null;
+        } else {
+          player.tetheredTeammateName = currentMate!.name;
+          return;
+        }
       }
     }
   }
@@ -1161,6 +1240,9 @@ export function updatePlayerTeammateTether(
   for (let i = 0; i < n; i++) {
     if (i === playerIdx) continue;
     const cand = riders[i];
+    if (seekingProtectedLeaderId !== null && cand.id !== seekingProtectedLeaderId) {
+      continue;
+    }
     if (
       cand.hasFinished ||
       cand.isBonked ||
@@ -1686,6 +1768,19 @@ export function applyBlockedPowerGovernor(
         (self.sprintElapsedSeconds ?? 0) > 0 ||
         self.sprintTrainStatus === 'LAUNCHING' ||
         self.targetRole === 'attack';
+      const isCruisingDraftRider =
+        (self.targetRole === 'draft' ||
+          self.targetRole === 'recover' ||
+          (self.isPlayer && self.targetRole === 'auto')) &&
+        !self.isMovingUp &&
+        !isActivePushIntent &&
+        !isSprintingOrLaunching &&
+        (self.attackCommitTimer ?? 0) <= 0 &&
+        (self.chaseCommitTimer ?? 0) <= 0;
+      const isBehindOwnDraftOrLockLeader = Boolean(
+        (self.wheelLockLeaderId && primaryBlockerId === self.wheelLockLeaderId) ||
+          (self.draftLeaderId && primaryBlockerId === self.draftLeaderId)
+      );
       const isHighSurplusEscape = desiredWatts - primaryMatchWatts >= 180;
       const isPassiveFollowRole = !isActivePushIntent && !isSprintingOrLaunching && !isHighSurplusEscape;
       blockedByOwnFollowTarget = Boolean(
@@ -1771,13 +1866,17 @@ export function applyBlockedPowerGovernor(
       hasOpenEscape = leftOpen || rightOpen;
 
       const surplusW = desiredWatts - primaryMatchWatts;
-      const minSurplusW = self.isPlayer
+      const baseMinSurplusW = self.isPlayer
         ? self.isTrainerControlled
           ? blockedCfg.surgeSlipMinSurplusTrainerW
           : blockedCfg.surgeSlipMinSurplusManualW
         : isActivePushIntent
         ? 12
         : 28;
+      const minSurplusW =
+        isCruisingDraftRider && isBehindOwnDraftOrLockLeader
+          ? Math.max(baseMinSurplusW, blockedCfg.surgeSlipCruisingBreakoutSurplusW)
+          : baseMinSurplusW;
       const canBuildSurgeIntent =
         !blockedByOwnFollowTarget &&
         !manualSideActive &&
@@ -1787,7 +1886,9 @@ export function applyBlockedPowerGovernor(
       const canTriggerPassSteer = canBuildSurgeIntent && hasOpenEscape;
 
       if (canBuildSurgeIntent) {
-        const useSustainGate = Boolean(self.isPlayer && self.isTrainerControlled);
+        const useSustainGate = Boolean(
+          (self.isPlayer && self.isTrainerControlled) || isCruisingDraftRider
+        );
         if (useSustainGate) {
           self.surgeSlipSurplusSec = Math.min(
             blockedCfg.surgeSlipSustainSec + 0.5,
@@ -1968,13 +2069,30 @@ export function applyBlockedPowerGovernor(
       // Pass-First: an open lateral seam (>= 0.62m) exists!
       // Riders with genuine pass intent keep drive power UNCLAMPED while PackPositioning3D steers around;
       // only casual low-surplus drafters gently match the wheel ahead.
-      const casualDraftThresholdW = self.isPlayer
+      const isCruisingBehindOwnWheel =
+        (self.targetRole === 'draft' ||
+          self.targetRole === 'recover' ||
+          (self.isPlayer && self.targetRole === 'auto')) &&
+        !self.isMovingUp &&
+        !isActivePushIntent &&
+        (self.sprintElapsedSeconds ?? 0) <= 0 &&
+        self.sprintTrainStatus !== 'LAUNCHING' &&
+        (self.attackCommitTimer ?? 0) <= 0 &&
+        (self.chaseCommitTimer ?? 0) <= 0 &&
+        Boolean(
+          (self.wheelLockLeaderId && directBlockerId === self.wheelLockLeaderId) ||
+            (self.draftLeaderId && directBlockerId === self.draftLeaderId)
+        );
+      const baseCasualDraftThresholdW = self.isPlayer
         ? self.isTrainerControlled
           ? blockedCfg.surgeSlipMinSurplusTrainerW
           : blockedCfg.surgeSlipMinSurplusManualW
         : isActivePushIntent
         ? 12
         : 28;
+      const casualDraftThresholdW = isCruisingBehindOwnWheel
+        ? Math.max(baseCasualDraftThresholdW, blockedCfg.surgeSlipCruisingBreakoutSurplusW)
+        : baseCasualDraftThresholdW;
       const shouldPassFirst =
         forwardExcessWatts >= casualDraftThresholdW ||
         (self.surgeSlipTimerSec ?? 0) > 0 ||
@@ -2123,6 +2241,7 @@ export function apply3DSoftWheelLockAndBlocking(
       self.isWheelLocked3D = false;
       self.wheelLockLeaderId = null;
       self.wheelLockGapM = undefined;
+      self.wheelLockDwellSec = 0;
       self.wheelLockSurgeTimer = 0;
       self.wheelLockBreakoutTimer = 0;
       continue;
@@ -2177,6 +2296,7 @@ export function apply3DSoftWheelLockAndBlocking(
       self.isWheelLocked3D = false;
       self.wheelLockLeaderId = null;
       self.wheelLockGapM = undefined;
+      self.wheelLockDwellSec = 0;
       self.wheelLockSurgeTimer = 0;
       continue;
     }
@@ -2185,9 +2305,16 @@ export function apply3DSoftWheelLockAndBlocking(
     const selfLane = draft3DLaneScratch[selfIdx];
     const selfGroupFrontSpeed = draft3DGroupFrontSpeedScratch[rank];
     const prevLeaderId = self.wheelLockLeaderId ?? null;
+    const desiredProtectJob = isLeaderEligibleForProtectWheel(self)
+      ? getProtectStageJobForLeaderRole(self.teamRole)
+      : null;
 
-    let bestLeader: RiderState | null = null;
-    let bestCenterGap = Infinity;
+    let prevLeaderCand: RiderState | null = null;
+    let prevLeaderCenterGap = Infinity;
+    let prevLeaderEffectiveGap = Infinity;
+    let bestChallenger: RiderState | null = null;
+    let bestChallengerCenterGap = Infinity;
+    let bestChallengerEffectiveGap = Infinity;
 
     for (let j = rank + 1; j < n; j++) {
       const otherIdx = draft3DSortedIndices[j];
@@ -2248,16 +2375,54 @@ export function apply3DSoftWheelLockAndBlocking(
         : WHEEL_LOCK_3D_LATERAL_M;
       if (latDiff > maxLat) continue;
 
-      if (centerGap < bestCenterGap) {
-        bestCenterGap = centerGap;
-        bestLeader = other;
+      const isProtectPreferred =
+        (self.protectTargetKey != null && other.id === self.protectTargetKey) ||
+        (self.protectTargetKey === undefined &&
+          desiredProtectJob !== null &&
+          other.team === self.team &&
+          other.teamRole === 'domestique' &&
+          !other.isBonked &&
+          other.targetRole !== 'recover' &&
+          !other.isPullOrderRecovering &&
+          other.stageJob === desiredProtectJob);
+      const effectiveGap =
+        centerGap - (isProtectPreferred ? WHEEL_LOCK_3D_PROTECT_TIEBREAK_M : 0);
+
+      if (isExistingLeader) {
+        prevLeaderCand = other;
+        prevLeaderCenterGap = centerGap;
+        prevLeaderEffectiveGap = effectiveGap;
+      } else if (effectiveGap < bestChallengerEffectiveGap) {
+        bestChallenger = other;
+        bestChallengerCenterGap = centerGap;
+        bestChallengerEffectiveGap = effectiveGap;
       }
+    }
+
+    let bestLeader: RiderState | null = null;
+    let bestCenterGap = Infinity;
+    if (prevLeaderCand !== null) {
+      const canSwitchFromPrev =
+        bestChallenger !== null &&
+        (self.wheelLockDwellSec ?? 0) >= WHEEL_LOCK_3D_MIN_DWELL_SEC &&
+        bestChallengerEffectiveGap < prevLeaderEffectiveGap - WHEEL_LOCK_3D_SWITCH_HYSTERESIS_M;
+      if (canSwitchFromPrev) {
+        bestLeader = bestChallenger;
+        bestCenterGap = bestChallengerCenterGap;
+      } else {
+        bestLeader = prevLeaderCand;
+        bestCenterGap = prevLeaderCenterGap;
+      }
+    } else if (bestChallenger !== null) {
+      bestLeader = bestChallenger;
+      bestCenterGap = bestChallengerCenterGap;
     }
 
     if (!bestLeader) {
       self.isWheelLocked3D = false;
       self.wheelLockLeaderId = null;
       self.wheelLockGapM = undefined;
+      self.wheelLockDwellSec = 0;
       self.wheelLockSurgeTimer = 0;
       continue;
     }
@@ -2301,12 +2466,15 @@ export function apply3DSoftWheelLockAndBlocking(
       self.isWheelLocked3D = false;
       self.wheelLockLeaderId = null;
       self.wheelLockGapM = undefined;
+      self.wheelLockDwellSec = 0;
       self.wheelLockSurgeTimer = 0;
       continue;
     }
 
     // Soft wheel lock engaged!
     self.isWheelLocked3D = true;
+    self.wheelLockDwellSec =
+      bestLeader.id === prevLeaderId ? (self.wheelLockDwellSec ?? 0) + dt : dt;
     self.wheelLockLeaderId = bestLeader.id;
     self.wheelLockGapM = wheelGap > 0 ? wheelGap : 0;
 

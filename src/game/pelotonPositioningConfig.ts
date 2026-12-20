@@ -17,6 +17,8 @@ export const PELOTON_POSITIONING_CONFIG = {
     surgeSlipMinSurplusTrainerW: 48,
     /** Continuous sustain duration before Surge-to-Slip steps laterally into clean air (s) */
     surgeSlipSustainSec: 0.40,
+    /** Higher sustained surplus required for cruising/drafting riders behind their own locked/draft wheel (W) */
+    surgeSlipCruisingBreakoutSurplusW: 65,
     /** Decay rate (s/s) for surge-slip accumulator when surplus drops below threshold */
     surgeSlipDecayRate: 2.0,
     /** Lateral offset applied from blocker center toward the clearest passing lane (m) */
@@ -154,6 +156,38 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** High-stakes crisp elbow bump tolerance multiplier */
     chokeBumpToleranceScale: 0.92,
   },
+
+  /** Calm in-the-wheels micro-stability & smooth corner ramping */
+  calmStability: {
+    /** Corner severity where calm deadbands start tapering smoothly */
+    cornerCalmRampStart: 0.05,
+    /** Corner severity where calm deadbands finish tapering to zero */
+    cornerCalmRampEnd: 0.25,
+    /** Leader-tracking deadband (m) during calm low-tension drafting */
+    leaderTrackDeadbandCalmM: 0.14,
+    /** Leader-tracking deadband (m) retained during fast flat-pack drafting */
+    leaderTrackDeadbandFastPackM: 0.09,
+    /** Pass 2 position deadband (m) during calm low-tension drafting */
+    posDeadbandCalmM: 0.04,
+    /** Pass 2 position deadband (m) retained during fast flat-pack drafting */
+    posDeadbandFastPackM: 0.03,
+    /** Human teammate tether lateral deadband (m) */
+    tetherDeadbandM: 0.12,
+    /** Human teammate tether velocity phase-lead (s) */
+    tetherVelLeadSec: 0.08,
+    /** Teammate lateral speed threshold below which tether velocity lead is zeroed (m/s) */
+    tetherVelLeadMinMps: 0.25,
+    /** Lateral delta (m) above which human teammate tether lifts calm velocity/accel caps */
+    tetherLaneChangeThresholdM: 0.35,
+    /** Soft-buffer separation shift (m) required to flag wasPushedBySep in Pass 4 */
+    softSepWasPushedThresholdM: 0.12,
+    /** Extra score margin required to abandon a locked direct wheel for an unanchored pairwise midpoint */
+    midpointAbandonDirectWheelMargin: 0.09,
+    /** Lateral velocity below which visual yaw/fork steering is deadbanded to zero (m/s) */
+    steerYawDeadbandMinMps: 0.12,
+    /** Lateral velocity at which visual yaw/fork steering reaches full response (m/s) */
+    steerYawDeadbandFullMps: 0.35,
+  },
 } as const;
 
 export interface RacePhaseTensionInput {
@@ -171,6 +205,38 @@ export interface RacePhaseTensionInput {
 
 function clamp01(v: number): number {
   return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+/**
+ * Smoothly ramps calm stability from `1.0` (straight / gentle bend <= 0.05) down to `0.0`
+ * (real corner >= 0.25), replacing abrupt binary corner-severity cliffs.
+ */
+export function getCornerCalmFactor(cornerSeverity: number): number {
+  const cfg = PELOTON_POSITIONING_CONFIG.calmStability;
+  const t = clamp01(
+    (cornerSeverity - cfg.cornerCalmRampStart) /
+      Math.max(1e-4, cfg.cornerCalmRampEnd - cfg.cornerCalmRampStart)
+  );
+  return 1 - t * t * (3 - 2 * t);
+}
+
+/**
+ * Smooth lateral-velocity deadband for visual root yaw & front-fork steering:
+ * - `|v| <= 0.12 m/s` -> `0` (suppresses sub-10 cm pack micro-wiggle)
+ * - `0.12..0.35 m/s` -> smoothstep ramp
+ * - `|v| >= 0.35 m/s` -> full pass-through
+ */
+export function applySteerVelocityDeadband(laneVelMps: number): number {
+  const absV = laneVelMps < 0 ? -laneVelMps : laneVelMps;
+  const cfg = PELOTON_POSITIONING_CONFIG.calmStability;
+  if (absV <= cfg.steerYawDeadbandMinMps) return 0;
+  if (absV >= cfg.steerYawDeadbandFullMps) return laneVelMps;
+  const u = clamp01(
+    (absV - cfg.steerYawDeadbandMinMps) /
+      Math.max(1e-4, cfg.steerYawDeadbandFullMps - cfg.steerYawDeadbandMinMps)
+  );
+  const ramp = u * u * (3 - 2 * u);
+  return laneVelMps * ramp;
 }
 
 /**

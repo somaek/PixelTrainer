@@ -8070,6 +8070,10 @@ export default function App() {
                     ),
                   })
                 : null;
+            simPlayerForPull.activeDomestiqueDsOrderId =
+              simPlayerForPull.teamRole === 'domestique' && !isGroupRideNow
+                ? (simDomestiqueDsOrder?.id ?? null)
+                : null;
             const simMeter = evaluateSmoothedPlayerPullAndMeterState({
               smoother: targetMeterSmootherRef.current,
               player: simPlayerForPull,
@@ -8215,6 +8219,10 @@ export default function App() {
                   protectedLeaderId: leaderRider.id,
                 };
               }
+              simPlayerForPull.careerProtectedLeaderId = leaderRider?.id ?? null;
+              simPlayerForPull.careerFreeRoleUnlocked = Boolean(
+                careerDsTrackerRef.current.freeRoleUnlocked
+              );
               const leaderGroupIdx = leaderRider
                 ? groups.findIndex((g) => g.riderIds.includes(leaderRider.id))
                 : -1;
@@ -8396,6 +8404,9 @@ export default function App() {
                 },
                 simDt
               );
+            } else {
+              simPlayerForPull.careerProtectedLeaderId = null;
+              simPlayerForPull.careerFreeRoleUnlocked = false;
             }
           }
 
