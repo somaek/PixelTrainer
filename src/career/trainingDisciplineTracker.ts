@@ -23,6 +23,8 @@ export const SMOOTH_RELAY_GRACE_SECONDS = 3.0;
 export const WHEEL_DISCIPLINE_TARGET_SECONDS = 180;
 export const WHEEL_DISCIPLINE_MIN_DRAFT = 0.80;
 export const WHEEL_DISCIPLINE_MAX_GAP_METERS = 4.0;
+export const PACK_FLOW_TARGET_SECONDS = 300;
+export const PACK_FLOW_MAX_GAP_METERS = 4.0;
 export const ZONE_LOCK_MIN_TRACKED_SECONDS = 600;
 export const ZONE_LOCK_MIN_RATIO = 0.85;
 export const CLEAN_ROTATIONS_TARGET_COUNT = 3;
@@ -36,7 +38,7 @@ export const FULL_SESSION_COMPLETION_RATIO = 0.95;
 export const RECON_BUFF_MIN_MINUTES = 15;
 export const RECON_BUFF_MIN_IN_ZONE_RATIO = 0.75;
 
-export type TrainingGoalMode = 'paceline' | 'workout';
+export type TrainingGoalMode = 'paceline' | 'bot_erg' | 'workout';
 
 export interface ZoneWorkByStat {
   criticalPower: number;
@@ -61,6 +63,7 @@ export type TrainingHudStatus =
 export type PacelineGoalId =
   | 'smooth_relay'
   | 'wheel_discipline'
+  | 'pack_flow'
   | 'zone_lock'
   | 'clean_rotations'
   | 'interval_lock'
@@ -133,6 +136,9 @@ export interface TrainingTrackerState {
   // Micro-objective 2: Wheel Discipline
   wheelDisciplineSeconds: number;
   wheelDisciplineCompleted: boolean;
+  // Micro-objective 2b (bot_erg): Pack Flow
+  packFlowSeconds: number;
+  packFlowCompleted: boolean;
   // Micro-objective 3b (chaingang): Through-and-Off
   currentFrontTurnSeconds: number;
   awaitingDraftRecovery: boolean;
@@ -262,6 +268,8 @@ export function createTrainingTrackerState(
     smoothRelayCompleted: false,
     wheelDisciplineSeconds: 0,
     wheelDisciplineCompleted: false,
+    packFlowSeconds: 0,
+    packFlowCompleted: false,
     currentFrontTurnSeconds: 0,
     awaitingDraftRecovery: false,
     currentDraftRecoverySeconds: 0,
@@ -546,6 +554,25 @@ export function stepTrainingTracker(
     }
   }
 
+  // --- Micro-Objective 2b (bot_erg): Pack Flow ---
+  let packFlowSeconds = state.packFlowSeconds ?? 0;
+  let packFlowCompleted = state.packFlowCompleted ?? false;
+
+  if (!packFlowCompleted) {
+    const inSmoothPack =
+      sample.gapToGroupMeters <= PACK_FLOW_MAX_GAP_METERS &&
+      !surgeWarningActive;
+    if (inSmoothPack) {
+      packFlowSeconds = Math.min(
+        PACK_FLOW_TARGET_SECONDS,
+        packFlowSeconds + trackedDt
+      );
+      if (packFlowSeconds >= PACK_FLOW_TARGET_SECONDS) {
+        packFlowCompleted = true;
+      }
+    }
+  }
+
   // --- Micro-Objective 3b (chaingang): Clean Rotations (Through-and-Off) ---
   let currentFrontTurnSeconds = state.currentFrontTurnSeconds;
   let awaitingDraftRecovery = state.awaitingDraftRecovery;
@@ -595,6 +622,8 @@ export function stepTrainingTracker(
     smoothRelayCompleted,
     wheelDisciplineSeconds,
     wheelDisciplineCompleted,
+    packFlowSeconds,
+    packFlowCompleted,
     currentFrontTurnSeconds,
     awaitingDraftRecovery,
     currentDraftRecoverySeconds,
@@ -727,6 +756,44 @@ export function getTrainingGoalsProgress(
     targetValue: WHEEL_DISCIPLINE_TARGET_SECONDS,
     unit: 's',
   };
+
+  if (state.goalMode === 'bot_erg') {
+    const packFlowSeconds = state.packFlowSeconds ?? 0;
+    const packFlowCompleted = state.packFlowCompleted ?? false;
+    const packFlow: PacelineGoalProgress = {
+      id: 'pack_flow',
+      label: 'Pack Flow',
+      completed: packFlowCompleted,
+      progress: clamp(packFlowSeconds / PACK_FLOW_TARGET_SECONDS, 0, 1),
+      currentValue: Math.round(packFlowSeconds),
+      targetValue: PACK_FLOW_TARGET_SECONDS,
+      unit: 's',
+    };
+    const zoneLockCompleted =
+      state.totalTrackedSeconds >= ZONE_LOCK_MIN_TRACKED_SECONDS &&
+      inZoneRatio >= ZONE_LOCK_MIN_RATIO;
+    const zoneLockProgress =
+      inZoneRatio >= ZONE_LOCK_MIN_RATIO
+        ? clamp(state.totalTrackedSeconds / ZONE_LOCK_MIN_TRACKED_SECONDS, 0, 1)
+        : clamp(
+            (state.totalTrackedSeconds / ZONE_LOCK_MIN_TRACKED_SECONDS) *
+              (inZoneRatio / ZONE_LOCK_MIN_RATIO),
+            0,
+            0.99
+          );
+    const zoneLock: PacelineGoalProgress = {
+      id: 'zone_lock',
+      label: 'Steady Engine',
+      completed: zoneLockCompleted,
+      progress: zoneLockCompleted ? 1 : zoneLockProgress,
+      currentValue: Math.round(
+        Math.min(state.totalTrackedSeconds, ZONE_LOCK_MIN_TRACKED_SECONDS)
+      ),
+      targetValue: ZONE_LOCK_MIN_TRACKED_SECONDS,
+      unit: 's',
+    };
+    return [wheelDiscipline, packFlow, zoneLock];
+  }
 
   if (state.type === 'chaingang') {
     const cleanRotations: PacelineGoalProgress = {

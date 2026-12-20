@@ -378,6 +378,8 @@ import {
   type WorkoutEscortTeammateTarget,
 } from './career/workoutEscortController.ts';
 import {
+  BOT_ERG_EXPECTED_DRAFT_SAVINGS,
+  BOT_ERG_PLAYER_Z2_MIDPOINT,
   createBotErgState,
   getBotErgHudSnapshot,
   setBotErgEnabled,
@@ -1560,6 +1562,7 @@ export default function App() {
         grantReconBuff?: boolean;
         useCompanionEscort: boolean;
         botErgEnabledDefault: boolean;
+        useBotErgRacePack: boolean;
       }
     | {
         kind: 'race';
@@ -2803,9 +2806,28 @@ export default function App() {
           activeCareerSessionRef.current?.kind === 'training' &&
           activeCareerSessionRef.current.useCompanionEscort
       );
+      const isCareerBotErgStart = Boolean(
+        isGroupRideStart &&
+          activeCareerSessionRef.current?.kind === 'training' &&
+          activeCareerSessionRef.current.useBotErgRacePack
+      );
+      if (isCareerBotErgStart) {
+        for (const r of initial) {
+          r.botErgRacePackMode = true;
+          r.chaingangPhase = undefined;
+          r.pacelinePhase = undefined;
+          r.pacelineLaneTargetM = undefined;
+        }
+      } else {
+        for (const r of initial) {
+          r.botErgRacePackMode = false;
+          r.botErgTargetPctCp = undefined;
+        }
+      }
       const isChaingangStart =
         isGroupRideStart &&
         !isCareerEscortStart &&
+        !isCareerBotErgStart &&
         (resolvedGroupSelStart?.trainingStyle || 'paceline') === 'chaingang' &&
         initial.length >= CHAINGANG_MIN_RIDERS;
       const startChaingangIntensity: ChaingangIntensity =
@@ -2820,7 +2842,12 @@ export default function App() {
           route.sectors[0]?.avgGradient ?? 0
         );
         setChaingangHudState({ ...initialChaingangState });
-      } else if (isGroupRideStart && !isCareerEscortStart && initial.length >= 2) {
+      } else if (
+        isGroupRideStart &&
+        !isCareerEscortStart &&
+        !isCareerBotErgStart &&
+        initial.length >= 2
+      ) {
         initialChaingangState = initTrainingPacelineState(
           initial,
           groupRidePullDurationRef.current,
@@ -2841,13 +2868,15 @@ export default function App() {
         }
       }
       resetRaceCommentCooldowns(initial, 0);
-      updateGroupPacelines(
-        initialGroups,
-        initial,
-        0,
-        playerTeamOrderRef.current,
-        groupRidePullDurationRef.current
-      );
+      if (!isCareerBotErgStart) {
+        updateGroupPacelines(
+          initialGroups,
+          initial,
+          0,
+          playerTeamOrderRef.current,
+          groupRidePullDurationRef.current
+        );
+      }
       updateTacticalLanes(initial, initialGroups);
 
       const feedStationsKm = resolveCourseFeedStations(route);
@@ -5041,7 +5070,7 @@ export default function App() {
         type: req.type,
         referenceCpWatts: refCp,
         targetDurationSec,
-        goalMode: useCompanionEscort ? 'workout' : 'paceline',
+        goalMode: useCompanionEscort ? 'workout' : useBotErg ? 'bot_erg' : 'paceline',
       });
       careerDsTrackerRef.current = null;
       if (useCompanionEscort) {
@@ -5095,6 +5124,7 @@ export default function App() {
         grantReconBuff: req.grantReconBuff,
         useCompanionEscort,
         botErgEnabledDefault,
+        useBotErgRacePack: useBotErg,
       };
       setCareerTrainingHudSnapshot(getTrainingHudSnapshot(careerTrainingTrackerRef.current));
       setCareerDsHudSnapshot(null);
@@ -7821,9 +7851,15 @@ export default function App() {
               activeCareerSessionRef.current.useCompanionEscort &&
               careerEscortStateRef.current
           );
+          const isBotErgRacePackActive = Boolean(
+            isGroupRideNow &&
+              activeCareerSessionRef.current?.kind === 'training' &&
+              activeCareerSessionRef.current.useBotErgRacePack &&
+              careerBotErgStateRef.current
+          );
           const wasGroupRideRegroup =
             isGroupRideNow && Boolean(riders[0]?.groupRideRegroupActive);
-          if (!isCareerEscortActive) {
+          if (!isCareerEscortActive && !isBotErgRacePackActive) {
             updateGroupPacelines(
               groups,
               riders,
@@ -8097,8 +8133,44 @@ export default function App() {
             simPlayerForPull.escortLaneTargetM = null;
           }
 
+          if (isBotErgRacePackActive && simPlayerForPull && careerBotErgStateRef.current) {
+            const botErgState = careerBotErgStateRef.current;
+            const aiPeers = riders.filter((r) => !r.isPlayer && !r.hasFinished);
+            const avgAiCp =
+              aiPeers.length > 0
+                ? aiPeers.reduce((s, r) => s + (r.criticalPower || 360), 0) / aiPeers.length
+                : simPlayerForPull.criticalPower || 360;
+            const cpRatio =
+              (simPlayerForPull.criticalPower || 360) / Math.max(100, avgAiCp);
+            const basePctCp =
+              botErgState.enabled && !careerWorkoutErgEnabledRef.current
+                ? botErgState.recommendedBotBasePctCp
+                : BOT_ERG_PLAYER_Z2_MIDPOINT / (1 - BOT_ERG_EXPECTED_DRAFT_SAVINGS);
+            const effectiveBotErgPctCp = Math.max(
+              0.40,
+              Math.min(1.35, basePctCp * cpRatio)
+            );
+            for (const r of riders) {
+              r.botErgRacePackMode = true;
+              r.chaingangPhase = undefined;
+              r.pacelinePhase = undefined;
+              r.pacelineLaneTargetM = undefined;
+              r.botErgTargetPctCp = r.isPlayer ? undefined : effectiveBotErgPctCp;
+            }
+          } else {
+            for (const r of riders) {
+              if (r.botErgRacePackMode) {
+                r.botErgRacePackMode = false;
+                r.botErgTargetPctCp = undefined;
+              }
+            }
+          }
+
           const isConveyorNow =
-            isGroupRideNow && !isCareerEscortActive && isChaingangField(riders);
+            isGroupRideNow &&
+            !isCareerEscortActive &&
+            !isBotErgRacePackActive &&
+            isChaingangField(riders);
           if (isConveyorNow) {
             const isPacelineConveyorNow = isTrainingPacelineState(simRef.current.chaingangState);
             const activeCareerWorkoutSample =
@@ -8106,32 +8178,10 @@ export default function App() {
               activeCareerSessionRef.current.structuredWorkout
                 ? careerWorkoutSampleRef.current
                 : null;
-            let botErgTargetPctCpOverride: number | undefined;
-            const botErgState = careerBotErgStateRef.current;
-            if (
-              botErgState &&
-              botErgState.enabled &&
-              !careerWorkoutErgEnabledRef.current &&
-              simPlayerForPull
-            ) {
-              const aiPeers = riders.filter((r) => !r.isPlayer && !r.hasFinished);
-              const avgAiCp =
-                aiPeers.length > 0
-                  ? aiPeers.reduce((s, r) => s + (r.criticalPower || 360), 0) / aiPeers.length
-                  : simPlayerForPull.criticalPower || 360;
-              const cpRatio =
-                (simPlayerForPull.criticalPower || 360) / Math.max(100, avgAiCp);
-              botErgTargetPctCpOverride = Math.max(
-                0.40,
-                Math.min(1.35, botErgState.recommendedBotBasePctCp * cpRatio)
-              );
-            }
             const effectiveTargetPctCpOverride =
-              typeof botErgTargetPctCpOverride === 'number'
-                ? botErgTargetPctCpOverride
-                : activeCareerWorkoutSample && !activeCareerWorkoutSample.isComplete
-                  ? activeCareerWorkoutSample.targetPctCp
-                  : undefined;
+              activeCareerWorkoutSample && !activeCareerWorkoutSample.isComplete
+                ? activeCareerWorkoutSample.targetPctCp
+                : undefined;
             const cgStep = stepChaingangGroup({
               riders,
               groups,

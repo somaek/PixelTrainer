@@ -542,6 +542,8 @@ export interface RiderState {
   chaingangSlot?: number;
   chaingangLaneTargetM?: number; // +0.55m (right advancing) | -0.55m (left recovering)
   escortLaneTargetM?: number | null; // Optional lateral target offset (m) during Career Companion Escort workouts
+  botErgRacePackMode?: boolean; // When true on Career Z2 rides, disables locked paceline/Chaingang lanes for free-flowing race pack pacing
+  botErgTargetPctCp?: number; // Modulated cruise %CP target for front/wind-facing AI riders in Bot ERG race pack mode
   chaingangBottomGraceTimerSec?: number; // 2.0s extended draft-tail grace window at CROSSING_BOTTOM
   chaingangHalfWheelWarned?: boolean;
   chaingangCruiseSpeedMps?: number;

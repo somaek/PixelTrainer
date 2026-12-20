@@ -1638,7 +1638,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                     </p>
                     <label
                       className="mt-2.5 flex items-start gap-2 p-2 bg-[#121824] border border-emerald-400/40 cursor-pointer"
-                      title="AI road captains adapt pace to your 5s power to keep you smoothly in Z2"
+                      title="Free-flowing race pack — no locked lanes; bots modulate speed to your 5s power to keep you in Z2"
                     >
                       <input
                         type="checkbox"
@@ -1655,7 +1655,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                           Bot ERG Pacing
                         </span>
                         <span className="text-slate-400 text-[10px]">
-                          AI road captains adapt pace to your 5s power to keep you smoothly in Z2.
+                          Free-flowing race pack — no locked lanes; bots modulate speed to your 5s power to keep you in Z2.
                         </span>
                       </span>
                     </label>

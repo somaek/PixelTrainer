@@ -543,7 +543,7 @@ export class PackPositioning3D {
         rider.teamRole === 'secondary-leader' ||
         rider.teamRole === 'third-leader';
       st.followTargetId = rider.followTargetId || null;
-      st.isGroupRide = rider.raceMode === 'group-ride';
+      st.isGroupRide = rider.raceMode === 'group-ride' && !rider.botErgRacePackMode;
       st.groupPosition =
         typeof rider.groupPosition === 'number' && Number.isFinite(rider.groupPosition)
           ? rider.groupPosition
@@ -650,7 +650,9 @@ export class PackPositioning3D {
       st.isYieldingCorridor = false;
       st.isYieldedWheelSurfer = false;
       st.isChaingang =
-        rider.raceMode === 'group-ride' && rider.chaingangPhase !== undefined;
+        rider.raceMode === 'group-ride' &&
+        !rider.botErgRacePackMode &&
+        rider.chaingangPhase !== undefined;
       st.chaingangPhase = rider.chaingangPhase ?? null;
       st.chaingangLaneTargetM =
         typeof rider.chaingangLaneTargetM === 'number' && Number.isFinite(rider.chaingangLaneTargetM)

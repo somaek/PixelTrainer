@@ -6,6 +6,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BOT_ERG_EASE_RATE_MAX_PER_SEC,
+  BOT_ERG_LIFT_RATE_MAX_PER_SEC,
   BOT_ERG_MAX_MULTIPLIER,
   BOT_ERG_MIN_MULTIPLIER,
   BOT_ERG_WAIT_UP_SCALE,
@@ -16,6 +18,12 @@ import {
   type BotErgState,
   type BotErgTickInput,
 } from './botErgController.ts';
+import {
+  createTrainingTrackerState,
+  finalizeTrainingSession,
+  getTrainingHudSnapshot,
+  stepTrainingTracker,
+} from './trainingDisciplineTracker.ts';
 
 const CP = 300;
 
@@ -59,8 +67,8 @@ test('deadband stability: 60s at 65% CP in draft holds botPaceMultiplier === 1.0
   assert.equal(state.waitUpScale, 1.0);
 });
 
-test('smooth lifting & easing: 50% CP lifts toward <=1.25 and 82% CP eases toward >=0.65 with bounded slew', () => {
-  // Lifting
+test('smooth lifting & easing: 50% CP lifts toward <=1.25 and 82% CP eases toward >=0.65 with calmer bounded slew', () => {
+  // Lifting (20s preview + 45s sustained)
   let liftState = createBotErgState({ referenceCpWatts: CP, enabled: true });
   let maxLiftStep = 0;
   for (let i = 0; i < 80; i++) {
@@ -80,10 +88,28 @@ test('smooth lifting & easing: 50% CP lifts toward <=1.25 and 82% CP eases towar
   }
   console.log(fmtTrace('Lifting 20s @ 50%', liftState));
   assert.equal(liftState.status, 'lifting');
-  assert.ok(liftState.botPaceMultiplier > 1.05 && liftState.botPaceMultiplier <= BOT_ERG_MAX_MULTIPLIER);
-  assert.ok(maxLiftStep <= 0.025 * 0.25 + 1e-6, `lift single-tick slew exceeded cap: ${maxLiftStep}`);
+  assert.ok(liftState.botPaceMultiplier > 1.12 && liftState.botPaceMultiplier <= BOT_ERG_MAX_MULTIPLIER);
+  assert.ok(
+    maxLiftStep <= BOT_ERG_LIFT_RATE_MAX_PER_SEC * 0.25 + 1e-6,
+    `lift single-tick slew exceeded cap: ${maxLiftStep}`
+  );
 
-  // Easing
+  const lift45 = advanceBotErg(
+    liftState,
+    {
+      rawWatts: Math.round(CP * 0.50),
+      gapAheadOfPackMeters: 0,
+      gapBehindPackMeters: 0,
+      isOnFront: false,
+      isDrafting: true,
+    },
+    25,
+    0.25
+  );
+  console.log(fmtTrace('Lifting 45s @ 50%', lift45));
+  assert.equal(lift45.botPaceMultiplier, BOT_ERG_MAX_MULTIPLIER);
+
+  // Easing (20s preview + 45s sustained)
   let easeState = createBotErgState({ referenceCpWatts: CP, enabled: true });
   let maxEaseStep = 0;
   for (let i = 0; i < 80; i++) {
@@ -103,40 +129,29 @@ test('smooth lifting & easing: 50% CP lifts toward <=1.25 and 82% CP eases towar
   }
   console.log(fmtTrace('Easing 20s @ 82%', easeState));
   assert.equal(easeState.status, 'easing');
-  assert.ok(easeState.botPaceMultiplier < 0.95 && easeState.botPaceMultiplier >= BOT_ERG_MIN_MULTIPLIER);
-  assert.ok(maxEaseStep <= 0.03 * 0.25 + 1e-6, `ease single-tick slew exceeded cap: ${maxEaseStep}`);
-
-  // Verify clamp ceilings
-  const liftLong = advanceBotErg(
-    liftState,
-    {
-      rawWatts: Math.round(CP * 0.45),
-      gapAheadOfPackMeters: 0,
-      gapBehindPackMeters: 0,
-      isOnFront: false,
-      isDrafting: true,
-    },
-    30,
-    0.5
+  assert.ok(easeState.botPaceMultiplier < 0.88 && easeState.botPaceMultiplier >= BOT_ERG_MIN_MULTIPLIER);
+  assert.ok(
+    maxEaseStep <= BOT_ERG_EASE_RATE_MAX_PER_SEC * 0.25 + 1e-6,
+    `ease single-tick slew exceeded cap: ${maxEaseStep}`
   );
-  assert.equal(liftLong.botPaceMultiplier, BOT_ERG_MAX_MULTIPLIER);
 
-  const easeLong = advanceBotErg(
+  const ease45 = advanceBotErg(
     easeState,
     {
-      rawWatts: Math.round(CP * 0.95),
+      rawWatts: Math.round(CP * 0.82),
       gapAheadOfPackMeters: 0,
       gapBehindPackMeters: 0,
       isOnFront: false,
       isDrafting: true,
     },
-    30,
-    0.5
+    25,
+    0.25
   );
-  assert.equal(easeLong.botPaceMultiplier, BOT_ERG_MIN_MULTIPLIER);
+  console.log(fmtTrace('Easing 45s @ 82%', ease45));
+  assert.equal(ease45.botPaceMultiplier, BOT_ERG_MIN_MULTIPLIER);
 });
 
-test('5-second rolling filter buffers a brief 1s spike to 120% CP without erratic braking', () => {
+test('5-second rolling filter + 1.5s confirm buffers a brief 1s spike to 120% CP (keeps >= 0.98x)', () => {
   let state = createBotErgState({ referenceCpWatts: CP, enabled: true });
   const baseIn: BotErgTickInput = {
     rawWatts: Math.round(CP * 0.65),
@@ -147,12 +162,17 @@ test('5-second rolling filter buffers a brief 1s spike to 120% CP without errati
   };
   state = advanceBotErg(state, baseIn, 10, 0.25);
   state = advanceBotErg(state, { ...baseIn, rawWatts: Math.round(CP * 1.20) }, 1, 0.25);
-  const peakMultDrop = 1.0 - state.botPaceMultiplier;
-  state = advanceBotErg(state, baseIn, 5, 0.25);
+  let minMult = state.botPaceMultiplier;
+  for (let i = 0; i < 20; i++) {
+    state = stepBotErgController(state, baseIn, 0.25);
+    minMult = Math.min(minMult, state.botPaceMultiplier);
+  }
 
   console.log(fmtTrace('Spike 1s@120% + 5s@65%', state));
-  // Mean over 5s with 1s @ 120% and 4s @ 65% = 76% CP (tiny gentle ease at most)
-  assert.ok(peakMultDrop <= 0.025, `expected buffered response to 1s spike, dropped ${peakMultDrop}`);
+  assert.ok(
+    minMult >= 0.98,
+    `expected spike buffered >= 0.98x, dipped to ${minMult.toFixed(4)}x`
+  );
   assert.equal(state.status, 'locked');
 });
 
@@ -204,7 +224,7 @@ test('guardrails: coasting hold, off-front surge, front pull pause, wait-up assi
   console.log(fmtTrace('Off-Front Surge +5m @ 85%', surgeState));
   assert.equal(surgeState.status, 'off_front_surge');
   assert.equal(surgeState.botPaceMultiplier, 1.0);
-  assert.equal(surgeState.cueText, 'Easy — drop back to the wheels!');
+  assert.equal(surgeState.cueText, 'Easy — drop back into the pack!');
 
   // 3. Voluntary front pull pause
   let pullState = createBotErgState({ referenceCpWatts: CP, enabled: true });
@@ -220,6 +240,7 @@ test('guardrails: coasting hold, off-front surge, front pull pause, wait-up assi
     10,
     0.25
   );
+  console.log(fmtTrace('Front Pull 10s @ 68%', pullState));
   assert.equal(pullState.status, 'front_pull');
   assert.equal(pullState.botPaceMultiplier, 1.0);
 
@@ -282,4 +303,47 @@ test('guardrails: coasting hold, off-front surge, front pull pause, wait-up assi
   const toggledOn = setBotErgEnabled(toggledOff, true);
   assert.equal(getBotErgHudSnapshot(toggledOn).enabled, true);
   assert.equal(getBotErgHudSnapshot(toggledOn).status, 'locked');
+});
+
+test('bot_erg goalMode tracks wheel_discipline, pack_flow, and zone_lock into finalizeTrainingSession', () => {
+  let tracker = createTrainingTrackerState({
+    type: 'z2_group',
+    referenceCpWatts: CP,
+    targetDurationSec: 900,
+    goalMode: 'bot_erg',
+  });
+
+  // 60s warmup + 620s steady Z2 riding smoothly inside pack draft
+  for (let s = 0; s < 680; s++) {
+    tracker = stepTrainingTracker(
+      tracker,
+      {
+        powerWatts: Math.round(CP * 0.65),
+        isOnFront: false,
+        isDrafting: true,
+        draftEfficiency: 0.88,
+        gapToGroupMeters: 1.8,
+      },
+      1.0
+    );
+  }
+
+  const snap = getTrainingHudSnapshot(tracker);
+  assert.deepEqual(
+    snap.goals.map((g) => g.id),
+    ['wheel_discipline', 'pack_flow', 'zone_lock']
+  );
+  assert.equal(snap.goals[0].completed, true);
+  assert.equal(snap.goals[1].completed, true);
+  assert.equal(snap.goals[2].completed, true);
+
+  const finalized = finalizeTrainingSession(tracker, {
+    sessionsAlreadyInBlock: 0,
+    rodeWithTeamLeader: true,
+  });
+  assert.equal(finalized.eligibleForRewards, true);
+  assert.equal(finalized.metrics.pacelineGoalsHit, 3);
+  assert.deepEqual(finalized.completedGoals, ['wheel_discipline', 'pack_flow', 'zone_lock']);
+  assert.ok(finalized.reward.totalXp > 0);
+  assert.ok(finalized.reward.fatigueDelta < 0);
 });

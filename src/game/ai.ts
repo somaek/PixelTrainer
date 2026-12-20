@@ -1714,6 +1714,51 @@ export function updateAiRiderDecisions(
       };
     }
 
+    // Free-flowing Race Pack Bot ERG Mode (Career Z2 Base rides):
+    // Disables locked paceline/Chaingang lanes, attacks, breakaways, chases, and sprint/mountain trains.
+    // Front/wind-facing AI riders cruise at botErgTargetPctCp * CP; trailing riders draft organically.
+    if (rider.botErgRacePackMode) {
+      rider.chaingangPhase = undefined;
+      rider.pacelinePhase = undefined;
+      rider.pacelineLaneTargetM = undefined;
+      rider.sprintTrainStatus = 'IDLE';
+      const activePeers = allRiders.filter((o) => !o.hasFinished);
+      let packFrontDist = rider.distance;
+      for (let i = 0; i < activePeers.length; i++) {
+        if (activePeers[i].distance > packFrontDist) {
+          packFrontDist = activePeers[i].distance;
+        }
+      }
+      const cruisePctCp =
+        typeof rider.botErgTargetPctCp === 'number' &&
+        Number.isFinite(rider.botErgTargetPctCp)
+          ? Math.max(0.40, Math.min(1.35, rider.botErgTargetPctCp))
+          : 0.8333;
+      const cruiseWatts = Math.max(80, Math.round(rider.criticalPower * cruisePctCp));
+      const isWindFacing =
+        (rider.draftBenefit || 0) < 0.25 || rider.distance >= packFrontDist - 2.6;
+      const packPosture: AeroPosture =
+        rider.currentGradient < -0.045 && rider.speed > 15.0
+          ? 'super-tuck'
+          : isWindFacing && rider.speed > 12.2
+            ? 'drops'
+            : 'hoods';
+      if (isWindFacing) {
+        return {
+          targetPower: cruiseWatts,
+          posture: packPosture,
+          role: 'pull',
+        };
+      }
+      const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+      const maxTrailWatts = Math.round(cruiseWatts * 1.15);
+      return {
+        targetPower: Math.max(0, Math.min(maxTrailWatts, draftEval.calculatedWatts)),
+        posture: packPosture,
+        role: 'draft',
+      };
+    }
+
     // Chaingang Mode ("through-and-off" double paceline) AI controller
     if (rider.chaingangPhase !== undefined) {
       const cgState =

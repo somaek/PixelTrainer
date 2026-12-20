@@ -20,6 +20,11 @@ export const BOT_ERG_WAIT_UP_MIN_PCT_CP = 0.48;
 export const BOT_ERG_WAIT_UP_RELEASE_PCT_CP = 0.40;
 export const BOT_ERG_WAIT_UP_SCALE = 0.85;
 export const BOT_ERG_WAIT_UP_BLEND_RATE_PER_SEC = 1.5;
+export const BOT_ERG_OUTSIDE_DEADBAND_CONFIRM_SEC = 2.0;
+export const BOT_ERG_LIFT_RATE_MIN_PER_SEC = 0.008;
+export const BOT_ERG_LIFT_RATE_MAX_PER_SEC = 0.012;
+export const BOT_ERG_EASE_RATE_MIN_PER_SEC = 0.008;
+export const BOT_ERG_EASE_RATE_MAX_PER_SEC = 0.014;
 
 export type BotErgStatus =
   | 'disabled'
@@ -43,6 +48,7 @@ export interface BotErgState {
   rolling5sWatts: number;
   rolling5sPctCp: number;
   botPaceMultiplier: number;
+  outsideDeadbandSeconds: number;
   waitUpActive: boolean;
   waitUpScale: number;
   recommendedBotBasePctCp: number;
@@ -94,6 +100,7 @@ export function createBotErgState(options: {
     rolling5sWatts: 0,
     rolling5sPctCp: 0,
     botPaceMultiplier: 1.0,
+    outsideDeadbandSeconds: 0,
     waitUpActive: false,
     waitUpScale: 1.0,
     recommendedBotBasePctCp: computeRecommendedBotBasePctCp(1.0, 1.0),
@@ -174,6 +181,7 @@ export function stepBotErgController(
       samples,
       rolling5sWatts,
       rolling5sPctCp,
+      outsideDeadbandSeconds: 0,
       waitUpActive: false,
       waitUpScale: 1.0,
       recommendedBotBasePctCp: computeRecommendedBotBasePctCp(state.botPaceMultiplier, 1.0),
@@ -211,55 +219,67 @@ export function stepBotErgController(
   );
 
   let botPaceMultiplier = state.botPaceMultiplier;
+  let outsideDeadbandSeconds = state.outsideDeadbandSeconds ?? 0;
   let status: BotErgStatus;
   let cueText: string | null = null;
 
   if (isCoasting) {
+    outsideDeadbandSeconds = 0;
     status = 'coasting_hold';
     cueText = 'Coasting — holding group pace';
   } else if (
     input.gapAheadOfPackMeters > BOT_ERG_SURGE_GAP_METERS &&
     rolling5sPctCp > BOT_ERG_DEADBAND_HIGH_PCT_CP
   ) {
+    outsideDeadbandSeconds = 0;
     status = 'off_front_surge';
-    cueText = 'Easy — drop back to the wheels!';
+    cueText = 'Easy — drop back into the pack!';
   } else if (input.isOnFront && rolling5sPctCp <= BOT_ERG_FRONT_PULL_MAX_PCT_CP) {
+    outsideDeadbandSeconds = 0;
     status = 'front_pull';
     cueText = 'Front pull — teammates drafting';
   } else if (waitUpActive) {
+    outsideDeadbandSeconds = 0;
     status = 'wait_up';
     cueText = 'Group easing up — latch back on';
   } else if (
     rolling5sPctCp >= BOT_ERG_DEADBAND_LOW_PCT_CP &&
     rolling5sPctCp <= BOT_ERG_DEADBAND_HIGH_PCT_CP
   ) {
+    outsideDeadbandSeconds = 0;
     status = 'locked';
     cueText = null;
   } else if (rolling5sPctCp < BOT_ERG_DEADBAND_LOW_PCT_CP) {
-    const rate = clamp(
-      0.015 + ((BOT_ERG_DEADBAND_LOW_PCT_CP - rolling5sPctCp) / 0.15) * 0.01,
-      0.015,
-      0.025
-    );
-    botPaceMultiplier = clamp(
-      botPaceMultiplier + rate * dt,
-      BOT_ERG_MIN_MULTIPLIER,
-      BOT_ERG_MAX_MULTIPLIER
-    );
-    status = 'lifting';
+    outsideDeadbandSeconds += dt;
+    if (outsideDeadbandSeconds >= BOT_ERG_OUTSIDE_DEADBAND_CONFIRM_SEC) {
+      const err = BOT_ERG_DEADBAND_LOW_PCT_CP - rolling5sPctCp;
+      const errFrac = clamp(err / 0.12, 0, 1);
+      const rate = BOT_ERG_LIFT_RATE_MAX_PER_SEC * errFrac;
+      botPaceMultiplier = clamp(
+        botPaceMultiplier + rate * dt,
+        BOT_ERG_MIN_MULTIPLIER,
+        BOT_ERG_MAX_MULTIPLIER
+      );
+      status = 'lifting';
+    } else {
+      status = 'locked';
+    }
     cueText = null;
   } else {
-    const rate = clamp(
-      0.015 + ((rolling5sPctCp - BOT_ERG_DEADBAND_HIGH_PCT_CP) / 0.18) * 0.015,
-      0.015,
-      0.03
-    );
-    botPaceMultiplier = clamp(
-      botPaceMultiplier - rate * dt,
-      BOT_ERG_MIN_MULTIPLIER,
-      BOT_ERG_MAX_MULTIPLIER
-    );
-    status = 'easing';
+    outsideDeadbandSeconds += dt;
+    if (outsideDeadbandSeconds >= BOT_ERG_OUTSIDE_DEADBAND_CONFIRM_SEC) {
+      const err = rolling5sPctCp - BOT_ERG_DEADBAND_HIGH_PCT_CP;
+      const errFrac = clamp(err / 0.14, 0, 1);
+      const rate = BOT_ERG_EASE_RATE_MAX_PER_SEC * errFrac;
+      botPaceMultiplier = clamp(
+        botPaceMultiplier - rate * dt,
+        BOT_ERG_MIN_MULTIPLIER,
+        BOT_ERG_MAX_MULTIPLIER
+      );
+      status = 'easing';
+    } else {
+      status = 'locked';
+    }
     cueText = null;
   }
 
@@ -269,6 +289,7 @@ export function stepBotErgController(
     rolling5sWatts,
     rolling5sPctCp,
     botPaceMultiplier,
+    outsideDeadbandSeconds,
     waitUpActive,
     waitUpScale,
     recommendedBotBasePctCp: computeRecommendedBotBasePctCp(botPaceMultiplier, waitUpScale),

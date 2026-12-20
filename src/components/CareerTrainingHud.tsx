@@ -52,7 +52,7 @@ const BOT_ERG_STATUS_META: Record<
   BotErgHudSnapshot['status'],
   { label: string; cls: string }
 > = {
-  disabled: { label: 'OFF', cls: 'bg-slate-700/40 border-slate-500 text-slate-300' },
+  disabled: { label: 'PAUSED (FIXED PACK)', cls: 'bg-slate-700/40 border-slate-500 text-slate-300' },
   locked: { label: 'LOCKED IN Z2', cls: 'bg-emerald-500/20 border-emerald-400/80 text-emerald-200' },
   lifting: { label: 'LIFTING', cls: 'bg-sky-500/20 border-sky-400/80 text-sky-200' },
   easing: { label: 'EASING', cls: 'bg-indigo-500/20 border-indigo-400/80 text-indigo-200' },
@@ -215,8 +215,8 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
                 onClick={() => onToggleBotErg()}
                 title={
                   botErgSnapshot.enabled
-                    ? 'Disable Bot ERG adaptive pacing'
-                    : 'Enable Bot ERG adaptive pacing'
+                    ? 'Pause Bot ERG pacing (keeps free-flowing race pack at fixed 1.00x)'
+                    : 'Resume Bot ERG adaptive pacing'
                 }
                 className={`px-1.5 py-0.5 border text-[9px] font-bold cursor-pointer shrink-0 ${
                   botErgSnapshot.enabled
@@ -224,7 +224,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
                     : 'bg-[#1A2234] border-[#2C3B59] text-slate-300 hover:bg-[#243049]'
                 }`}
               >
-                {botErgSnapshot.enabled ? 'ON' : 'OFF'}
+                {botErgSnapshot.enabled ? 'Bot ERG: ON' : 'Bot ERG: PAUSED (Fixed Pack)'}
               </button>
             )}
           </div>
