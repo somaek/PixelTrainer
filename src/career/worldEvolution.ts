@@ -274,10 +274,14 @@ export function runOffSeasonWorldTick(
   // Guard against direct calls with an empty overlay on a uniform-age base roster
   const effectiveOverlay: WorldRosterOverlay =
     Object.keys(overlay.deltas).length === 0 && overlay.regens.length === 0
-      ? {
-          ...overlay,
-          deltas: seedUniformRosterAgesIfNeeded(baseRoster, seed ^ 0x9e3779b9),
-        }
+      ? (() => {
+          const seeded = seedUniformRosterAgesIfNeeded(baseRoster, seed ^ 0x9e3779b9);
+          delete seeded[playerRiderId];
+          return {
+            ...overlay,
+            deltas: seeded,
+          };
+        })()
       : overlay;
 
   // Materialize current active world without injecting the player

@@ -4,7 +4,7 @@
  */
 
 import { computeCareerRiderRating, type Division } from './careerProgression.ts';
-import type { CareerSaveState, TeamTier } from './careerState.ts';
+import type { CareerOriginMode, CareerSaveState, TeamTier } from './careerState.ts';
 import { appHeavyStorage, type StorageLike } from '../game/appStorage.ts';
 
 export const CAREER_SLOT_COUNT = 3;
@@ -30,6 +30,7 @@ export interface CareerSlotSummary {
   dsTrust: number;
   updatedAt: number;
   retired: boolean;
+  careerOriginMode?: CareerOriginMode;
 }
 
 export function createEmptyCareerSlots(): CareerSaveSlots {
@@ -77,6 +78,7 @@ function getStorage(storageArg?: StorageLike | null): StorageLike | null {
 export function normalizeCareerSaveState(raw: CareerSaveState): CareerSaveState {
   return {
     ...raw,
+    careerOriginMode: raw.careerOriginMode ?? 'custom',
     activeCareerStageRace: raw.activeCareerStageRace ?? null,
   };
 }
@@ -190,5 +192,6 @@ export function getCareerSlotSummary(
     dsTrust: state.dsTrust,
     updatedAt: state.updatedAt ?? 0,
     retired: state.retired,
+    careerOriginMode: state.careerOriginMode ?? 'custom',
   };
 }

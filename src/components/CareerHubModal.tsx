@@ -498,6 +498,16 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 <span>{career.division === 'women' ? "WOMEN'S WT" : "MEN'S WT"}</span>
                 <span>·</span>
                 <span>TIER {career.currentTeamTier}</span>
+                <span
+                  data-testid="career-origin-badge"
+                  className={`px-1.5 py-0.5 border text-[9px] ${
+                    career.careerOriginMode === 'existing-pro'
+                      ? 'bg-[#00E5FF]/15 border-[#00E5FF]/70 text-[#00E5FF]'
+                      : 'bg-[#A855F7]/15 border-[#A855F7]/70 text-[#D8B4FE]'
+                  }`}
+                >
+                  {career.careerOriginMode === 'existing-pro' ? 'PRO' : 'CUSTOM'}
+                </span>
                 {career.activeJerseys.map((j, idx) => (
                   <span
                     key={idx}
@@ -813,7 +823,10 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 {STAT_META.map(({ key, label, unit }) => {
                   const info = getStatUpgradeCost(career.playerStats, key);
                   const specific = career.specificXpPools[key] ?? 0;
-                  const canAfford = !info.maxed && specific + career.xpBank >= info.cost;
+                  const canAfford =
+                    !info.maxed &&
+                    Number.isFinite(info.cost) &&
+                    specific + career.xpBank >= info.cost;
                   const curVal =
                     key === 'personalCda'
                       ? career.playerStats.personalCda.toFixed(3)
@@ -865,7 +878,9 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                                 : 'bg-[#1A2234] border-[#2C3B59] text-slate-400 cursor-not-allowed'
                           }`}
                         >
-                          {info.maxed ? 'MAXED' : `${stepLabel} · ${info.cost} XP`}
+                          {info.maxed || !Number.isFinite(info.cost)
+                            ? 'MAX'
+                            : `${stepLabel} · ${info.cost} XP`}
                         </button>
                       </div>
                     </div>

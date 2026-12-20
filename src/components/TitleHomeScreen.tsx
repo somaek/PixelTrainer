@@ -137,17 +137,17 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
     savedEventsCount > 0 || hasUnsavedFitBackup || recentFitBackupsCount > 0;
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#121824] flex flex-col items-center justify-center p-3 sm:p-5 overflow-y-auto cp-scrollbar">
+    <div className="fixed inset-0 z-50 bg-[#121824] flex flex-col items-center p-2.5 sm:p-4 overflow-y-auto overscroll-contain cp-scrollbar">
       {/* Subtle 16-bit pixel grid backdrop */}
       <div className="absolute inset-0 opacity-20 bg-[radial-gradient(#00E5FF_1px,transparent_1px)] [background-size:28px_28px] pointer-events-none" />
 
       {/* Main Retro Arcade Cabinet Frame */}
-      <div className="max-w-5xl w-full bg-[#121824] border-3 border-[#2C3B59] shadow-[6px_6px_0px_#070B14] relative z-10 my-auto overflow-hidden">
+      <div className="max-w-5xl w-full shrink-0 bg-[#121824] border-3 border-[#2C3B59] shadow-[6px_6px_0px_#070B14] relative z-10 my-auto overflow-x-hidden">
         <div className="racing-stripe-bar" />
 
-        <div className="p-4 sm:p-5 relative">
+        <div className="p-3 sm:p-4 relative">
           {/* Top Utility Bar: Graphics Preset (left) + Google Sign-In / How to Play / Privacy Policy (right) */}
-          <div className="flex flex-wrap items-center justify-between gap-2.5 pb-3 mb-2 border-b border-[#2C3B59]/70">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 mb-1.5 border-b border-[#2C3B59]/70">
             <div className="flex items-center gap-2">
               {onChangeGraphicsPreset && (
                 <div className="flex items-center gap-1.5">
@@ -276,24 +276,24 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
           </div>
 
           {/* Centerpiece Pixel-Art Logo Showcase */}
-          <div className="text-center mb-4 pt-1 relative">
+          <div className="text-center mb-2.5 pt-0.5 relative">
             <h1 className="sr-only">Chasse Patate: World Tour Racing</h1>
-            <div className="relative mx-auto max-w-[440px] py-1 px-2 flex flex-col items-center">
+            <div className="relative mx-auto max-w-[420px] py-0.5 px-2 flex flex-col items-center">
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-x-10 inset-y-3 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,215,0,0.14)_0%,rgba(0,229,255,0.06)_45%,rgba(18,24,36,0)_75%)]"
+                className="pointer-events-none absolute inset-x-10 inset-y-2 rounded-full bg-[radial-gradient(ellipse_at_center,rgba(255,215,0,0.14)_0%,rgba(0,229,255,0.06)_45%,rgba(18,24,36,0)_75%)]"
               />
               <img
                 src={logoImg}
                 alt="Chasse Patate: World Tour Racing"
                 referrerPolicy="no-referrer"
                 data-testid="title-brand-logo"
-                className="pixelated relative z-10 w-full max-w-[300px] sm:max-w-[360px] md:max-w-[390px] h-auto object-contain select-none drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]"
+                className="pixelated relative z-10 w-auto max-w-[280px] sm:max-w-[330px] max-h-24 sm:max-h-28 xl:max-h-36 object-contain select-none drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]"
               />
             </div>
 
             {/* Men's / Women's Tour Toggle + Training Ride Secondary Action */}
-            <div className="mt-3 flex flex-col items-center gap-2">
+            <div className="mt-2 flex flex-col items-center gap-1.5">
               <div className="flex flex-wrap items-center justify-center gap-3">
                 <div
                   role="group"
@@ -386,10 +386,10 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
             </div>
           </div>
 
-          <div className="checkered-divider opacity-45 mb-4" aria-hidden="true" />
+          <div className="checkered-divider opacity-45 mb-2.5" aria-hidden="true" />
 
           {/* Primary 4 Ride Mode Cards (Unified Dark Navy Arcade Surfaces) */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-3.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mb-2.5">
             {/* 1. SINGLE RACE */}
             <button
               type="button"
@@ -398,10 +398,10 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onStartSingleRace();
               }}
-              className="h-full p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#FF8C00]/80 hover:border-[#FFA040] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(255,140,0,0.2)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
+              className="h-full p-3 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#FF8C00]/80 hover:border-[#FFA040] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(255,140,0,0.2)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
             >
               <div>
-                <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="font-pixel text-[10px] bg-[#121824] text-[#FFA040] border border-[#FF8C00]/55 px-1.5 py-0.5 font-bold uppercase whitespace-nowrap">
                     ONE-DAY CLASSIC
                   </span>
@@ -410,14 +410,14 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     aria-hidden="true"
                   />
                 </div>
-                <h2 className="font-pixel text-lg text-[#FFA040] mb-1.5 leading-tight">
+                <h2 className="font-pixel text-base sm:text-lg text-[#FFA040] mb-1 leading-tight">
                   SINGLE RACE
                 </h2>
-                <p className="font-mono text-[13px] text-slate-300 leading-snug">
+                <p className="font-mono text-xs text-slate-300 leading-snug">
                   Race any GPX stage or classic course — Team Race, World Champs, Nationals, or Elite field.
                 </p>
               </div>
-              <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#FFA040] font-bold">
+              <div className="mt-2.5 pt-2 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#FFA040] font-bold">
                 <span>PICK COURSE</span>
                 <span className="text-base" aria-hidden="true">→</span>
               </div>
@@ -431,10 +431,10 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onStartStageRace();
               }}
-              className="h-full p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#FFD700]/75 hover:border-[#FFD700] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(255,215,0,0.18)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
+              className="h-full p-3 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#FFD700]/75 hover:border-[#FFD700] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(255,215,0,0.18)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
             >
               <div>
-                <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="font-pixel text-[10px] bg-[#121824] text-[#FFD700] border border-[#FFD700]/50 px-1.5 py-0.5 font-bold uppercase whitespace-nowrap">
                     MULTI-STAGE TOUR
                   </span>
@@ -443,14 +443,14 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     aria-hidden="true"
                   />
                 </div>
-                <h2 className="font-pixel text-lg text-[#FFD700] mb-1.5 leading-tight">
+                <h2 className="font-pixel text-base sm:text-lg text-[#FFD700] mb-1 leading-tight">
                   STAGE RACE
                 </h2>
-                <p className="font-mono text-[13px] text-slate-300 leading-snug">
+                <p className="font-mono text-xs text-slate-300 leading-snug">
                   Build or load a multi-stage tour with GC, Sprint &amp; KOM jerseys, overnight fatigue, and customizable squads (default 4 riders/team).
                 </p>
               </div>
-              <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#FFD700] font-bold">
+              <div className="mt-2.5 pt-2 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#FFD700] font-bold">
                 <span>SELECT TOUR</span>
                 <span className="text-base" aria-hidden="true">→</span>
               </div>
@@ -464,10 +464,10 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onStartSeason();
               }}
-              className="h-full p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#00E5FF]/75 hover:border-[#00E5FF] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(0,229,255,0.18)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
+              className="h-full p-3 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 border-[#00E5FF]/75 hover:border-[#00E5FF] shadow-[4px_4px_0px_#070B14] hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(0,229,255,0.18)] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group"
             >
               <div>
-                <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span className="font-pixel text-[10px] bg-[#121824] text-[#00E5FF] border border-[#00E5FF]/50 px-1.5 py-0.5 font-bold uppercase whitespace-nowrap">
                     {activeSeasonsCount > 0
                       ? `${activeSeasonsCount} ACTIVE SEASON${activeSeasonsCount === 1 ? '' : 'S'}`
@@ -478,14 +478,14 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     aria-hidden="true"
                   />
                 </div>
-                <h2 className="font-pixel text-lg text-[#00E5FF] mb-1.5 leading-tight">
+                <h2 className="font-pixel text-base sm:text-lg text-[#00E5FF] mb-1 leading-tight">
                   SEASON
                 </h2>
-                <p className="font-mono text-[13px] text-slate-300 leading-snug">
+                <p className="font-mono text-xs text-slate-300 leading-snug">
                   Lead an 18-team WorldTour season across 6 Classics, 2 Stage Races &amp; the Tour de France with points &amp; fatigue.
                 </p>
               </div>
-              <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#00E5FF] font-bold">
+              <div className="mt-2.5 pt-2 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-[#00E5FF] font-bold">
                 <span>{activeSeasonsCount > 0 ? 'OPEN SEASON' : 'START SEASON'}</span>
                 <span className="text-base" aria-hidden="true">→</span>
               </div>
@@ -499,14 +499,14 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onOpenSavedRides();
               }}
-              className={`h-full p-4 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 shadow-[4px_4px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group ${
+              className={`h-full p-3 bg-[#1A2234] hover:bg-[#222D44] text-left border-3 shadow-[4px_4px_0px_#070B14] hover:translate-x-[2px] hover:translate-y-[2px] transition-all cursor-pointer flex flex-col justify-between group ${
                 hasSavedItems
                   ? 'border-emerald-400/75 hover:border-emerald-400 hover:shadow-[2px_2px_0px_#070B14,0_0_18px_rgba(52,211,153,0.18)]'
                   : 'border-[#3A4D73] hover:border-emerald-400/70 hover:shadow-[2px_2px_0px_#070B14,0_0_16px_rgba(52,211,153,0.14)]'
               }`}
             >
               <div>
-                <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
                   <span
                     className={`font-pixel text-[10px] bg-[#121824] border px-1.5 py-0.5 font-bold uppercase whitespace-nowrap ${
                       hasSavedItems
@@ -527,10 +527,10 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     aria-hidden="true"
                   />
                 </div>
-                <h2 className="font-pixel text-lg text-emerald-300 mb-1.5 leading-tight">
+                <h2 className="font-pixel text-base sm:text-lg text-emerald-300 mb-1 leading-tight">
                   CONTINUE RIDE
                 </h2>
-                <p className="font-mono text-[13px] text-slate-300 leading-snug">
+                <p className="font-mono text-xs text-slate-300 leading-snug">
                   {savedEventsCount > 0
                     ? `Resume ${savedEventsCount} saved stage race${savedEventsCount === 1 ? '' : 's'} or mid-ride event${savedEventsCount === 1 ? '' : 's'}, or manage your recent .FIT backups.`
                     : recentFitBackupsCount > 0
@@ -538,7 +538,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     : 'Open saved Stage Races, Single Races, Training Rides, or access your 5 recent .FIT backups.'}
                 </p>
               </div>
-              <div className="mt-4 pt-2.5 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-emerald-300 font-bold">
+              <div className="mt-2.5 pt-2 border-t border-[#2C3B59] flex items-center justify-between font-pixel text-[11px] text-emerald-300 font-bold">
                 <span>
                   {savedEventsCount > 0
                     ? 'RESUME EVENT'
@@ -555,9 +555,9 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
           {onStartNewCareerInSlot && onOpenCareerHub && (
             <div
               data-testid="home-career-strip"
-              className="mt-3 p-3.5 bg-[#1A2234] border-3 border-[#A855F7]/75 shadow-[4px_4px_0px_#070B14]"
+              className="mt-2.5 mb-2.5 p-2.5 bg-[#1A2234] border-3 border-[#A855F7]/75 shadow-[4px_4px_0px_#070B14]"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                 <div className="flex items-center gap-2">
                   <span className="font-pixel text-[10px] bg-[#121824] text-[#D8B4FE] border border-[#A855F7]/60 px-1.5 py-0.5 font-bold uppercase whitespace-nowrap">
                     RPG PRO CAREER
@@ -567,11 +567,11 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                   </h2>
                 </div>
                 <span className="font-mono text-[11px] text-slate-300">
-                  Grow from Neo-Pro to World Champion across evolving seasons, Z2 discipline, DS Trust &amp; contracts.
+                  Grow from Neo-Pro or take over an existing pro across evolving seasons, Z2 discipline, DS Trust &amp; contracts.
                 </span>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 font-mono">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono">
                 {([0, 1, 2] as CareerSlotIndex[]).map((slotIdx) => {
                   const summary = careerSlotSummaries?.[slotIdx] ?? null;
                   if (!summary) {
@@ -584,7 +584,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                           soundManager.playClick();
                           onStartNewCareerInSlot(slotIdx);
                         }}
-                        className="p-2.5 bg-[#121824] hover:bg-[#222D44] border-2 border-dashed border-[#3A4D73] hover:border-[#D8B4FE] text-left cursor-pointer transition-colors flex items-center justify-between gap-2"
+                        className="p-2 bg-[#121824] hover:bg-[#222D44] border-2 border-dashed border-[#3A4D73] hover:border-[#D8B4FE] text-left cursor-pointer transition-colors flex items-center justify-between gap-2"
                       >
                         <div>
                           <div className="font-pixel text-[10px] text-slate-400">
@@ -604,7 +604,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     <div
                       key={slotIdx}
                       data-testid={`career-slot-card-${slotIdx}`}
-                      className="p-2.5 bg-[#121824] border-2 border-[#A855F7]/60 flex flex-col justify-between gap-2"
+                      className="p-2 bg-[#121824] border-2 border-[#A855F7]/60 flex flex-col justify-between gap-1.5"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
@@ -612,6 +612,11 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                             <span className="text-[10px] font-bold px-1 bg-[#1A2234] border border-[#2C3B59] text-[#00E5FF]">
                               {summary.division === 'women' ? 'W' : 'M'}
                             </span>
+                            {summary.careerOriginMode === 'existing-pro' && (
+                              <span className="text-[9px] font-bold px-1 bg-[#FFD700]/15 border border-[#FFD700]/70 text-[#FFD700]">
+                                PRO
+                              </span>
+                            )}
                             <span className="text-xs font-bold text-white truncate">
                               {summary.playerName}
                             </span>
@@ -674,7 +679,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
           {/* Secondary Utility Strip: Garage & Tools (Routes · Pro Riders · BLE & CP Curve · Race History) */}
           <div
             data-testid="title-utility-strip"
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 font-mono"
+            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 font-mono"
           >
             {/* Routes / GPX Studio */}
             <button
@@ -684,7 +689,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onOpenRoutes();
               }}
-              className="px-3 py-2.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer"
+              className="px-2.5 py-2 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#00E5FF] shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2 transition-colors cursor-pointer"
             >
               <div className="min-w-0">
                 <div className="font-pixel text-[11px] text-[#00E5FF] flex items-center gap-1.5 whitespace-nowrap">
@@ -706,7 +711,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onOpenRiders();
               }}
-              className="px-3 py-2.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#FF8C00] shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer"
+              className="px-2.5 py-2 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#FF8C00] shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2 transition-colors cursor-pointer"
             >
               <div className="min-w-0">
                 <div className="font-pixel text-[11px] text-[#FFA040] flex items-center gap-1.5 whitespace-nowrap">
@@ -734,7 +739,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onOpenTrainerSetup();
               }}
-              className={`px-3 py-2.5 bg-[#1A2234] hover:bg-[#222D44] border-2 shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+              className={`px-2.5 py-2 bg-[#1A2234] hover:bg-[#222D44] border-2 shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                 isTrainerConnected
                   ? 'border-emerald-500/80 hover:border-emerald-400'
                   : 'border-[#00E5FF]/55 hover:border-[#FFD700]'
@@ -762,7 +767,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                 soundManager.playClick();
                 onOpenRaceHistory();
               }}
-              className={`px-3 py-2.5 bg-[#1A2234] hover:bg-[#222D44] border-2 shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
+              className={`px-2.5 py-2 bg-[#1A2234] hover:bg-[#222D44] border-2 shadow-[2px_2px_0px_#070B14] text-left flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                 trainerHistoryCount > 0
                   ? 'border-[#FFD700]/65 hover:border-[#FFD700]'
                   : 'border-[#2C3B59] hover:border-[#FFD700]'

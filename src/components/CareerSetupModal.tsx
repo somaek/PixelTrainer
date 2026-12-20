@@ -4,18 +4,22 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { Award, Shield, X, Zap } from 'lucide-react';
+import { Award, Search, Shield, UserCheck, UserPlus, X, Zap } from 'lucide-react';
 import {
   computeCareerRiderRating,
   getEffectiveCda,
   getMinHealthyWeightKg,
+  getStatUpgradeCost,
   toTourDivision,
   type Division,
 } from '../career/careerProgression.ts';
 import {
   classifyTeamTiers,
+  createExistingProCareer,
   createNewCareer,
+  getExistingProPreviewList,
   materializeWorldRoster,
+  type CareerOriginMode,
   type CareerOriginTier,
   type CareerSaveState,
   type TeamTier,
@@ -42,6 +46,8 @@ interface CareerSetupModalProps {
   onConfirmNewCareer: (slotIndex: CareerSlotIndex, state: CareerSaveState) => void;
   onClose: () => void;
 }
+
+type ArchetypeFilter = 'all' | 'u23' | 'domestique' | 'veteran';
 
 const PHENOTYPES: ProRiderDefinition['phenotype'][] = [
   'All-Rounder',
@@ -86,6 +92,19 @@ const ORIGIN_OPTIONS: Array<{
   },
 ];
 
+function formatRoleLabel(role: string): string {
+  switch (role) {
+    case 'leader':
+      return 'Team Captain (L1)';
+    case 'secondary-leader':
+      return 'Co-Leader (L2)';
+    case 'third-leader':
+      return 'Protected (L3)';
+    default:
+      return 'Domestique';
+  }
+}
+
 export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
   isOpen,
   slotIndex,
@@ -93,6 +112,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
   onConfirmNewCareer,
   onClose,
 }) => {
+  const [setupMode, setSetupMode] = useState<CareerOriginMode>('custom');
   const [division, setDivision] = useState<Division>(initialDivision);
   const [playerName, setPlayerName] = useState<string>('');
   const [nationality, setNationality] = useState<string>('USA');
@@ -101,6 +121,13 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
   const [heightCm, setHeightCm] = useState<number>(initialDivision === 'women' ? 168 : 178);
   const [weightKg, setWeightKg] = useState<number>(initialDivision === 'women' ? 58 : 68);
   const [selectedTeam, setSelectedTeam] = useState<string>('');
+
+  // Existing Pro browser state
+  const [proSearch, setProSearch] = useState<string>('');
+  const [proTierFilter, setProTierFilter] = useState<'all' | TeamTier>('all');
+  const [proPhenotypeFilter, setProPhenotypeFilter] = useState<'all' | ProRiderDefinition['phenotype']>('all');
+  const [proArchetypeFilter, setProArchetypeFilter] = useState<ArchetypeFilter>('all');
+  const [selectedProId, setSelectedProId] = useState<string>('');
 
   const nationalityCodes = useMemo(() => {
     const merged = { ...NATIONALITY_FLAGS, ...WOMENS_EXTRA_NATIONALITY_FLAGS };
@@ -135,7 +162,36 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
     return undefined;
   }, [selectedTeam, eligibleTeams]);
 
-  const previewCareer = useMemo(() => {
+  const proPreviewList = useMemo(
+    () => getExistingProPreviewList(division, baseRoster, 2026),
+    [division, baseRoster]
+  );
+
+  const filteredPros = useMemo(() => {
+    const q = proSearch.trim().toLowerCase();
+    return proPreviewList.filter((item) => {
+      if (proTierFilter !== 'all' && item.teamTier !== proTierFilter) return false;
+      if (proPhenotypeFilter !== 'all' && item.phenotype !== proPhenotypeFilter) return false;
+      if (proArchetypeFilter === 'u23' && item.age > 23) return false;
+      if (proArchetypeFilter === 'domestique' && item.teamRank < 4) return false;
+      if (proArchetypeFilter === 'veteran' && item.age < 32) return false;
+      if (q) {
+        const hay = `${item.name} ${item.team} ${item.nationality}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [proPreviewList, proSearch, proTierFilter, proPhenotypeFilter, proArchetypeFilter]);
+
+  const effectiveSelectedProPreview = useMemo(() => {
+    if (selectedProId) {
+      const exact = proPreviewList.find((p) => p.id === selectedProId);
+      if (exact) return exact;
+    }
+    return filteredPros[0] ?? proPreviewList[0] ?? null;
+  }, [selectedProId, proPreviewList, filteredPros]);
+
+  const customPreviewCareer = useMemo(() => {
     return createNewCareer({
       slotId: `career-slot-${slotIndex}`,
       division,
@@ -162,12 +218,33 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
     effectiveSelectedTeam,
   ]);
 
+  const existingProPreviewCareer = useMemo(() => {
+    if (setupMode !== 'existing-pro' || !effectiveSelectedProPreview) return null;
+    try {
+      return createExistingProCareer({
+        slotId: `career-slot-${slotIndex}`,
+        division,
+        riderId: effectiveSelectedProPreview.id,
+        baseRoster,
+        startYear: 2026,
+      });
+    } catch {
+      return null;
+    }
+  }, [setupMode, effectiveSelectedProPreview, slotIndex, division, baseRoster]);
+
+  const previewCareer =
+    setupMode === 'existing-pro' && existingProPreviewCareer
+      ? existingProPreviewCareer
+      : customPreviewCareer;
+
   const previewDerived = useMemo(
     () => computeCareerRiderRating(previewCareer.playerStats),
     [previewCareer]
   );
   const previewEffectiveCda = getEffectiveCda(previewCareer.playerStats);
   const minHealthyKg = getMinHealthyWeightKg(previewCareer.playerStats);
+  const previewAeroCost = getStatUpgradeCost(previewCareer.playerStats, 'personalCda');
   const previewPalette = getTeamPalette(previewCareer.currentTeam, toTourDivision(division));
 
   if (!isOpen) return null;
@@ -179,24 +256,34 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
     setHeightCm(next === 'women' ? 168 : 178);
     setWeightKg(next === 'women' ? 58 : 68);
     setSelectedTeam('');
+    setSelectedProId('');
   };
 
   const handleConfirm = () => {
     soundManager.playClick();
     const tourDiv = toTourDivision(division);
-    const created = createNewCareer({
-      slotId: `career-slot-${slotIndex}`,
-      division,
-      playerName: playerName.trim() || (division === 'women' ? 'New Pro' : 'New Pro'),
-      nationality,
-      phenotype,
-      originTier,
-      heightCm,
-      weightKg,
-      baseRoster,
-      startingTeam: effectiveSelectedTeam,
-      startYear: 2026,
-    });
+    const created =
+      setupMode === 'existing-pro' && effectiveSelectedProPreview
+        ? createExistingProCareer({
+            slotId: `career-slot-${slotIndex}`,
+            division,
+            riderId: effectiveSelectedProPreview.id,
+            baseRoster,
+            startYear: 2026,
+          })
+        : createNewCareer({
+            slotId: `career-slot-${slotIndex}`,
+            division,
+            playerName: playerName.trim() || 'New Pro',
+            nationality,
+            phenotype,
+            originTier,
+            heightCm,
+            weightKg,
+            baseRoster,
+            startingTeam: effectiveSelectedTeam,
+            startYear: 2026,
+          });
     const liveRoster = materializeWorldRoster(baseRoster, created.worldRosterOverlay, created);
     const calendar = buildDefaultSeasonCalendar(tourDiv);
     const schedule = buildCareerSeasonSchedule(created, liveRoster, calendar);
@@ -229,10 +316,10 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
         <div className="px-4 py-3 bg-[#1A2234] border-b-2 border-[#2C3B59] flex items-center justify-between gap-3">
           <div>
             <div className="font-pixel text-[10px] text-[#00E5FF] uppercase tracking-wider">
-              ★ CAREER SLOT {slotIndex + 1} · NEW PRO CONTRACT ★
+              ★ CAREER SLOT {slotIndex + 1} · {setupMode === 'existing-pro' ? 'EXISTING PRO TAKEOVER' : 'NEW PRO CONTRACT'} ★
             </div>
             <h2 className="font-pixel text-base sm:text-lg text-[#FFD700]">
-              CREATE YOUR RIDER
+              {setupMode === 'existing-pro' ? 'TAKE OVER EXISTING PRO' : 'CREATE YOUR RIDER'}
             </h2>
           </div>
           <button
@@ -248,10 +335,46 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
           </button>
         </div>
 
+        {/* Mode Segmented Toggle */}
+        <div className="px-4 py-2 bg-[#0F1521] border-b-2 border-[#2C3B59] flex items-center gap-2 font-mono">
+          <button
+            type="button"
+            data-testid="career-setup-tab-custom"
+            onClick={() => {
+              soundManager.playClick();
+              setSetupMode('custom');
+            }}
+            className={`flex-1 py-2 px-3 border-2 font-pixel text-[11px] flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              setupMode === 'custom'
+                ? 'bg-[#FFD700] text-[#121824] border-[#FFF3A0]'
+                : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#FFD700]/60'
+            }`}
+          >
+            <UserPlus className="w-3.5 h-3.5" />
+            CREATE CUSTOM RIDER
+          </button>
+          <button
+            type="button"
+            data-testid="career-setup-tab-existing-pro"
+            onClick={() => {
+              soundManager.playClick();
+              setSetupMode('existing-pro');
+            }}
+            className={`flex-1 py-2 px-3 border-2 font-pixel text-[11px] flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+              setupMode === 'existing-pro'
+                ? 'bg-[#00E5FF] text-[#121824] border-[#7DF9FF]'
+                : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]/60'
+            }`}
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            TAKE OVER EXISTING PRO
+          </button>
+        </div>
+
         {/* Body */}
         <div className="p-4 sm:p-5 overflow-y-auto cp-scrollbar grid grid-cols-1 lg:grid-cols-5 gap-4 font-mono">
-          {/* Left Form (3 cols) */}
-          <div className="lg:col-span-3 space-y-4">
+          {/* Left Form / Browser (3 cols) */}
+          <div className="lg:col-span-3 space-y-3.5">
             {/* Division */}
             <div className="flex items-center gap-2">
               <button
@@ -277,6 +400,188 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                 WOMEN&apos;S WORLDTOUR
               </button>
             </div>
+
+            {setupMode === 'existing-pro' ? (
+              <div className="space-y-3" data-testid="existing-pro-browser">
+                {/* Search */}
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={proSearch}
+                    onChange={(e) => setProSearch(e.target.value)}
+                    placeholder="Search rider, team, or country..."
+                    className="w-full pl-9 pr-3 py-2 bg-[#1A2234] border-2 border-[#2C3B59] focus:border-[#00E5FF] text-white text-sm outline-none"
+                  />
+                </div>
+
+                {/* Tier + Archetype Chips */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                  {(['all', 1, 2, 3] as const).map((tierVal) => {
+                    const active = proTierFilter === tierVal;
+                    return (
+                      <button
+                        key={String(tierVal)}
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setProTierFilter(tierVal);
+                        }}
+                        className={`px-2 py-1 border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#00E5FF] text-[#121824] border-[#7DF9FF]'
+                            : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-slate-400'
+                        }`}
+                      >
+                        {tierVal === 'all' ? 'All Tiers' : `Tier ${tierVal}`}
+                      </button>
+                    );
+                  })}
+                  <span className="text-slate-600 px-0.5">|</span>
+                  {(
+                    [
+                      ['all', 'All Ages/Roles'],
+                      ['u23', 'U23 Prospect (≤23)'],
+                      ['domestique', 'Domestique (Rank 4+)'],
+                      ['veteran', 'Veteran (32+)'],
+                    ] as const
+                  ).map(([val, label]) => {
+                    const active = proArchetypeFilter === val;
+                    return (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setProArchetypeFilter(val);
+                        }}
+                        className={`px-2 py-1 border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#FFD700] text-[#121824] border-[#FFF3A0]'
+                            : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-slate-400'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Phenotype Chips */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playClick();
+                      setProPhenotypeFilter('all');
+                    }}
+                    className={`px-2 py-1 border cursor-pointer transition-colors ${
+                      proPhenotypeFilter === 'all'
+                        ? 'bg-[#A855F7] text-white border-[#D8B4FE]'
+                        : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-slate-400'
+                    }`}
+                  >
+                    All Phenotypes
+                  </button>
+                  {PHENOTYPES.map((p) => {
+                    const active = proPhenotypeFilter === p;
+                    return (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setProPhenotypeFilter(p);
+                        }}
+                        className={`px-2 py-1 border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[#A855F7] text-white border-[#D8B4FE]'
+                            : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-slate-400'
+                        }`}
+                      >
+                        {p}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Count line */}
+                <div className="flex items-center justify-between text-[10px] text-slate-400">
+                  <span>
+                    Showing <b className="text-white">{filteredPros.length}</b> of {proPreviewList.length} pros
+                  </span>
+                  <span>Sorted by rating</span>
+                </div>
+
+                {/* Scrollable Rider List */}
+                <div className="max-h-[340px] overflow-y-auto cp-scrollbar border-2 border-[#2C3B59] bg-[#0F1521] divide-y divide-[#1E293B]">
+                  {filteredPros.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-slate-400">
+                      No riders match your filters. Try clearing search or chips.
+                    </div>
+                  ) : (
+                    filteredPros.map((item) => {
+                      const selected = effectiveSelectedProPreview?.id === item.id;
+                      const pal = getTeamPalette(item.team, toTourDivision(division));
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            soundManager.playClick();
+                            setSelectedProId(item.id);
+                          }}
+                          className={`w-full px-3 py-2 text-left flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                            selected
+                              ? 'bg-[#00E5FF]/15 border-l-4 border-l-[#00E5FF]'
+                              : 'hover:bg-[#1A2234]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="w-3.5 h-3.5 border border-white/80 shrink-0"
+                              style={{ backgroundColor: pal.jersey }}
+                            />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-white truncate">
+                                {getCountryFlag(item.nationality)} {item.name}
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {item.team}{' '}
+                                <span className="text-[#00E5FF] font-bold">T{item.teamTier}</span>
+                                {' · '}
+                                <span>Age {item.age}</span>
+                                {' · '}
+                                <span>{item.phenotype}</span>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 text-right">
+                            <div className="text-[10px] text-slate-300 tabular-nums">
+                              <span
+                                className={`px-1 py-0.5 border font-bold ${
+                                  item.teamRank === 1
+                                    ? 'bg-[#FFD700]/15 border-[#FFD700]/60 text-[#FFD700]'
+                                    : item.teamRank <= 3
+                                      ? 'bg-[#00E5FF]/10 border-[#00E5FF]/50 text-[#00E5FF]'
+                                      : 'bg-[#121824] border-[#2C3B59] text-slate-300'
+                                }`}
+                              >
+                                #{item.teamRank}
+                              </span>
+                            </div>
+                            <div className="font-pixel text-[11px] text-[#FFD700] tabular-nums w-12">
+                              {item.rating.toFixed(1)}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-4">
 
             {/* Name & Nationality */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -425,6 +730,8 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                 ))}
               </select>
             </label>
+              </div>
+            )}
           </div>
 
           {/* Right Live Preview Card (2 cols) */}
@@ -438,7 +745,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                   />
                   <div className="min-w-0">
                     <div className="font-pixel text-xs text-white truncate">
-                      {getCountryFlag(nationality)} {previewCareer.playerName}
+                      {getCountryFlag(previewCareer.nationality)} {previewCareer.playerName}
                     </div>
                     <div className="text-[11px] text-slate-300 truncate">
                       {previewCareer.currentTeam}
@@ -458,8 +765,18 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                   AGE {previewCareer.age}
                 </span>
                 <span className="px-1.5 py-0.5 bg-[#121824] border border-[#2C3B59] text-slate-300">
-                  {phenotype.toUpperCase()}
+                  {previewCareer.phenotype.toUpperCase()}
                 </span>
+                {setupMode === 'existing-pro' && previewAeroCost.maxed && (
+                  <span className="px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-400/70 text-emerald-300">
+                    Personal Aero: MAX
+                  </span>
+                )}
+                {setupMode === 'existing-pro' && previewCareer.hallOfFameEligible && (
+                  <span className="px-1.5 py-0.5 bg-[#FFD700]/15 border border-[#FFD700]/70 text-[#FFD700]">
+                    Veteran Last Dance · HoF Eligible
+                  </span>
+                )}
               </div>
 
               <div className="grid grid-cols-2 gap-2 mb-3 text-xs">
@@ -502,6 +819,15 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
               </div>
 
               <div className="bg-[#121824] border border-[#2C3B59] p-2.5 text-xs space-y-1.5">
+                {setupMode === 'existing-pro' && effectiveSelectedProPreview && (
+                  <div className="flex items-center justify-between gap-2 pb-1.5 mb-1 border-b border-[#2C3B59]">
+                    <span className="text-slate-400">Team Standing</span>
+                    <span className="text-[#FFD700] font-bold text-right">
+                      #{effectiveSelectedProPreview.teamRank} of {effectiveSelectedProPreview.teamSize} ·{' '}
+                      {formatRoleLabel(effectiveSelectedProPreview.startingRole)}
+                    </span>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 flex items-center gap-1">
                     <Shield className="w-3.5 h-3.5 text-[#00E5FF]" /> Starting DS Trust
@@ -512,23 +838,41 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 flex items-center gap-1">
-                    <Award className="w-3.5 h-3.5 text-[#FFD700]" /> Healthy Weight Floor
+                    <Award className="w-3.5 h-3.5 text-[#FFD700]" />
+                    {setupMode === 'existing-pro' ? 'Weight / Height' : 'Healthy Weight Floor'}
                   </span>
                   <span className="text-slate-200 font-bold tabular-nums">
-                    {minHealthyKg} kg
+                    {setupMode === 'existing-pro'
+                      ? `${previewCareer.playerStats.weightKg.toFixed(1)} kg · ${previewCareer.playerStats.heightCm} cm`
+                      : `${minHealthyKg} kg`}
                   </span>
                 </div>
+                {setupMode === 'existing-pro' && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">Starting Reputation</span>
+                    <span className="text-[#D8B4FE] font-bold tabular-nums">
+                      {previewCareer.reputation}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
 
             <button
               type="button"
               data-testid="career-setup-confirm-btn"
+              disabled={setupMode === 'existing-pro' && !effectiveSelectedProPreview}
               onClick={handleConfirm}
-              className="mt-4 w-full py-3 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-pixel text-xs font-bold border-2 border-[#FFF3A0] shadow-[3px_3px_0px_#070B14] cursor-pointer flex items-center justify-center gap-2 transition-colors"
+              className={`mt-4 w-full py-3 font-pixel text-xs font-bold border-2 shadow-[3px_3px_0px_#070B14] flex items-center justify-center gap-2 transition-colors ${
+                setupMode === 'existing-pro' && !effectiveSelectedProPreview
+                  ? 'bg-[#1A2234] text-slate-500 border-[#2C3B59] cursor-not-allowed'
+                  : 'bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] border-[#FFF3A0] cursor-pointer'
+              }`}
             >
               <Zap className="w-4 h-4" />
-              SIGN CONTRACT &amp; START 2026
+              {setupMode === 'existing-pro' && effectiveSelectedProPreview
+                ? `TAKE OVER ${effectiveSelectedProPreview.name.split(' ')[0].toUpperCase()} & START 2026`
+                : 'SIGN CONTRACT & START 2026'}
             </button>
           </div>
         </div>

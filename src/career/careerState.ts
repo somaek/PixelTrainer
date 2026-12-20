@@ -14,11 +14,19 @@ import {
   type RiderProgressionStats,
   type StatKey,
 } from './careerProgression.ts';
-import { calculateCompoundScore, calculateRiderRating } from '../game/roster.ts';
+import {
+  calculateCompoundScore,
+  calculateRiderRating,
+  getProRiderSprintPower,
+  resolveRiderWPrimeJoules,
+} from '../game/roster.ts';
+import { getRiderHeightCm } from '../game/riderPhysique.ts';
 import type { ProRiderDefinition } from '../game/rosterData.ts';
 import type { SeasonSaveData, StageRaceSaveData, StageRaceTeamRole } from '../game/types.ts';
 
 export type SeasonState = SeasonSaveData;
+
+export type CareerOriginMode = 'custom' | 'existing-pro';
 
 export type CareerOriginTier =
   | 'continental_neopro'
@@ -166,6 +174,7 @@ export interface CareerSaveState {
   nationality: string;
   phenotype: ProRiderDefinition['phenotype'];
   age: number;
+  careerOriginMode?: CareerOriginMode;
   originTier: CareerOriginTier;
   currentTeam: string;
   currentTeamTier: TeamTier;
@@ -202,6 +211,44 @@ export interface CreateNewCareerInput {
   baseRoster: ProRiderDefinition[];
   startingTeam?: string;
   startYear?: number;
+}
+
+export interface ExistingProTeamStanding {
+  teamRank: number;
+  teamSize: number;
+  startingDsTrust: number;
+  startingRole: StageRaceTeamRole;
+}
+
+export interface CreateExistingProCareerInput {
+  slotId: string;
+  division: Division;
+  riderId: string;
+  baseRoster: ProRiderDefinition[];
+  startYear?: number;
+}
+
+export interface ExistingProPreviewItem {
+  id: string;
+  name: string;
+  team: string;
+  nationality: string;
+  phenotype: ProRiderDefinition['phenotype'];
+  age: number;
+  teamTier: TeamTier;
+  aeroBonus: number;
+  teamRank: number;
+  teamSize: number;
+  rating: number;
+  criticalPower: number;
+  wPrimeJoules: number;
+  maxSprintPower: number;
+  weightKg: number;
+  heightCm: number;
+  effectiveCda: number;
+  startingDsTrust: number;
+  startingRole: StageRaceTeamRole;
+  hallOfFameEligible: boolean;
 }
 
 export type PlayerRosterProjection = Pick<
@@ -260,10 +307,12 @@ export function seedUniformRosterAgesIfNeeded(
     const rating =
       typeof rider.rating === 'number' && Number.isFinite(rider.rating) && rider.rating > 0
         ? rider.rating
-        : 70;
+        : calculateRiderRating(rider).rating;
     const normRating = clamp((rating - 64) / 24, 0, 1);
     const center = 24.5 + normRating * 2.0;
-    const seededAge = Math.round(clamp(center + (u - 0.5) * 21, 19, 34));
+    const minAge = rating >= 85 ? 24 : 19;
+    const maxAge = rating >= 85 ? 31 : 34;
+    const seededAge = Math.round(clamp(center + (u - 0.5) * 21, minAge, maxAge));
     if (seededAge !== rider.age) {
       deltas[rider.id] = { age: seededAge };
     }
@@ -535,6 +584,7 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
     nationality: input.nationality.toUpperCase().trim() || 'USA',
     phenotype: input.phenotype,
     age: originCfg.startingAge,
+    careerOriginMode: 'custom',
     originTier: input.originTier,
     currentTeam,
     currentTeamTier: teamInfo.tier,
@@ -571,6 +621,313 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
     updatedAt: Date.now(),
     lastOffSeasonNews: null,
   };
+}
+
+function resolveTourDivForPro(
+  pro: Pick<ProRiderDefinition, 'id'>,
+  division?: Division
+) {
+  if (division !== undefined) return toTourDivision(division);
+  return pro.id.startsWith('wpro-') || pro.id.startsWith('wregen_')
+    ? 'womens'
+    : 'mens';
+}
+
+function computeStartingDsTrustFromRank(
+  teamRank: number,
+  teamSize: number,
+  riderRating: number,
+  leaderRating: number,
+  runnerUpRating: number
+): number {
+  if (teamRank === 1) {
+    const gapOverSecond = Math.max(0, leaderRating - runnerUpRating);
+    const gapScore = clamp(gapOverSecond / 8, 0, 1) * 6;
+    const ratingScore = clamp((riderRating - 72) / 22, 0, 1) * 4;
+    return Math.round(clamp(75 + gapScore + ratingScore, 75, 85));
+  }
+  if (teamRank === 2) {
+    const closenessToLeader = clamp(1 - Math.max(0, leaderRating - riderRating) / 14, 0, 1);
+    return Math.round(clamp(55 + closenessToLeader * 7, 55, 62));
+  }
+  if (teamRank === 3) {
+    const closenessToLeader = clamp(1 - Math.max(0, leaderRating - riderRating) / 16, 0, 1);
+    return Math.round(clamp(48 + closenessToLeader * 6, 48, 54));
+  }
+  if (teamRank <= 6) {
+    // Rank 4 -> ~40-42, Rank 5 -> ~35-38, Rank 6 -> ~30-33
+    const pos = teamRank - 4; // 0, 1, 2
+    const base = 42 - pos * 5;
+    const closeness = clamp(1 - Math.max(0, leaderRating - riderRating) / 24, 0, 1);
+    return Math.round(clamp(base - 2 + closeness * 2, 30, 42));
+  }
+  // Rank 7+ -> 18..28
+  const span = Math.max(6, Math.max(teamSize, 14) - 7);
+  const t = clamp((teamRank - 7) / span, 0, 1);
+  return Math.round(clamp(28 - t * 10, 18, 28));
+}
+
+function inferOriginTierForExistingPro(
+  teamTier: TeamTier,
+  rating: number
+): CareerOriginTier {
+  if (teamTier === 1 || rating >= 80) return 'established_pro';
+  if (teamTier === 2 || rating >= 72) return 'worldtour_prospect';
+  return 'continental_neopro';
+}
+
+function computeInitialReputationFromRating(rating: number): number {
+  return clamp(Math.round(15 + ((rating - 65) / 27) * 78), 10, 95);
+}
+
+/**
+ * Ranks all riders on `pro.team` by derived rating and maps the selected pro's
+ * 1-based team rank to realistic Day-1 DS Trust and starting role.
+ */
+export function deriveExistingProTeamStanding(
+  pro: ProRiderDefinition,
+  baseRoster: ReadonlyArray<ProRiderDefinition>,
+  division?: Division
+): ExistingProTeamStanding {
+  const tourDiv = resolveTourDivForPro(pro, division);
+  const teammates = baseRoster.filter((r) => r.team === pro.team);
+  if (!teammates.some((r) => r.id === pro.id)) {
+    teammates.push(pro);
+  }
+
+  const ranked = teammates
+    .map((r) => ({
+      rider: r,
+      rating: calculateRiderRating(r, tourDiv).rating,
+    }))
+    .sort((a, b) => {
+      if (b.rating !== a.rating) return b.rating - a.rating;
+      if (b.rider.criticalPower !== a.rider.criticalPower) {
+        return b.rider.criticalPower - a.rider.criticalPower;
+      }
+      return a.rider.id.localeCompare(b.rider.id);
+    });
+
+  const idx = ranked.findIndex((entry) => entry.rider.id === pro.id);
+  const teamRank = idx >= 0 ? idx + 1 : ranked.length;
+  const teamSize = ranked.length;
+  const leaderRating = ranked[0]?.rating ?? calculateRiderRating(pro, tourDiv).rating;
+  const runnerUpRating = ranked[1]?.rating ?? leaderRating;
+  const riderRating = idx >= 0 ? ranked[idx].rating : leaderRating;
+
+  const startingDsTrust = computeStartingDsTrustFromRank(
+    teamRank,
+    teamSize,
+    riderRating,
+    leaderRating,
+    runnerUpRating
+  );
+
+  return {
+    teamRank,
+    teamSize,
+    startingDsTrust,
+    startingRole: getStandingRoleTier(startingDsTrust),
+  };
+}
+
+/**
+ * Initializes a Career Mode save taking over an existing pro rider in place
+ * (no duplicate/clone rider, exact Day-1 physics & CdA splitting, and synced uniform-age seeding).
+ */
+export function createExistingProCareer(
+  input: CreateExistingProCareerInput
+): CareerSaveState {
+  const pro = input.baseRoster.find((r) => r.id === input.riderId);
+  if (!pro) {
+    throw new Error(
+      `Existing pro rider "${input.riderId}" not found in ${input.division} roster.`
+    );
+  }
+
+  const seasonYear = input.startYear ?? 2026;
+  const tourDiv = toTourDivision(input.division);
+  const tierMap = classifyTeamTiers(input.baseRoster);
+  const teamInfo: TeamTierInfo = tierMap[pro.team] ?? {
+    tier: 2,
+    avgRating: 72,
+    aeroBonus: TEAM_TIER_AERO_BONUS[2],
+  };
+
+  // Seed uniform-age rosters (e.g. Women's CSV) first, capture the player's seeded age,
+  // then delete their delta so canonical player age lives strictly on CareerSaveState.age.
+  const seededDeltas = seedUniformRosterAgesIfNeeded(
+    input.baseRoster,
+    seasonYear * 131 + (input.division === 'women' ? 7919 : 3571)
+  );
+  const startingAge = seededDeltas[pro.id]?.age ?? pro.age;
+  delete seededDeltas[pro.id];
+
+  const baseProCda =
+    typeof pro.cda === 'number' && Number.isFinite(pro.cda) ? pro.cda : 0.285;
+  // Split real-world CdA into personal + team aero bonus with NO upward clamp to 0.258.
+  const personalCda = Number((baseProCda + teamInfo.aeroBonus).toFixed(4));
+  const weightKg = Number(pro.weightKg.toFixed(1));
+  const heightCm = getRiderHeightCm(pro);
+  const wPrimeJoules = resolveRiderWPrimeJoules(pro);
+  const maxSprintPower = getProRiderSprintPower(pro);
+
+  const playerStats: RiderProgressionStats = {
+    division: input.division,
+    criticalPower: pro.criticalPower,
+    wPrimeJoules,
+    maxSprintPower,
+    weightKg,
+    startingWeightKg: weightKg,
+    heightCm,
+    personalCda,
+    teamAeroBonus: teamInfo.aeroBonus,
+  };
+
+  const derivedRating = calculateRiderRating(pro, tourDiv).rating;
+  const standing = deriveExistingProTeamStanding(pro, input.baseRoster, input.division);
+  const phenoProfile = resolvePhenotypeProfile(pro.phenotype, input.division);
+
+  return {
+    version: 1,
+    slotId: input.slotId,
+    division: input.division,
+    seasonYear,
+    playerRiderId: pro.id,
+    playerName: pro.name,
+    nationality: (pro.nationality || 'USA').toUpperCase().trim(),
+    phenotype: pro.phenotype,
+    age: startingAge,
+    careerOriginMode: 'existing-pro',
+    originTier: inferOriginTierForExistingPro(teamInfo.tier, derivedRating),
+    currentTeam: pro.team,
+    currentTeamTier: teamInfo.tier,
+    contractYearsRemaining: 1,
+    dsTrust: standing.startingDsTrust,
+    reputation: computeInitialReputationFromRating(derivedRating),
+    xpBank: 0,
+    specificXpPools: {
+      criticalPower: 0,
+      wPrimeJoules: 0,
+      maxSprintPower: 0,
+      personalCda: 0,
+      weightKg: 0,
+    },
+    trainingFocus: phenoProfile.defaultTrainingFocus,
+    playerStats,
+    playerFatigue: 0,
+    activeJerseys: [],
+    worldRosterOverlay: {
+      seasonYear,
+      deltas: seededDeltas,
+      regens: [],
+    },
+    activeSeasonState: null,
+    activeCareerStageRace: null,
+    schedule: [],
+    careerHistory: [],
+    pendingContractOffers: null,
+    hallOfFameEligible: startingAge >= 33,
+    retired: false,
+    updatedAt: Date.now(),
+    lastOffSeasonNews: null,
+  };
+}
+
+/**
+ * Lightweight pre-computed preview list for CareerSetupModal so searching and filtering
+ * across all Men's/Women's pros is instantaneous.
+ */
+export function getExistingProPreviewList(
+  division: Division,
+  baseRoster: ReadonlyArray<ProRiderDefinition>,
+  startYear: number = 2026
+): ExistingProPreviewItem[] {
+  const tourDiv = toTourDivision(division);
+  const tierMap = classifyTeamTiers(baseRoster);
+  const seededDeltas = seedUniformRosterAgesIfNeeded(
+    baseRoster,
+    startYear * 131 + (division === 'women' ? 7919 : 3571)
+  );
+
+  // Group & rank every team once
+  const byTeam = new Map<
+    string,
+    Array<{ rider: ProRiderDefinition; rating: number }>
+  >();
+  for (const rider of baseRoster) {
+    const rating = calculateRiderRating(rider, tourDiv).rating;
+    const entry = { rider, rating };
+    const list = byTeam.get(rider.team);
+    if (list) list.push(entry);
+    else byTeam.set(rider.team, [entry]);
+  }
+
+  const previews: ExistingProPreviewItem[] = [];
+  for (const [team, members] of byTeam.entries()) {
+    members.sort((a, b) => {
+      if (b.rating !== a.rating) return b.rating - a.rating;
+      if (b.rider.criticalPower !== a.rider.criticalPower) {
+        return b.rider.criticalPower - a.rider.criticalPower;
+      }
+      return a.rider.id.localeCompare(b.rider.id);
+    });
+
+    const teamInfo: TeamTierInfo = tierMap[team] ?? {
+      tier: 2,
+      avgRating: 72,
+      aeroBonus: TEAM_TIER_AERO_BONUS[2],
+    };
+    const teamSize = members.length;
+    const leaderRating = members[0]?.rating ?? 70;
+    const runnerUpRating = members[1]?.rating ?? leaderRating;
+
+    members.forEach((entry, idx) => {
+      const r = entry.rider;
+      const teamRank = idx + 1;
+      const startingDsTrust = computeStartingDsTrustFromRank(
+        teamRank,
+        teamSize,
+        entry.rating,
+        leaderRating,
+        runnerUpRating
+      );
+      const age = seededDeltas[r.id]?.age ?? r.age;
+      const baseProCda =
+        typeof r.cda === 'number' && Number.isFinite(r.cda) ? r.cda : 0.285;
+      const personalCda = Number((baseProCda + teamInfo.aeroBonus).toFixed(4));
+      const effectiveCda = Number(Math.max(0.245, personalCda - teamInfo.aeroBonus).toFixed(4));
+
+      previews.push({
+        id: r.id,
+        name: r.name,
+        team: r.team,
+        nationality: (r.nationality || 'USA').toUpperCase().trim(),
+        phenotype: r.phenotype,
+        age,
+        teamTier: teamInfo.tier,
+        aeroBonus: teamInfo.aeroBonus,
+        teamRank,
+        teamSize,
+        rating: entry.rating,
+        criticalPower: r.criticalPower,
+        wPrimeJoules: resolveRiderWPrimeJoules(r),
+        maxSprintPower: getProRiderSprintPower(r),
+        weightKg: Number(r.weightKg.toFixed(1)),
+        heightCm: getRiderHeightCm(r),
+        effectiveCda,
+        startingDsTrust,
+        startingRole: getStandingRoleTier(startingDsTrust),
+        hallOfFameEligible: age >= 33,
+      });
+    });
+  }
+
+  previews.sort((a, b) => {
+    if (b.rating !== a.rating) return b.rating - a.rating;
+    return a.name.localeCompare(b.name);
+  });
+  return previews;
 }
 
 function applyDeltaToRider(

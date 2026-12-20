@@ -315,6 +315,7 @@ export function extractCareerSlotsFromBundle(
     if (isValidCareerSaveState(item)) {
       result[i] = {
         ...item,
+        careerOriginMode: item.careerOriginMode ?? 'custom',
         activeCareerStageRace: item.activeCareerStageRace ?? null,
       };
     }
@@ -539,6 +540,7 @@ export function collectLocalCloudSaveBundle(
             if (isValidCareerSaveState(parsedCareers[i])) {
               careerSlots[i] = {
                 ...parsedCareers[i],
+                careerOriginMode: parsedCareers[i].careerOriginMode ?? 'custom',
                 activeCareerStageRace: parsedCareers[i].activeCareerStageRace ?? null,
               };
             }
