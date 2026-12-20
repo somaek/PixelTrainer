@@ -4,7 +4,12 @@
  */
 
 import { computeCareerRiderRating, type Division } from './careerProgression.ts';
-import type { CareerOriginMode, CareerSaveState, TeamTier } from './careerState.ts';
+import {
+  sanitizeCareerSkinTone,
+  type CareerOriginMode,
+  type CareerSaveState,
+  type TeamTier,
+} from './careerState.ts';
 import { appHeavyStorage, type StorageLike } from '../game/appStorage.ts';
 
 export const CAREER_SLOT_COUNT = 3;
@@ -76,8 +81,11 @@ function getStorage(storageArg?: StorageLike | null): StorageLike | null {
 }
 
 export function normalizeCareerSaveState(raw: CareerSaveState): CareerSaveState {
+  const sanitizedSkinTone = sanitizeCareerSkinTone(raw.skinTone);
+  const { skinTone: _ignoredSkinTone, ...rest } = raw;
   return {
-    ...raw,
+    ...rest,
+    ...(sanitizedSkinTone ? { skinTone: sanitizedSkinTone } : {}),
     careerOriginMode: raw.careerOriginMode ?? 'custom',
     activeCareerMidRace: raw.activeCareerMidRace ?? null,
     activeCareerStageRace: raw.activeCareerStageRace

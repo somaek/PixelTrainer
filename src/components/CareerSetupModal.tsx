@@ -19,6 +19,7 @@ import {
   createNewCareer,
   getExistingProPreviewList,
   materializeWorldRoster,
+  RIDER_SKIN_TONE_PRESETS,
   type CareerOriginMode,
   type CareerOriginTier,
   type CareerSaveState,
@@ -120,6 +121,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
   const [originTier, setOriginTier] = useState<CareerOriginTier>('continental_neopro');
   const [heightCm, setHeightCm] = useState<number>(initialDivision === 'women' ? 168 : 178);
   const [weightKg, setWeightKg] = useState<number>(initialDivision === 'women' ? 58 : 68);
+  const [skinTone, setSkinTone] = useState<string>(RIDER_SKIN_TONE_PRESETS[2].hex);
   const [selectedTeam, setSelectedTeam] = useState<string>('');
 
   // Existing Pro browser state
@@ -201,6 +203,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
       originTier,
       heightCm,
       weightKg,
+      skinTone,
       baseRoster,
       startingTeam: effectiveSelectedTeam,
       startYear: 2026,
@@ -214,6 +217,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
     originTier,
     heightCm,
     weightKg,
+    skinTone,
     baseRoster,
     effectiveSelectedTeam,
   ]);
@@ -280,6 +284,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
             originTier,
             heightCm,
             weightKg,
+            skinTone,
             baseRoster,
             startingTeam: effectiveSelectedTeam,
             startYear: 2026,
@@ -672,6 +677,43 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                   className="w-full px-3 py-2 bg-[#1A2234] border-2 border-[#2C3B59] focus:border-[#00E5FF] text-white text-sm outline-none tabular-nums"
                 />
               </label>
+            </div>
+
+            {/* Skin Tone */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-[11px] text-slate-400 uppercase font-bold">
+                  Skin Tone
+                </span>
+                <span className="text-[11px] text-slate-200 font-bold">
+                  {RIDER_SKIN_TONE_PRESETS.find((p) => p.hex.toLowerCase() === skinTone.toLowerCase())?.label ?? skinTone}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap" role="group" aria-label="Skin tone selector">
+                {RIDER_SKIN_TONE_PRESETS.map((preset) => {
+                  const selected = preset.hex.toLowerCase() === skinTone.toLowerCase();
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`career-setup-skin-${preset.id}`}
+                      title={preset.label}
+                      aria-label={`Skin tone: ${preset.label}`}
+                      aria-pressed={selected}
+                      onClick={() => {
+                        soundManager.playClick();
+                        setSkinTone(preset.hex);
+                      }}
+                      className={`w-7 h-7 rounded-full cursor-pointer transition-transform ${
+                        selected
+                          ? 'ring-2 ring-[#FFD700] ring-offset-2 ring-offset-[#121824] scale-110'
+                          : 'border border-white/25 hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: preset.hex }}
+                    />
+                  );
+                })}
+              </div>
             </div>
 
             {/* Origin Tier */}

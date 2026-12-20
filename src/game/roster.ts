@@ -56,7 +56,7 @@ import {
   applySeasonFatigueToRiders,
   selectSeasonAiTeamSquad,
 } from "./season.ts";
-import { resolveRealisticRiderSkinTone } from "./riderSkinTones.ts";
+import { resolveRiderSkinToneForRender } from "./riderSkinTones.ts";
 import { getRiderHeightCm } from "./riderPhysique.ts";
 
 export const DEFAULT_PLAYER_RIDER_IDS: Record<TourDivision, string> = {
@@ -654,7 +654,7 @@ export function createRiderStateFromPro(
   const cdaBase = resolveRiderCda(pro);
   const ratingInfo = calculateRiderRating(pro, resolvedDivision);
   const teamPalette = getTeamPalette(pro.team, resolvedDivision);
-  const skinTone = resolveRealisticRiderSkinTone(pro);
+  const skinTone = resolveRiderSkinToneForRender(pro);
 
   return {
     id: isPlayer && !preserveProId ? "player" : pro.id,

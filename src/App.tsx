@@ -5903,9 +5903,20 @@ export default function App() {
         Math.max(0, active.stageRaceSave.tour.stages.length - 1)
       );
       const stageRoute = active.stageRaceSave.tour.stages[stageIdx]?.route ?? activeRoute;
+      const resumeSaveData =
+        career.skinTone
+          ? {
+              ...active.stageRaceSave,
+              lockedRoster: active.stageRaceSave.lockedRoster.map((r) =>
+                r.isPlayer || r.id === career.playerRiderId
+                  ? { ...r, skinTone: career.skinTone! }
+                  : r
+              ),
+            }
+          : active.stageRaceSave;
       requestRideLaunch({
         kind: 'resume-stage-race-mid',
-        saveData: active.stageRaceSave,
+        saveData: resumeSaveData,
         route: stageRoute,
         division: tourDiv,
         returnTo: 'career-hub',
@@ -5965,10 +5976,20 @@ export default function App() {
     };
     setCareerTrainingHudSnapshot(null);
     setIsCareerHubOpen(false);
+    const resumeRide = career.skinTone
+      ? {
+          ...mid.raceSnapshot,
+          lockedRoster: mid.raceSnapshot.lockedRoster.map((r) =>
+            r.isPlayer || r.id === career.playerRiderId
+              ? { ...r, skinTone: career.skinTone! }
+              : r
+          ),
+        }
+      : mid.raceSnapshot;
     requestRideLaunch({
       kind: 'resume-single-ride',
-      ride: mid.raceSnapshot,
-      route: mid.raceSnapshot.route,
+      ride: resumeRide,
+      route: resumeRide.route,
       division: tourDiv,
       returnTo: 'career-hub',
     });

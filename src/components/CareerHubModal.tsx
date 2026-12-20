@@ -34,11 +34,13 @@ import {
 } from '../career/careerProgression.ts';
 import {
   materializeWorldRoster,
+  RIDER_SKIN_TONE_PRESETS,
   type CareerSaveState,
   type CareerScheduleItem,
   type CareerSeasonSummary,
   type ContractOffer,
 } from '../career/careerState.ts';
+import { resolveRiderSkinToneForRender } from '../game/riderSkinTones.ts';
 import {
   buildCareerSeasonSchedule,
   evaluateScheduleAction,
@@ -938,6 +940,62 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-400">CONTRACT LEFT</span>
                   <span className="text-white font-bold">{career.contractYearsRemaining} yr</span>
+                </div>
+
+                {/* Appearance / Skin Tone */}
+                <div className="pt-1 border-t border-[#2C3B59]/70">
+                  {(() => {
+                    const currentSkinTone = (
+                      career.skinTone ??
+                      resolveRiderSkinToneForRender({
+                        id: career.playerRiderId,
+                        name: career.playerName,
+                        nationality: career.nationality,
+                      })
+                    ).toLowerCase();
+                    const activePreset = RIDER_SKIN_TONE_PRESETS.find(
+                      (p) => p.hex.toLowerCase() === currentSkinTone
+                    );
+                    return (
+                      <>
+                        <div className="flex items-center justify-between text-[11px] mb-1.5">
+                          <span className="text-slate-400 font-bold">APPEARANCE · SKIN TONE</span>
+                          <span className="text-slate-200 font-bold text-[10px]">
+                            {activePreset?.label ?? currentSkinTone}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Skin tone selector">
+                          {RIDER_SKIN_TONE_PRESETS.map((preset) => {
+                            const selected = preset.hex.toLowerCase() === currentSkinTone;
+                            return (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                data-testid={`career-hub-skin-${preset.id}`}
+                                title={preset.label}
+                                aria-label={`Skin tone: ${preset.label}`}
+                                aria-pressed={selected}
+                                onClick={() => {
+                                  soundManager.playClick();
+                                  onUpdateCareer({
+                                    ...career,
+                                    skinTone: preset.hex,
+                                    updatedAt: Date.now(),
+                                  });
+                                }}
+                                className={`w-6 h-6 rounded-full cursor-pointer transition-transform ${
+                                  selected
+                                    ? 'ring-2 ring-[#FFD700] ring-offset-2 ring-offset-[#1A2234] scale-110'
+                                    : 'border border-white/25 hover:scale-105'
+                                }`}
+                                style={{ backgroundColor: preset.hex }}
+                              />
+                            );
+                          })}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {/* Fatigue */}

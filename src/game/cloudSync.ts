@@ -414,6 +414,7 @@ export function computeCloudBundleRevisionHash(
               c.activeCareerStageRace?.stageRaceSave?.midStageSnapshot?.riders?.[0]?.distance ?? 0,
             activeMidRaceEventId: c.activeCareerMidRace?.eventId ?? null,
             activeMidRaceSavedAt: c.activeCareerMidRace?.savedAt ?? null,
+            ...(c.skinTone ? { skinTone: c.skinTone } : {}),
           }
         : null
     );

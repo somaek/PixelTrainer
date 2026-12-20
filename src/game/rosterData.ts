@@ -20,6 +20,7 @@ export interface ProRiderDefinition {
   rating?: number;
   compoundScore?: number;
   fiveMinutePower?: number;
+  skinTone?: string;
 }
 
 export interface PhenotypeRule {

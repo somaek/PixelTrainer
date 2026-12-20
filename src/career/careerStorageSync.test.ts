@@ -385,3 +385,113 @@ test('1-day activeCareerMidRace and DsExecutionTrackerState round-trip verbatim 
   assert.equal(nextSeason.activeCareerMidRace, null);
   assert.equal(nextSeason.activeCareerStageRace, null);
 });
+
+test('skinTone defaults cleanly, propagates to player RiderState and 3D kit colors without affecting AI, and round-trips through storage & cloudSync', async () => {
+  const THREE = await import('three');
+  const {
+    RIDER_SKIN_TONE_PRESETS,
+    materializeWorldRoster,
+  } = await import('./careerState.ts');
+  const { createRiderStateFromPro } = await import('../game/roster.ts');
+  const { resolveRealisticRiderSkinTone } = await import('../game/riderSkinTones.ts');
+  const { resolveRiderKitColors3D } = await import('../game/render3d/teamKitPalette3d.ts');
+
+  const presetHexes = new Set(RIDER_SKIN_TONE_PRESETS.map((p) => p.hex));
+  assert.ok(RIDER_SKIN_TONE_PRESETS.length >= 6 && RIDER_SKIN_TONE_PRESETS.length <= 8);
+
+  // Default preset when omitted
+  const defaultCareer = createNewCareer({
+    slotId: 'career-slot-0',
+    division: 'men',
+    playerName: 'Default Tone Rider',
+    nationality: 'USA',
+    phenotype: 'All-Rounder',
+    originTier: 'continental_neopro',
+    heightCm: 178,
+    weightKg: 68,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+  assert.ok(defaultCareer.skinTone && presetHexes.has(defaultCareer.skinTone));
+
+  // Explicit skinTone selection
+  const chosenHex = RIDER_SKIN_TONE_PRESETS.find((p) => p.id === 'deep-brown')!.hex;
+  const customCareer = createNewCareer({
+    slotId: 'career-slot-1',
+    division: 'men',
+    playerName: 'Custom Tone Rider',
+    nationality: 'NED',
+    phenotype: 'Sprinter',
+    originTier: 'worldtour_prospect',
+    heightCm: 182,
+    weightKg: 75,
+    skinTone: chosenHex,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+  assert.equal(customCareer.skinTone, chosenHex);
+
+  // materializeWorldRoster -> createRiderStateFromPro -> resolveRiderKitColors3D
+  const liveRoster = materializeWorldRoster(PRO_ROSTER, customCareer.worldRosterOverlay, customCareer);
+  const playerDef = liveRoster.find((r) => r.id === customCareer.playerRiderId)!;
+  const aiDef = liveRoster.find((r) => r.id !== customCareer.playerRiderId)!;
+  assert.equal(playerDef.skinTone, chosenHex);
+  assert.equal(aiDef.skinTone, undefined);
+
+  const playerState = createRiderStateFromPro(playerDef, true, 1, 0, false, true, 'mens');
+  const aiState = createRiderStateFromPro(aiDef, false, 2, 0, false, true, 'mens');
+  assert.equal(playerState.skinTone, chosenHex);
+  assert.equal(aiState.skinTone, resolveRealisticRiderSkinTone(aiDef));
+
+  const makeOut = () => ({
+    jersey: new THREE.Color(),
+    accent: new THREE.Color(),
+    sleeve: new THREE.Color(),
+    bib: new THREE.Color(),
+    helmet: new THREE.Color(),
+    skin: new THREE.Color(),
+    sock: new THREE.Color(),
+  });
+  const playerOut = makeOut();
+  const aiOut = makeOut();
+  resolveRiderKitColors3D(playerState, playerOut);
+  resolveRiderKitColors3D(aiState, aiOut);
+  assert.equal(`#${playerOut.skin.getHexString()}`, chosenHex.toLowerCase());
+  assert.equal(
+    `#${aiOut.skin.getHexString()}`,
+    resolveRealisticRiderSkinTone(aiDef).toLowerCase()
+  );
+
+  // Storage & cloudSync round-trip + revision hash sensitivity
+  const storage = createMemoryStorage();
+  saveCareerSlot(1, customCareer, storage);
+  const reloaded = loadCareerSlots(storage)[1]!;
+  assert.equal(reloaded.skinTone, chosenHex);
+
+  const bundleA = collectLocalCloudSaveBundle(storage);
+  const hashA = computeCloudBundleRevisionHash(bundleA);
+  const altHex = RIDER_SKIN_TONE_PRESETS.find((p) => p.id === 'fair-cool')!.hex;
+  saveCareerSlot(1, { ...reloaded, skinTone: altHex }, storage);
+  const bundleB = collectLocalCloudSaveBundle(storage);
+  const hashB = computeCloudBundleRevisionHash(bundleB);
+  assert.notEqual(hashA, hashB, 'revision hash must reflect skinTone changes');
+
+  const targetStorage = createMemoryStorage();
+  applyCloudSaveBundleToLocalStorage(bundleB, targetStorage);
+  assert.equal(loadCareerSlots(targetStorage)[1]?.skinTone, altHex);
+
+  // Legacy save without skinTone hydrates cleanly
+  const legacyRaw = { ...customCareer } as Record<string, unknown>;
+  delete legacyRaw.skinTone;
+  const legacyStorage = createMemoryStorage();
+  legacyStorage.setItem(CAREER_SLOTS_STORAGE_KEY, JSON.stringify([legacyRaw, null, null]));
+  const legacyLoaded = loadCareerSlots(legacyStorage)[0]!;
+  assert.equal(legacyLoaded.skinTone, undefined);
+  assert.equal(legacyLoaded.playerName, 'Custom Tone Rider');
+
+  const legacyBundle = extractCareerSlotsFromBundle({
+    careerSlots: [legacyRaw as unknown as CareerSaveState, null, null],
+  });
+  assert.equal(legacyBundle[0]?.skinTone, undefined);
+});
+

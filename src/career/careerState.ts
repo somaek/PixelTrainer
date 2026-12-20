@@ -21,12 +21,47 @@ import {
   resolveRiderWPrimeJoules,
 } from '../game/roster.ts';
 import { getRiderHeightCm } from '../game/riderPhysique.ts';
+import {
+  isLegacyCartoonSkinTone,
+  REALISTIC_SKIN_PALETTE,
+  resolveRiderSkinToneForRender,
+} from '../game/riderSkinTones.ts';
 import type { ProRiderDefinition } from '../game/rosterData.ts';
 import type { SavedSingleRideData } from '../game/savedEvents.ts';
 import type { SeasonSaveData, StageRaceSaveData, StageRaceTeamRole } from '../game/types.ts';
 import type { DsExecutionTrackerState } from './dsExecutionGrader.ts';
 
 export type SeasonState = SeasonSaveData;
+
+export interface RiderSkinTonePreset {
+  id: string;
+  label: string;
+  hex: string;
+}
+
+/**
+ * 8 calibrated skin tone presets tuned for Three.js Lambert lighting,
+ * reusing the existing realistic rider palette so custom riders blend seamlessly
+ * with the peloton.
+ */
+export const RIDER_SKIN_TONE_PRESETS: readonly RiderSkinTonePreset[] = [
+  { id: 'fair-cool', label: 'Very Fair', hex: REALISTIC_SKIN_PALETTE.FAIR_COOL },
+  { id: 'fair-warm', label: 'Light', hex: REALISTIC_SKIN_PALETTE.FAIR_WARM },
+  { id: 'light-tan', label: 'Light-Medium', hex: REALISTIC_SKIN_PALETTE.LIGHT_TAN },
+  { id: 'olive', label: 'Medium / Olive', hex: REALISTIC_SKIN_PALETTE.MEDITERRANEAN_OLIVE },
+  { id: 'warm-tan', label: 'Warm Tan', hex: REALISTIC_SKIN_PALETTE.LATIN_WARM_TAN },
+  { id: 'medium-brown', label: 'Medium Brown', hex: REALISTIC_SKIN_PALETTE.MEDIUM_BROWN },
+  { id: 'deep-brown', label: 'Deep Brown', hex: REALISTIC_SKIN_PALETTE.DEEP_BROWN },
+  { id: 'rich-dark', label: 'Rich Dark', hex: REALISTIC_SKIN_PALETTE.DEEP_UMBER },
+] as const;
+
+export function sanitizeCareerSkinTone(hex?: string | null): string | undefined {
+  if (!hex || typeof hex !== 'string') return undefined;
+  const trimmed = hex.trim().toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(trimmed)) return undefined;
+  if (isLegacyCartoonSkinTone(trimmed)) return undefined;
+  return trimmed;
+}
 
 export type CareerOriginMode = 'custom' | 'existing-pro';
 
@@ -191,6 +226,7 @@ export interface CareerSaveState {
   nationality: string;
   phenotype: ProRiderDefinition['phenotype'];
   age: number;
+  skinTone?: string;
   careerOriginMode?: CareerOriginMode;
   originTier: CareerOriginTier;
   currentTeam: string;
@@ -229,6 +265,7 @@ export interface CreateNewCareerInput {
   baseRoster: ProRiderDefinition[];
   startingTeam?: string;
   startYear?: number;
+  skinTone?: string;
 }
 
 export interface ExistingProTeamStanding {
@@ -276,6 +313,7 @@ export type PlayerRosterProjection = Pick<
   | 'nationality'
   | 'phenotype'
   | 'age'
+  | 'skinTone'
   | 'currentTeam'
   | 'playerStats'
 >;
@@ -602,6 +640,7 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
     nationality: input.nationality.toUpperCase().trim() || 'USA',
     phenotype: input.phenotype,
     age: originCfg.startingAge,
+    skinTone: sanitizeCareerSkinTone(input.skinTone) ?? RIDER_SKIN_TONE_PRESETS[2].hex,
     careerOriginMode: 'custom',
     originTier: input.originTier,
     currentTeam,
@@ -817,6 +856,7 @@ export function createExistingProCareer(
     nationality: (pro.nationality || 'USA').toUpperCase().trim(),
     phenotype: pro.phenotype,
     age: startingAge,
+    skinTone: resolveRiderSkinToneForRender(pro),
     careerOriginMode: 'existing-pro',
     originTier: inferOriginTierForExistingPro(teamInfo.tier, derivedRating),
     currentTeam: pro.team,
@@ -1061,6 +1101,7 @@ export function materializeWorldRoster(
       rating: derived.rating,
       compoundScore: derived.compoundScore,
       fiveMinutePower: derived.fiveMinutePower,
+      ...(playerCareer.skinTone ? { skinTone: playerCareer.skinTone } : {}),
     };
 
     const existingIdx = materialized.findIndex(
