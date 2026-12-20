@@ -20,6 +20,7 @@ import {
   isTrainingPacelineState,
 } from '../game/chaingang.ts';
 import { PlayerPullMeterState } from '../game/playerPullRotation.ts';
+import type { EscortFormationMode } from '../career/workoutEscortController.ts';
 
 interface TeamControlSidebarProps {
   riders: RiderState[];
@@ -30,6 +31,8 @@ interface TeamControlSidebarProps {
   domestiqueDsOrder?: DomestiqueDsOrder | null;
   pullMeterState?: PlayerPullMeterState | null;
   chaingangState?: GroupChaingangState | null;
+  careerAdaptiveMode?: 'bot-erg' | 'companion-escort' | null;
+  escortFormationMode?: EscortFormationMode | null;
   bottomOffsetPx?: number;
   embedded?: boolean;
   onSelectControlRider: (riderId: string) => void;
@@ -58,6 +61,8 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   domestiqueDsOrder = null,
   pullMeterState = null,
   chaingangState = null,
+  careerAdaptiveMode = null,
+  escortFormationMode = null,
   bottomOffsetPx = 142,
   embedded = false,
   onSelectControlRider,
@@ -251,7 +256,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           </div>
           <div className="flex items-center gap-1.5 shrink-0 text-[10px] tabular-nums">
             <span className="text-slate-400">
-              {isChaingangRegroup
+              {careerAdaptiveMode
+                ? `${orderedSquad.length}`
+                : isChaingangRegroup
                 ? `${orderedSquad.length} · SINGLE FILE`
                 : isChaingang
                 ? `${orderedSquad.length} · 2-LANE`
@@ -350,7 +357,29 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                 : null
               : null;
 
-            const statusText = isChaingang
+            const isBotErgAdaptive = careerAdaptiveMode === 'bot-erg';
+            const isEscortAdaptive = careerAdaptiveMode === 'companion-escort';
+            const adaptiveStatusText = isBotErgAdaptive
+              ? r.hasFinished
+                ? 'DONE'
+                : !isPlayerRider && r.targetRole === 'pull'
+                ? 'CAPTAIN'
+                : (r.draftBenefit || 0) >= 0.15
+                ? 'DRAFT'
+                : 'WIND'
+              : isEscortAdaptive
+              ? r.hasFinished
+                ? 'DONE'
+                : isPlayerRider
+                ? 'YOU'
+                : escortFormationMode === 'pacer-wheels' || r.targetRole === 'pull'
+                ? 'PACER'
+                : 'ESCORT'
+              : null;
+
+            const statusText = adaptiveStatusText
+              ? adaptiveStatusText
+              : isChaingang
               ? trainingPhaseLabel
               : isGroupRide
               ? isPlayerRider
@@ -389,7 +418,21 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
               : r.targetRole.toUpperCase();
 
             const statusColorClass =
-              sprintTrainBadge === 'FULL GAS' || sprintTrainBadge === 'SPRINT'
+              adaptiveStatusText === 'CAPTAIN'
+                ? 'text-emerald-300 font-bold'
+                : adaptiveStatusText === 'PACER'
+                ? 'text-[#FFD700] font-bold'
+                : adaptiveStatusText === 'ESCORT'
+                ? 'text-[#00E5FF] font-bold'
+                : adaptiveStatusText === 'WIND'
+                ? isPlayerRider
+                  ? 'text-[#FFD700] font-bold'
+                  : 'text-amber-300 font-semibold'
+                : adaptiveStatusText === 'DRAFT'
+                ? isPlayerRider
+                  ? 'text-emerald-300 font-bold'
+                  : 'text-slate-400'
+                : sprintTrainBadge === 'FULL GAS' || sprintTrainBadge === 'SPRINT'
                 ? 'text-amber-300 font-bold'
                 : sprintTrainBadge === 'PEEL'
                 ? 'text-rose-300 font-bold'
@@ -418,7 +461,7 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
             return (
               <button
                 key={r.id}
-                data-phase={trainingPhaseLabel}
+                data-phase={adaptiveStatusText || trainingPhaseLabel}
                 type="button"
                 data-testid={isPlayerRider ? 'teammate-card-player' : `teammate-card-${r.id}`}
                 onClick={() => onSelectControlRider(r.id)}
@@ -438,9 +481,12 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                     ? 'bg-[#FFD700]/12 ring-1 ring-inset ring-[#FFD700]/55'
                     : isRegroupTargetWheel
                     ? 'bg-[#00E5FF]/10 ring-1 ring-inset ring-[#00E5FF]/45 hover:bg-[#00E5FF]/18'
-                    : ((isChaingang && r.chaingangPhase === 'ADVANCING' && r.chaingangSlot === 0) ||
-                        (isChaingangRegroup && regroupSlotIdx === 0) ||
-                        (!isChaingang && r.pacelinePhase === 'pulling' && isGroupRide))
+                    : adaptiveStatusText === 'CAPTAIN' ||
+                      adaptiveStatusText === 'PACER' ||
+                      (!careerAdaptiveMode &&
+                        ((isChaingang && r.chaingangPhase === 'ADVANCING' && r.chaingangSlot === 0) ||
+                          (isChaingangRegroup && regroupSlotIdx === 0) ||
+                          (!isChaingang && r.pacelinePhase === 'pulling' && isGroupRide)))
                     ? 'bg-emerald-500/12 hover:bg-emerald-500/20'
                     : 'hover:bg-white/8'
                 }`}
@@ -569,7 +615,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
           {orderedSquad.length === 1 && (
             <div className="pt-1 text-[10px] text-slate-400 leading-tight">
-              {isGroupRide
+              {careerAdaptiveMode
+                ? 'Solo training session'
+                : isGroupRide
                 ? 'Solo spin · Pace keys [1]–[5]'
                 : 'Solo entry · No AI domestiques'}
             </div>

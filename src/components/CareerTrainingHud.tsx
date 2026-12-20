@@ -69,6 +69,13 @@ function formatCountdown(totalSeconds: number): string {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
+function formatElapsedClock(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
 function getZoneFill(pctCp: number): string {
   if (pctCp <= 0.56) return '#64748b';
   if (pctCp <= 0.76) return '#34d399';
@@ -160,15 +167,19 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
       : null;
 
   const botErgMeta = botErgSnapshot ? BOT_ERG_STATUS_META[botErgSnapshot.status] : null;
+  const totalTargetSec =
+    workout && workout.totalDurationSec > 0
+      ? workout.totalDurationSec
+      : Math.max(60, Math.round(targetDurationMin * 60));
 
   return (
     <div
       data-testid="career-training-hud"
-      className={`pointer-events-auto bg-[#0D1320]/90 backdrop-blur-xs border-2 px-3 py-2 shadow-[3px_3px_0px_#070B14] font-mono w-[300px] sm:w-[348px] ${
+      className={`pointer-events-auto bg-[#0D1320]/90 backdrop-blur-xs border-2 rounded-lg px-2.5 py-1.5 shadow-[3px_3px_0px_#070B14] font-mono w-full max-w-[304px] ${
         snapshot.surgeWarningActive ? 'border-red-400 ring-1 ring-red-400/60' : 'border-[#00E5FF]/70'
       }`}
     >
-      <div className="flex items-center justify-between gap-1.5 mb-1.5">
+      <div className="flex items-center justify-between gap-1.5 mb-1">
         <span className="font-pixel text-[9px] text-[#00E5FF] tracking-wider truncate">
           {workout ? workout.name : SESSION_LABELS[sessionType]}
         </span>
@@ -241,10 +252,10 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
 
       {/* Structured Workout Timeline */}
       {hasWorkout && workout && workoutSample && (
-        <div className="mb-2 space-y-1.5" data-testid="career-workout-timeline">
+        <div className="mb-1.5 space-y-1" data-testid="career-workout-timeline">
           <svg
             viewBox="0 0 240 42"
-            className="w-full h-10 bg-[#0A0F1A] border border-[#2C3B59] block"
+            className="w-full h-8 bg-[#0A0F1A] border border-[#2C3B59] block"
             preserveAspectRatio="none"
           >
             {workout.steps.map((step) => {
@@ -337,14 +348,17 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
         <span className="text-slate-300">
           TARGET <b className="text-[#FFD700] tabular-nums">{targetWattsMin}–{targetWattsMax} W</b>
         </span>
-        <span className="text-slate-300 tabular-nums">
-          {snapshot.activeMinutes.toFixed(1)} / {targetDurationMin}m
+        <span
+          data-testid="career-training-elapsed-clock"
+          className="text-slate-200 font-bold tabular-nums"
+        >
+          {formatElapsedClock(snapshot.activeSeconds)} / {formatElapsedClock(totalTargetSec)}
         </span>
       </div>
 
       {/* Discipline Bar */}
-      <div className="flex items-center gap-2 mb-2">
-        <div className="flex-1 h-2 bg-[#1A2234] border border-[#2C3B59] overflow-hidden">
+      <div className="flex items-center gap-2 mb-1.5">
+        <div className="flex-1 h-1.5 bg-[#1A2234] border border-[#2C3B59] overflow-hidden">
           <div
             className={`h-full transition-all duration-200 ${
               pct >= 85 ? 'bg-emerald-400' : pct >= 65 ? 'bg-[#FFD700]' : 'bg-red-400'
@@ -352,7 +366,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
             style={{ width: `${Math.max(0, Math.min(100, pct))}%` }}
           />
         </div>
-        <span className="text-[11px] font-bold text-white tabular-nums w-9 text-right">
+        <span className="text-[11px] font-bold text-white tabular-nums w-8 text-right">
           {pct}%
         </span>
       </div>
@@ -397,7 +411,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
               setConfirmEarlyExit(false);
               onFinishTrainingEarly?.();
             }}
-            className="mt-2 w-full py-1.5 bg-gradient-to-b from-[#FFD700] to-[#F59E0B] hover:from-[#FFE44D] hover:to-[#FBBF24] border border-[#FFF3A0] text-[10px] font-bold text-[#121824] flex items-center justify-center gap-1 cursor-pointer shadow-sm"
+            className="mt-1.5 w-full py-1 bg-gradient-to-b from-[#FFD700] to-[#F59E0B] hover:from-[#FFE44D] hover:to-[#FBBF24] border border-[#FFF3A0] text-[10px] font-bold text-[#121824] flex items-center justify-center gap-1 cursor-pointer shadow-sm"
           >
             <Flag className="w-3 h-3" />
             {hasWorkout && workoutSample?.isComplete
@@ -407,7 +421,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
         ) : confirmEarlyExit ? (
           <div
             data-testid="career-training-early-exit-confirm"
-            className="mt-2 p-2 bg-[#1A2234] border border-amber-400/80 space-y-1.5 text-[10px]"
+            className="mt-1.5 p-1.5 bg-[#1A2234] border border-amber-400/80 space-y-1 text-[10px]"
           >
             <div className="text-amber-200 leading-tight">
               Ride at least 5:00 to earn Career XP &amp; recovery. Exit without banking?
@@ -439,7 +453,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
             type="button"
             data-testid="career-training-early-exit-btn"
             onClick={() => setConfirmEarlyExit(true)}
-            className="mt-2 w-full py-1 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-[10px] font-bold text-slate-300 flex items-center justify-center gap-1 cursor-pointer tabular-nums"
+            className="mt-1.5 w-full py-1 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-[10px] font-bold text-slate-300 flex items-center justify-center gap-1 cursor-pointer tabular-nums"
           >
             <LogOut className="w-3 h-3 text-slate-400" />
             Exit (No XP — {formatCountdown(remainingSec)} to bank)

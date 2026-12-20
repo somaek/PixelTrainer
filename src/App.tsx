@@ -324,7 +324,7 @@ import {
   type CareerTrainingLaunchRequest,
 } from './components/CareerHubModal.tsx';
 import { CareerTrainingHud } from './components/CareerTrainingHud.tsx';
-import { type CareerDsHudSnapshot } from './components/CareerDsHud.tsx';
+import { CareerDsHud, type CareerDsHudSnapshot } from './components/CareerDsHud.tsx';
 import type {
   CareerRaceDebriefData,
   CareerTrainingDebriefData,
@@ -5066,8 +5066,11 @@ export default function App() {
           bleStateRef.current.supportsSimControl
       );
       const useBotErg =
-        req.type === 'z2_group' && !req.structuredWorkout && !canEnableErg;
-      const botErgEnabledDefault = useBotErg && (req.botErgEnabled ?? true);
+        req.type === 'z2_group' &&
+        !req.structuredWorkout &&
+        !canEnableErg &&
+        (req.botErgEnabled ?? true);
+      const botErgEnabledDefault = useBotErg;
 
       const targetDurationSec = req.structuredWorkout
         ? req.structuredWorkout.totalDurationSec
@@ -7265,9 +7268,19 @@ export default function App() {
             }
           }
         } else if (isGroupRideField(simRef.current.riders)) {
-          const groupOrder = getGroupRideOrderForShortcut(digit);
-          if (groupOrder) {
-            handleSetTeamOrder(groupOrder);
+          const careerSess = activeCareerSessionRef.current;
+          const activePlayerForHotkeys = simRef.current.riders.find((r) => r.isPlayer);
+          const isAdaptiveCareerTrainingHotkeys = Boolean(
+            careerSess?.kind === 'training' &&
+              (careerSess.useBotErgRacePack ||
+                careerSess.useCompanionEscort ||
+                activePlayerForHotkeys?.botErgRacePackMode)
+          );
+          if (!isAdaptiveCareerTrainingHotkeys) {
+            const groupOrder = getGroupRideOrderForShortcut(digit);
+            if (groupOrder) {
+              handleSetTeamOrder(groupOrder);
+            }
           }
         } else {
           const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
@@ -7380,8 +7393,18 @@ export default function App() {
       } else if (e.code === 'KeyY' && gameState === 'playing') {
         handleYellToPull();
       } else if (e.code === 'KeyO' && gameState === 'playing') {
-        e.preventDefault();
-        handleTriggerPlayerRotateOff();
+        const careerSess = activeCareerSessionRef.current;
+        const activePlayerForHotkeys = simRef.current.riders.find((r) => r.isPlayer);
+        const isAdaptiveCareerTrainingHotkeys = Boolean(
+          careerSess?.kind === 'training' &&
+            (careerSess.useBotErgRacePack ||
+              careerSess.useCompanionEscort ||
+              activePlayerForHotkeys?.botErgRacePackMode)
+        );
+        if (!isAdaptiveCareerTrainingHotkeys) {
+          e.preventDefault();
+          handleTriggerPlayerRotateOff();
+        }
       } else if (e.code === 'KeyL') {
         if (!isGroupRideField(simRef.current.riders)) {
           setIsLeaderboardOpen((prev) => !prev);
@@ -9832,13 +9855,28 @@ export default function App() {
                   ? 'bg-emerald-950/90 text-emerald-200 border-emerald-700/80'
                   : 'bg-stone-800/90 text-stone-300 border-stone-600/80';
 
+              const activeCareerSession = activeCareerSessionRef.current;
+              const isCareerTrainingActive = activeCareerSession?.kind === 'training';
+              const isCareerBotErgPackHud = Boolean(
+                isCareerTrainingActive &&
+                  (activeCareerSession.useBotErgRacePack || playerState.botErgRacePackMode)
+              );
+              const isCareerCompanionEscortHud = Boolean(
+                isCareerTrainingActive && activeCareerSession.useCompanionEscort
+              );
+              const isCareerAdaptiveTrainingHud = Boolean(
+                isCareerTrainingActive && (isCareerBotErgPackHud || isCareerCompanionEscortHud)
+              );
+
               const komDisplayLabel = milestone.labelType.replace(/^KOM\s+(.+)$/i, '$1 KOM');
               const showNextCheckpointPill =
-                milestone.kind === 'kom' ||
-                milestone.kind === 'sprint' ||
-                (milestone.kind === 'finish' &&
-                  milestone.pointsCategory !== 'none' &&
-                  milestone.maxPoints > 0);
+                !isCareerTrainingActive &&
+                !isGroupRideHud &&
+                (milestone.kind === 'kom' ||
+                  milestone.kind === 'sprint' ||
+                  (milestone.kind === 'finish' &&
+                    milestone.pointsCategory !== 'none' &&
+                    milestone.maxPoints > 0));
 
               const rawRouteName = (activeRoute.name || '').trim();
               const strippedStageRouteName =
@@ -9993,16 +10031,18 @@ export default function App() {
                     </div>
 
                     {/* 2. Groups & Gaps (capped height, scrolls cleanly with thin dark scrollbar) */}
-                    <HudGroupGapsPanel
-                      player={playerState}
-                      groups={groupsState}
-                      elapsedSeconds={elapsedSecondsState}
-                      groupRidePullDurationSec={groupRidePullDurationSec}
-                      totalActiveRiders={allRidersState.filter((r) => !r.hasFinished).length}
-                      chaingangState={chaingangHudState}
-                      onSwitchTrainingStyle={handleSwitchTrainingStyle}
-                      onSelectRiderCamera={handleFocusRiderCamera}
-                    />
+                    {!isCareerAdaptiveTrainingHud && (
+                      <HudGroupGapsPanel
+                        player={playerState}
+                        groups={groupsState}
+                        elapsedSeconds={elapsedSecondsState}
+                        groupRidePullDurationSec={groupRidePullDurationSec}
+                        totalActiveRiders={allRidersState.filter((r) => !r.hasFinished).length}
+                        chaingangState={chaingangHudState}
+                        onSwitchTrainingStyle={handleSwitchTrainingStyle}
+                        onSelectRiderCamera={handleFocusRiderCamera}
+                      />
+                    )}
 
                     {/* 3. Contextual Left Slot (Breakaway Coop, Chasse Patate, Baroudeur) */}
                     {hasLeftContextual && (
@@ -10038,12 +10078,20 @@ export default function App() {
                       domestiqueDsOrder={domestiqueDsOrder}
                       pullMeterState={pullMeterState}
                       chaingangState={chaingangHudState}
+                      careerAdaptiveMode={
+                        isCareerBotErgPackHud
+                          ? 'bot-erg'
+                          : isCareerCompanionEscortHud
+                          ? 'companion-escort'
+                          : null
+                      }
+                      escortFormationMode={careerEscortHudMode}
                       onSelectControlRider={handleFocusRiderCamera}
                     />
                   </div>
 
                   {/* TOP-CENTER TRAINER TELEMETRY + BANNERS + RADIO */}
-                  <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 max-w-[calc(100vw-548px)] sm:max-w-[calc(100vw-588px)]">
+                  <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 max-w-[calc(100vw-562px)] sm:max-w-[calc(100vw-612px)]">
                     <div
                       data-testid="hud-player-telemetry"
                       className="bg-slate-950/88 backdrop-blur-sm text-white font-mono px-3.5 py-1.5 border border-[#FFD700]/80 rounded-lg flex flex-col items-center gap-1 shadow-xl whitespace-nowrap tabular-nums"
@@ -10184,36 +10232,40 @@ export default function App() {
                             </>
                           );
                         })()}
-                        <span className="text-white/25">|</span>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-[10.5px] text-amber-400 font-pixel">
-                            {isGroupRideHud ? 'ZONE' : 'POS'}
-                          </span>
-                          <span
-                            data-testid={isGroupRideHud ? 'hud-group-ride-zone' : 'hud-race-pos'}
-                            className={`text-[16px] lg:text-[19px] font-extrabold leading-none tracking-tight ${
-                              isGroupRideHud && playerState.groupRideRegroupActive
-                                ? 'text-amber-300'
-                                : 'text-white'
-                            }`}
-                          >
-                            {isGroupRideHud
-                              ? isChaingangField(allRidersState) && !isTrainingPacelineState(chaingangHudState)
-                                ? isChaingangRegroupMode(chaingangHudState)
-                                  ? 'REGROUP · 60%'
-                                  : chaingangHudState?.regroupActive
-                                  ? 'REGROUP'
-                                  : getChaingangIntensityMeta(chaingangIntensity).shortLabel
-                                : playerState.groupRideRegroupActive
-                                ? `REGROUP · ${
-                                    (groupsState.findIndex((g) => g.riderIds.includes(playerState.id)) ?? 0) === 0
-                                      ? 'Z1'
-                                      : 'Z4'
-                                  }`
-                                : getGroupRideOrderMeta(playerTeamOrder).hudZoneBadge
-                              : `${playerRank}/${totalField}`}
-                          </span>
-                        </div>
+                        {!isCareerAdaptiveTrainingHud && (
+                          <>
+                            <span className="text-white/25">|</span>
+                            <div className="flex items-baseline gap-1">
+                              <span className="text-[10.5px] text-amber-400 font-pixel">
+                                {isGroupRideHud ? 'ZONE' : 'POS'}
+                              </span>
+                              <span
+                                data-testid={isGroupRideHud ? 'hud-group-ride-zone' : 'hud-race-pos'}
+                                className={`text-[16px] lg:text-[19px] font-extrabold leading-none tracking-tight ${
+                                  isGroupRideHud && playerState.groupRideRegroupActive
+                                    ? 'text-amber-300'
+                                    : 'text-white'
+                                }`}
+                              >
+                                {isGroupRideHud
+                                  ? isChaingangField(allRidersState) && !isTrainingPacelineState(chaingangHudState)
+                                    ? isChaingangRegroupMode(chaingangHudState)
+                                      ? 'REGROUP · 60%'
+                                      : chaingangHudState?.regroupActive
+                                      ? 'REGROUP'
+                                      : getChaingangIntensityMeta(chaingangIntensity).shortLabel
+                                    : playerState.groupRideRegroupActive
+                                    ? `REGROUP · ${
+                                        (groupsState.findIndex((g) => g.riderIds.includes(playerState.id)) ?? 0) === 0
+                                          ? 'Z1'
+                                          : 'Z4'
+                                      }`
+                                    : getGroupRideOrderMeta(playerTeamOrder).hudZoneBadge
+                                  : `${playerRank}/${totalField}`}
+                              </span>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -10320,32 +10372,6 @@ export default function App() {
                     )}
 
                     {/* Center Radio Announcements Stack (below top center HUD, 10s independent countdowns) */}
-                    {activeCareerSessionRef.current?.kind === 'training' &&
-                      careerTrainingHudSnapshot && (
-                        <div className="mt-1">
-                          <CareerTrainingHud
-                            snapshot={careerTrainingHudSnapshot}
-                            sessionType={activeCareerSessionRef.current.type}
-                            targetWattsMin={activeCareerSessionRef.current.targetMinW}
-                            targetWattsMax={activeCareerSessionRef.current.targetMaxW}
-                            targetDurationMin={activeCareerSessionRef.current.targetDurationMin}
-                            workout={activeCareerSessionRef.current.structuredWorkout ?? null}
-                            workoutSample={careerWorkoutHudSample}
-                            referenceCpWatts={activeCareerSessionRef.current.referenceCpWatts}
-                            trainerConnected={bleState.trainerStatus === 'connected'}
-                            supportsFtmsControl={bleState.supportsSimControl}
-                            ergModeEnabled={careerWorkoutErgEnabled}
-                            intensityBiasPct={careerWorkoutBiasPct}
-                            botErgSnapshot={careerBotErgHudSnapshot}
-                            onToggleBotErg={handleToggleCareerBotErg}
-                            escortFormationMode={careerEscortHudMode}
-                            onToggleErgMode={handleToggleCareerWorkoutErg}
-                            onAdjustIntensityBias={handleAdjustCareerWorkoutBias}
-                            onFinishTrainingEarly={handleFinalizeCurrentSingleRace}
-                            onExitTrainingWithoutSaving={handleExitCareerTrainingWithoutSaving}
-                          />
-                        </div>
-                      )}
                     {activeRadioState.length > 0 && (
                       <div
                         data-testid="hud-radio-announcements"
@@ -10377,10 +10403,10 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* RIGHT FLEX COLUMN: Speed/Pause + Clean Next Checkpoint -> Paceline Rotation above Orders Dock */}
+                  {/* RIGHT FLEX COLUMN: Speed/Pause + Clean Next Checkpoint + Side-Docked Career Objectives -> Paceline Rotation / Orders Dock */}
                   <div
                     style={columnHeightStyle}
-                    className="pointer-events-none absolute top-2 right-3 z-20 w-[274px] sm:w-[292px] flex flex-col items-end gap-2"
+                    className="pointer-events-none absolute top-2 right-3 z-20 w-[288px] sm:w-[304px] flex flex-col items-end gap-2"
                   >
                     {/* Top-Right: Sim Speed & Pause + Clean Checkpoint */}
                     <div className="shrink-0 flex flex-col items-end gap-1.5 w-full">
@@ -10446,14 +10472,45 @@ export default function App() {
                           )}
                         </div>
                       )}
+                      {isCareerTrainingActive &&
+                        activeCareerSession &&
+                        careerTrainingHudSnapshot && (
+                          <CareerTrainingHud
+                            snapshot={careerTrainingHudSnapshot}
+                            sessionType={activeCareerSession.type}
+                            targetWattsMin={activeCareerSession.targetMinW}
+                            targetWattsMax={activeCareerSession.targetMaxW}
+                            targetDurationMin={activeCareerSession.targetDurationMin}
+                            workout={activeCareerSession.structuredWorkout ?? null}
+                            workoutSample={careerWorkoutHudSample}
+                            referenceCpWatts={activeCareerSession.referenceCpWatts}
+                            trainerConnected={bleState.trainerStatus === 'connected'}
+                            supportsFtmsControl={bleState.supportsSimControl}
+                            ergModeEnabled={careerWorkoutErgEnabled}
+                            intensityBiasPct={careerWorkoutBiasPct}
+                            botErgSnapshot={careerBotErgHudSnapshot}
+                            onToggleBotErg={handleToggleCareerBotErg}
+                            escortFormationMode={careerEscortHudMode}
+                            onToggleErgMode={handleToggleCareerWorkoutErg}
+                            onAdjustIntensityBias={handleAdjustCareerWorkoutBias}
+                            onFinishTrainingEarly={handleFinalizeCurrentSingleRace}
+                            onExitTrainingWithoutSaving={handleExitCareerTrainingWithoutSaving}
+                          />
+                        )}
+
+                      {activeCareerSession?.kind === 'race' && careerDsHudSnapshot && (
+                        <CareerDsHud snapshot={careerDsHudSnapshot} />
+                      )}
                     </div>
 
                     {/* Bottom-Right Active Controls Stack: PACELINE ROTATION directly above ORDERS */}
                     <div className="mt-auto min-h-0 flex-1 flex flex-col justify-end items-end gap-2 w-full overflow-y-auto cp-scrollbar">
-                      <TargetWattageMeterHud
-                        meter={pullMeterState}
-                        onRotateOff={handleTriggerPlayerRotateOff}
-                      />
+                      {!isCareerAdaptiveTrainingHud && (
+                        <TargetWattageMeterHud
+                          meter={pullMeterState}
+                          onRotateOff={handleTriggerPlayerRotateOff}
+                        />
+                      )}
                       <RaceHudOverlays
                         embedded
                         player={playerState}
@@ -10508,11 +10565,8 @@ export default function App() {
                         onSelectBreakawayCoopChoice={handleSelectBreakawayCoopChoice}
                         pacelineDebugEnabled={pacelineDebugEnabled}
                         onTogglePacelineDebug={handleTogglePacelineDebug}
-                        careerDsHudSnapshot={
-                          activeCareerSessionRef.current?.kind === 'race'
-                            ? careerDsHudSnapshot
-                            : null
-                        }
+                        isCareerAdaptiveTrainingHud={isCareerAdaptiveTrainingHud}
+                        isCareerCompanionEscortHud={isCareerCompanionEscortHud}
                       />
                     </div>
                   </div>
