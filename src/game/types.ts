@@ -724,7 +724,7 @@ export interface CourseSector {
   undulationAmplitude?: number; // vertical relief in meters (+/- 5m to 25m)
   seed?: number;                // procedural noise seed for unique hill patterns
   theme?: RouteTheme;           // visual environment override for sector
-  roadType?: 'tarmac' | 'cobbles' | 'sterrato'; // surface physics & visual texture
+  roadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou'; // surface physics & visual texture
   lengthKm?: number;            // sector length in km
 }
 
@@ -1369,7 +1369,7 @@ export interface FtmsSimTelemetry {
   userGearingLabel?: string;
   windSpeedMps: number;
   draftPercent: number;
-  surface: 'tarmac' | 'cobbles' | 'sterrato';
+  surface: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
 }
 
 export interface BluetoothTelemetryState {

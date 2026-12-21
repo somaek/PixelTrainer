@@ -18,10 +18,10 @@ import {
   SmoothedPoint,
 } from './gpxParser.ts';
 
-export type ExternalRoadSurface = 'tarmac' | 'cobbles' | 'sterrato';
+export type ExternalRoadSurface = 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
 
 export interface ExternalRouteRoad {
-  roadType: number; // 0 = regular road, 2 = rural, 3 = gravel, 4 = cobbles
+  roadType: number; // 0 = regular road, 2 = rural, 3 = gravel, 4 = cobbles, 5 = ribinou / double-track
   roadWidthStart?: number; // 0 = full, 1 = half, 2 = extra narrow, 3 = single track
   roadWidthEnd?: number;
   pointsx10: number[]; // Flat array of integer triplets [x, y, z] in tenths of a meter
@@ -87,11 +87,13 @@ export function isExternalEditorJson(data: unknown): data is ExternalRouteJson {
  * Maps external route-editor integer `roadType` to Chasse Patate's surface enum:
  * - `3` -> `'sterrato'`
  * - `4` -> `'cobbles'`
+ * - `5` -> `'ribinou'`
  * - `0`, `2`, or unknown -> `'tarmac'`
  */
 export function mapExternalRoadType(roadType: number | undefined): ExternalRoadSurface {
   if (roadType === 3) return 'sterrato';
   if (roadType === 4) return 'cobbles';
+  if (roadType === 5) return 'ribinou';
   return 'tarmac';
 }
 
@@ -217,6 +219,7 @@ function buildSectorsFromMergedSpans(
   const sectors: CourseSector[] = [];
   let cobbleIdx = 0;
   let sterratoIdx = 0;
+  let ribinouIdx = 0;
 
   for (let i = 0; i < spans.length; i++) {
     const span = spans[i];
@@ -289,6 +292,11 @@ function buildSectorsFromMergedSpans(
       name = isClimb
         ? `Sterrato Climb ${sterratoIdx} (${(avgGrade * 100).toFixed(1)}%)`
         : `Sterrato Sector ${sterratoIdx}`;
+    } else if (span.roadType === 'ribinou') {
+      ribinouIdx++;
+      name = isClimb
+        ? `Ribinou Climb ${ribinouIdx} (${(avgGrade * 100).toFixed(1)}%)`
+        : `Ribinou Sector ${ribinouIdx}`;
     } else if (isClimb) {
       const catLabel = category ? category.toUpperCase() : 'Climb';
       name = `${catLabel} Ascent (${(avgGrade * 100).toFixed(1)}%)`;
@@ -305,6 +313,8 @@ function buildSectorsFromMergedSpans(
         ? 'cobblestone'
         : span.roadType === 'sterrato'
         ? 'sterrato gravel'
+        : span.roadType === 'ribinou'
+        ? 'ribinou double-track'
         : 'tarmac';
     const description = isClimb
       ? `${lengthKm.toFixed(2)}km ${surfaceDesc} climb gaining +${Math.round(Math.max(0, verticalMeters))}m at ${(avgGrade * 100).toFixed(1)}% average gradient.`
@@ -482,6 +492,7 @@ export function convertExternalJsonToCourseRoute(
   const mergedSpans = absorbAndMergeSpans(rawSpans);
   const hasCobbles = mergedSpans.some((s) => s.roadType === 'cobbles');
   const hasSterrato = mergedSpans.some((s) => s.roadType === 'sterrato');
+  const hasRibinou = mergedSpans.some((s) => s.roadType === 'ribinou');
   const defaultTheme: RouteTheme =
     maxTrackEle > 1200
       ? 'alpine'
@@ -489,6 +500,8 @@ export function convertExternalJsonToCourseRoute(
       ? 'northern-classics'
       : hasSterrato
       ? 'strade'
+      : hasRibinou
+      ? 'french-countryside'
       : 'classic';
 
   const sectors = buildSectorsFromMergedSpans(

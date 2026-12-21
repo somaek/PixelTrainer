@@ -8365,7 +8365,9 @@ export default function App() {
               liveRoute,
               simDt,
               simRef.current.elapsedSeconds,
-              leadSector?.roadType === 'cobbles' || leadSector?.roadType === 'sterrato',
+              leadSector?.roadType === 'cobbles' ||
+                leadSector?.roadType === 'sterrato' ||
+                leadSector?.roadType === 'ribinou',
               sampleTrainLookaheadCurvature
             );
             const autoDisband = simRef.current.sprintTrainState.lastAutoDisbandEvent;

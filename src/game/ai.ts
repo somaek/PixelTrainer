@@ -8012,7 +8012,7 @@ function computeAiDecision(
   const isClassics = hasPhenotype(rider, 'classics');
   const isRouleur = hasPhenotype(rider, 'rouleur') || rider.archetype === 'rouleur';
   const isSprinter = hasPhenotype(rider, 'sprinter') || rider.archetype === 'sprinter';
-  const isGravelOrCobbles = isPavéCobbles || sector.roadType === 'sterrato' || sector.id.includes('cobble') || sector.id.includes('sterrato');
+  const isGravelOrCobbles = isPavéCobbles || sector.roadType === 'sterrato' || sector.roadType === 'ribinou' || sector.id.includes('cobble') || sector.id.includes('sterrato') || sector.id.includes('ribinou');
 
   // Target-Driven AI Classification Priorities (KOM / Sprint / GC) — legacy fallback when no explicit stageJob is set
   if (rider.teamTarget && !rider.isBonked && !rider.isRecoveringWPrime) {

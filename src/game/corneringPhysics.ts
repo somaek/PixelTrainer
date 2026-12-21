@@ -44,7 +44,7 @@ export const CORNER_ANTICIPATION_DIST_M = 12.5;
 
 const RIDER_STEER_RATE_MPS = 1.15;
 
-export type CornerRoadSurface = 'tarmac' | 'cobbles' | 'sterrato';
+export type CornerRoadSurface = 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -114,7 +114,7 @@ export function resolveCornerGripMu(
   trafficDensity: number
 ): number {
   let muBase: number;
-  if (roadType === 'cobbles' || roadType === 'sterrato') {
+  if (roadType === 'cobbles' || roadType === 'sterrato' || roadType === 'ribinou') {
     muBase = isWet ? CORNER_GRIP_WET_COBBLES_GRAVEL : CORNER_GRIP_COBBLES_GRAVEL;
   } else {
     muBase = isWet ? CORNER_GRIP_WET_TARMAC : CORNER_GRIP_DRY_TARMAC;
@@ -132,7 +132,7 @@ export function resolveMaxBrakeDecelMps2(
   roadType: CornerRoadSurface | undefined,
   isWet: boolean
 ): number {
-  if (roadType === 'cobbles' || roadType === 'sterrato') {
+  if (roadType === 'cobbles' || roadType === 'sterrato' || roadType === 'ribinou') {
     return isWet ? CORNER_MAX_BRAKE_WET_ROUGH_MPS2 : CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2;
   }
   return isWet ? CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2 : CORNER_MAX_BRAKE_DRY_MPS2;

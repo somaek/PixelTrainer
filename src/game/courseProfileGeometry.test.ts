@@ -106,8 +106,9 @@ test('clipNonTarmacSurfaceSegments clips cobbles and gravel cleanly to zoomed pr
   assert.deepEqual(clipNonTarmacSurfaceSegments(allSegments, 16.5, 23.5), []);
 });
 
-test('ROAD_SURFACE_STRIP_STYLE matches Course Editor cobbles and sterrato solid palette', () => {
+test('ROAD_SURFACE_STRIP_STYLE matches Course Editor cobbles, sterrato, and ribinou solid palette', () => {
   assert.equal(ROAD_SURFACE_STRIP_STYLE.cobbles.stripColor, '#cbd5e1');
   assert.equal(ROAD_SURFACE_STRIP_STYLE.sterrato.stripColor, '#d97706');
+  assert.equal(ROAD_SURFACE_STRIP_STYLE.ribinou.stripColor, '#65a30d');
   assert.equal(ROAD_SURFACE_STRIP_STYLE.tarmac.stripColor, '#78716c');
 });

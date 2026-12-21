@@ -251,12 +251,12 @@ export interface RacePhaseTensionInput {
   courseLengthM: number;
   avgSpeedMps: number;
   isNeutralized?: boolean;
-  /** Distance (m) to nearest upcoming choke point (climb, cobbles, sterrato, or banner); 0 if inside one */
+  /** Distance (m) to nearest upcoming choke point (climb, cobbles, sterrato, ribinou, or banner); 0 if inside one */
   distanceToChokeM?: number;
   /** Current local gradient (decimal, e.g. 0.05 = 5%) */
   currentGradient?: number;
   /** Current sector surface type */
-  currentRoadType?: 'tarmac' | 'cobbles' | 'sterrato';
+  currentRoadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
 }
 
 function clamp01(v: number): number {
@@ -315,6 +315,7 @@ export function findDistanceToNextChokeM(
       const isChokeSector =
         s.roadType === 'cobbles' ||
         s.roadType === 'sterrato' ||
+        s.roadType === 'ribinou' ||
         s.avgGradient >= 0.035 ||
         s.maxGradient >= 0.055 ||
         (s.category !== undefined && s.category !== 'feedzone');
@@ -396,6 +397,7 @@ export function computeRacePhaseTension(input: RacePhaseTensionInput): number {
   if (
     input.currentRoadType === 'cobbles' ||
     input.currentRoadType === 'sterrato' ||
+    input.currentRoadType === 'ribinou' ||
     (Number.isFinite(input.currentGradient) && (input.currentGradient ?? 0) >= 0.04)
   ) {
     chokeTension = 1.0;

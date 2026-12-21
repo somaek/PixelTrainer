@@ -1371,6 +1371,7 @@ export class PackPositioning3D {
           const isClimbOrCobbleChoke =
             s.roadType === 'cobbles' ||
             s.roadType === 'sterrato' ||
+            s.roadType === 'ribinou' ||
             s.avgGradient >= 0.035 ||
             s.maxGradient >= 0.055 ||
             (s.category !== undefined && s.category !== 'feedzone' && s.category !== 'sprint');

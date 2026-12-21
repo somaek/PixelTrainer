@@ -364,7 +364,9 @@ export function prepareFullCourseRouteForExport(route: CourseRoute): CourseRoute
         avgGradient: Math.round((Number(s.avgGradient) || 0) * 10000) / 10000,
         maxGradient: Math.round((Number(s.maxGradient) || 0) * 10000) / 10000,
         roadType:
-          s.roadType === 'cobbles' || s.roadType === 'sterrato' ? s.roadType : 'tarmac',
+          s.roadType === 'cobbles' || s.roadType === 'sterrato' || s.roadType === 'ribinou'
+            ? s.roadType
+            : 'tarmac',
         theme: (s.theme || route.theme || 'classic') as RouteTheme,
       };
     }

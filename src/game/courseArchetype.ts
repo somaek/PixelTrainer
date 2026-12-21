@@ -102,7 +102,7 @@ export function classifyCourseArchetype(
       derivedAscentM += vertGain;
     }
 
-    if (s.roadType === 'cobbles' || s.roadType === 'sterrato') {
+    if (s.roadType === 'cobbles' || s.roadType === 'sterrato' || s.roadType === 'ribinou') {
       cobblesMeters += lenM;
     }
 

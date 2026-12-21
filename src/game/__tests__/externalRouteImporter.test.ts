@@ -207,6 +207,7 @@ test('surface mapping, width-transition ramp absorption, and adjacent matching s
   assert.equal(mapExternalRoadType(99), 'tarmac');
   assert.equal(mapExternalRoadType(3), 'sterrato');
   assert.equal(mapExternalRoadType(4), 'cobbles');
+  assert.equal(mapExternalRoadType(5), 'ribinou');
 
   const ext: ExternalRouteJson = {
     latMid: 50.4,

@@ -31,11 +31,15 @@ export const COBBLE_ROAD_WIDTH_METERS = 4.4;
 export const COBBLE_ROAD_HALF_WIDTH_METERS = COBBLE_ROAD_WIDTH_METERS * 0.5; // 2.20m
 export const STERRATO_ROAD_WIDTH_METERS = 7.1;
 export const STERRATO_ROAD_HALF_WIDTH_METERS = STERRATO_ROAD_WIDTH_METERS * 0.5; // 3.55m
+export const RIBINOU_ROAD_WIDTH_METERS = 3.8;
+export const RIBINOU_ROAD_HALF_WIDTH_METERS = RIBINOU_ROAD_WIDTH_METERS * 0.5; // 1.90m (narrow double-track)
 export const COBBLE_CROWN_HEIGHT_METERS = 0.08;
 export const STERRATO_CROWN_HEIGHT_METERS = 0.03;
+export const RIBINOU_CROWN_HEIGHT_METERS = 0.05;
 export const TARMAC_USABLE_HALF_WIDTH_M = 3.15;
 export const STERRATO_USABLE_HALF_WIDTH_M = 2.95;
 export const COBBLE_USABLE_HALF_WIDTH_M = 1.75;
+export const RIBINOU_USABLE_HALF_WIDTH_M = 1.45;
 export const SURFACE_TRANSITION_APPROACH_M = 18.0;
 export const SURFACE_TRANSITION_SETTLE_M = 2.0;
 
@@ -99,7 +103,7 @@ export function isSteepCliffDrop(
   return false;
 }
 
-export type RoadSurfaceKind = 'tarmac' | 'cobbles' | 'sterrato';
+export type RoadSurfaceKind = 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
 
 export interface RoadProfileSample3D {
   surface: RoadSurfaceKind;
@@ -108,6 +112,7 @@ export interface RoadProfileSample3D {
   usableHalfWidthM: number;
   cobbleWeight: number;
   dirtWeight: number;
+  ribinouWeight: number;
 }
 
 export function createRoadProfileSample3D(): RoadProfileSample3D {
@@ -118,6 +123,7 @@ export function createRoadProfileSample3D(): RoadProfileSample3D {
     usableHalfWidthM: TARMAC_USABLE_HALF_WIDTH_M,
     cobbleWeight: 0,
     dirtWeight: 0,
+    ribinouWeight: 0,
   };
 }
 
@@ -157,6 +163,7 @@ export function sampleRoadProfileAtDistance(
     out.usableHalfWidthM = TARMAC_USABLE_HALF_WIDTH_M;
     out.cobbleWeight = 0;
     out.dirtWeight = 0;
+    out.ribinouWeight = 0;
     return out;
   }
 
@@ -165,6 +172,7 @@ export function sampleRoadProfileAtDistance(
 
   let cobbleWeight = 0;
   let dirtWeight = 0;
+  let ribinouWeight = 0;
   let activeSurface: RoadSurfaceKind = 'tarmac';
 
   const sectors = course.sectors;
@@ -178,7 +186,7 @@ export function sampleRoadProfileAtDistance(
       activeSurface = roadType;
     }
 
-    if (roadType !== 'cobbles' && roadType !== 'sterrato') continue;
+    if (roadType !== 'cobbles' && roadType !== 'sterrato' && roadType !== 'ribinou') continue;
 
     const sectorLen = endM - startM;
     if (sectorLen <= 0.1) continue;
@@ -196,33 +204,40 @@ export function sampleRoadProfileAtDistance(
 
     if (roadType === 'cobbles') {
       if (w > cobbleWeight) cobbleWeight = w;
+    } else if (roadType === 'ribinou') {
+      if (w > ribinouWeight) ribinouWeight = w;
     } else {
       if (w > dirtWeight) dirtWeight = w;
     }
   }
 
-  // Normalize weights if cobbles and dirt ever touch directly
-  const weightSum = cobbleWeight + dirtWeight;
+  // Normalize weights if non-tarmac surfaces touch directly
+  const weightSum = cobbleWeight + dirtWeight + ribinouWeight;
   if (weightSum > 1) {
     cobbleWeight /= weightSum;
     dirtWeight /= weightSum;
+    ribinouWeight /= weightSum;
   }
-  const tarmacWeight = Math.max(0, 1 - cobbleWeight - dirtWeight);
+  const tarmacWeight = Math.max(0, 1 - cobbleWeight - dirtWeight - ribinouWeight);
 
   out.surface = activeSurface;
   out.cobbleWeight = cobbleWeight;
   out.dirtWeight = dirtWeight;
+  out.ribinouWeight = ribinouWeight;
   out.halfWidthM =
     tarmacWeight * ROAD_HALF_WIDTH_METERS +
     cobbleWeight * COBBLE_ROAD_HALF_WIDTH_METERS +
-    dirtWeight * STERRATO_ROAD_HALF_WIDTH_METERS;
+    dirtWeight * STERRATO_ROAD_HALF_WIDTH_METERS +
+    ribinouWeight * RIBINOU_ROAD_HALF_WIDTH_METERS;
   out.crownHeightM =
     cobbleWeight * COBBLE_CROWN_HEIGHT_METERS +
-    dirtWeight * STERRATO_CROWN_HEIGHT_METERS;
+    dirtWeight * STERRATO_CROWN_HEIGHT_METERS +
+    ribinouWeight * RIBINOU_CROWN_HEIGHT_METERS;
   out.usableHalfWidthM =
     tarmacWeight * TARMAC_USABLE_HALF_WIDTH_M +
     cobbleWeight * COBBLE_USABLE_HALF_WIDTH_M +
-    dirtWeight * STERRATO_USABLE_HALF_WIDTH_M;
+    dirtWeight * STERRATO_USABLE_HALF_WIDTH_M +
+    ribinouWeight * RIBINOU_USABLE_HALF_WIDTH_M;
   return out;
 }
 
@@ -818,6 +833,110 @@ function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
 }
 
 /**
+ * Generates high-detail 256x256 Tro Bro Léon ribinou / narrow double-track texture:
+ * two pale sandy-buff worn wheel ruts framed by a ragged grassy/mossy center strip
+ * and organic encroaching turf edges blended seamlessly into the surrounding grass banks.
+ */
+function createRibinouTexture(biomeId: string, isAridShoulder = false): THREE.CanvasTexture {
+  const size = 256;
+  const canvas = createCanvas(size, size);
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(size, size);
+  const data = img.data;
+
+  // Compacted pale sandy wheel-rut RGB (slightly warmer ochre in arid/Tuscan biomes)
+  const isWarm = isAridShoulder || biomeId === 'tuscany' || biomeId === 'mediterranean';
+  const sandR = isWarm ? 208 : 206;
+  const sandG = isWarm ? 190 : 196;
+  const sandB = isWarm ? 150 : 168;
+
+  // Deeper damp edge dirt/soil peeking beneath grass tufts
+  const soilR = isWarm ? 152 : 128;
+  const soilG = isWarm ? 132 : 114;
+  const soilB = isWarm ? 94 : 84;
+
+  // Olive/moss grass center crown & encroaching banks (dry sage/straw in arid biomes)
+  const grassR = isAridShoulder ? 136 : 92;
+  const grassG = isAridShoulder ? 132 : 116;
+  const grassB = isAridShoulder ? 76 : 56;
+
+  const dryStrawR = isAridShoulder ? 168 : 138;
+  const dryStrawG = isAridShoulder ? 152 : 136;
+  const dryStrawB = isAridShoulder ? 96 : 74;
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+
+      const wander = (valueNoise2DPeriodic(0.5, v * 3, 4, 3, 241) - 0.5) * 0.044;
+      const centerPatch = valueNoise2DPeriodic(u * 14, v * 10, 14, 10, 257);
+      const fineTuft = valueNoise2DPeriodic(u * 36, v * 36, 36, 36, 271);
+      const streak = valueNoise2DPeriodic(u * 28, v * 6, 28, 6, 283) - 0.5;
+      const grit = valueNoise2DPeriodic(u * 52, v * 52, 52, 52, 293) - 0.5;
+      const pebbleRoll = deterministicNoise(x, y, 307);
+
+      // Two clean worn sandy ruts centered at ~0.25 and ~0.75
+      const rutDistL = Math.abs(u - (0.25 + wander));
+      const rutDistR = Math.abs(u - (0.75 + wander));
+      const nearestRut = Math.min(rutDistL, rutDistR);
+      const rutClean = smoothstep01(1 - Math.max(0, (nearestRut - 0.065) / 0.11));
+
+      // Ragged mossy/grassy center ridge running down u ≈ 0.50 (eroded organically by sand patches)
+      const centerDist = Math.abs(u - (0.50 + wander * 0.85));
+      const centerShape =
+        centerDist < 0.165 ? smoothstep01(1 - Math.max(0, (centerDist - 0.03) / 0.135)) : 0;
+      const centerMaskRaw = centerShape * (0.48 + 0.68 * centerPatch + 0.25 * (fineTuft - 0.5));
+      const centerGrass = Math.max(0, Math.min(1, (centerMaskRaw - 0.24) / 0.42));
+
+      // Encroaching grass banks creeping unevenly onto the outermost ~11% on each side
+      const edgeNoise = (centerPatch - 0.5) * 0.06 + (fineTuft - 0.5) * 0.035;
+      const edgeDist = Math.min(u, 1 - u) + edgeNoise;
+      const edgeGrass = edgeDist < 0.115 ? smoothstep01(1 - Math.max(0, edgeDist) / 0.115) : 0;
+
+      const grassMask = Math.max(centerGrass, edgeGrass);
+      const soilRim = Math.max(
+        0,
+        Math.min(1, grassMask * (1 - grassMask) * 3.1 + (1 - rutClean) * 0.18 * (1 - grassMask))
+      );
+
+      // Tiny sandy pebbles & grit along wheel ruts
+      let pebbleShade = 0;
+      if (grassMask < 0.45) {
+        if (pebbleRoll > 0.91) pebbleShade = 15;
+        else if (pebbleRoll < 0.08) pebbleShade = -18;
+      }
+
+      const rutLift = rutClean * 10;
+      const sandMottle = streak * 10 + grit * 14 + pebbleShade;
+      let r = sandR * (1 - soilRim * 0.55) + soilR * (soilRim * 0.55) + rutLift + sandMottle;
+      let g = sandG * (1 - soilRim * 0.55) + soilG * (soilRim * 0.55) + rutLift * 0.92 + sandMottle * 0.93;
+      let b = sandB * (1 - soilRim * 0.55) + soilB * (soilRim * 0.55) + rutLift * 0.80 + sandMottle * 0.84;
+
+      if (grassMask > 0.001) {
+        const strawMix = Math.max(0, Math.min(1, fineTuft * 1.15 - 0.32));
+        const bladeJitter = (deterministicNoise(x, y, 319) - 0.5) * 26;
+        const gr = grassR * (1 - strawMix) + dryStrawR * strawMix + bladeJitter * 0.7;
+        const gg = grassG * (1 - strawMix) + dryStrawG * strawMix + bladeJitter * 0.85;
+        const gb = grassB * (1 - strawMix) + dryStrawB * strawMix + bladeJitter * 0.55;
+        r = r * (1 - grassMask) + gr * grassMask;
+        g = g * (1 - grassMask) + gg * grassMask;
+        b = b * (1 - grassMask) + gb * grassMask;
+      }
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  return finalizeTileTexture(canvas);
+}
+
+/**
  * Generates high-detail 256x256 biome-colored verge shoulder texture:
  * dusty crushed-gravel lip hugging the tarmac edge (u ~ 0..0.11) with an organic
  * noise-broken grass-root transition into rich mottled grassland/bushland (u ~ 0.12..1.0)
@@ -1391,6 +1510,7 @@ function resolveSurfaceIndex(distM: number, course: CourseRoute): number {
   const roadType: RoadSurfaceKind = sector?.roadType || 'tarmac';
   if (roadType === 'cobbles') return 1;
   if (roadType === 'sterrato') return 2;
+  if (roadType === 'ribinou') return 3;
   return 0;
 }
 
@@ -1399,7 +1519,8 @@ function collectCoursePinDistances(course: CourseRoute): number[] {
   if (Array.isArray(course.sectors)) {
     for (let i = 0; i < course.sectors.length; i++) {
       const s = course.sectors[i];
-      const isOffTarmac = s.roadType === 'cobbles' || s.roadType === 'sterrato';
+      const isOffTarmac =
+        s.roadType === 'cobbles' || s.roadType === 'sterrato' || s.roadType === 'ribinou';
       if (Number.isFinite(s.startKm)) {
         const sm = s.startKm * 1000;
         pins.push(sm);
@@ -2358,6 +2479,10 @@ function buildVergeAndEmbankmentChunkGeometry(
     ? [1.04, 1.02, 0.97]
     : [1.04, 0.97, 0.88];
 
+  // Encroaching mossy/olive grass bank tint beside narrow ribinou double-track
+  const ribinouInnerRGB: readonly [number, number, number] = [0.76, 0.84, 0.62];
+  const ribinouMidRGB: readonly [number, number, number] = [0.88, 0.93, 0.78];
+
   const profile = createRoadProfileSample3D();
   const hairpinLimits = createHairpinCrossSectionLimits();
   const rowPosX = new Float64Array(vertsPerRow);
@@ -2434,6 +2559,7 @@ function buildVergeAndEmbankmentChunkGeometry(
 
     const cw = profile.cobbleWeight;
     const dw = profile.dirtWeight;
+    const rw = profile.ribinouWeight;
 
     const rowOffsets = [
       -(leftInnerW + leftReach),
@@ -2605,6 +2731,14 @@ function buildVergeAndEmbankmentChunkGeometry(
           cr = cr * (1 - dw) + dRGB[0] * gritJitter * dw;
           cg = cg * (1 - dw) + dRGB[1] * gritJitter * dw;
           cb = cb * (1 - dw) + dRGB[2] * gritJitter * dw;
+        }
+      }
+      if (rw > 0.001 && !sideUrban) {
+        const rRGB = isInner ? ribinouInnerRGB : isMid ? ribinouMidRGB : null;
+        if (rRGB) {
+          cr = cr * (1 - rw) + rRGB[0] * gritJitter * rw;
+          cg = cg * (1 - rw) + rRGB[1] * gritJitter * rw;
+          cb = cb * (1 - rw) + rRGB[2] * gritJitter * rw;
         }
       }
 
@@ -4427,7 +4561,8 @@ function buildTurnaroundPadsGroup(
   sterratoTex: THREE.Texture,
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
-  outPadCullEntries: DistanceCullEntry[]
+  outPadCullEntries: DistanceCullEntry[],
+  ribinouTex?: THREE.Texture
 ): THREE.Group | null {
   if (spline.turnaroundBulbs.length === 0) return null;
 
@@ -4455,8 +4590,15 @@ function buildTurnaroundPadsGroup(
     polygonOffsetUnits: -1,
     fog: true,
   });
-  materialsToDispose.push(padTarmacMat, padCobblesMat, padSterratoMat);
-  const padMats = [padTarmacMat, padCobblesMat, padSterratoMat];
+  const padRibinouMat = new THREE.MeshLambertMaterial({
+    map: ribinouTex ?? sterratoTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+    fog: true,
+  });
+  materialsToDispose.push(padTarmacMat, padCobblesMat, padSterratoMat, padRibinouMat);
+  const padMats = [padTarmacMat, padCobblesMat, padSterratoMat, padRibinouMat];
 
   const frame = createRoadFrame3D();
   for (let i = 0; i < spline.turnaroundBulbs.length; i++) {
@@ -4554,9 +4696,10 @@ export function buildCourseRoadMeshes(
   const tarmacTex = createTarmacTexture(isSunlitRoadBiome);
   const cobblesTex = createCobblesTexture();
   const sterratoTex = createSterratoTexture(biomeId);
+  const ribinouTex = createRibinouTexture(biomeId, isAridShoulder);
   const markingsTex = createRoadMarkingsTexture();
   const guardrailTex = createGuardrailTexture(biomeId === 'nordic');
-  textures.push(tarmacTex, cobblesTex, sterratoTex, markingsTex, guardrailTex);
+  textures.push(tarmacTex, cobblesTex, sterratoTex, ribinouTex, markingsTex, guardrailTex);
 
   const tarmacMat = new THREE.MeshLambertMaterial({
     map: tarmacTex,
@@ -4579,6 +4722,13 @@ export function buildCourseRoadMeshes(
     polygonOffsetUnits: -2,
     fog: true,
   });
+  const ribinouMat = new THREE.MeshLambertMaterial({
+    map: ribinouTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -2,
+    fog: true,
+  });
   const markingsMat = new THREE.MeshLambertMaterial({
     map: markingsTex,
     alphaTest: 0.5,
@@ -4588,8 +4738,8 @@ export function buildCourseRoadMeshes(
     polygonOffsetUnits: -4,
     fog: true,
   });
-  materials.push(tarmacMat, cobblesMat, sterratoMat, markingsMat);
-  const roadSurfaceMaterials = [tarmacMat, cobblesMat, sterratoMat];
+  materials.push(tarmacMat, cobblesMat, sterratoMat, ribinouMat, markingsMat);
+  const roadSurfaceMaterials = [tarmacMat, cobblesMat, sterratoMat, ribinouMat];
 
   // 2. Dynamic-Edge Grassy/Muddy/Dusty Verge Apron Material
   const vergeTex = createVergeTexture(landColorHex, isAridShoulder, isAustralia);
@@ -5080,7 +5230,8 @@ export function buildCourseRoadMeshes(
     sterratoTex,
     geometries,
     materials,
-    extraCullEntries
+    extraCullEntries,
+    ribinouTex
   );
   if (turnaroundPadsGroup) {
     root.add(turnaroundPadsGroup);
@@ -5106,7 +5257,8 @@ export function buildCourseRoadMeshes(
     vergeMat,
     geometries,
     materials,
-    textures
+    textures,
+    ribinouTex
   );
   const junctionCullEntries: JunctionVisibilityEntry[] = builtIntersections
     ? builtIntersections.entries

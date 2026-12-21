@@ -479,6 +479,11 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
     [nonTarmacSegments]
   );
 
+  const hasRibinou = useMemo(
+    () => nonTarmacSegments.some((seg) => seg.roadType === 'ribinou'),
+    [nonTarmacSegments]
+  );
+
   const hasVisibleCobbles = useMemo(
     () => visibleSurfaceSegments.some((seg) => seg.roadType === 'cobbles'),
     [visibleSurfaceSegments]
@@ -486,6 +491,11 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
 
   const hasVisibleSterrato = useMemo(
     () => visibleSurfaceSegments.some((seg) => seg.roadType === 'sterrato'),
+    [visibleSurfaceSegments]
+  );
+
+  const hasVisibleRibinou = useMemo(
+    () => visibleSurfaceSegments.some((seg) => seg.roadType === 'ribinou'),
     [visibleSurfaceSegments]
   );
 
@@ -847,7 +857,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
               <span className="text-[#FFD700] font-bold">
                 ZOOMED ({viewStartKm.toFixed(1)}–{viewEndKm.toFixed(1)} km · {activeSector.name}) · Click for full
               </span>
-              {(hasVisibleCobbles || hasVisibleSterrato) && (
+              {(hasVisibleCobbles || hasVisibleSterrato || hasVisibleRibinou) && (
                 <>
                   <span className="text-slate-500">·</span>
                   {hasVisibleCobbles && (
@@ -866,6 +876,15 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                         style={{ backgroundColor: ROAD_SURFACE_STRIP_STYLE.sterrato.stripColor }}
                       />
                       <span>{ROAD_SURFACE_STRIP_STYLE.sterrato.shortLabel}</span>
+                    </span>
+                  )}
+                  {hasVisibleRibinou && (
+                    <span className="inline-flex items-center gap-0.5 text-lime-300">
+                      <span
+                        className="w-2.5 h-1.5 inline-block border border-black/40"
+                        style={{ backgroundColor: ROAD_SURFACE_STRIP_STYLE.ribinou.stripColor }}
+                      />
+                      <span>{ROAD_SURFACE_STRIP_STYLE.ribinou.shortLabel}</span>
                     </span>
                   )}
                 </>
@@ -889,7 +908,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                 <span className="w-2 h-2 bg-red-500 inline-block" />
                 <span>Steep</span>
               </span>
-              {(hasCobbles || hasSterrato) && (
+              {(hasCobbles || hasSterrato || hasRibinou) && (
                 <>
                   <span className="text-slate-500">·</span>
                   {hasCobbles && (
@@ -914,6 +933,18 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
                         style={{ backgroundColor: ROAD_SURFACE_STRIP_STYLE.sterrato.stripColor }}
                       />
                       <span>{ROAD_SURFACE_STRIP_STYLE.sterrato.shortLabel}</span>
+                    </span>
+                  )}
+                  {hasRibinou && (
+                    <span
+                      data-testid="elevation-legend-ribinou"
+                      className="inline-flex items-center gap-0.5 text-lime-300"
+                    >
+                      <span
+                        className="w-2.5 h-1.5 inline-block border border-black/40"
+                        style={{ backgroundColor: ROAD_SURFACE_STRIP_STYLE.ribinou.stripColor }}
+                      />
+                      <span>{ROAD_SURFACE_STRIP_STYLE.ribinou.shortLabel}</span>
                     </span>
                   )}
                 </>

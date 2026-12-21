@@ -33,6 +33,7 @@ function summarizeSurfaces(route: CourseRoute): string {
   const set = new Set<string>();
   for (const s of route.sectors) {
     if (s.roadType === 'cobbles') set.add('Cobbles');
+    else if (s.roadType === 'ribinou') set.add('Ribinou');
     else if (s.roadType === 'sterrato') set.add('Sterrato');
     else set.add('Tarmac');
   }

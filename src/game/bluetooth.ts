@@ -921,7 +921,7 @@ export class BluetoothCyclingManager {
     posture?: AeroPosture;
     altitudeMeters?: number;
     draftBenefit?: number;
-    surface?: 'tarmac' | 'cobbles' | 'sterrato';
+    surface?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
     windSpeedMps?: number;
     gradeScalePercent?: number;
     gearScaleFactor?: number;

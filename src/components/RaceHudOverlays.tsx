@@ -72,7 +72,7 @@ interface RaceHudOverlaysProps {
   bleState: BluetoothTelemetryState;
   trainerProfile?: UserPowerProfile;
   activeRoute?: CourseRoute | null;
-  currentRoadType?: 'tarmac' | 'cobbles' | 'sterrato';
+  currentRoadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
   altitudeMeters?: number;
   onSelectRiderCamera: (riderId: string) => void;
   onSetTeamOrder: (order: TeamOrder) => void;

@@ -153,14 +153,16 @@ export function computeSurfaceRattle3D(
   cobbleWeight: number,
   dirtWeight: number,
   riderSeed: number,
-  out: RiderSurfaceRattle3D
+  out: RiderSurfaceRattle3D,
+  ribinouWeight = 0
 ): RiderSurfaceRattle3D {
   const safeSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
   const speedScale = clamp((safeSpeed - 0.8) / 8.5, 0, 1.25);
   const cw = clamp(cobbleWeight, 0, 1);
   const dw = clamp(dirtWeight, 0, 1);
+  const rw = clamp(ribinouWeight, 0, 1);
 
-  if (speedScale <= 0.001 || (cw <= 0.001 && dw <= 0.001)) {
+  if (speedScale <= 0.001 || (cw <= 0.001 && dw <= 0.001 && rw <= 0.001)) {
     out.bikeLiftM = 0;
     out.riderLiftM = 0;
     out.bikePitchRad = 0;
@@ -201,6 +203,20 @@ export function computeSurfaceRattle3D(
     riderLiftM += gravelHop * 0.55;
     bikePitchRad += Math.sin(distM * 14.2 + p1) * 0.004 * dScale;
     bikeRollRad += Math.sin(distM * 12.6 + p3) * 0.004 * dScale;
+  }
+
+  // Narrow rutted double-track / ribinou: rougher uneven turf & sandy track bounce than sterrato, below cobbles
+  if (rw > 0.001) {
+    const rScale = rw * speedScale;
+    const ribHop =
+      (Math.max(0, Math.sin(distM * 9.8 + p1)) * 0.6 +
+        Math.max(0, Math.sin(distM * 16.5 + p2)) * 0.4) *
+      0.019 *
+      rScale;
+    bikeLiftM += ribHop;
+    riderLiftM += ribHop * 0.65;
+    bikePitchRad += Math.sin(distM * 12.9 + p2) * 0.011 * rScale;
+    bikeRollRad += Math.sin(distM * 11.1 + p3) * 0.013 * rScale;
   }
 
   out.bikeLiftM = bikeLiftM;
@@ -2342,9 +2358,10 @@ export class PelotonRenderer3D {
         continue;
       }
 
-      // Publish rear-wheel dust emitter telemetry for moving visible riders on dirt/sterrato sectors
+      // Publish rear-wheel dust emitter telemetry for moving visible riders on dirt/sterrato & ribinou sectors
+      const dustIntensity = Math.min(1, profile.dirtWeight + profile.ribinouWeight * 0.85);
       if (
-        profile.dirtWeight > 0.05 &&
+        dustIntensity > 0.05 &&
         speed > 2.2 &&
         !rider.hasFinished &&
         dustEmitterCount < this.dustEmitters.length
@@ -2357,7 +2374,7 @@ export class PelotonRenderer3D {
         em.fwdY = this.tmpFwdAxis.y;
         em.fwdZ = this.tmpFwdAxis.z;
         em.speedMps = speed;
-        em.dirtWeight = profile.dirtWeight;
+        em.dirtWeight = dustIntensity;
         em.riderSeed = state.riderSeed;
       }
 
@@ -2440,7 +2457,8 @@ export class PelotonRenderer3D {
         profile.cobbleWeight,
         profile.dirtWeight,
         state.riderSeed,
-        this.tmpRattle
+        this.tmpRattle,
+        profile.ribinouWeight
       );
       const rattleBikeLift = this.tmpRattle.bikeLiftM;
       const rattleRiderLift = this.tmpRattle.riderLiftM;

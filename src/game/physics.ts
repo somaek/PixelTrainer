@@ -10,19 +10,22 @@ export const AIR_DENSITY_SEA_LEVEL = 1.225; // kg/m^3
 export const CRR_DEFAULT = 0.0045; // Outdoor road asphalt rolling resistance (Martin et al. / FTMS standard)
 export const CRR_TARMAC = 0.0045; // Outdoor paved asphalt tarmac
 export const CRR_STERRATO = 0.0070; // Compacted white gravel / Tuscan sterrato
+export const CRR_RIBINOU = 0.0085; // Narrow Tro Bro Léon ribinou / grassy double-track
 export const CRR_COBBLES = 0.0095; // Rough pavé cobblestones (Paris-Roubaix / Flanders)
 export const DRIVETRAIN_EFFICIENCY = 0.975; // 97.5% power transfer
 export const WHEEL_ROTATIONAL_INERTIA_MASS = 1.4; // kg equivalent rotational mass
 export const BIKE_LENGTH = 1.75; // Standard road bicycle length in meters (wheelbase + wheel radii)
 
-export function getCrrForRoadType(roadType?: 'tarmac' | 'cobbles' | 'sterrato'): number {
+export function getCrrForRoadType(roadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou'): number {
   if (roadType === 'cobbles') return CRR_COBBLES;
+  if (roadType === 'ribinou') return CRR_RIBINOU;
   if (roadType === 'sterrato') return CRR_STERRATO;
   return CRR_TARMAC;
 }
 
-export function getRoadSurfaceLabel(roadType?: 'tarmac' | 'cobbles' | 'sterrato'): string {
+export function getRoadSurfaceLabel(roadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou'): string {
   if (roadType === 'cobbles') return 'Cobbles';
+  if (roadType === 'ribinou') return 'Ribinou';
   if (roadType === 'sterrato') return 'Sterrato';
   return 'Tarmac';
 }

@@ -79,6 +79,10 @@ export const BriefingCourseProfile: React.FC<BriefingCourseProfileProps> = ({
     () => nonTarmacSegments.some((s) => s.roadType === 'sterrato'),
     [nonTarmacSegments]
   );
+  const hasRibinou = useMemo(
+    () => nonTarmacSegments.some((s) => s.roadType === 'ribinou'),
+    [nonTarmacSegments]
+  );
 
   const staggeredPins = useMemo(
     () =>
@@ -201,6 +205,8 @@ export const BriefingCourseProfile: React.FC<BriefingCourseProfileProps> = ({
                     className={
                       hoverData.roadType === 'cobbles'
                         ? 'text-amber-300 font-bold'
+                        : hoverData.roadType === 'ribinou'
+                        ? 'text-lime-300 font-bold'
                         : 'text-yellow-300 font-bold'
                     }
                   >
@@ -254,6 +260,15 @@ export const BriefingCourseProfile: React.FC<BriefingCourseProfileProps> = ({
                   <span className="inline-flex items-center gap-1 text-yellow-300 font-bold">
                     <span className="inline-block w-2.5 h-1.5 bg-yellow-500 border border-yellow-200/70" />
                     Sterrato
+                  </span>
+                </>
+              )}
+              {hasRibinou && (
+                <>
+                  <span className="text-slate-600">·</span>
+                  <span className="inline-flex items-center gap-1 text-lime-300 font-bold">
+                    <span className="inline-block w-2.5 h-1.5 bg-lime-600 border border-lime-200/70" />
+                    Ribinou
                   </span>
                 </>
               )}
@@ -333,6 +348,15 @@ export const BriefingCourseProfile: React.FC<BriefingCourseProfileProps> = ({
               <rect width="6" height="6" fill="#A16207" />
               <circle cx="1.5" cy="2" r="1" fill="#FDE047" />
               <circle cx="4.5" cy="4.5" r="1" fill="#FEF08A" />
+            </pattern>
+            <pattern
+              id={`ribinou-pat-${uniqueGradId}`}
+              width="6"
+              height="6"
+              patternUnits="userSpaceOnUse"
+            >
+              <rect width="6" height="6" fill="#d6c5a3" />
+              <rect x="0" y="2" width="6" height="2" fill="#4d7c0f" />
             </pattern>
           </defs>
 
@@ -422,8 +446,14 @@ export const BriefingCourseProfile: React.FC<BriefingCourseProfileProps> = ({
                 y={padTop}
                 width={w}
                 height={plotHeight}
-                fill={seg.roadType === 'cobbles' ? '#D97706' : '#CA8A04'}
-                fillOpacity={0.11}
+                fill={
+                  seg.roadType === 'cobbles'
+                    ? '#D97706'
+                    : seg.roadType === 'ribinou'
+                    ? '#65A30D'
+                    : '#CA8A04'
+                }
+                fillOpacity={0.12}
               />
             );
           })}
@@ -455,6 +485,13 @@ export const BriefingCourseProfile: React.FC<BriefingCourseProfileProps> = ({
             const x2 = getSvgX(seg.endKm);
             const w = Math.max(4, x2 - x1);
             const isCobble = seg.roadType === 'cobbles';
+            const isRibinou = seg.roadType === 'ribinou';
+            const patId = isCobble
+              ? `cobbles-pat-${uniqueGradId}`
+              : isRibinou
+              ? `ribinou-pat-${uniqueGradId}`
+              : `sterrato-pat-${uniqueGradId}`;
+            const accent = isCobble ? '#FCD34D' : isRibinou ? '#BEF264' : '#FEF08A';
             return (
               <g key={`surface-bar-${idx}`} data-testid={`briefing-surface-${seg.roadType}`}>
                 <rect
@@ -462,12 +499,8 @@ export const BriefingCourseProfile: React.FC<BriefingCourseProfileProps> = ({
                   y={plotBottomY - 5}
                   width={w}
                   height={5}
-                  fill={
-                    isCobble
-                      ? `url(#cobbles-pat-${uniqueGradId})`
-                      : `url(#sterrato-pat-${uniqueGradId})`
-                  }
-                  stroke={isCobble ? '#FCD34D' : '#FEF08A'}
+                  fill={`url(#${patId})`}
+                  stroke={accent}
                   strokeWidth={0.75}
                 />
                 {isExpanded && w >= 42 && (
@@ -475,7 +508,7 @@ export const BriefingCourseProfile: React.FC<BriefingCourseProfileProps> = ({
                     x={x1 + w / 2}
                     y={plotBottomY - 8}
                     textAnchor="middle"
-                    fill={isCobble ? '#FCD34D' : '#FEF08A'}
+                    fill={accent}
                     fontSize="8.5"
                     fontFamily="monospace"
                     fontWeight="bold"
@@ -736,7 +769,13 @@ export const BriefingCourseProfile: React.FC<BriefingCourseProfileProps> = ({
                   <text
                     x={boxX + 6}
                     y={boxY + 35}
-                    fill={hoverData.roadType === 'cobbles' ? '#FCD34D' : '#FEF08A'}
+                    fill={
+                      hoverData.roadType === 'cobbles'
+                        ? '#FCD34D'
+                        : hoverData.roadType === 'ribinou'
+                        ? '#BEF264'
+                        : '#FEF08A'
+                    }
                     fontSize="8.5"
                     fontFamily="monospace"
                     fontWeight="bold"

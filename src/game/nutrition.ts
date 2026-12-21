@@ -201,9 +201,10 @@ export function projectUnfinishedRiderEndOfStageGlycogen(
  */
 function getPelotonCruisingEffort(
   gradient: number,
-  roadType?: 'tarmac' | 'cobbles' | 'sterrato'
+  roadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou'
 ): { powerWatts: number; posture: AeroPosture } {
-  const surfaceBump = roadType === 'cobbles' ? 20 : roadType === 'sterrato' ? 12 : 0;
+  const surfaceBump =
+    roadType === 'cobbles' ? 20 : roadType === 'ribinou' ? 16 : roadType === 'sterrato' ? 12 : 0;
 
   if (gradient < -0.025) {
     return {
@@ -233,7 +234,7 @@ export function solvePelotonSteadySpeedMps(
   gradient: number,
   altitudeMeters: number,
   crr: number,
-  roadType?: 'tarmac' | 'cobbles' | 'sterrato'
+  roadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou'
 ): number {
   const { powerWatts, posture } = getPelotonCruisingEffort(gradient, roadType);
   const totalMassKg = 77.0; // Representative rider (69kg) + race bike (8kg)

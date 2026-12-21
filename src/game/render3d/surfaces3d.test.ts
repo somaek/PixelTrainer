@@ -19,6 +19,9 @@ import {
   STERRATO_CROWN_HEIGHT_METERS,
   STERRATO_ROAD_HALF_WIDTH_METERS,
   STERRATO_USABLE_HALF_WIDTH_M,
+  RIBINOU_CROWN_HEIGHT_METERS,
+  RIBINOU_ROAD_HALF_WIDTH_METERS,
+  RIBINOU_USABLE_HALF_WIDTH_M,
   TARMAC_USABLE_HALF_WIDTH_M,
 } from './roadMeshBuilder.ts';
 import { PackPositioning3D } from './packPositioning3d.ts';
@@ -416,4 +419,60 @@ test('DustPlumeSystem3D spawns lively dirt puffs, adapts by biome, suppresses in
   assert.equal(dust.getActiveParticleCount(), 0, 'Expected snow to suppress dust puffs completely');
 
   dust.dispose();
+});
+
+test('Ribinou double-track profile is narrower than sterrato & cobbles with intermediate crown and stronger rattle than sterrato', () => {
+  const course: CourseRoute = {
+    id: 'test-ribinou-course',
+    name: 'Ribinou Test',
+    description: 'Unit test route with Tro Bro Léon ribinou double-track.',
+    totalDistanceKm: 2.0,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    theme: 'french-countryside',
+    sectors: [
+      {
+        id: 'rib-1',
+        name: 'Ribinou de Kerouel',
+        startKm: 0.4,
+        endKm: 1.4,
+        description: 'Narrow grassy double-track lane.',
+        avgGradient: 0,
+        maxGradient: 0,
+        roadType: 'ribinou',
+      },
+    ],
+    banners: [],
+  };
+
+  const sample = createRoadProfileSample3D();
+  sampleRoadProfileAtDistance(900, course, sample);
+  assert.equal(sample.surface, 'ribinou');
+  assert.ok(Math.abs(sample.ribinouWeight - 1) < 1e-4);
+  assert.equal(sample.cobbleWeight, 0);
+  assert.equal(sample.dirtWeight, 0);
+  assert.equal(sample.halfWidthM, RIBINOU_ROAD_HALF_WIDTH_METERS);
+  assert.equal(sample.crownHeightM, RIBINOU_CROWN_HEIGHT_METERS);
+  assert.equal(sample.usableHalfWidthM, RIBINOU_USABLE_HALF_WIDTH_M);
+  assert.ok(RIBINOU_ROAD_HALF_WIDTH_METERS < COBBLE_ROAD_HALF_WIDTH_METERS);
+  assert.ok(RIBINOU_ROAD_HALF_WIDTH_METERS < STERRATO_ROAD_HALF_WIDTH_METERS);
+  assert.ok(RIBINOU_USABLE_HALF_WIDTH_M < COBBLE_USABLE_HALF_WIDTH_M);
+
+  // Taper transition at start of ribinou sector
+  sampleRoadProfileAtDistance(395, course, sample);
+  assert.ok(sample.ribinouWeight > 0 && sample.ribinouWeight < 1);
+  assert.ok(sample.halfWidthM > RIBINOU_ROAD_HALF_WIDTH_METERS && sample.halfWidthM < ROAD_HALF_WIDTH_METERS);
+
+  // Peak rattle on ribinou should exceed sterrato while remaining gentler than cobbles
+  const rattle: RiderSurfaceRattle3D = { bikeLiftM: 0, riderLiftM: 0, bikePitchRad: 0, bikeRollRad: 0 };
+  let maxSterrato = 0;
+  let maxRibinou = 0;
+  let maxCobble = 0;
+  for (let d = 0; d < 20; d += 0.25) {
+    maxSterrato = Math.max(maxSterrato, computeSurfaceRattle3D(d, 10, 0, 1, 77, rattle, 0).bikeLiftM);
+    maxRibinou = Math.max(maxRibinou, computeSurfaceRattle3D(d, 10, 0, 0, 77, rattle, 1).bikeLiftM);
+    maxCobble = Math.max(maxCobble, computeSurfaceRattle3D(d, 10, 1, 0, 77, rattle, 0).bikeLiftM);
+  }
+  assert.ok(maxRibinou > maxSterrato, `Expected ribinou lift ${maxRibinou} > sterrato ${maxSterrato}`);
+  assert.ok(maxRibinou < maxCobble, `Expected ribinou lift ${maxRibinou} < cobble ${maxCobble}`);
 });

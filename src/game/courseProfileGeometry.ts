@@ -5,7 +5,7 @@
 
 import { CourseBanner, CourseSector } from './types.ts';
 
-export type ProfileRoadSurface = 'tarmac' | 'cobbles' | 'sterrato';
+export type ProfileRoadSurface = 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
 
 export interface RoadSurfaceStripStyle {
   id: ProfileRoadSurface;
@@ -41,10 +41,17 @@ export const ROAD_SURFACE_STRIP_STYLE: Record<ProfileRoadSurface, RoadSurfaceStr
     stripColor: '#d97706',
     textColor: '#fbbf24',
   },
+  ribinou: {
+    id: 'ribinou',
+    label: 'Ribinou / Double-Track',
+    shortLabel: 'Ribinou',
+    stripColor: '#65a30d',
+    textColor: '#a3e635',
+  },
 };
 
 export interface NonTarmacSurfaceSegment {
-  roadType: 'cobbles' | 'sterrato';
+  roadType: 'cobbles' | 'sterrato' | 'ribinou';
   startKm: number;
   endKm: number;
   label: string;
@@ -69,7 +76,7 @@ export function extractNonTarmacSurfaceSegments(
 
   const raw: NonTarmacSurfaceSegment[] = [];
   for (const sec of sectors) {
-    if (sec.roadType !== 'cobbles' && sec.roadType !== 'sterrato') continue;
+    if (sec.roadType !== 'cobbles' && sec.roadType !== 'sterrato' && sec.roadType !== 'ribinou') continue;
     const startKm = Math.max(0, Math.min(totalDistanceKm, sec.startKm));
     const endKm = Math.max(startKm, Math.min(totalDistanceKm, sec.endKm));
     if (endKm - startKm < 0.02) continue;

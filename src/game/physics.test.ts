@@ -19,6 +19,7 @@ import {
   getCrrForRoadType,
   CRR_COBBLES,
   CRR_STERRATO,
+  CRR_RIBINOU,
   CRR_TARMAC,
 } from './physics.ts';
 
@@ -1791,14 +1792,16 @@ test('PRESET_ROUTES is empty (demo/arcade courses removed) while deterministic p
   }
 });
 
-test('getCrrForRoadType returns accurate rolling resistance for tarmac, sterrato, and cobbles', () => {
+test('getCrrForRoadType returns accurate rolling resistance for tarmac, sterrato, ribinou, and cobbles', () => {
   assert.equal(getCrrForRoadType('tarmac'), CRR_TARMAC);
   assert.equal(getCrrForRoadType('sterrato'), CRR_STERRATO);
+  assert.equal(getCrrForRoadType('ribinou'), CRR_RIBINOU);
   assert.equal(getCrrForRoadType('cobbles'), CRR_COBBLES);
   assert.equal(getCrrForRoadType(undefined), CRR_TARMAC);
 
-  // Pavé rolling resistance is significantly higher than smooth tarmac
-  assert.ok(CRR_COBBLES > CRR_STERRATO);
+  // Rolling resistance ordering: cobbles > ribinou > sterrato > tarmac
+  assert.ok(CRR_COBBLES > CRR_RIBINOU);
+  assert.ok(CRR_RIBINOU > CRR_STERRATO);
   assert.ok(CRR_STERRATO > CRR_TARMAC);
 });
 

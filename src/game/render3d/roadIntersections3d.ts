@@ -1219,7 +1219,8 @@ export function buildRoadIntersectionsGroup(
   vergeMat: THREE.Material,
   geometriesToDispose: THREE.BufferGeometry[],
   materialsToDispose: THREE.Material[],
-  texturesToDispose: THREE.Texture[]
+  texturesToDispose: THREE.Texture[],
+  ribinouTex?: THREE.Texture
 ): BuiltRoadIntersections | null {
   const junctions = spline.roadJunctions;
   if (junctions.length === 0) return null;
@@ -1248,6 +1249,13 @@ export function buildRoadIntersectionsGroup(
     polygonOffsetUnits: -3,
     fog: true,
   });
+  const apronRibinouMat = new THREE.MeshLambertMaterial({
+    map: ribinouTex ?? sterratoTex,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -3,
+    fog: true,
+  });
   const paintMat = new THREE.MeshLambertMaterial({
     color: 0xe6ebf0,
     polygonOffset: true,
@@ -1255,8 +1263,8 @@ export function buildRoadIntersectionsGroup(
     polygonOffsetUnits: -5,
     fog: true,
   });
-  materialsToDispose.push(apronTarmacMat, apronCobblesMat, apronSterratoMat, paintMat);
-  const apronMats = [apronTarmacMat, apronCobblesMat, apronSterratoMat];
+  materialsToDispose.push(apronTarmacMat, apronCobblesMat, apronSterratoMat, apronRibinouMat, paintMat);
+  const apronMats = [apronTarmacMat, apronCobblesMat, apronSterratoMat, apronRibinouMat];
 
   const propAssets = createSharedPropAssets(
     geometriesToDispose,

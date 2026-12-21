@@ -158,7 +158,7 @@ export const THEME_OPTIONS: Array<{
 });
 
 export const SURFACE_OPTIONS: Array<{
-  id: 'tarmac' | 'cobbles' | 'sterrato';
+  id: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
   label: string;
   crrLabel: string;
   description: string;
@@ -185,6 +185,13 @@ export const SURFACE_OPTIONS: Array<{
     description: 'White Tuscan unpaved gravel with moderate drag',
     stripColor: ROAD_SURFACE_STRIP_STYLE.sterrato.stripColor,
   },
+  {
+    id: 'ribinou',
+    label: ROAD_SURFACE_STRIP_STYLE.ribinou.label,
+    crrLabel: 'Crr 0.0085',
+    description: 'Narrow double-track farm lane with grassy center strip & high drag',
+    stripColor: ROAD_SURFACE_STRIP_STYLE.ribinou.stripColor,
+  },
 ];
 
 function getThemeMeta(theme?: RouteTheme) {
@@ -192,7 +199,7 @@ function getThemeMeta(theme?: RouteTheme) {
   return THEME_OPTIONS.find((t) => t.id === normalized) || THEME_OPTIONS[0];
 }
 
-function getSurfaceMeta(roadType?: 'tarmac' | 'cobbles' | 'sterrato') {
+function getSurfaceMeta(roadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou') {
   return SURFACE_OPTIONS.find((s) => s.id === roadType) || SURFACE_OPTIONS[0];
 }
 
@@ -847,7 +854,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     setSaveNotice(null);
   };
 
-  const handleApplySurfaceToAll = (roadType: 'tarmac' | 'cobbles' | 'sterrato') => {
+  const handleApplySurfaceToAll = (roadType: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou') => {
     setWorkingSectors((prev) => prev.map((s) => ({ ...s, roadType })));
     setSaveNotice(null);
   };
@@ -2570,7 +2577,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         </button>
                       </div>
 
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                         {SURFACE_OPTIONS.map((surf) => {
                           const isActive = (currentSector.roadType || 'tarmac') === surf.id;
                           return (

@@ -3249,6 +3249,7 @@ export class CourseSpline3D {
         }
         const rt = sectors[sectorCursor]?.roadType;
         if (rt === 'cobbles') roadHalfW = 2.20;
+        else if (rt === 'ribinou') roadHalfW = 1.90;
         else if (rt === 'sterrato') roadHalfW = 3.55;
       }
       rawUsableHalfW[i] = Math.max(1.25, roadHalfW - EDGE_MARGIN_M);

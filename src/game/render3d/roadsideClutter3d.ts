@@ -2737,7 +2737,7 @@ export class RoadsideClutter3D {
           const pDist = sliceStartM + (side > 0 ? 6.0 : 14.0);
           if (this.isOnBridgeSpan(pDist) || spline.hasSwitchbackDropZoneAtDistance(pDist, side, 28.0)) continue;
           const pProf = sampleRoadProfileAtDistance(pDist, this.course, this.tmpRoadProfile);
-          if (pProf.surface === 'sterrato') continue;
+          if (pProf.surface === 'sterrato' || pProf.surface === 'ribinou') continue;
           spline.sampleRoadFrame(pDist, side * (this.isAustralia ? 4.45 : 4.65), this.tmpFrame);
           const px = this.tmpFrame.position.x;
           const pz = this.tmpFrame.position.z;
