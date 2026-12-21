@@ -1022,8 +1022,9 @@ export function isRiderActiveDutyDomestique(
           ) {
             return false;
           }
-          // Behind the leader's nose -> allow active-duty filtering back up into the shield pocket
-          if (mate.distance - rider.distance > 1.5 || (rider.stageJob === 'protect-leader' && aheadM < TEAM_TACTICS_CONFIG.protect.filterBackUpThresholdM)) {
+          // Only trigger outside gutter-rail filtering when genuinely dropped behind the leader (> 6.0 m),
+          // not on routine pack shuffle around the leader's wheel.
+          if (mate.distance - rider.distance > ACTIVE_DUTY_PROTECTOR_DROP_THRESHOLD_M) {
             return true;
           }
           break;
@@ -1060,6 +1061,47 @@ export function isRiderActiveDutyDomestique(
  * - Immediately drops if the teammate transitions to rotating-off or bonked, or if the player taps Left/Right.
  * - Applies a 0.75s re-acquire cooldown on the manually released teammate once back on Center (null).
  */
+const TETHER_MAX_MATE_LAT_VEL_MPS = 0.85;
+const TETHER_RELEASE_REACQUIRE_COOLDOWN_SEC = 1.5;
+const forceCPassActiveRiders = new WeakSet<RiderState>();
+
+/**
+ * Updated by PackPositioning3D so updatePlayerTeammateTether never acquires
+ * or retains a tether onto a teammate actively executing a Force C pass.
+ */
+export function setRiderForceCPassActive(rider: RiderState, active: boolean): void {
+  if (active) {
+    forceCPassActiveRiders.add(rider);
+  } else {
+    forceCPassActiveRiders.delete(rider);
+  }
+}
+
+function isTeammateUnstableForTether(mate: RiderState): boolean {
+  return Boolean(
+    mate.activeDutyFilterActive ||
+      (mate.surgeSlipTimerSec ?? 0) > 0 ||
+      forceCPassActiveRiders.has(mate) ||
+      Math.abs(mate.laneVel3dMps ?? 0) > TETHER_MAX_MATE_LAT_VEL_MPS
+  );
+}
+
+/**
+ * Arms the 1.5 s re-acquire cooldown on the player after a tether releases.
+ */
+export function triggerPlayerTetherReleaseCooldown(
+  player: RiderState,
+  releasedMateId: string | null
+): void {
+  if (releasedMateId) {
+    player.tetherCooldownTeammateId = releasedMateId;
+  }
+  player.tetherReacquireCooldownSec = Math.max(
+    player.tetherReacquireCooldownSec ?? 0,
+    TETHER_RELEASE_REACQUIRE_COOLDOWN_SEC
+  );
+}
+
 export function updatePlayerTeammateTether(
   riders: RiderState[],
   dtSeconds: number = 1 / 60
@@ -1098,15 +1140,15 @@ export function updatePlayerTeammateTether(
 
   if (playerDisqualified) {
     if (player.tetheredTeammateId) {
-      if (activeManualSide !== null) {
-        player.tetherCooldownTeammateId = player.tetheredTeammateId;
-        player.tetherReacquireCooldownSec = cfg.reacquireCooldownSec;
-      }
+      triggerPlayerTetherReleaseCooldown(player, player.tetheredTeammateId);
       player.tetheredTeammateId = null;
       player.tetheredTeammateName = null;
     } else if (activeManualSide !== null && player.tetherCooldownTeammateId) {
-      // Hold full 0.75s cooldown until the player returns to Center (null)
-      player.tetherReacquireCooldownSec = cfg.reacquireCooldownSec;
+      // Hold full cooldown until the player returns to Center (null)
+      player.tetherReacquireCooldownSec = Math.max(
+        cfg.reacquireCooldownSec,
+        TETHER_RELEASE_REACQUIRE_COOLDOWN_SEC
+      );
     }
     return;
   }
@@ -1193,6 +1235,7 @@ export function updatePlayerTeammateTether(
   // 1. Validate existing tether hold condition (immediately drop if teammate rotates off or bonks)
   if (player.tetheredTeammateId) {
     if (seekingProtectedLeaderId !== null && player.tetheredTeammateId !== seekingProtectedLeaderId) {
+      triggerPlayerTetherReleaseCooldown(player, player.tetheredTeammateId);
       player.tetheredTeammateId = null;
       player.tetheredTeammateName = null;
     } else {
@@ -1210,9 +1253,11 @@ export function updatePlayerTeammateTether(
         currentMate.team !== player.team ||
         isRiderRotatingOff(currentMate) ||
         currentMate.sprintTrainStatus === 'PEELING_OFF' ||
-        currentMate.chaseStatus === 'PEELING_OFF';
+        currentMate.chaseStatus === 'PEELING_OFF' ||
+        isTeammateUnstableForTether(currentMate);
 
       if (mateInvalid) {
+        triggerPlayerTetherReleaseCooldown(player, player.tetheredTeammateId);
         player.tetheredTeammateId = null;
         player.tetheredTeammateName = null;
       } else {
@@ -1224,6 +1269,7 @@ export function updatePlayerTeammateTether(
         const ds = mateDist - playerDist;
         const dLat = Math.abs(mateLane - playerLane);
         if (ds < cfg.holdLongMinM || ds > cfg.holdLongMaxM || dLat > cfg.holdLatMaxM) {
+          triggerPlayerTetherReleaseCooldown(player, player.tetheredTeammateId);
           player.tetheredTeammateId = null;
           player.tetheredTeammateName = null;
         } else {
@@ -1232,6 +1278,13 @@ export function updatePlayerTeammateTether(
         }
       }
     }
+  }
+
+  // Enforce 1.5s re-acquire cooldown after any tether release
+  if ((player.tetherReacquireCooldownSec ?? 0) > 0) {
+    player.tetheredTeammateId = null;
+    player.tetheredTeammateName = null;
+    return;
   }
 
   // 2. Acquire nearest eligible teammate directly ahead
@@ -1249,7 +1302,8 @@ export function updatePlayerTeammateTether(
       cand.team !== player.team ||
       isRiderRotatingOff(cand) ||
       cand.sprintTrainStatus === 'PEELING_OFF' ||
-      cand.chaseStatus === 'PEELING_OFF'
+      cand.chaseStatus === 'PEELING_OFF' ||
+      isTeammateUnstableForTether(cand)
     ) {
       continue;
     }
@@ -1298,6 +1352,137 @@ export function updatePlayerTeammateTether(
  *  - Active-Duty Domestique Unblocking: tracks simDt `blockedDurationSec`; after 0.70s latches a committed
  *    outside-filtering override (2.2s anti-ping-pong hysteresis + multi-domestique stagger).
  */
+const SURGE_SLIP_CRUISING_MIN_SURPLUS_W = 90;
+const SURGE_SLIP_CRUISING_SUSTAIN_SEC = 0.75;
+const SURGE_SLIP_REARM_COOLDOWN_SEC = 2.5;
+const SURGE_SLIP_SIDE_LOCK_SEC = 3.0;
+const SURGE_SLIP_SIDE_LOCK_EDGE_UNLOCK_M = 0.55;
+
+const ACTIVE_DUTY_PROTECTOR_DROP_THRESHOLD_M = 6.0;
+const ACTIVE_DUTY_FILTER_MIN_DWELL_SEC = 4.0;
+const ACTIVE_DUTY_FILTER_REARM_COOLDOWN_SEC = 2.5;
+const ACTIVE_DUTY_EDGE_PASS_GAP_M = 0.85;
+
+interface SurgeSlipMeta {
+  cooldownSec: number;
+  timeSinceLastSlipSec: number;
+  lastSide: -1 | 0 | 1;
+}
+
+const surgeSlipMetaMap = new WeakMap<RiderState, SurgeSlipMeta>();
+
+function getSurgeSlipMeta(rider: RiderState): SurgeSlipMeta {
+  let meta = surgeSlipMetaMap.get(rider);
+  if (!meta) {
+    meta = {
+      cooldownSec: 0,
+      timeSinceLastSlipSec: Infinity,
+      lastSide: 0,
+    };
+    surgeSlipMetaMap.set(rider, meta);
+  }
+  return meta;
+}
+
+interface ActiveDutyFilterMeta {
+  lockedSide: -1 | 0 | 1;
+  dwellSec: number;
+  cooldownSec: number;
+}
+
+const activeDutyFilterMetaMap = new WeakMap<RiderState, ActiveDutyFilterMeta>();
+const activeDutySideObsBuf = new Float64Array(24);
+
+function getActiveDutyFilterMeta(rider: RiderState): ActiveDutyFilterMeta {
+  let meta = activeDutyFilterMetaMap.get(rider);
+  if (!meta) {
+    meta = {
+      lockedSide: 0,
+      dwellSec: 0,
+      cooldownSec: 0,
+    };
+    activeDutyFilterMetaMap.set(rider, meta);
+  }
+  return meta;
+}
+
+/**
+ * Releases an active-duty filtering override with a cooldown so a blocked wall
+ * bailout does not immediately re-arm the same stuck gutter push.
+ */
+export function triggerActiveDutyFilterCooldown(
+  rider: RiderState,
+  cooldownSec = ACTIVE_DUTY_FILTER_REARM_COOLDOWN_SEC
+): void {
+  const meta = getActiveDutyFilterMeta(rider);
+  meta.lockedSide = 0;
+  meta.dwellSec = 0;
+  meta.cooldownSec = Math.max(meta.cooldownSec, cooldownSec);
+}
+
+/**
+ * Zero-GC check: returns true if riders overlapping or immediately ahead leave
+ * no >= minGapM clear corridor between selfLane and the road edge on `side`.
+ */
+function isActiveDutySideBlockedToEdge(
+  riders: RiderState[],
+  rank: number,
+  n: number,
+  selfDist: number,
+  selfLane: number,
+  side: -1 | 1,
+  roadHalfW: number,
+  minGapM: number
+): boolean {
+  let count = 0;
+  const maxObs = activeDutySideObsBuf.length;
+  for (let j = rank - 1; j >= 0 && count < maxObs; j--) {
+    const pIdx = draft3DSortedIndices[j];
+    if (selfDist - draft3DDistScratch[pIdx] > 1.55) break;
+    const o = riders[pIdx];
+    if (o.hasFinished || isRiderRotatingOff(o)) continue;
+    const oLane = draft3DLaneScratch[pIdx];
+    if (side < 0 ? oLane < selfLane - 0.10 : oLane > selfLane + 0.10) {
+      activeDutySideObsBuf[count++] = oLane;
+    }
+  }
+  for (let j = rank + 1; j < n && count < maxObs; j++) {
+    const pIdx = draft3DSortedIndices[j];
+    if (draft3DDistScratch[pIdx] - selfDist > 2.5) break;
+    const o = riders[pIdx];
+    if (o.hasFinished || isRiderRotatingOff(o)) continue;
+    const oLane = draft3DLaneScratch[pIdx];
+    if (side < 0 ? oLane < selfLane - 0.10 : oLane > selfLane + 0.10) {
+      activeDutySideObsBuf[count++] = oLane;
+    }
+  }
+  if (count === 0) return false;
+
+  for (let i = 1; i < count; i++) {
+    const val = activeDutySideObsBuf[i];
+    const key = side * (val - selfLane);
+    let k = i - 1;
+    while (k >= 0 && side * (activeDutySideObsBuf[k] - selfLane) > key) {
+      activeDutySideObsBuf[k + 1] = activeDutySideObsBuf[k];
+      k--;
+    }
+    activeDutySideObsBuf[k + 1] = val;
+  }
+
+  let cursor = selfLane;
+  const edgeLane = side < 0 ? -roadHalfW : roadHalfW;
+  for (let i = 0; i < count; i++) {
+    const obsLane = activeDutySideObsBuf[i];
+    if (side * (obsLane - cursor) >= minGapM) {
+      return false;
+    }
+    if (side * (obsLane - cursor) > 0) {
+      cursor = obsLane;
+    }
+  }
+  return side * (edgeLane - cursor) < minGapM;
+}
+
 export function applyBlockedPowerGovernor(
   riders: RiderState[],
   options?: BlockedPowerGovernorOptions
@@ -1372,6 +1557,15 @@ export function applyBlockedPowerGovernor(
       self.physioPowerWatts = isHardBraking || self.isCornerCoasting ? 0 : self.power;
       self.wasSpeedCappedByLock = false;
       self.speedCapMatchWatts = undefined;
+      const slipMeta = surgeSlipMetaMap.get(self);
+      if (slipMeta) {
+        if (slipMeta.cooldownSec > 0) {
+          slipMeta.cooldownSec = Math.max(0, slipMeta.cooldownSec - dt);
+        }
+        if (Number.isFinite(slipMeta.timeSinceLastSlipSec)) {
+          slipMeta.timeSinceLastSlipSec += dt;
+        }
+      }
       self.surgeSlipSurplusSec = 0;
       self.surgeSlipSide = 0;
       self.surgeSlipTimerSec = 0;
@@ -1395,17 +1589,35 @@ export function applyBlockedPowerGovernor(
     const crr = options?.getCrrAtDistance ? options.getCrrAtDistance(selfDist) : undefined;
     const totalMassKg = Math.max(45, (self.weightKg || 70) + (self.bikeWeightKg || 7.2));
 
-    // Tick active-duty filtering commitment timer & check release gate
+    // Tick active-duty filtering commitment timer, 4.0s dwell lock, cooldown & check release gate
+    const activeDutyMeta = getActiveDutyFilterMeta(self);
+    if (!self.activeDutyFilterActive && activeDutyMeta.cooldownSec > 0) {
+      activeDutyMeta.cooldownSec = Math.max(0, activeDutyMeta.cooldownSec - dt);
+    }
     if (!isActiveDuty) {
       self.activeDutyFilterActive = false;
       self.activeDutyFilterSide = 0;
       self.activeDutyFilterCommitSec = 0;
       self.activeDutyFilterBlockerId = null;
       self.activeDutyFilterStaggerIdx = 0;
+      activeDutyMeta.lockedSide = 0;
+      activeDutyMeta.dwellSec = 0;
     } else if (self.activeDutyFilterActive) {
+      if (activeDutyMeta.lockedSide === 0 && (self.activeDutyFilterSide ?? 0) !== 0) {
+        activeDutyMeta.lockedSide = self.activeDutyFilterSide as -1 | 1;
+        activeDutyMeta.dwellSec = 0;
+      }
+      activeDutyMeta.dwellSec += dt;
+      // Strictly forbid mid-filter sign flips while locked
+      if (
+        activeDutyMeta.lockedSide !== 0 &&
+        (self.activeDutyFilterSide ?? 0) === -activeDutyMeta.lockedSide
+      ) {
+        self.activeDutyFilterSide = activeDutyMeta.lockedSide;
+      }
       const nextCommit = Math.max(0, (self.activeDutyFilterCommitSec ?? 0) - dt);
       self.activeDutyFilterCommitSec = nextCommit;
-      if (nextCommit <= 0) {
+      if (nextCommit <= 0 && activeDutyMeta.dwellSec >= ACTIVE_DUTY_FILTER_MIN_DWELL_SEC) {
         let blockerCleared = true;
         let pathClearAhead = true;
         for (let j = rank - 1; j >= 0; j--) {
@@ -1440,8 +1652,13 @@ export function applyBlockedPowerGovernor(
           self.activeDutyFilterBlockerId = null;
           self.activeDutyFilterStaggerIdx = 0;
           self.blockedDurationSec = 0;
+          activeDutyMeta.lockedSide = 0;
+          activeDutyMeta.dwellSec = 0;
         }
       }
+    } else {
+      activeDutyMeta.lockedSide = 0;
+      activeDutyMeta.dwellSec = 0;
     }
 
     const isActiveSprintTrainMember =
@@ -1741,10 +1958,61 @@ export function applyBlockedPowerGovernor(
         ? seamBlockerIsOwnTrainAhead
         : false;
 
-    // Tick universal Pass-First lateral slip timer for every rider
-    const nextSlipTimer = Math.max(0, (self.surgeSlipTimerSec ?? 0) - dt);
+    const isAttacking =
+      self.targetRole === 'attack' ||
+      (self.attackCommitTimer ?? 0) > 0;
+    const isSprinting =
+      (self.sprintElapsedSeconds ?? 0) > 0 ||
+      self.sprintTrainStatus === 'LAUNCHING';
+    const isActivelyChasing =
+      self.targetRole === 'bridge' ||
+      self.targetRole === 'follow-attack' ||
+      (self.chaseCommitTimer ?? 0) > 0 ||
+      isActiveChaseMember;
+    const isSprintingOrLaunching =
+      isSprinting ||
+      self.targetRole === 'attack';
+    const isCruisingDraftRider =
+      (self.targetRole === 'draft' ||
+        self.targetRole === 'recover' ||
+        (self.isPlayer && self.targetRole === 'auto')) &&
+      !isAttacking &&
+      !isSprinting &&
+      !self.isMovingUp &&
+      !isActivePushIntent &&
+      !isActivelyChasing;
+    const isHumanAutoPassiveDraft = Boolean(
+      self.isPlayer &&
+        !self.isTrainerControlled &&
+        self.controlMode === 'tactical' &&
+        !isAttacking &&
+        !isSprinting &&
+        !self.isMovingUp &&
+        !isActivePushIntent &&
+        !isActivelyChasing &&
+        self.targetRole !== 'pull' &&
+        self.pacelinePhase !== 'pulling'
+    );
+
+    // Tick universal Pass-First lateral slip timer, re-arm cooldown, and same-side lock metadata
+    const slipMeta = getSurgeSlipMeta(self);
+    if (slipMeta.cooldownSec > 0) {
+      slipMeta.cooldownSec = Math.max(0, slipMeta.cooldownSec - dt);
+    }
+    if (Number.isFinite(slipMeta.timeSinceLastSlipSec)) {
+      slipMeta.timeSinceLastSlipSec += dt;
+    }
+    const prevSlipTimer = self.surgeSlipTimerSec ?? 0;
+    const nextSlipTimer = Math.max(0, prevSlipTimer - dt);
     self.surgeSlipTimerSec = nextSlipTimer;
+    if (nextSlipTimer > 0 && (self.surgeSlipSide ?? 0) !== 0) {
+      slipMeta.lastSide = self.surgeSlipSide as -1 | 1;
+      slipMeta.timeSinceLastSlipSec = 0;
+    }
     if (nextSlipTimer <= 0) {
+      if (prevSlipTimer > 0 && !isSprinting && !isAttacking) {
+        slipMeta.cooldownSec = SURGE_SLIP_REARM_COOLDOWN_SEC;
+      }
       self.surgeSlipSide = 0;
       self.surgeSlipBlockerId = null;
     }
@@ -1763,23 +2031,6 @@ export function applyBlockedPowerGovernor(
     if (hasAvoidBlock && primaryBlockerId !== null) {
       playerBlockedByTetheredMate = Boolean(
         self.isPlayer && self.tetheredTeammateId && primaryBlockerId === self.tetheredTeammateId
-      );
-      const isSprintingOrLaunching =
-        (self.sprintElapsedSeconds ?? 0) > 0 ||
-        self.sprintTrainStatus === 'LAUNCHING' ||
-        self.targetRole === 'attack';
-      const isCruisingDraftRider =
-        (self.targetRole === 'draft' ||
-          self.targetRole === 'recover' ||
-          (self.isPlayer && self.targetRole === 'auto')) &&
-        !self.isMovingUp &&
-        !isActivePushIntent &&
-        !isSprintingOrLaunching &&
-        (self.attackCommitTimer ?? 0) <= 0 &&
-        (self.chaseCommitTimer ?? 0) <= 0;
-      const isBehindOwnDraftOrLockLeader = Boolean(
-        (self.wheelLockLeaderId && primaryBlockerId === self.wheelLockLeaderId) ||
-          (self.draftLeaderId && primaryBlockerId === self.draftLeaderId)
       );
       const isHighSurplusEscape = desiredWatts - primaryMatchWatts >= 180;
       const isPassiveFollowRole = !isActivePushIntent && !isSprintingOrLaunching && !isHighSurplusEscape;
@@ -1873,15 +2124,21 @@ export function applyBlockedPowerGovernor(
         : isActivePushIntent
         ? 12
         : 28;
-      const minSurplusW =
-        isCruisingDraftRider && isBehindOwnDraftOrLockLeader
-          ? Math.max(baseMinSurplusW, blockedCfg.surgeSlipCruisingBreakoutSurplusW)
-          : baseMinSurplusW;
+      const minSurplusW = isCruisingDraftRider
+        ? Math.max(baseMinSurplusW, SURGE_SLIP_CRUISING_MIN_SURPLUS_W)
+        : baseMinSurplusW;
+      const requiredSustainSec = isCruisingDraftRider
+        ? SURGE_SLIP_CRUISING_SUSTAIN_SEC
+        : blockedCfg.surgeSlipSustainSec;
+      const isSlipCooldownActive =
+        !isSprinting && !isAttacking && slipMeta.cooldownSec > 0;
       const canBuildSurgeIntent =
+        !isHumanAutoPassiveDraft &&
         !blockedByOwnFollowTarget &&
         !manualSideActive &&
         !isLockedTrainOrChaseFollower &&
         !isTrainSlot0Pilot &&
+        !isSlipCooldownActive &&
         surplusW >= minSurplusW;
       const canTriggerPassSteer = canBuildSurgeIntent && hasOpenEscape;
 
@@ -1891,13 +2148,13 @@ export function applyBlockedPowerGovernor(
         );
         if (useSustainGate) {
           self.surgeSlipSurplusSec = Math.min(
-            blockedCfg.surgeSlipSustainSec + 0.5,
+            requiredSustainSec + 0.5,
             (self.surgeSlipSurplusSec ?? 0) + dt
           );
         }
         if (
           canTriggerPassSteer &&
-          (!useSustainGate || (self.surgeSlipSurplusSec ?? 0) >= blockedCfg.surgeSlipSustainSec)
+          (!useSustainGate || (self.surgeSlipSurplusSec ?? 0) >= requiredSustainSec)
         ) {
           const existingSide = self.surgeSlipSide ?? 0;
           const existingStillOpen =
@@ -1915,24 +2172,69 @@ export function applyBlockedPowerGovernor(
               const spaceRight = maxEscapeLane - selfLane;
               chosenSide = spaceRight >= spaceLeft ? 1 : -1;
             }
-            self.surgeSlipSide = chosenSide;
-            self.surgeSlipTimerSec = self.isPlayer
-              ? blockedCfg.surgeSlipCommitSec
-              : Math.min(0.95, blockedCfg.surgeSlipCommitSec);
-            self.surgeSlipBlockerId = primaryBlockerId;
+
+            const lockedSide: -1 | 0 | 1 =
+              (self.surgeSlipTimerSec ?? 0) > 0 && existingSide !== 0
+                ? (existingSide as -1 | 1)
+                : slipMeta.timeSinceLastSlipSec < SURGE_SLIP_SIDE_LOCK_SEC &&
+                  slipMeta.lastSide !== 0
+                ? slipMeta.lastSide
+                : 0;
+            const distToLockedEdge =
+              lockedSide === -1
+                ? selfLane + roadHalfW
+                : lockedSide === 1
+                ? roadHalfW - selfLane
+                : Infinity;
+            const edgeUnlocksFlip = distToLockedEdge <= SURGE_SLIP_SIDE_LOCK_EDGE_UNLOCK_M;
+
+            let canCommitSlip = true;
+            if (lockedSide !== 0 && chosenSide === -lockedSide && !edgeUnlocksFlip) {
+              const lockedStillOpen =
+                (lockedSide === -1 && leftOpen) || (lockedSide === 1 && rightOpen);
+              if (lockedStillOpen) {
+                chosenSide = lockedSide;
+              } else {
+                canCommitSlip = false;
+              }
+            }
+
+            if (canCommitSlip) {
+              self.surgeSlipSide = chosenSide;
+              self.surgeSlipTimerSec = self.isPlayer
+                ? blockedCfg.surgeSlipCommitSec
+                : Math.min(0.95, blockedCfg.surgeSlipCommitSec);
+              self.surgeSlipBlockerId = primaryBlockerId;
+              slipMeta.lastSide = chosenSide;
+              slipMeta.timeSinceLastSlipSec = 0;
+            }
           }
         }
       } else {
-        self.surgeSlipSurplusSec = Math.max(
-          0,
-          (self.surgeSlipSurplusSec ?? 0) - dt * blockedCfg.surgeSlipDecayRate
-        );
-        if (blockedByOwnFollowTarget || manualSideActive || isLockedTrainOrChaseFollower) {
+        if (isHumanAutoPassiveDraft) {
+          self.surgeSlipSurplusSec = 0;
+        } else {
+          self.surgeSlipSurplusSec = Math.max(
+            0,
+            (self.surgeSlipSurplusSec ?? 0) - dt * blockedCfg.surgeSlipDecayRate
+          );
+        }
+        if (
+          isHumanAutoPassiveDraft ||
+          blockedByOwnFollowTarget ||
+          manualSideActive ||
+          isLockedTrainOrChaseFollower
+        ) {
           self.surgeSlipSide = 0;
           self.surgeSlipTimerSec = 0;
           self.surgeSlipBlockerId = null;
         }
       }
+    } else if (isHumanAutoPassiveDraft) {
+      self.surgeSlipSurplusSec = 0;
+      self.surgeSlipSide = 0;
+      self.surgeSlipTimerSec = 0;
+      self.surgeSlipBlockerId = null;
     } else {
       self.surgeSlipSurplusSec = Math.max(
         0,
@@ -1958,12 +2260,11 @@ export function applyBlockedPowerGovernor(
         self.blockedDurationSec = (self.blockedDurationSec ?? 0) + dt;
         if (
           self.blockedDurationSec >= dutyCfg.blockedUrgencySec &&
-          !self.activeDutyFilterActive
+          !self.activeDutyFilterActive &&
+          activeDutyMeta.cooldownSec <= 0
         ) {
           const leftRailM = -Math.max(0.5, roadHalfW - dutyCfg.outsideLaneMarginM);
           const rightRailM = Math.max(0.5, roadHalfW - dutyCfg.outsideLaneMarginM);
-          let leftCongestion = 0;
-          let rightCongestion = 0;
           let leftActiveFilterOccupied = false;
           let rightActiveFilterOccupied = false;
 
@@ -1973,8 +2274,6 @@ export function applyBlockedPowerGovernor(
             const o = riders[pIdx];
             if (o.hasFinished || isRiderRotatingOff(o)) continue;
             const oLane = draft3DLaneScratch[pIdx];
-            if (oLane < selfLane - 0.25) leftCongestion++;
-            else if (oLane > selfLane + 0.25) rightCongestion++;
             if (o.activeDutyFilterActive && o.activeDutyFilterSide === -1 && Math.abs(oLane - leftRailM) < 1.1) {
               leftActiveFilterOccupied = true;
             }
@@ -1988,8 +2287,6 @@ export function applyBlockedPowerGovernor(
             const o = riders[pIdx];
             if (o.hasFinished || isRiderRotatingOff(o)) continue;
             const oLane = draft3DLaneScratch[pIdx];
-            if (oLane < selfLane - 0.25) leftCongestion++;
-            else if (oLane > selfLane + 0.25) rightCongestion++;
             if (o.activeDutyFilterActive && o.activeDutyFilterSide === -1 && Math.abs(oLane - leftRailM) < 1.1) {
               leftActiveFilterOccupied = true;
             }
@@ -1998,34 +2295,49 @@ export function applyBlockedPowerGovernor(
             }
           }
 
-          // Default preferred outside side: less congested side, breaking ties toward nearer road edge
-          const prefSide: -1 | 1 =
-            leftCongestion !== rightCongestion
-              ? leftCongestion < rightCongestion
-                ? -1
-                : 1
-              : selfLane >= 0
-              ? 1
-              : -1;
-          const prefOccupied = prefSide < 0 ? leftActiveFilterOccupied : rightActiveFilterOccupied;
-          const oppOccupied = prefSide < 0 ? rightActiveFilterOccupied : leftActiveFilterOccupied;
+          // Pick the side closer to the rider's current lane3dM; only pick the far side
+          // if the nearer side is blocked all the way to the road edge.
+          const nearerSide: -1 | 1 = selfLane >= 0 ? 1 : -1;
+          const farSide: -1 | 1 = nearerSide < 0 ? 1 : -1;
+          const nearerBlockedToEdge = isActiveDutySideBlockedToEdge(
+            riders,
+            rank,
+            n,
+            selfDist,
+            selfLane,
+            nearerSide,
+            roadHalfW,
+            ACTIVE_DUTY_EDGE_PASS_GAP_M
+          );
+          const farBlockedToEdge = nearerBlockedToEdge
+            ? isActiveDutySideBlockedToEdge(
+                riders,
+                rank,
+                n,
+                selfDist,
+                selfLane,
+                farSide,
+                roadHalfW,
+                ACTIVE_DUTY_EDGE_PASS_GAP_M
+              )
+            : false;
 
-          let chosenSide: -1 | 1 = prefSide;
-          let staggerIdx = 0;
-          if (prefOccupied && !oppOccupied) {
-            // Fall back to the unoccupied opposite road edge so domestiques don't queue behind each other
-            chosenSide = prefSide < 0 ? 1 : -1;
-          } else if (prefOccupied && oppOccupied) {
-            // Both outside rails have active-duty filterers: pick less congested side with slight inward stagger
-            chosenSide = leftCongestion <= rightCongestion ? -1 : 1;
-            staggerIdx = 1;
-          }
+          const chosenSide: -1 | 1 =
+            nearerBlockedToEdge && !farBlockedToEdge ? farSide : nearerSide;
+          const chosenOccupied =
+            chosenSide < 0 ? leftActiveFilterOccupied : rightActiveFilterOccupied;
+          const staggerIdx = chosenOccupied ? 1 : 0;
 
           self.activeDutyFilterActive = true;
           self.activeDutyFilterSide = chosenSide;
-          self.activeDutyFilterCommitSec = dutyCfg.filterCommitMinSec;
+          self.activeDutyFilterCommitSec = Math.max(
+            dutyCfg.filterCommitMinSec,
+            ACTIVE_DUTY_FILTER_MIN_DWELL_SEC
+          );
           self.activeDutyFilterBlockerId = directBlockerId ?? seamBlockerId ?? avoidBlockerId;
           self.activeDutyFilterStaggerIdx = staggerIdx;
+          activeDutyMeta.lockedSide = chosenSide;
+          activeDutyMeta.dwellSec = 0;
         }
       } else {
         self.blockedDurationSec = Math.max(
@@ -2069,20 +2381,6 @@ export function applyBlockedPowerGovernor(
       // Pass-First: an open lateral seam (>= 0.62m) exists!
       // Riders with genuine pass intent keep drive power UNCLAMPED while PackPositioning3D steers around;
       // only casual low-surplus drafters gently match the wheel ahead.
-      const isCruisingBehindOwnWheel =
-        (self.targetRole === 'draft' ||
-          self.targetRole === 'recover' ||
-          (self.isPlayer && self.targetRole === 'auto')) &&
-        !self.isMovingUp &&
-        !isActivePushIntent &&
-        (self.sprintElapsedSeconds ?? 0) <= 0 &&
-        self.sprintTrainStatus !== 'LAUNCHING' &&
-        (self.attackCommitTimer ?? 0) <= 0 &&
-        (self.chaseCommitTimer ?? 0) <= 0 &&
-        Boolean(
-          (self.wheelLockLeaderId && directBlockerId === self.wheelLockLeaderId) ||
-            (self.draftLeaderId && directBlockerId === self.draftLeaderId)
-        );
       const baseCasualDraftThresholdW = self.isPlayer
         ? self.isTrainerControlled
           ? blockedCfg.surgeSlipMinSurplusTrainerW
@@ -2090,14 +2388,15 @@ export function applyBlockedPowerGovernor(
         : isActivePushIntent
         ? 12
         : 28;
-      const casualDraftThresholdW = isCruisingBehindOwnWheel
-        ? Math.max(baseCasualDraftThresholdW, blockedCfg.surgeSlipCruisingBreakoutSurplusW)
+      const casualDraftThresholdW = isCruisingDraftRider
+        ? Math.max(baseCasualDraftThresholdW, SURGE_SLIP_CRUISING_MIN_SURPLUS_W)
         : baseCasualDraftThresholdW;
       const shouldPassFirst =
-        forwardExcessWatts >= casualDraftThresholdW ||
-        (self.surgeSlipTimerSec ?? 0) > 0 ||
-        isTrainSlot0Pilot ||
-        manualSideActive;
+        !isHumanAutoPassiveDraft &&
+        (forwardExcessWatts >= casualDraftThresholdW ||
+          (self.surgeSlipTimerSec ?? 0) > 0 ||
+          isTrainSlot0Pilot ||
+          manualSideActive);
       if (shouldPassFirst) {
         self.physioPowerWatts = self.power;
         self.isBlockedPowerGoverned = false;

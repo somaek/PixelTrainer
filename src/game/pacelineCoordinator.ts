@@ -1740,3 +1740,890 @@ export function stepStillAirPacelineCoordinator(ctx: StillAirPacelineContext): {
 
   return { harmonyDeltaFromPlayer, newlyRotatedId };
 }
+
+// ============================================================================
+// Phase 1A: Race Formation Types, Classifier & Rider Partitioning
+// ============================================================================
+
+export type RaceFormationMode = 'SOLO' | 'RACE_PACELINE' | 'RACE_CHAINGANG' | 'PELOTON';
+
+export type RaceFormationUrgency = 'cruise' | 'hard_chase' | 'full_gas';
+
+export type RaceFormationPhase = 'pulling' | 'swinging_off';
+
+export interface RaceFormationRiderInput {
+  id: string;
+  distanceMeters: number;
+  speedMps: number;
+  wPrimeRatio: number;
+  isBonked: boolean;
+  isRecoveringWPrime: boolean;
+  role: string;
+  willingness: 'pull' | 'slacker' | 'sit-in';
+  isProtectedLeaderBehindDom?: boolean;
+  hasTeammateAhead?: boolean;
+  sprintTrainStatus?: string;
+  chaseStatus?: string;
+  manualHold?: boolean;
+  isPlayer?: boolean;
+  playerLaneSideDir?: number;
+  playerHasSurgeIntent?: boolean;
+}
+
+export interface RaceFormationBuckets {
+  readonly workingIds: readonly string[];
+  readonly tailPocketIds: readonly string[];
+  readonly detachedIds: readonly string[];
+}
+
+export interface RaceFormationClassificationContext {
+  groupSize: number;
+  workingCount: number;
+  avgGradient: number;
+  distToGoMeters: number;
+  isNeutralized: boolean;
+  hasSingleTeamDominantTrain: boolean;
+}
+
+export interface RaceFormationState {
+  readonly mode: RaceFormationMode;
+  readonly pendingMode: RaceFormationMode | null;
+  readonly pendingModeSec: number;
+  readonly gradeHoldSec: number;
+  readonly workingIds: readonly string[];
+  readonly tailPocketIds: readonly string[];
+  readonly detachedIds: readonly string[];
+  readonly activePullerId: string | null;
+  readonly phase: RaceFormationPhase;
+  readonly phaseTimerSec: number;
+  readonly activePullDurationSec: number;
+  readonly swingOffRiderId: string | null;
+  readonly chaingangAdvancingIds: readonly string[];
+  readonly chaingangRecoveringIds: readonly string[];
+  readonly chaingangNoseTimerSec: number;
+}
+
+/** Stability hold (s) before promoting a 6-rider RACE_PACELINE into RACE_CHAINGANG. */
+export const RACE_FORMATION_PACELINE_TO_CHAINGANG_HOLD_SEC = 5.0;
+
+/** Sustained gradient threshold and hold (s) before exiting RACE_CHAINGANG onto climbs. */
+export const RACE_FORMATION_CHAINGANG_GRADE_LIMIT = 0.045;
+export const RACE_FORMATION_CHAINGANG_GRADE_HOLD_SEC = 2.0;
+
+/** Minimum distance remaining (m) required for RACE_CHAINGANG cooperation. */
+export const RACE_FORMATION_CHAINGANG_MIN_DIST_TO_GO_M = 3000;
+
+/** Size hysteresis bounds for RACE_PACELINE / RACE_CHAINGANG / PELOTON transitions. */
+export const RACE_FORMATION_CHAINGANG_MIN_SIZE = 6;
+export const RACE_FORMATION_CHAINGANG_MAX_SIZE = 16;
+export const RACE_FORMATION_CHAINGANG_EXIT_LOW_SIZE = 4;
+export const RACE_FORMATION_CHAINGANG_EXIT_HIGH_SIZE = 19;
+export const RACE_FORMATION_CHAINGANG_MIN_WORKERS = 4;
+export const RACE_FORMATION_PELOTON_MIN_SIZE = 17;
+
+/** Default pull duration (s) seeded into initial immutable formation state. */
+export const RACE_FORMATION_DEFAULT_PULL_SEC = computeSinglePacelinePullDurationSec({
+  workerCount: 4,
+  harmony: 100,
+  isGroupRide: false,
+  groupRidePullDurationSec: 30,
+});
+
+const DETACHED_FORMATION_ROLES = new Set(['attack', 'bridge', 'follow-attack', 'sprint']);
+
+/**
+ * Creates a clean initial immutable RaceFormationState (defaults to SOLO).
+ */
+export function createInitialRaceFormationState(): RaceFormationState {
+  return {
+    mode: 'SOLO',
+    pendingMode: null,
+    pendingModeSec: 0,
+    gradeHoldSec: 0,
+    workingIds: [],
+    tailPocketIds: [],
+    detachedIds: [],
+    activePullerId: null,
+    phase: 'pulling',
+    phaseTimerSec: 0,
+    activePullDurationSec: RACE_FORMATION_DEFAULT_PULL_SEC,
+    swingOffRiderId: null,
+    chaingangAdvancingIds: [],
+    chaingangRecoveringIds: [],
+    chaingangNoseTimerSec: 0,
+  };
+}
+
+/**
+ * Partitions group riders into 3 mutually exclusive buckets:
+ *  - `detachedIds`: attackers, bridgers, sprinters, train/chase riders, manual holds, or maneuvering players
+ *  - `tailPocketIds`: sit-in riders, protected leaders behind their dom, riders with teammates ahead, bonked/recovering
+ *  - `workingIds`: remaining willing riders ordered front-to-back by distance
+ */
+export function partitionRaceFormationRiders(
+  riders: readonly RaceFormationRiderInput[]
+): RaceFormationBuckets {
+  const sorted = [...riders].sort((a, b) => {
+    const distDiff = b.distanceMeters - a.distanceMeters;
+    if (distDiff !== 0) return distDiff;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
+
+  const workingIds: string[] = [];
+  const tailPocketIds: string[] = [];
+  const detachedIds: string[] = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const r = sorted[i];
+    const hasActiveSprintTrain = Boolean(r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE');
+    const hasActiveChase = Boolean(r.chaseStatus && r.chaseStatus !== 'IDLE');
+    const playerManeuvering = Boolean(
+      r.isPlayer && ((r.playerLaneSideDir ?? 0) !== 0 || r.playerHasSurgeIntent === true)
+    );
+
+    if (
+      DETACHED_FORMATION_ROLES.has(r.role) ||
+      hasActiveSprintTrain ||
+      hasActiveChase ||
+      r.manualHold === true ||
+      playerManeuvering
+    ) {
+      detachedIds.push(r.id);
+      continue;
+    }
+
+    if (
+      r.willingness === 'sit-in' ||
+      r.isProtectedLeaderBehindDom === true ||
+      r.hasTeammateAhead === true ||
+      r.isBonked === true ||
+      r.isRecoveringWPrime === true
+    ) {
+      tailPocketIds.push(r.id);
+      continue;
+    }
+
+    workingIds.push(r.id);
+  }
+
+  return { workingIds, tailPocketIds, detachedIds };
+}
+
+/**
+ * Classifies the group's RaceFormationMode with size, grade, and promotion hysteresis.
+ * Pure & immutable: returns a new RaceFormationState with updated mode/pending/grade timers.
+ */
+export function classifyRaceFormationMode(
+  prevState: RaceFormationState,
+  context: RaceFormationClassificationContext,
+  dtSeconds: number
+): RaceFormationState {
+  const dt = Math.max(0, Number.isFinite(dtSeconds) ? dtSeconds : 0);
+  const {
+    groupSize,
+    workingCount,
+    avgGradient,
+    distToGoMeters,
+    isNeutralized,
+    hasSingleTeamDominantTrain,
+  } = context;
+
+  const update = (
+    mode: RaceFormationMode,
+    pendingMode: RaceFormationMode | null,
+    pendingModeSec: number,
+    gradeHoldSec: number
+  ): RaceFormationState => {
+    if (
+      prevState.mode === mode &&
+      prevState.pendingMode === pendingMode &&
+      prevState.pendingModeSec === pendingModeSec &&
+      prevState.gradeHoldSec === gradeHoldSec
+    ) {
+      return prevState;
+    }
+    return {
+      ...prevState,
+      mode,
+      pendingMode,
+      pendingModeSec,
+      gradeHoldSec,
+    };
+  };
+
+  // SOLO: 0 or 1 riders
+  if (groupSize <= 1) {
+    return update('SOLO', null, 0, 0);
+  }
+
+  const isSteepGrade = avgGradient >= RACE_FORMATION_CHAINGANG_GRADE_LIMIT;
+  const nextGradeHoldSec = isSteepGrade ? prevState.gradeHoldSec + dt : 0;
+  const hasChaingangBaseConditions =
+    workingCount >= RACE_FORMATION_CHAINGANG_MIN_WORKERS &&
+    distToGoMeters > RACE_FORMATION_CHAINGANG_MIN_DIST_TO_GO_M &&
+    !isNeutralized &&
+    !hasSingleTeamDominantTrain;
+
+  // Hard exit above the active-Chaingang hysteresis band (19+)
+  if (groupSize >= RACE_FORMATION_CHAINGANG_EXIT_HIGH_SIZE) {
+    return update('PELOTON', null, 0, nextGradeHoldSec);
+  }
+
+  // Active RACE_CHAINGANG hysteresis retention rules
+  if (prevState.mode === 'RACE_CHAINGANG') {
+    if (groupSize <= RACE_FORMATION_CHAINGANG_EXIT_LOW_SIZE || workingCount < RACE_FORMATION_CHAINGANG_MIN_WORKERS) {
+      return update('RACE_PACELINE', null, 0, nextGradeHoldSec);
+    }
+
+    const gradeForcedExit = isSteepGrade && nextGradeHoldSec >= RACE_FORMATION_CHAINGANG_GRADE_HOLD_SEC;
+    if (!hasChaingangBaseConditions || gradeForcedExit) {
+      const fallbackMode: RaceFormationMode =
+        groupSize >= RACE_FORMATION_PELOTON_MIN_SIZE ||
+        (distToGoMeters <= RACE_FORMATION_CHAINGANG_MIN_DIST_TO_GO_M &&
+          groupSize >= RACE_FORMATION_CHAINGANG_MIN_SIZE)
+          ? 'PELOTON'
+          : 'RACE_PACELINE';
+      return update(fallbackMode, null, 0, nextGradeHoldSec);
+    }
+
+    // Stays in RACE_CHAINGANG across sizes 5..18 (including 17-18 hysteresis band)
+    return update('RACE_CHAINGANG', null, 0, nextGradeHoldSec);
+  }
+
+  // Outside active RACE_CHAINGANG, 17+ is always PELOTON
+  if (groupSize >= RACE_FORMATION_PELOTON_MIN_SIZE) {
+    return update('PELOTON', null, 0, nextGradeHoldSec);
+  }
+
+  // 2..5 riders are always RACE_PACELINE
+  if (groupSize < RACE_FORMATION_CHAINGANG_MIN_SIZE) {
+    return update('RACE_PACELINE', null, 0, nextGradeHoldSec);
+  }
+
+  // 6..16 riders: check RACE_CHAINGANG eligibility
+  const canEnterChaingang = hasChaingangBaseConditions && !isSteepGrade;
+  if (!canEnterChaingang) {
+    const fallbackMode: RaceFormationMode =
+      distToGoMeters <= RACE_FORMATION_CHAINGANG_MIN_DIST_TO_GO_M ? 'PELOTON' : 'RACE_PACELINE';
+    return update(fallbackMode, null, 0, nextGradeHoldSec);
+  }
+
+  // From RACE_PACELINE at exactly 6 riders, require 5.0s stability before promoting to RACE_CHAINGANG
+  if (prevState.mode === 'RACE_PACELINE' && groupSize === RACE_FORMATION_CHAINGANG_MIN_SIZE) {
+    const nextPendingSec = prevState.pendingMode === 'RACE_CHAINGANG' ? prevState.pendingModeSec + dt : dt;
+    if (nextPendingSec >= RACE_FORMATION_PACELINE_TO_CHAINGANG_HOLD_SEC) {
+      return update('RACE_CHAINGANG', null, 0, nextGradeHoldSec);
+    }
+    return update('RACE_PACELINE', 'RACE_CHAINGANG', nextPendingSec, nextGradeHoldSec);
+  }
+
+  return update('RACE_CHAINGANG', null, 0, nextGradeHoldSec);
+}
+
+/**
+ * Reconciles membership changes in place without resetting queue order or pull timing.
+ *  - Prunes departed, detached, or tail-pocketed riders from `workingIds` in place.
+ *  - Promotes the next working rider immediately if `activePullerId` leaves `workingIds`.
+ *  - Appends newly bridged working riders to the rear of `workingIds` and the advancing chaingang lane.
+ */
+export function reconcileRaceFormationMembers(
+  prevState: RaceFormationState,
+  buckets: RaceFormationBuckets
+): RaceFormationState {
+  const incomingWorkingSet = new Set(buckets.workingIds);
+
+  // Preserve existing queue order; prune departed/detached riders in place
+  const keptWorking: string[] = [];
+  const keptWorkingSet = new Set<string>();
+  for (let i = 0; i < prevState.workingIds.length; i++) {
+    const id = prevState.workingIds[i];
+    if (incomingWorkingSet.has(id) && !keptWorkingSet.has(id)) {
+      keptWorking.push(id);
+      keptWorkingSet.add(id);
+    }
+  }
+
+  // Append newly bridged working riders to the rear without resetting rotation
+  const nextWorkingIds = [...keptWorking];
+  for (let i = 0; i < buckets.workingIds.length; i++) {
+    const id = buckets.workingIds[i];
+    if (!keptWorkingSet.has(id)) {
+      nextWorkingIds.push(id);
+      keptWorkingSet.add(id);
+    }
+  }
+
+  // Preserve activePullerId and phaseTimerSec when active puller stays in workingIds;
+  // promote next working rider immediately if active puller leaves.
+  const pullerStillWorking =
+    prevState.activePullerId !== null && incomingWorkingSet.has(prevState.activePullerId);
+  const nextActivePullerId = pullerStillWorking
+    ? prevState.activePullerId
+    : (nextWorkingIds[0] ?? null);
+
+  let nextPhase: RaceFormationPhase = prevState.phase;
+  let nextPhaseTimerSec = prevState.phaseTimerSec;
+  let nextSwingOffRiderId: string | null =
+    prevState.swingOffRiderId !== null && incomingWorkingSet.has(prevState.swingOffRiderId)
+      ? prevState.swingOffRiderId
+      : null;
+
+  if (!pullerStillWorking) {
+    nextPhase = 'pulling';
+    nextPhaseTimerSec = 0;
+    if (nextActivePullerId === null) {
+      nextSwingOffRiderId = null;
+    }
+  } else if (nextPhase === 'swinging_off' && nextSwingOffRiderId === null) {
+    nextPhase = 'pulling';
+  }
+
+  // Reconcile Chaingang advancing/recovering lanes in place, preserving order
+  const seenCg = new Set<string>();
+  const nextAdvancingIds: string[] = [];
+  for (let i = 0; i < prevState.chaingangAdvancingIds.length; i++) {
+    const id = prevState.chaingangAdvancingIds[i];
+    if (incomingWorkingSet.has(id) && !seenCg.has(id)) {
+      nextAdvancingIds.push(id);
+      seenCg.add(id);
+    }
+  }
+  const nextRecoveringIds: string[] = [];
+  for (let i = 0; i < prevState.chaingangRecoveringIds.length; i++) {
+    const id = prevState.chaingangRecoveringIds[i];
+    if (incomingWorkingSet.has(id) && !seenCg.has(id)) {
+      nextRecoveringIds.push(id);
+      seenCg.add(id);
+    }
+  }
+  for (let i = 0; i < nextWorkingIds.length; i++) {
+    const id = nextWorkingIds[i];
+    if (!seenCg.has(id)) {
+      nextAdvancingIds.push(id);
+      seenCg.add(id);
+    }
+  }
+
+  const prevAdvFront = prevState.chaingangAdvancingIds[0] ?? null;
+  const nextAdvFront = nextAdvancingIds[0] ?? null;
+  const nextChaingangNoseTimerSec =
+    nextAdvFront !== null && nextAdvFront === prevAdvFront ? prevState.chaingangNoseTimerSec : 0;
+
+  return {
+    ...prevState,
+    workingIds: nextWorkingIds,
+    tailPocketIds: [...buckets.tailPocketIds],
+    detachedIds: [...buckets.detachedIds],
+    activePullerId: nextActivePullerId,
+    phase: nextPhase,
+    phaseTimerSec: nextPhaseTimerSec,
+    swingOffRiderId: nextSwingOffRiderId,
+    chaingangAdvancingIds: nextAdvancingIds,
+    chaingangRecoveringIds: nextRecoveringIds,
+    chaingangNoseTimerSec: nextChaingangNoseTimerSec,
+  };
+}
+
+// ============================================================================
+// Phase 1B: Dynamic Pull Duration & Race Formation Stepper
+// ============================================================================
+
+/** Short token pull duration (s) for slacker/wheelsucker riders taking a courtesy turn. */
+export const SLACKER_TOKEN_PULL_DURATION_SEC = 3.0;
+
+/** W' ratio below which a working rider immediately peels off early (<= 3s). */
+export const RACE_FORMATION_EARLY_PEEL_W_PRIME_RATIO = 0.20;
+
+/** Minimum pull duration floor (s) for willing workers under W' fatigue scaling. */
+export const RACE_FORMATION_MIN_WORKER_PULL_SEC = 8.0;
+
+/** Pull duration multiplier and hard cap (s) on climbs (>= 4.5% gradient). */
+export const RACE_FORMATION_CLIMB_PULL_MULT = 1.25;
+export const RACE_FORMATION_MAX_PULL_SEC = 45.0;
+
+/** Single-file RACE_PACELINE lane geometry and speed delta. */
+export const RACE_PACELINE_ADVANCING_LANE_M = 0.0;
+export const RACE_PACELINE_DROP_LANE_M = -1.15;
+export const RACE_PACELINE_DROP_SPEED_DELTA_MPS = -0.55;
+export const RACE_PACELINE_REJOIN_CLEARANCE_M = 0.5;
+
+/** Two-lane RACE_CHAINGANG geometry, nose turn bounds, and wheel-clearance thresholds. */
+export const RACE_CHAINGANG_ADVANCING_LANE_M = 0.55;
+export const RACE_CHAINGANG_RECOVERING_LANE_M = -0.55;
+export const RACE_CHAINGANG_MIN_NOSE_SEC = 1.0;
+export const RACE_CHAINGANG_CLEAR_WHEEL_M = BIKE_LENGTH * 0.5;
+export const RACE_CHAINGANG_REJOIN_GAP_M = 1.5;
+
+export interface RaceFormationPullDurationContext {
+  urgency: RaceFormationUrgency;
+  workingCount: number;
+  avgGradient: number;
+}
+
+export type RaceFormationDirectivePhase =
+  | 'pulling'
+  | 'drafting'
+  | 'swinging_off'
+  | 'chaingang_advancing'
+  | 'chaingang_recovering'
+  | 'tail_draft'
+  | 'detached'
+  | 'peloton'
+  | 'solo';
+
+export interface RaceFormationRiderDirective {
+  readonly riderId: string;
+  readonly phase: RaceFormationDirectivePhase;
+  readonly targetLaneOffsetM: number | null;
+  readonly followRiderId: string | null;
+  readonly speedDeltaMps: number;
+}
+
+export type RaceFormationPlayerCue = 'PULL' | 'ROTATE' | 'HOLD_WHEEL' | 'SIT_ON' | null;
+
+export interface RaceFormationHudSummary {
+  readonly mode: RaceFormationMode;
+  readonly workingCount: number;
+  readonly tailPocketCount: number;
+  readonly activePullerId: string | null;
+  readonly pullRemainingSec: number;
+  readonly pullDurationSec: number;
+  readonly playerCue: RaceFormationPlayerCue;
+}
+
+export interface RaceFormationStepContext {
+  urgency: RaceFormationUrgency;
+  avgGradient: number;
+  distToGoMeters: number;
+  isNeutralized: boolean;
+  hasSingleTeamDominantTrain: boolean;
+}
+
+export interface RaceFormationStepResult {
+  readonly state: RaceFormationState;
+  readonly directivesByRiderId: Record<string, RaceFormationRiderDirective>;
+  readonly hudSummary: RaceFormationHudSummary;
+}
+
+function getChaingangSpeedDeltaMps(urgency: RaceFormationUrgency): number {
+  if (urgency === 'full_gas') return 0.45;
+  if (urgency === 'hard_chase') return 0.40;
+  return 0.35;
+}
+
+function getChaingangMaxNoseSec(urgency: RaceFormationUrgency): number {
+  if (urgency === 'full_gas') return 4.0;
+  if (urgency === 'hard_chase') return 6.0;
+  return 8.0;
+}
+
+/**
+ * Computes dynamic pull duration (s) for a working rider based on urgency, group worker count,
+ * climb gradient scaling, W' fatigue, bonk state, and slacker willingness.
+ */
+export function computeDynamicPullDurationSec(
+  rider: Pick<RaceFormationRiderInput, 'willingness' | 'wPrimeRatio' | 'isBonked'>,
+  context: RaceFormationPullDurationContext
+): number {
+  if (rider.willingness === 'slacker') {
+    return SLACKER_TOKEN_PULL_DURATION_SEC;
+  }
+
+  if (rider.isBonked || rider.wPrimeRatio < RACE_FORMATION_EARLY_PEEL_W_PRIME_RATIO) {
+    return SLACKER_TOKEN_PULL_DURATION_SEC;
+  }
+
+  let baseSec: number;
+  if (context.urgency === 'full_gas') {
+    baseSec = clamp(12.0, 10.0, 15.0);
+  } else if (context.urgency === 'hard_chase') {
+    baseSec = clamp(18.0, 15.0, 22.0);
+  } else {
+    baseSec = context.workingCount <= 3 ? 34.0 : 28.0;
+  }
+
+  if (context.avgGradient >= RACE_FORMATION_CHAINGANG_GRADE_LIMIT) {
+    baseSec = Math.min(RACE_FORMATION_MAX_PULL_SEC, baseSec * RACE_FORMATION_CLIMB_PULL_MULT);
+  }
+
+  let wPrimeScale = 1.0;
+  if (rider.wPrimeRatio < 0.70) {
+    const t = clamp((rider.wPrimeRatio - 0.25) / (0.70 - 0.25), 0, 1);
+    wPrimeScale = 0.45 + 0.55 * t;
+  }
+
+  return Math.min(
+    RACE_FORMATION_MAX_PULL_SEC,
+    Math.max(RACE_FORMATION_MIN_WORKER_PULL_SEC, baseSec * wPrimeScale)
+  );
+}
+
+/**
+ * Pure, immutable per-tick stepper for dynamic race group formations:
+ *  - `SOLO` / `PELOTON`: no conveyor lock; tail pocket drafts cleanly behind working riders
+ *  - `RACE_PACELINE`: still-air single-file rotation with locked followers during `swinging_off`
+ *  - `RACE_CHAINGANG`: two-lane through-and-off conveyor with urgency-scaled speed deltas
+ */
+export function stepRaceFormation(
+  prevState: RaceFormationState,
+  riders: readonly RaceFormationRiderInput[],
+  context: RaceFormationStepContext,
+  dtSeconds: number
+): RaceFormationStepResult {
+  const dt = Math.max(0, Number.isFinite(dtSeconds) ? dtSeconds : 0);
+  const riderById = new Map<string, RaceFormationRiderInput>();
+  for (let i = 0; i < riders.length; i++) {
+    riderById.set(riders[i].id, riders[i]);
+  }
+
+  const buckets = partitionRaceFormationRiders(riders);
+  const classified = classifyRaceFormationMode(
+    prevState,
+    {
+      groupSize: riders.length,
+      workingCount: buckets.workingIds.length,
+      avgGradient: context.avgGradient,
+      distToGoMeters: context.distToGoMeters,
+      isNeutralized: context.isNeutralized,
+      hasSingleTeamDominantTrain: context.hasSingleTeamDominantTrain,
+    },
+    dt
+  );
+  const reconciled = reconcileRaceFormationMembers(classified, buckets);
+
+  const mode = reconciled.mode;
+  const modeChanged = prevState.mode !== mode;
+  let workingIds = [...reconciled.workingIds];
+  const tailPocketIds = [...reconciled.tailPocketIds];
+  const detachedIds = [...reconciled.detachedIds];
+
+  let activePullerId = reconciled.activePullerId;
+  let phase: RaceFormationPhase = reconciled.phase;
+  let phaseTimerSec = reconciled.phaseTimerSec;
+  let activePullDurationSec = reconciled.activePullDurationSec;
+  let swingOffRiderId = reconciled.swingOffRiderId;
+  let advIds = [...reconciled.chaingangAdvancingIds];
+  let recIds = [...reconciled.chaingangRecoveringIds];
+  let chaingangNoseTimerSec = reconciled.chaingangNoseTimerSec;
+
+  const directivesByRiderId: Record<string, RaceFormationRiderDirective> = {};
+
+  // Detached riders always opt out of formation steering and speed matching
+  for (let i = 0; i < detachedIds.length; i++) {
+    const id = detachedIds[i];
+    directivesByRiderId[id] = {
+      riderId: id,
+      phase: 'detached',
+      targetLaneOffsetM: null,
+      followRiderId: null,
+      speedDeltaMps: 0,
+    };
+  }
+
+  let tailAnchorId: string | null = null;
+
+  if (mode === 'RACE_PACELINE') {
+    if (modeChanged) {
+      phase = 'pulling';
+      phaseTimerSec = 0;
+      swingOffRiderId = null;
+      activePullerId = workingIds[0] ?? null;
+      chaingangNoseTimerSec = 0;
+    }
+
+    if (workingIds.length < 2) {
+      phase = 'pulling';
+      phaseTimerSec = 0;
+      swingOffRiderId = null;
+      activePullerId = workingIds[0] ?? null;
+      const soloWorker = activePullerId ? riderById.get(activePullerId) : undefined;
+      activePullDurationSec = soloWorker
+        ? computeDynamicPullDurationSec(soloWorker, {
+            urgency: context.urgency,
+            workingCount: workingIds.length,
+            avgGradient: context.avgGradient,
+          })
+        : RACE_FORMATION_DEFAULT_PULL_SEC;
+
+      if (activePullerId) {
+        directivesByRiderId[activePullerId] = {
+          riderId: activePullerId,
+          phase: 'pulling',
+          targetLaneOffsetM: RACE_PACELINE_ADVANCING_LANE_M,
+          followRiderId: null,
+          speedDeltaMps: 0,
+        };
+        tailAnchorId = activePullerId;
+      }
+    } else {
+      // Check if an active swinging-off rider has dropped behind the rear of the in-line working group
+      if (phase === 'swinging_off' && swingOffRiderId !== null) {
+        const inLineCheck = workingIds.filter((id) => id !== swingOffRiderId);
+        const rearInLineId = inLineCheck[inLineCheck.length - 1] ?? null;
+        const rearInLine = rearInLineId ? riderById.get(rearInLineId) : undefined;
+        const swingRider = riderById.get(swingOffRiderId);
+
+        if (
+          !swingRider ||
+          !rearInLine ||
+          swingRider.distanceMeters <= rearInLine.distanceMeters - RACE_PACELINE_REJOIN_CLEARANCE_M
+        ) {
+          // Rejoin cleanly at the back of workingIds
+          workingIds = swingOffRiderId && workingIds.includes(swingOffRiderId)
+            ? [...inLineCheck, swingOffRiderId]
+            : inLineCheck;
+          swingOffRiderId = null;
+          phase = 'pulling';
+        }
+      }
+
+      // Compute active pull duration for current puller and advance timer
+      const currentPuller = activePullerId ? riderById.get(activePullerId) : undefined;
+      if (currentPuller) {
+        activePullDurationSec = computeDynamicPullDurationSec(currentPuller, {
+          urgency: context.urgency,
+          workingCount: workingIds.length,
+          avgGradient: context.avgGradient,
+        });
+      }
+      phaseTimerSec += dt;
+
+      // Initiate rotation when pull duration completes or W'/bonk triggers early peel-off
+      const shouldRotate =
+        phase === 'pulling' &&
+        swingOffRiderId === null &&
+        currentPuller !== undefined &&
+        (phaseTimerSec >= activePullDurationSec ||
+          currentPuller.isBonked ||
+          currentPuller.wPrimeRatio < RACE_FORMATION_EARLY_PEEL_W_PRIME_RATIO);
+
+      if (shouldRotate && currentPuller) {
+        const remaining = workingIds.filter((id) => id !== currentPuller.id);
+        if (remaining.length > 0) {
+          workingIds = [...remaining, currentPuller.id];
+          swingOffRiderId = currentPuller.id;
+          activePullerId = remaining[0];
+          phase = 'swinging_off';
+          phaseTimerSec = 0;
+
+          const promotedPuller = riderById.get(activePullerId);
+          if (promotedPuller) {
+            activePullDurationSec = computeDynamicPullDurationSec(promotedPuller, {
+              urgency: context.urgency,
+              workingCount: workingIds.length,
+              avgGradient: context.avgGradient,
+            });
+          }
+        }
+      }
+
+      // Strict still-air follower rule: all in-line working riders stay locked on offset 0, speedDelta 0
+      const inLineWorkingIds =
+        swingOffRiderId !== null ? workingIds.filter((id) => id !== swingOffRiderId) : workingIds;
+
+      for (let i = 0; i < inLineWorkingIds.length; i++) {
+        const id = inLineWorkingIds[i];
+        directivesByRiderId[id] = {
+          riderId: id,
+          phase: i === 0 ? 'pulling' : 'drafting',
+          targetLaneOffsetM: RACE_PACELINE_ADVANCING_LANE_M,
+          followRiderId: i === 0 ? null : inLineWorkingIds[i - 1],
+          speedDeltaMps: 0,
+        };
+      }
+
+      const rearInLineId = inLineWorkingIds[inLineWorkingIds.length - 1] ?? null;
+      tailAnchorId = rearInLineId;
+
+      if (swingOffRiderId !== null) {
+        directivesByRiderId[swingOffRiderId] = {
+          riderId: swingOffRiderId,
+          phase: 'swinging_off',
+          targetLaneOffsetM: RACE_PACELINE_DROP_LANE_M,
+          followRiderId: rearInLineId,
+          speedDeltaMps: RACE_PACELINE_DROP_SPEED_DELTA_MPS,
+        };
+      }
+    }
+  } else if (mode === 'RACE_CHAINGANG') {
+    const speedDelta = getChaingangSpeedDeltaMps(context.urgency);
+    const maxNoseSec = getChaingangMaxNoseSec(context.urgency);
+
+    // Seed an immediate two-lane conveyor split when first entering RACE_CHAINGANG
+    if (modeChanged && workingIds.length >= 2) {
+      const splitIdx = Math.ceil(workingIds.length / 2);
+      advIds = workingIds.slice(0, splitIdx);
+      recIds = workingIds.slice(splitIdx);
+      chaingangNoseTimerSec = 0;
+    }
+
+    if (advIds.length === 0 && recIds.length > 0) {
+      const promoted = recIds.pop()!;
+      advIds.push(promoted);
+      chaingangNoseTimerSec = 0;
+    }
+
+    // Advance nose timer and rotate front advancing rider into recovering line
+    chaingangNoseTimerSec += dt;
+    const advFront = advIds[0] ? riderById.get(advIds[0]) : undefined;
+    const advSecond = advIds[1] ? riderById.get(advIds[1]) : undefined;
+    if (advIds.length >= 2 && advFront) {
+      const earlyPeel = advFront.isBonked || advFront.wPrimeRatio < RACE_FORMATION_EARLY_PEEL_W_PRIME_RATIO;
+      const clearedNext =
+        advSecond !== undefined &&
+        chaingangNoseTimerSec >= RACE_CHAINGANG_MIN_NOSE_SEC &&
+        advFront.distanceMeters - advSecond.distanceMeters >= BIKE_LENGTH + RACE_CHAINGANG_CLEAR_WHEEL_M;
+      if (earlyPeel || clearedNext || chaingangNoseTimerSec >= maxNoseSec) {
+        const peeledId = advIds.shift()!;
+        recIds.unshift(peeledId);
+        chaingangNoseTimerSec = 0;
+      }
+    }
+
+    // Cycle tail of recovering line back onto the rear of advancing line
+    if (recIds.length > 0 && advIds.length > 0) {
+      const recTailId = recIds[recIds.length - 1];
+      const advTailId = advIds[advIds.length - 1];
+      const recTail = riderById.get(recTailId);
+      const advTail = riderById.get(advTailId);
+      if (
+        recTail &&
+        advTail &&
+        recTail.distanceMeters - advTail.distanceMeters <= RACE_CHAINGANG_REJOIN_GAP_M
+      ) {
+        recIds.pop();
+        advIds.push(recTailId);
+      }
+    }
+
+    for (let i = 0; i < advIds.length; i++) {
+      const id = advIds[i];
+      directivesByRiderId[id] = {
+        riderId: id,
+        phase: 'chaingang_advancing',
+        targetLaneOffsetM: RACE_CHAINGANG_ADVANCING_LANE_M,
+        followRiderId: i > 0 ? advIds[i - 1] : null,
+        speedDeltaMps: speedDelta,
+      };
+    }
+
+    for (let i = 0; i < recIds.length; i++) {
+      const id = recIds[i];
+      directivesByRiderId[id] = {
+        riderId: id,
+        phase: 'chaingang_recovering',
+        targetLaneOffsetM: RACE_CHAINGANG_RECOVERING_LANE_M,
+        followRiderId: i > 0 ? recIds[i - 1] : null,
+        speedDeltaMps: -speedDelta,
+      };
+    }
+
+    activePullerId = advIds[0] ?? null;
+    phase = 'pulling';
+    phaseTimerSec = chaingangNoseTimerSec;
+    activePullDurationSec = maxNoseSec;
+    swingOffRiderId = null;
+    tailAnchorId = advIds[advIds.length - 1] ?? workingIds[workingIds.length - 1] ?? null;
+  } else {
+    // SOLO or PELOTON
+    phase = 'pulling';
+    phaseTimerSec = 0;
+    swingOffRiderId = null;
+    chaingangNoseTimerSec = 0;
+    activePullerId = workingIds[0] ?? null;
+
+    for (let i = 0; i < workingIds.length; i++) {
+      const id = workingIds[i];
+      directivesByRiderId[id] =
+        mode === 'SOLO'
+          ? {
+              riderId: id,
+              phase: 'solo',
+              targetLaneOffsetM: 0,
+              followRiderId: null,
+              speedDeltaMps: 0,
+            }
+          : {
+              riderId: id,
+              phase: 'peloton',
+              targetLaneOffsetM: null,
+              followRiderId: null,
+              speedDeltaMps: 0,
+            };
+    }
+    tailAnchorId = workingIds[workingIds.length - 1] ?? null;
+  }
+
+  // Tail pocket riders sit cleanly behind the last working rider without rotating
+  const tailLaneOffsetM =
+    mode === 'RACE_CHAINGANG' ? RACE_CHAINGANG_ADVANCING_LANE_M : RACE_PACELINE_ADVANCING_LANE_M;
+  for (let i = 0; i < tailPocketIds.length; i++) {
+    const id = tailPocketIds[i];
+    directivesByRiderId[id] = {
+      riderId: id,
+      phase: 'tail_draft',
+      targetLaneOffsetM: tailLaneOffsetM,
+      followRiderId: tailAnchorId,
+      speedDeltaMps: 0,
+    };
+  }
+
+  const nextState: RaceFormationState = {
+    ...reconciled,
+    workingIds,
+    tailPocketIds,
+    detachedIds,
+    activePullerId,
+    phase,
+    phaseTimerSec,
+    activePullDurationSec,
+    swingOffRiderId,
+    chaingangAdvancingIds: advIds,
+    chaingangRecoveringIds: recIds,
+    chaingangNoseTimerSec,
+  };
+
+  const pullRemainingSec = Math.max(0, nextState.activePullDurationSec - nextState.phaseTimerSec);
+
+  let playerCue: RaceFormationPlayerCue = null;
+  const player = riders.find((r) => r.isPlayer);
+  if (player && (mode === 'RACE_PACELINE' || mode === 'RACE_CHAINGANG')) {
+    if (tailPocketIds.includes(player.id)) {
+      playerCue = 'SIT_ON';
+    } else if (!detachedIds.includes(player.id)) {
+      if (mode === 'RACE_PACELINE') {
+        if (player.id === swingOffRiderId) {
+          playerCue = 'ROTATE';
+        } else if (player.id === activePullerId) {
+          playerCue = pullRemainingSec <= 2.0 ? 'ROTATE' : 'PULL';
+        } else if (workingIds.includes(player.id)) {
+          playerCue = 'HOLD_WHEEL';
+        }
+      } else {
+        if (advIds[0] === player.id) {
+          playerCue = pullRemainingSec <= 1.5 ? 'ROTATE' : 'PULL';
+        } else if (recIds.includes(player.id)) {
+          playerCue = 'ROTATE';
+        } else if (advIds.includes(player.id)) {
+          playerCue = 'HOLD_WHEEL';
+        }
+      }
+    }
+  }
+
+  return {
+    state: nextState,
+    directivesByRiderId,
+    hudSummary: {
+      mode: nextState.mode,
+      workingCount: nextState.workingIds.length,
+      tailPocketCount: nextState.tailPocketIds.length,
+      activePullerId: nextState.activePullerId,
+      pullRemainingSec,
+      pullDurationSec: nextState.activePullDurationSec,
+      playerCue,
+    },
+  };
+}
+
+

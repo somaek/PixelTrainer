@@ -17,10 +17,26 @@ import {
   THROUGH_AND_OFF_MAX_PULL_SEC,
   THROUGH_AND_OFF_MIN_PULL_SEC,
   WORKING_LANE_M,
+  RACE_CHAINGANG_ADVANCING_LANE_M,
+  RACE_CHAINGANG_RECOVERING_LANE_M,
+  RACE_FORMATION_CHAINGANG_GRADE_HOLD_SEC,
+  RACE_FORMATION_MIN_WORKER_PULL_SEC,
+  RACE_FORMATION_PACELINE_TO_CHAINGANG_HOLD_SEC,
+  RACE_PACELINE_DROP_LANE_M,
+  RACE_PACELINE_DROP_SPEED_DELTA_MPS,
+  SLACKER_TOKEN_PULL_DURATION_SEC,
+  classifyRaceFormationMode,
+  computeDynamicPullDurationSec,
   computeSinglePacelinePullDurationSec,
+  createInitialRaceFormationState,
+  partitionRaceFormationRiders,
+  reconcileRaceFormationMembers,
   selectRotationMode,
+  stepRaceFormation,
   stepStillAirPacelineCoordinator,
   triggerCoordinatorRotateOff,
+  type RaceFormationRiderInput,
+  type RaceFormationStepContext,
 } from './pacelineCoordinator.ts';
 import {
   apply3DSoftWheelLockAndBlocking,
@@ -554,3 +570,372 @@ test('Still-air coordinator detaches bridge/chase riders as CHASING and stealth 
   stepCoord(group, riders, { dtSeconds: 0.1, raceUrgency: 0.35 });
   assert.equal(c2.pacelineState, 'ATTACKING');
 });
+
+// ============================================================================
+// Phase 1C: Race Formation Engine Unit Tests
+// ============================================================================
+
+function makeFormationRider(
+  overrides: Partial<RaceFormationRiderInput> & { id: string }
+): RaceFormationRiderInput {
+  return {
+    id: overrides.id,
+    distanceMeters: overrides.distanceMeters ?? 10000,
+    speedMps: overrides.speedMps ?? 12.0,
+    wPrimeRatio: overrides.wPrimeRatio ?? 0.9,
+    isBonked: overrides.isBonked ?? false,
+    isRecoveringWPrime: overrides.isRecoveringWPrime ?? false,
+    role: overrides.role ?? 'pull',
+    willingness: overrides.willingness ?? 'pull',
+    isProtectedLeaderBehindDom: overrides.isProtectedLeaderBehindDom,
+    hasTeammateAhead: overrides.hasTeammateAhead,
+    sprintTrainStatus: overrides.sprintTrainStatus,
+    chaseStatus: overrides.chaseStatus,
+    manualHold: overrides.manualHold,
+    isPlayer: overrides.isPlayer,
+    playerLaneSideDir: overrides.playerLaneSideDir,
+    playerHasSurgeIntent: overrides.playerHasSurgeIntent,
+  };
+}
+
+function makeFormationRiders(
+  count: number,
+  spacingM = 2.3,
+  baseDistM = 10000
+): RaceFormationRiderInput[] {
+  return Array.from({ length: count }, (_, idx) =>
+    makeFormationRider({
+      id: `rf-${idx + 1}`,
+      distanceMeters: baseDistM - idx * spacingM,
+    })
+  );
+}
+
+function makeFormationContext(
+  overrides?: Partial<RaceFormationStepContext>
+): RaceFormationStepContext {
+  return {
+    urgency: overrides?.urgency ?? 'cruise',
+    avgGradient: overrides?.avgGradient ?? 0.01,
+    distToGoMeters: overrides?.distToGoMeters ?? 25000,
+    isNeutralized: overrides?.isNeutralized ?? false,
+    hasSingleTeamDominantTrain: overrides?.hasSingleTeamDominantTrain ?? false,
+  };
+}
+
+test('Race Formation size hysteresis & gates: SOLO, RACE_PACELINE, 5s hold to RACE_CHAINGANG, 5/6 & 17/18 bands, workingCount < 4 fallback', () => {
+  const base = createInitialRaceFormationState();
+  const baseCtx = {
+    avgGradient: 0.01,
+    distToGoMeters: 25000,
+    isNeutralized: false,
+    hasSingleTeamDominantTrain: false,
+  };
+
+  // 1 -> SOLO
+  const solo = classifyRaceFormationMode(base, { ...baseCtx, groupSize: 1, workingCount: 1 }, 0.5);
+  assert.equal(solo.mode, 'SOLO');
+
+  // 2..5 -> RACE_PACELINE
+  for (const sz of [2, 3, 4, 5]) {
+    const s = classifyRaceFormationMode(solo, { ...baseCtx, groupSize: sz, workingCount: sz }, 0.5);
+    assert.equal(s.mode, 'RACE_PACELINE', `size ${sz} should be RACE_PACELINE`);
+  }
+
+  // 5 -> 6 from RACE_PACELINE holds in RACE_PACELINE for 5.0s stability before promoting to RACE_CHAINGANG
+  let st = classifyRaceFormationMode(solo, { ...baseCtx, groupSize: 4, workingCount: 4 }, 0.5);
+  assert.equal(st.mode, 'RACE_PACELINE');
+
+  st = classifyRaceFormationMode(st, { ...baseCtx, groupSize: 6, workingCount: 6 }, 2.5);
+  assert.equal(st.mode, 'RACE_PACELINE');
+  assert.equal(st.pendingMode, 'RACE_CHAINGANG');
+  assert.equal(st.pendingModeSec, 2.5);
+
+  st = classifyRaceFormationMode(st, { ...baseCtx, groupSize: 6, workingCount: 6 }, 2.4);
+  assert.equal(st.mode, 'RACE_PACELINE');
+
+  st = classifyRaceFormationMode(
+    st,
+    { ...baseCtx, groupSize: 6, workingCount: 6 },
+    RACE_FORMATION_PACELINE_TO_CHAINGANG_HOLD_SEC - 4.9 + 0.01
+  );
+  assert.equal(st.mode, 'RACE_CHAINGANG');
+  assert.equal(st.pendingMode, null);
+
+  // Hysteresis low band: stays in RACE_CHAINGANG at 5 riders, exits to RACE_PACELINE at 4 riders
+  const cgAt5 = classifyRaceFormationMode(st, { ...baseCtx, groupSize: 5, workingCount: 4 }, 1.0);
+  assert.equal(cgAt5.mode, 'RACE_CHAINGANG');
+  const exitAt4 = classifyRaceFormationMode(cgAt5, { ...baseCtx, groupSize: 4, workingCount: 4 }, 0.5);
+  assert.equal(exitAt4.mode, 'RACE_PACELINE');
+
+  // Hysteresis high band: stays in RACE_CHAINGANG at 17 and 18, exits to PELOTON at 19
+  const cgAt16 = classifyRaceFormationMode(base, { ...baseCtx, groupSize: 16, workingCount: 10 }, 0.5);
+  assert.equal(cgAt16.mode, 'RACE_CHAINGANG');
+  const cgAt17 = classifyRaceFormationMode(cgAt16, { ...baseCtx, groupSize: 17, workingCount: 10 }, 0.5);
+  assert.equal(cgAt17.mode, 'RACE_CHAINGANG');
+  const cgAt18 = classifyRaceFormationMode(cgAt17, { ...baseCtx, groupSize: 18, workingCount: 10 }, 0.5);
+  assert.equal(cgAt18.mode, 'RACE_CHAINGANG');
+  const pelotonAt19 = classifyRaceFormationMode(cgAt18, { ...baseCtx, groupSize: 19, workingCount: 10 }, 0.5);
+  assert.equal(pelotonAt19.mode, 'PELOTON');
+
+  // Outside active RACE_CHAINGANG, 17+ is always PELOTON
+  const directPeloton = classifyRaceFormationMode(base, { ...baseCtx, groupSize: 17, workingCount: 12 }, 0.5);
+  assert.equal(directPeloton.mode, 'PELOTON');
+
+  // workingCount < 4 in a 7-rider group forces RACE_PACELINE fallback
+  const lowWorkers = makeFormationRiders(7).map((r, i) =>
+    i >= 3 ? { ...r, willingness: 'sit-in' as const } : r
+  );
+  const resLow = stepRaceFormation(base, lowWorkers, makeFormationContext(), 0.5);
+  assert.equal(resLow.state.mode, 'RACE_PACELINE');
+  assert.equal(resLow.state.workingIds.length, 3);
+  assert.equal(resLow.state.tailPocketIds.length, 4);
+});
+
+test('Race Formation terrain, finale, neutralized & dominant-train overrides demote RACE_CHAINGANG', () => {
+  const tenRiders = makeFormationRiders(10);
+  const flatStep = stepRaceFormation(
+    createInitialRaceFormationState(),
+    tenRiders,
+    makeFormationContext({ avgGradient: 0.01, distToGoMeters: 20000, urgency: 'cruise' }),
+    0.5
+  );
+  assert.equal(flatStep.state.mode, 'RACE_CHAINGANG');
+
+  // Climb >= 4.5% holds briefly (< 2.0s), then demotes to RACE_PACELINE with longer climb pulls
+  const climbCtx = makeFormationContext({ avgGradient: 0.055, distToGoMeters: 20000, urgency: 'cruise' });
+  const climbHold = stepRaceFormation(flatStep.state, tenRiders, climbCtx, 1.0);
+  assert.equal(climbHold.state.mode, 'RACE_CHAINGANG');
+  assert.equal(climbHold.state.gradeHoldSec, 1.0);
+
+  const climbDemoted = stepRaceFormation(
+    climbHold.state,
+    tenRiders,
+    climbCtx,
+    RACE_FORMATION_CHAINGANG_GRADE_HOLD_SEC
+  );
+  assert.equal(climbDemoted.state.mode, 'RACE_PACELINE');
+  const flatPull = computeDynamicPullDurationSec(tenRiders[0], {
+    urgency: 'cruise',
+    workingCount: 10,
+    avgGradient: 0.01,
+  });
+  const climbPull = computeDynamicPullDurationSec(tenRiders[0], {
+    urgency: 'cruise',
+    workingCount: 10,
+    avgGradient: 0.055,
+  });
+  assert.ok(climbPull > flatPull, `expected climb pull ${climbPull}s > flat pull ${flatPull}s`);
+  assert.equal(climbDemoted.state.activePullDurationSec, climbPull);
+
+  // distToGoMeters <= 3000 suspends RACE_CHAINGANG -> PELOTON for 10-rider group
+  const finaleStep = stepRaceFormation(
+    flatStep.state,
+    tenRiders,
+    makeFormationContext({ distToGoMeters: 3000 }),
+    0.5
+  );
+  assert.notEqual(finaleStep.state.mode, 'RACE_CHAINGANG');
+  assert.equal(finaleStep.state.mode, 'PELOTON');
+
+  // hasSingleTeamDominantTrain === true suspends RACE_CHAINGANG -> RACE_PACELINE
+  const trainStep = stepRaceFormation(
+    flatStep.state,
+    tenRiders,
+    makeFormationContext({ hasSingleTeamDominantTrain: true }),
+    0.5
+  );
+  assert.equal(trainStep.state.mode, 'RACE_PACELINE');
+
+  // isNeutralized === true suspends RACE_CHAINGANG
+  const neutStep = stepRaceFormation(
+    flatStep.state,
+    tenRiders,
+    makeFormationContext({ isNeutralized: true }),
+    0.5
+  );
+  assert.notEqual(neutStep.state.mode, 'RACE_CHAINGANG');
+});
+
+test('computeDynamicPullDurationSec scales by urgency, group size, climb gradient, W prime, and slacker cap', () => {
+  const fresh = { willingness: 'pull' as const, wPrimeRatio: 0.9, isBonked: false };
+  const midW = { willingness: 'pull' as const, wPrimeRatio: 0.475, isBonked: false };
+  const lowW = { willingness: 'pull' as const, wPrimeRatio: 0.25, isBonked: false };
+  const spentW = { willingness: 'pull' as const, wPrimeRatio: 0.15, isBonked: false };
+  const bonked = { willingness: 'pull' as const, wPrimeRatio: 0.8, isBonked: true };
+  const slacker = { willingness: 'slacker' as const, wPrimeRatio: 1.0, isBonked: false };
+
+  const cruise3 = computeDynamicPullDurationSec(fresh, { urgency: 'cruise', workingCount: 3, avgGradient: 0 });
+  const cruise5 = computeDynamicPullDurationSec(fresh, { urgency: 'cruise', workingCount: 5, avgGradient: 0 });
+  const hardChase = computeDynamicPullDurationSec(fresh, { urgency: 'hard_chase', workingCount: 4, avgGradient: 0 });
+  const fullGas = computeDynamicPullDurationSec(fresh, { urgency: 'full_gas', workingCount: 4, avgGradient: 0 });
+
+  assert.equal(cruise3, 34);
+  assert.equal(cruise5, 28);
+  assert.ok(cruise5 > hardChase && hardChase > fullGas);
+  assert.ok(hardChase >= 15 && hardChase <= 22);
+  assert.ok(fullGas >= 10 && fullGas <= 15);
+
+  const climbCruise3 = computeDynamicPullDurationSec(fresh, { urgency: 'cruise', workingCount: 3, avgGradient: 0.06 });
+  assert.equal(climbCruise3, 42.5);
+  assert.ok(climbCruise3 <= 45);
+
+  const midWCruise = computeDynamicPullDurationSec(midW, { urgency: 'cruise', workingCount: 4, avgGradient: 0 });
+  const lowWFullGas = computeDynamicPullDurationSec(lowW, { urgency: 'full_gas', workingCount: 4, avgGradient: 0 });
+  assert.ok(midWCruise < cruise5 && midWCruise > RACE_FORMATION_MIN_WORKER_PULL_SEC);
+  assert.equal(lowWFullGas, RACE_FORMATION_MIN_WORKER_PULL_SEC);
+
+  // wPrimeRatio < 0.20 or bonked -> immediate early peel-off <= 3s
+  assert.ok(
+    computeDynamicPullDurationSec(spentW, { urgency: 'cruise', workingCount: 3, avgGradient: 0 }) <= 3.0
+  );
+  assert.ok(
+    computeDynamicPullDurationSec(bonked, { urgency: 'cruise', workingCount: 3, avgGradient: 0 }) <= 3.0
+  );
+
+  // Slacker token pull strictly capped at 3.0s across all urgencies & climbs
+  assert.equal(
+    computeDynamicPullDurationSec(slacker, { urgency: 'cruise', workingCount: 3, avgGradient: 0.08 }),
+    SLACKER_TOKEN_PULL_DURATION_SEC
+  );
+});
+
+test('RACE_PACELINE still-air follower discipline during swinging_off and clean rear rejoin', () => {
+  const riders = makeFormationRiders(4, 2.3, 10000);
+  const ctx = makeFormationContext({ urgency: 'full_gas' });
+
+  // First tick initializes 4-rider RACE_PACELINE with rf-1 pulling (12s turn)
+  let step = stepRaceFormation(createInitialRaceFormationState(), riders, ctx, 0.5);
+  assert.equal(step.state.mode, 'RACE_PACELINE');
+  assert.equal(step.state.activePullerId, 'rf-1');
+
+  // Advance past 12s pull to trigger swinging_off
+  step = stepRaceFormation(step.state, riders, ctx, 12.0);
+  assert.equal(step.state.phase, 'swinging_off');
+  assert.equal(step.state.swingOffRiderId, 'rf-1');
+  assert.equal(step.state.activePullerId, 'rf-2');
+
+  // Outgoing puller peels wide and eases back
+  assert.equal(step.directivesByRiderId['rf-1'].phase, 'swinging_off');
+  assert.equal(step.directivesByRiderId['rf-1'].targetLaneOffsetM, RACE_PACELINE_DROP_LANE_M);
+  assert.equal(step.directivesByRiderId['rf-1'].speedDeltaMps, RACE_PACELINE_DROP_SPEED_DELTA_MPS);
+
+  // Strict still-air rule: ALL trailing workingIds stay locked on 0 lateral offset & 0 speed delta
+  for (const id of ['rf-2', 'rf-3', 'rf-4']) {
+    const dir = step.directivesByRiderId[id];
+    assert.equal(dir.targetLaneOffsetM, 0, `${id} must stay on lane 0 during swinging_off`);
+    assert.equal(dir.speedDeltaMps, 0, `${id} must hold speedDelta 0 during swinging_off`);
+  }
+  assert.equal(step.directivesByRiderId['rf-2'].phase, 'pulling');
+  assert.equal(step.directivesByRiderId['rf-3'].followRiderId, 'rf-2');
+  assert.equal(step.directivesByRiderId['rf-4'].followRiderId, 'rf-3');
+
+  // Move rf-1 behind rf-4 (rear of workingIds) -> rejoins cleanly at the back
+  const rejoinedRiders = riders.map((r) =>
+    r.id === 'rf-1' ? { ...r, distanceMeters: riders[3].distanceMeters - 1.2 } : r
+  );
+  const rejoined = stepRaceFormation(step.state, rejoinedRiders, ctx, 0.5);
+  assert.equal(rejoined.state.phase, 'pulling');
+  assert.equal(rejoined.state.swingOffRiderId, null);
+  assert.deepEqual(rejoined.state.workingIds, ['rf-2', 'rf-3', 'rf-4', 'rf-1']);
+});
+
+test('Wheelsuckers in tailPocketIds, puller attack / bridge reconciliation, and same-tick player freedom', () => {
+  // 10-rider group with 3 sit-in riders runs a 7-rider RACE_CHAINGANG while 3 stay in tail_draft
+  const tenWithSlackers = makeFormationRiders(10).map((r, i) =>
+    i >= 7 ? { ...r, willingness: 'sit-in' as const } : r
+  );
+  const cgStep = stepRaceFormation(
+    createInitialRaceFormationState(),
+    tenWithSlackers,
+    makeFormationContext({ urgency: 'hard_chase' }),
+    0.5
+  );
+  assert.equal(cgStep.state.mode, 'RACE_CHAINGANG');
+  assert.equal(cgStep.state.workingIds.length, 7);
+  assert.equal(cgStep.state.tailPocketIds.length, 3);
+  for (const sitId of cgStep.state.tailPocketIds) {
+    assert.equal(cgStep.directivesByRiderId[sitId].phase, 'tail_draft');
+    assert.equal(cgStep.directivesByRiderId[sitId].targetLaneOffsetM, RACE_CHAINGANG_ADVANCING_LANE_M);
+    assert.equal(cgStep.directivesByRiderId[sitId].speedDeltaMps, 0);
+  }
+  for (const advId of cgStep.state.chaingangAdvancingIds) {
+    assert.equal(cgStep.directivesByRiderId[advId].targetLaneOffsetM, RACE_CHAINGANG_ADVANCING_LANE_M);
+  }
+  for (const recId of cgStep.state.chaingangRecoveringIds) {
+    assert.equal(cgStep.directivesByRiderId[recId].targetLaneOffsetM, RACE_CHAINGANG_RECOVERING_LANE_M);
+  }
+
+  // Active puller attacking out promotes next puller; new rider bridging appends without resetting timer
+  const fourRiders = makeFormationRiders(4);
+  const initialPl = stepRaceFormation(
+    createInitialRaceFormationState(),
+    fourRiders,
+    makeFormationContext({ urgency: 'cruise' }),
+    4.0
+  );
+  assert.equal(initialPl.state.mode, 'RACE_PACELINE');
+  assert.equal(initialPl.state.activePullerId, 'rf-1');
+  assert.equal(initialPl.state.phaseTimerSec, 4.0);
+
+  // Bridge a 5th rider: queue order and phaseTimerSec preserved, rf-5 appended to rear
+  const bridged = reconcileRaceFormationMembers(
+    initialPl.state,
+    partitionRaceFormationRiders([
+      ...fourRiders,
+      makeFormationRider({ id: 'rf-5', distanceMeters: 9990 }),
+    ])
+  );
+  assert.deepEqual(bridged.workingIds, ['rf-1', 'rf-2', 'rf-3', 'rf-4', 'rf-5']);
+  assert.equal(bridged.activePullerId, 'rf-1');
+  assert.equal(bridged.phaseTimerSec, 4.0);
+
+  // Active puller (rf-1) attacks -> detachedIds, immediate promotion of rf-2 without stalling
+  const attackingRiders = fourRiders.map((r) => (r.id === 'rf-1' ? { ...r, role: 'attack' } : r));
+  const afterAttack = stepRaceFormation(initialPl.state, attackingRiders, makeFormationContext(), 0.5);
+  assert.ok(afterAttack.state.detachedIds.includes('rf-1'));
+  assert.ok(!afterAttack.state.workingIds.includes('rf-1'));
+  assert.equal(afterAttack.state.activePullerId, 'rf-2');
+  assert.equal(afterAttack.directivesByRiderId['rf-1'].phase, 'detached');
+  assert.equal(afterAttack.directivesByRiderId['rf-1'].targetLaneOffsetM, null);
+
+  // Player freedom: steering side, surge intent, or sit-in exits workingIds on the very same tick
+  const withPlayer = fourRiders.map((r, i) => (i === 1 ? { ...r, isPlayer: true } : r));
+  const playerBase = stepRaceFormation(createInitialRaceFormationState(), withPlayer, makeFormationContext(), 0.5);
+  assert.ok(playerBase.state.workingIds.includes('rf-2'));
+  assert.equal(playerBase.hudSummary.playerCue, 'HOLD_WHEEL');
+
+  const steerOut = stepRaceFormation(
+    playerBase.state,
+    withPlayer.map((r) => (r.id === 'rf-2' ? { ...r, playerLaneSideDir: 1 } : r)),
+    makeFormationContext(),
+    0.1
+  );
+  assert.ok(!steerOut.state.workingIds.includes('rf-2'));
+  assert.ok(steerOut.state.detachedIds.includes('rf-2'));
+  assert.equal(steerOut.hudSummary.playerCue, null);
+
+  const surgeOut = stepRaceFormation(
+    playerBase.state,
+    withPlayer.map((r) => (r.id === 'rf-2' ? { ...r, playerHasSurgeIntent: true } : r)),
+    makeFormationContext(),
+    0.1
+  );
+  assert.ok(!surgeOut.state.workingIds.includes('rf-2'));
+  assert.ok(surgeOut.state.detachedIds.includes('rf-2'));
+
+  const sitInOut = stepRaceFormation(
+    playerBase.state,
+    withPlayer.map((r) => (r.id === 'rf-2' ? { ...r, willingness: 'sit-in' as const } : r)),
+    makeFormationContext(),
+    0.1
+  );
+  assert.ok(!sitInOut.state.workingIds.includes('rf-2'));
+  assert.ok(sitInOut.state.tailPocketIds.includes('rf-2'));
+  assert.equal(sitInOut.hudSummary.playerCue, 'SIT_ON');
+
+  // Verify immutability of input array & previous state snapshot
+  assert.ok(playerBase.state.workingIds.includes('rf-2'));
+  assert.equal(withPlayer[1].willingness, 'pull');
+});
+

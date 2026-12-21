@@ -282,8 +282,8 @@ test('Phase 1.3: Surge-to-Slip obeys 0.40s sustain gate, trainer vs manual thres
   }
   assert.equal(player.surgeSlipSide ?? 0, 0, 'brief 0.25s trainer blip does not trigger Surge-to-Slip');
 
-  // Sustained >= 0.40s triggers Surge-to-Slip and PackPositioning3D steers player laterally into clean air
-  for (let i = 0; i < 6; i++) {
+  // Sustained >= 0.75s triggers Surge-to-Slip for cruising draft rider and PackPositioning3D steers player laterally into clean air
+  for (let i = 0; i < 11; i++) {
     player.desiredPowerWatts = 460;
     player.power = 460;
     applyBlockedPowerGovernor([rivalBlocker, player], { dtSeconds: dt });
@@ -666,14 +666,43 @@ test('Calm Overhaul 1: Cruising Surge-to-Slip is debounced for AI & manual human
   assert.equal(cruisingAi.surgeSlipSide ?? 0, 0, 'sub-65W surplus behind own wheelLockLeaderId stays locked');
   assert.equal(cruisingAi.isBlockedPowerGoverned, true, 'sub-65W cruising ripple matches wheel without push tax');
 
-  // 3. Cruising AI with >= 65W sustained surplus DOES break out after 0.40s sustain gate
+  // 3. Cruising AI with < 90W surplus (e.g. +80W) stays locked even with no wheelLockLeaderId
+  const cruisingNoLock = makeRider({
+    id: 'cruising-no-lock',
+    team: 'Rival B',
+    targetRole: 'draft',
+    distance: 1000.0,
+    speed: 11.5,
+    power: matchW + 80,
+    targetPower: matchW + 80,
+    lane3dM: 0.0,
+    draftBenefit: 0.40,
+  });
+  for (let i = 0; i < 20; i++) {
+    cruisingNoLock.desiredPowerWatts = matchW + 80;
+    cruisingNoLock.power = matchW + 80;
+    applyBlockedPowerGovernor([frontWheel, cruisingNoLock], { dtSeconds: dt });
+  }
+  assert.equal(
+    cruisingNoLock.surgeSlipSide ?? 0,
+    0,
+    'sub-90W cruising surplus stays suppressed even without wheelLockLeaderId'
+  );
+
+  // 4. Cruising AI with >= 90W surplus stays debounced at 0.60s and breaks out after >= 0.75s
   const highSurplusW = matchW + 95;
   for (let i = 0; i < 12; i++) {
     cruisingAi.desiredPowerWatts = highSurplusW;
     cruisingAi.power = highSurplusW;
     applyBlockedPowerGovernor([frontWheel, cruisingAi], { dtSeconds: dt });
   }
-  assert.notEqual(cruisingAi.surgeSlipSide ?? 0, 0, 'sustained >=65W surplus breaks out after sustain gate');
+  assert.equal(cruisingAi.surgeSlipSide ?? 0, 0, 'cruising >=90W surplus does not fire before 0.75s sustain gate');
+  for (let i = 0; i < 4; i++) {
+    cruisingAi.desiredPowerWatts = highSurplusW;
+    cruisingAi.power = highSurplusW;
+    applyBlockedPowerGovernor([frontWheel, cruisingAi], { dtSeconds: dt });
+  }
+  assert.notEqual(cruisingAi.surgeSlipSide ?? 0, 0, 'sustained >=90W surplus breaks out after 0.75s sustain gate');
 
   // 4. Manual/Sim human cruising rider is also debounced for 0.25s
   const cruisingManualHuman = makeRider({
@@ -824,6 +853,215 @@ test('Calm Overhaul 3: Human domestique seeking protected leader from behind sup
     player.tetheredTeammateId,
     'other-mate',
     'normal teammate tether resumes once careerFreeRoleUnlocked disables escort seeking'
+  );
+});
+
+test('Hydrogen Step 1/4: AUTO suppression, SURGE_SLIP cooldown & side-lock with 0.55m edge unlock, and calm BOXED_IN_ESCAPE', () => {
+  const dt = 0.05;
+  const spline = new CourseSpline3D(FLAT_ROUTE);
+  const positioning = new PackPositioning3D();
+
+  const frontWheel = makeRider({
+    id: 'h-front',
+    team: 'Rival A',
+    distance: 1002.4,
+    speed: 11.5,
+    power: 220,
+    targetPower: 220,
+    lane3dM: 0.0,
+  });
+
+  // 1. Human in AUTO (tactical, non-trainer) passive drafting never fires SURGE_SLIP even with sustained +180W surplus
+  const autoHuman = makeRider({
+    id: 'player',
+    isPlayer: true,
+    isTrainerControlled: false,
+    controlMode: 'tactical',
+    targetRole: 'draft',
+    team: 'User Squad',
+    distance: 1000.0,
+    speed: 11.5,
+    power: 420,
+    targetPower: 420,
+    lane3dM: 0.0,
+    draftBenefit: 0.40,
+  });
+  for (let i = 0; i < 30; i++) {
+    autoHuman.desiredPowerWatts = 420;
+    autoHuman.power = 420;
+    applyBlockedPowerGovernor([frontWheel, autoHuman], { dtSeconds: dt });
+  }
+  assert.equal(autoHuman.surgeSlipSide ?? 0, 0, 'AUTO passive draft suppresses SURGE_SLIP completely');
+  assert.equal(autoHuman.surgeSlipTimerSec ?? 0, 0, 'AUTO passive draft leaves surgeSlipTimerSec at 0');
+
+  // 2. Non-sprinting/non-attacking rider gets a 2.5s re-arm cooldown after slip expires
+  const puller = makeRider({
+    id: 'h-puller',
+    team: 'Rival B',
+    targetRole: 'pull',
+    distance: 1000.0,
+    speed: 11.5,
+    power: 420,
+    targetPower: 420,
+    lane3dM: 0.0,
+    draftBenefit: 0.40,
+  });
+  puller.desiredPowerWatts = 420;
+  applyBlockedPowerGovernor([frontWheel, puller], { dtSeconds: dt });
+  assert.notEqual(puller.surgeSlipSide ?? 0, 0, 'active pulling rider triggers SURGE_SLIP immediately');
+
+  // Drain slip timer until it expires
+  while ((puller.surgeSlipTimerSec ?? 0) > 0) {
+    puller.desiredPowerWatts = 420;
+    puller.power = 420;
+    applyBlockedPowerGovernor([frontWheel, puller], { dtSeconds: dt });
+  }
+  // During the 2.5s cooldown window, SURGE_SLIP must NOT re-arm
+  for (let i = 0; i < 40; i++) {
+    puller.desiredPowerWatts = 420;
+    puller.power = 420;
+    applyBlockedPowerGovernor([frontWheel, puller], { dtSeconds: dt });
+    assert.equal(puller.surgeSlipSide ?? 0, 0, 'SURGE_SLIP remains in 2.5s re-arm cooldown');
+  }
+  // After remaining 0.6s (2.6s total), re-arming is allowed again
+  for (let i = 0; i < 14; i++) {
+    puller.desiredPowerWatts = 420;
+    puller.power = 420;
+    applyBlockedPowerGovernor([frontWheel, puller], { dtSeconds: dt });
+  }
+  assert.notEqual(puller.surgeSlipSide ?? 0, 0, 'SURGE_SLIP can re-arm after 2.5s cooldown');
+
+  // 3. Same-side lock: within 3.0s of last slip, cannot flip opposite side away from edge; unlocks within 0.55m of edge
+  const sideLockRider = makeRider({
+    id: 'h-sidelock',
+    team: 'Rival C',
+    targetRole: 'attack',
+    distance: 1000.0,
+    speed: 11.5,
+    power: 460,
+    targetPower: 460,
+    lane3dM: 0.0,
+    draftBenefit: 0.40,
+  });
+  const sideBlockRight = makeRider({
+    id: 'h-wall-r',
+    team: 'Rival D',
+    distance: 1000.2,
+    speed: 11.5,
+    power: 220,
+    targetPower: 220,
+    lane3dM: 0.78,
+  });
+  const sideBlockLeft = makeRider({
+    id: 'h-wall-l',
+    team: 'Rival E',
+    distance: 1000.2,
+    speed: 11.5,
+    power: 220,
+    targetPower: 220,
+    lane3dM: -0.78,
+  });
+  // Only left is open -> commits to -1
+  sideLockRider.desiredPowerWatts = 460;
+  applyBlockedPowerGovernor([frontWheel, sideBlockRight, sideLockRider], { dtSeconds: dt });
+  assert.equal(sideLockRider.surgeSlipSide, -1, 'initial open left commits to side -1');
+  // Now block left and open right away from the road edge -> must NOT flip to +1
+  sideLockRider.desiredPowerWatts = 460;
+  applyBlockedPowerGovernor([frontWheel, sideBlockLeft, sideLockRider], { dtSeconds: dt });
+  assert.equal(sideLockRider.surgeSlipSide, -1, 'same-side lock forbids flipping to +1 away from road edge');
+  // Move within 0.55m of the left road edge (halfWidth=3.6m -> -3.2m) -> flip unlocks!
+  sideLockRider.lane3dM = -3.2;
+  frontWheel.lane3dM = -3.2;
+  sideBlockLeft.lane3dM = -3.98;
+  sideLockRider.desiredPowerWatts = 460;
+  applyBlockedPowerGovernor([frontWheel, sideBlockLeft, sideLockRider], {
+    dtSeconds: dt,
+    getRoadHalfWidthAtDistance: () => 3.6,
+  });
+  assert.equal(sideLockRider.surgeSlipSide, 1, 'within 0.55m of road edge unlocks flip to opposite side');
+
+  // 4. AUTO passive human never triggers BOXED_IN_ESCAPE even while boxed in with big watts
+  const bFront = makeRider({ id: 'bf', team: 'R1', distance: 1002.4, speed: 11.4, power: 230, targetPower: 230, lane3dM: 0.0 });
+  const bLeft = makeRider({ id: 'bl', team: 'R2', distance: 1000.2, speed: 11.4, power: 230, targetPower: 230, lane3dM: -0.78 });
+  const bRight = makeRider({ id: 'br', team: 'R3', distance: 1000.2, speed: 11.4, power: 230, targetPower: 230, lane3dM: 0.78 });
+  const boxedAuto = makeRider({
+    id: 'player-auto-box',
+    isPlayer: true,
+    isTrainerControlled: false,
+    controlMode: 'tactical',
+    targetRole: 'draft',
+    team: 'User Squad',
+    distance: 1000.0,
+    speed: 11.4,
+    power: 560,
+    targetPower: 560,
+    lane3dM: 0.0,
+    draftBenefit: 0.42,
+  });
+  for (let i = 0; i < 30; i++) {
+    boxedAuto.desiredPowerWatts = 560;
+    boxedAuto.power = 560;
+    applyBlockedPowerGovernor([bFront, bLeft, bRight, boxedAuto], { dtSeconds: 1 / 30 });
+    positioning.update([bFront, bLeft, bRight, boxedAuto], spline, 1 / 30, 20000, false);
+  }
+  const autoBoxSt = (positioning as unknown as { stateMap: Map<string, { boxEscapeSide: number; boxEscapeCommitSec: number; boxEscapeIntentSec: number; isHumanAutoPassiveDraft: boolean }> }).stateMap.get('player-auto-box')!;
+  assert.equal(autoBoxSt.isHumanAutoPassiveDraft, true, 'AUTO passive human flagged properly');
+  assert.equal(autoBoxSt.boxEscapeSide, 0, 'AUTO passive human never arms boxEscapeSide');
+  assert.equal(autoBoxSt.boxEscapeCommitSec, 0, 'AUTO passive human never commits BOXED_IN_ESCAPE');
+  assert.equal(autoBoxSt.boxEscapeIntentSec, 0, 'AUTO passive human never accumulates boxEscapeIntentSec');
+  assert.equal(boxedAuto.surgeSlipSide ?? 0, 0, 'AUTO passive human never arms SURGE_SLIP while boxed in');
+
+  // 5. Trainer human BOXED_IN_ESCAPE requires >=0.45s sustained intent and enters 2.5s cooldown after expiring
+  const posTrainer = new PackPositioning3D();
+  const tf = makeRider({ id: 'tf', team: 'R1', distance: 1002.4, speed: 11.4, power: 230, targetPower: 230, lane3dM: 0.0 });
+  const tl = makeRider({ id: 'tl', team: 'R2', distance: 1000.2, speed: 11.4, power: 230, targetPower: 230, lane3dM: -0.78 });
+  const tr = makeRider({ id: 'tr', team: 'R3', distance: 1000.2, speed: 11.4, power: 230, targetPower: 230, lane3dM: 0.78 });
+  const boxedTrainer = makeRider({
+    id: 'player-trainer-box',
+    isPlayer: true,
+    isTrainerControlled: true,
+    controlMode: 'tactical',
+    targetRole: 'draft',
+    team: 'User Squad',
+    distance: 1000.0,
+    speed: 11.4,
+    power: 560,
+    targetPower: 560,
+    lane3dM: 0.0,
+    draftBenefit: 0.42,
+  });
+  const trainerStateMap = (posTrainer as unknown as { stateMap: Map<string, { boxEscapeSide: number; boxEscapeCommitSec: number; boxEscapeIntentSec: number; boxEscapeCooldownSec: number }> }).stateMap;
+  for (let i = 0; i < 8; i++) {
+    // 8 * 0.05 = 0.40s < 0.45s
+    boxedTrainer.desiredPowerWatts = 560;
+    boxedTrainer.power = 230;
+    boxedTrainer.isBoxedIn = true;
+    posTrainer.update([tf, tl, tr, boxedTrainer], spline, 0.05, 20000, false);
+  }
+  const tStEarly = trainerStateMap.get('player-trainer-box')!;
+  assert.equal(tStEarly.boxEscapeCommitSec, 0, 'BOXED_IN_ESCAPE does not arm before 0.45s sustained intent');
+  for (let i = 0; i < 2; i++) {
+    // 10 * 0.05 = 0.50s >= 0.45s
+    boxedTrainer.desiredPowerWatts = 560;
+    boxedTrainer.power = 230;
+    boxedTrainer.isBoxedIn = true;
+    boxedTrainer.lane3dM = 0.0;
+    posTrainer.update([tf, tl, tr, boxedTrainer], spline, 0.05, 20000, false);
+  }
+  const tStArmed = trainerStateMap.get('player-trainer-box')!;
+  assert.ok(tStArmed.boxEscapeCommitSec > 0 && tStArmed.boxEscapeSide !== 0, 'BOXED_IN_ESCAPE arms once intent >= 0.45s');
+  // Drain commit timer while keeping rider boxed in -> must arm 2.5s cooldown
+  for (let i = 0; i < 20; i++) {
+    boxedTrainer.desiredPowerWatts = 560;
+    boxedTrainer.power = 230;
+    boxedTrainer.isBoxedIn = true;
+    boxedTrainer.lane3dM = 0.0;
+    posTrainer.update([tf, tl, tr, boxedTrainer], spline, 0.05, 20000, false);
+    if (trainerStateMap.get('player-trainer-box')!.boxEscapeCooldownSec > 0) break;
+  }
+  assert.ok(
+    trainerStateMap.get('player-trainer-box')!.boxEscapeCooldownSec > 1.5,
+    'BOXED_IN_ESCAPE sets 2.5s cooldown after commit expires'
   );
 });
 

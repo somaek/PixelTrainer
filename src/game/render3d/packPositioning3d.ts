@@ -16,6 +16,9 @@ import {
   REALISTIC_3D_WAKE_SPREAD_PER_M,
   resolveRotateOffSide,
   ROTATE_OFF_TAIL_CLEAR_BUFFER_M,
+  setRiderForceCPassActive,
+  triggerActiveDutyFilterCooldown,
+  triggerPlayerTetherReleaseCooldown,
   WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2,
   WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS,
   WHEEL_LOCK_3D_GAP_STEAL_M,
@@ -217,14 +220,20 @@ export interface PackRiderSpatialState {
   activeDutyFilterActive: boolean;
   activeDutyFilterSide: -1 | 0 | 1;
   activeDutyFilterStaggerIdx: number;
+  activeDutyOpposedSec: number;
+  activeDutyBestRelDistM: number;
   surgeSlipSide: -1 | 0 | 1;
   surgeSlipTimerSec: number;
   surgeSlipBlockerId: string | null;
   isBoxedIn: boolean;
+  isHumanAutoPassiveDraft: boolean;
   hasPlayerSurgeIntent: boolean;
   boxEscapeSide: -1 | 0 | 1;
   boxEscapeCommitSec: number;
+  boxEscapeIntentSec: number;
+  boxEscapeCooldownSec: number;
   tetheredTeammateId: string | null;
+  tetherReleasedMateId: string | null;
   hasTrailingTetheredPlayer: boolean;
   rotateOffTargetRiderId: string | null;
   rotState: PacelineRotationState;
@@ -257,6 +266,9 @@ export interface PackRiderSpatialState {
   isIntentionalMovingUp: boolean;
   isMovingUp: boolean;
   autoMovingUpSurgeTimerSec: number;
+  forceCPassCloseSec: number;
+  isDraftRole: boolean;
+  prevSurgeSlipTimerSec: number;
   isPushingThroughTraffic: boolean;
   isDraftingOrCruising: boolean;
   isHoldingDraftLine: boolean;
@@ -665,22 +677,74 @@ export class PackPositioning3D {
       st.activeDutyFilterActive = rider.activeDutyFilterActive === true;
       st.activeDutyFilterSide = rider.activeDutyFilterSide ?? 0;
       st.activeDutyFilterStaggerIdx = rider.activeDutyFilterStaggerIdx ?? 0;
+      st.isDraftRole = rider.targetRole === 'draft';
       st.surgeSlipSide = rider.surgeSlipSide ?? 0;
-      st.surgeSlipTimerSec = rider.surgeSlipTimerSec ?? 0;
+      const nextSurgeSlipTimer = rider.surgeSlipTimerSec ?? 0;
+      if (st.prevSurgeSlipTimerSec > 0 && nextSurgeSlipTimer <= 0 && st.draftLeaderId !== null) {
+        const prevLead = this.stateMap.get(st.draftLeaderId);
+        if (!prevLead || Math.abs(prevLead.laneM - st.laneM) > 1.25) {
+          st.draftLeaderId = null;
+          st.draftLeaderIdx = -1;
+          st.draftStickTimerSec = 0;
+          st.forceWakeSearch = true;
+        }
+      }
+      st.prevSurgeSlipTimerSec = nextSurgeSlipTimer;
+      st.surgeSlipTimerSec = nextSurgeSlipTimer;
       st.surgeSlipBlockerId = rider.surgeSlipBlockerId ?? null;
       st.isBoxedIn = rider.isBoxedIn === true;
+      const isHumanAutoPassiveDraft = Boolean(
+        st.isPlayer &&
+          !rider.isTrainerControlled &&
+          rider.controlMode === 'tactical' &&
+          !st.isAttacking &&
+          !st.isSprinting &&
+          !st.isChasing &&
+          !st.isIntentionalMovingUp &&
+          !st.isActivelyChasing &&
+          !st.isInActiveSprintTrain &&
+          st.sprintTrainStatus !== 'WHEEL_SURFING' &&
+          !st.isActiveDutyDomestique &&
+          rider.targetRole !== 'attack' &&
+          rider.targetRole !== 'bridge' &&
+          rider.targetRole !== 'follow-attack' &&
+          rider.targetRole !== 'pull' &&
+          (rider.attackCommitTimer ?? 0) <= 0 &&
+          (rider.sprintElapsedSeconds ?? 0) <= 0 &&
+          (rider.chaseCommitTimer ?? 0) <= 0 &&
+          rider.pacelinePhase !== 'pulling' &&
+          (rider.sprintTrainMicroSurgeTimer ?? 0) <= 0 &&
+          getEffectivePlayerLaneSide(rider) === null
+      );
+      st.isHumanAutoPassiveDraft = isHumanAutoPassiveDraft;
       st.hasPlayerSurgeIntent = Boolean(
         st.isPlayer &&
+          !isHumanAutoPassiveDraft &&
           !rider.hasFinished &&
           (rider.isMovingUp ||
             st.isPushingThroughTraffic ||
             (st.isBoxedIn && desiredPower >= power + 25) ||
             (rider.surgeSlipSurplusSec ?? 0) > 0.05)
       );
-      if (st.boxEscapeCommitSec > 0) {
-        st.boxEscapeCommitSec = Math.max(0, st.boxEscapeCommitSec - dt);
+      if (st.boxEscapeCooldownSec > 0) {
+        st.boxEscapeCooldownSec = Math.max(0, st.boxEscapeCooldownSec - dt);
       }
-      if (!st.isBoxedIn && st.surgeSlipTimerSec <= 0) {
+      if (st.isPlayer && st.isBoxedIn && st.hasPlayerSurgeIntent && !isHumanAutoPassiveDraft) {
+        st.boxEscapeIntentSec = Math.min(2.0, st.boxEscapeIntentSec + dt);
+      } else {
+        st.boxEscapeIntentSec = Math.max(0, st.boxEscapeIntentSec - dt * 2.0);
+      }
+      if (st.boxEscapeCommitSec > 0) {
+        const prevBoxCommit = st.boxEscapeCommitSec;
+        st.boxEscapeCommitSec = Math.max(0, st.boxEscapeCommitSec - dt);
+        if (prevBoxCommit > 0 && st.boxEscapeCommitSec <= 0) {
+          st.boxEscapeCooldownSec = 2.5;
+        }
+      }
+      if (isHumanAutoPassiveDraft || (!st.isBoxedIn && st.surgeSlipTimerSec <= 0)) {
+        if (st.boxEscapeSide !== 0 && st.boxEscapeCommitSec > 0 && !isHumanAutoPassiveDraft) {
+          st.boxEscapeCooldownSec = 2.5;
+        }
         st.boxEscapeSide = 0;
         st.boxEscapeCommitSec = 0;
       }
@@ -1357,6 +1421,18 @@ export class PackPositioning3D {
         }
         const autoMovingUpTriggered = st.autoMovingUpSurgeTimerSec >= AUTO_MOVING_UP_HOLD_SEC;
 
+        const peerCount = size - 1;
+        const otherAvgSpeed =
+          peerCount > 0 ? (avgSpeed * size - st.speedMps) / peerCount : avgSpeed;
+        const otherAvgAccel =
+          peerCount > 0 ? (avgAccel * size - st.accelMps2) / peerCount : avgAccel;
+        const breakoutHasRealSurplus =
+          st.hasBrokenOut &&
+          ((!st.isDraftRole && !st.isNeutralized) ||
+            st.speedMps - otherAvgSpeed >= AUTO_MOVING_UP_SPEED_DELTA_MPS ||
+            st.accelMps2 - otherAvgAccel >= AUTO_MOVING_UP_ACCEL_DELTA_MPS2 ||
+            st.isPushingThroughTraffic);
+
         st.isMovingUp =
           !st.effectiveRotatingOff &&
           !st.isSprinting &&
@@ -1364,7 +1440,7 @@ export class PackPositioning3D {
           (st.isIntentionalMovingUp ||
             st.isChasing ||
             st.passTargetId !== null ||
-            st.hasBrokenOut ||
+            breakoutHasRealSurplus ||
             st.playerLaneSideDir !== 0 ||
             st.sprintTrainStatus === 'FORMING_TRAIN' ||
             (!st.isBotErgRacePack && st.isPulling && st.rankFromFront > 0) ||
@@ -2219,7 +2295,11 @@ export class PackPositioning3D {
                   ? blockerSt.laneM
                   : st.laneM;
               const slipLaneM = clamp(
-                refLane + st.surgeSlipSide * PELOTON_POSITIONING_CONFIG.blocked.surgeSlipMaxBiasM,
+                clamp(
+                  refLane + st.surgeSlipSide * PELOTON_POSITIONING_CONFIG.blocked.surgeSlipMaxBiasM,
+                  st.laneM - 0.95,
+                  st.laneM + 0.95
+                ),
                 edgeSafeMin,
                 edgeSafeMax
               );
@@ -2660,20 +2740,19 @@ export class PackPositioning3D {
         st.draftStickTimerSec = 0;
         st.passTargetId = null;
         st.passSide = 0;
-        const cornerForced = Math.abs(st.lookaheadCornerCurv) > 0.0025;
-        const effectiveFilterSide: -1 | 1 = cornerForced
-          ? st.lookaheadCornerCurv > 0
-            ? -1
-            : 1
-          : st.activeDutyFilterSide;
+        const effectiveFilterSide: -1 | 1 = st.activeDutyFilterSide;
         const outerMargin = Math.max(0.14, dutyCfg.outsideLaneMarginM);
         const staggerShift =
           st.activeDutyFilterStaggerIdx > 0 ? dutyCfg.staggeredOffsetStepM : 0;
-        const railLaneM =
+        const railLaneM = clamp(
           effectiveFilterSide < 0
             ? minLane + outerMargin + staggerShift
-            : maxLane - outerMargin - staggerShift;
-        st.targetLaneM = clamp(railLaneM, edgeSafeMin, edgeSafeMax);
+            : maxLane - outerMargin - staggerShift,
+          edgeSafeMin,
+          edgeSafeMax
+        );
+        const steppedLaneM = clamp(railLaneM, st.laneM - 1.4, st.laneM + 1.4);
+        st.targetLaneM = clamp(steppedLaneM, edgeSafeMin, edgeSafeMax);
         return true;
       }
 
@@ -2697,7 +2776,11 @@ export class PackPositioning3D {
             ? blockerSt.laneM
             : st.laneM;
         const slipLaneM = clamp(
-          refLane + st.surgeSlipSide * PELOTON_POSITIONING_CONFIG.blocked.surgeSlipMaxBiasM,
+          clamp(
+            refLane + st.surgeSlipSide * PELOTON_POSITIONING_CONFIG.blocked.surgeSlipMaxBiasM,
+            st.laneM - 0.95,
+            st.laneM + 0.95
+          ),
           edgeSafeMin,
           edgeSafeMax
         );
@@ -2710,11 +2793,14 @@ export class PackPositioning3D {
       // blocker's draft wake so passive neighbors part and Surge-to-Slip can fire cleanly.
       if (
         st.isPlayer &&
+        !st.isHumanAutoPassiveDraft &&
         st.isBoxedIn &&
         st.hasPlayerSurgeIntent &&
         st.playerLaneSideDir === 0 &&
         !st.effectiveRotatingOff &&
-        st.tetheredTeammateId === null
+        st.tetheredTeammateId === null &&
+        (st.boxEscapeCommitSec > 0 ||
+          (st.boxEscapeIntentSec >= 0.45 && st.boxEscapeCooldownSec <= 0))
       ) {
         st.draftLeaderId = null;
         st.draftStickTimerSec = 0;
@@ -2755,7 +2841,7 @@ export class PackPositioning3D {
           st.boxEscapeCommitSec = 0.85;
         }
         const escapeLaneM = clamp(
-          st.laneM + st.boxEscapeSide * 1.45,
+          st.laneM + st.boxEscapeSide * 0.95,
           edgeSafeMin,
           edgeSafeMax
         );
@@ -2773,11 +2859,19 @@ export class PackPositioning3D {
         st.tetheredTeammateId !== null
       ) {
         const mateSt = this.stateMap.get(st.tetheredTeammateId);
-        if (
-          mateSt &&
+        const mateStable =
+          mateSt !== undefined &&
           mateSt.lastSeenFrame === this.frameCounter &&
-          !mateSt.effectiveRotatingOff
-        ) {
+          !mateSt.effectiveRotatingOff &&
+          !mateSt.activeDutyFilterActive &&
+          mateSt.surgeSlipTimerSec <= 0 &&
+          mateSt.passTargetId === null &&
+          Math.abs(mateSt.laneVelMps) <= 0.85;
+        if (!mateStable) {
+          st.tetherReleasedMateId = st.tetheredTeammateId;
+          st.tetheredTeammateId = null;
+          st.isTetherLaneChangeActive = false;
+        } else {
           const calmCfg = PELOTON_POSITIONING_CONFIG.calmStability;
           const latDiffToMate = Math.abs(mateSt.laneM - st.laneM);
           st.isTetherLaneChangeActive = latDiffToMate >= calmCfg.tetherLaneChangeThresholdM;
@@ -2799,7 +2893,8 @@ export class PackPositioning3D {
               edgeSafeMax
             );
             const mirroredLane = matePredLane * mirrorGain + st.laneM * (1 - mirrorGain);
-            st.targetLaneM = clamp(mirroredLane, minLane, maxLane);
+            const clampedMirroredLane = clamp(mirroredLane, st.laneM - 0.85, st.laneM + 0.85);
+            st.targetLaneM = clamp(clampedMirroredLane, minLane, maxLane);
           }
           return true;
         }
@@ -3177,7 +3272,8 @@ export class PackPositioning3D {
             const crosswindOffset = echelonActive
               ? clamp(-2.2 * safeCrosswindSkew, -0.55, 0.55)
               : 0;
-            const seekLaneM = clamp(leaderSt.laneM + crosswindOffset, envMin, envMax);
+            const rawSeekLaneM = clamp(leaderSt.laneM + crosswindOffset, envMin, envMax);
+            const seekLaneM = clamp(rawSeekLaneM, st.laneM - 1.15, st.laneM + 1.15);
             const leaderAnchoredOnMe =
               leaderSt.wheelLockLeaderId === st.riderKey ||
               leaderSt.draftLeaderId === st.riderKey ||
@@ -3854,10 +3950,37 @@ export class PackPositioning3D {
           let fallbackLaneCandIdx = -1;
           let fallbackLaneScore = -Infinity;
           let fallbackLaneOverlap = 0;
+          const useLocalCruiseChannel =
+            st.isDraftRole &&
+            !st.isAttacking &&
+            !st.isSprinting &&
+            !st.isMovingUp &&
+            !st.activeDutyFilterActive &&
+            st.sprintTrainStatus === 'IDLE' &&
+            (!st.isPlayer || st.playerLaneSideDir === 0);
+          const relaxLocalCruiseChannel =
+            !useLocalCruiseChannel ||
+            st.laneM < envMin ||
+            st.laneM > envMax ||
+            st.cornerSeverity > 0.20;
+          const localCruiseMin = relaxLocalCruiseChannel
+            ? minLane
+            : Math.max(minLane, st.laneM - 1.15);
+          const localCruiseMax = relaxLocalCruiseChannel
+            ? maxLane
+            : Math.min(maxLane, st.laneM + 1.15);
+          const applyCruiseChannelPenalty = useLocalCruiseChannel && !relaxLocalCruiseChannel;
           const travelScale = st.rankFromFront <= 2 || st.groupPosition <= 2 ? 0.03 : 0.05;
 
           for (let c = 0; c < candCount; c++) {
             const candLane = this.candidateLanes[c];
+            if (
+              c > 0 &&
+              !relaxLocalCruiseChannel &&
+              (candLane < localCruiseMin - 1e-4 || candLane > localCruiseMax + 1e-4)
+            ) {
+              continue;
+            }
             const candLeaderId = this.candidateLeaderIds[c];
             const isWorkAhead = this.candidateIsWorkingAhead[c] === 1;
 
@@ -3979,6 +4102,8 @@ export class PackPositioning3D {
             const travelPenalty =
               st.playerLaneSideDir !== 0
                 ? 0.01 * Math.abs(candLane - st.laneM)
+                : applyCruiseChannelPenalty
+                ? 0.22 * Math.abs(candLane - st.laneM)
                 : travelScale * Math.abs(candLane - st.laneM);
 
             let bonus = 0;
@@ -4439,12 +4564,31 @@ export class PackPositioning3D {
           st.passTargetId = null;
           st.passSide = 0;
           droppedExpiredPassTarget = true;
+          if (st.draftLeaderId !== null) {
+            const prevLead = this.stateMap.get(st.draftLeaderId);
+            if (!prevLead || Math.abs(prevLead.laneM - st.laneM) > 1.25) {
+              st.draftLeaderId = null;
+              st.draftLeaderIdx = -1;
+              st.draftStickTimerSec = 0;
+              st.forceWakeSearch = true;
+            }
+          }
         }
       }
 
       if (passTarget === null && !st.effectiveRotatingOff) {
         const scanMaxDist = isProactiveGoAround ? BIKE_LENGTH + 4.2 : 4.5;
         const triggerLat = isBotErgAiRider ? 0.68 : isProactiveGoAround ? 0.92 : 0.85;
+        const hasExplicitPassIntent =
+          st.isAttacking ||
+          st.isSprinting ||
+          st.isMovingUp ||
+          st.isPulling ||
+          st.isActivelyChasing ||
+          st.isChasing ||
+          st.isIntentionalMovingUp ||
+          st.playerLaneSideDir !== 0;
+        const gatePassiveDraftPass = st.isDraftRole && !hasExplicitPassIntent;
         const hasIndependentMoveUp =
           !droppedExpiredPassTarget ||
           st.isIntentionalMovingUp ||
@@ -4454,6 +4598,7 @@ export class PackPositioning3D {
           st.sprintTrainStatus === 'FORMING_TRAIN' ||
           (!st.isBotErgRacePack && st.isPulling && st.rankFromFront > 0) ||
           st.autoMovingUpSurgeTimerSec >= AUTO_MOVING_UP_HOLD_SEC;
+        let maxCandSpeedDelta = -Infinity;
         for (let r = rank + 1; r < count; r++) {
           const other = this.activeStates[this.sortedIndices[r]]!;
           const dLong = other.visualDistM - st.visualDistM;
@@ -4472,6 +4617,9 @@ export class PackPositioning3D {
 
           const accelDelta = st.accelMps2 - other.accelMps2;
           const speedDelta = st.speedMps - other.speedMps;
+          if (Math.abs(other.laneM - st.laneM) < triggerLat && speedDelta > maxCandSpeedDelta) {
+            maxCandSpeedDelta = speedDelta;
+          }
           const isPlayerSeekingOuterSide =
             st.playerLaneSideDir !== 0 &&
             (sideOuterTargetM - st.laneM) * st.playerLaneSideDir > 0.35;
@@ -4482,6 +4630,8 @@ export class PackPositioning3D {
             (speedDelta >= 0.18 || accelDelta >= 0.10);
           const hasBreakoutSurge = isBotErgAiRider
             ? speedDelta >= 0.45 && dLong <= 3.6
+            : gatePassiveDraftPass
+            ? st.forceCPassCloseSec >= 0.45 && speedDelta >= 1.25
             : isSteppingIntoWind ||
               isPlayerSeekingOuterSide ||
               isEarlyMovingUpAvoidance ||
@@ -4495,11 +4645,18 @@ export class PackPositioning3D {
             break;
           }
         }
+        if (maxCandSpeedDelta >= 1.25) {
+          st.forceCPassCloseSec = Math.min(2.0, st.forceCPassCloseSec + dt);
+        } else {
+          st.forceCPassCloseSec = Math.max(0, st.forceCPassCloseSec - dt * 2.5);
+        }
 
         if (passTarget !== null) {
           st.passTargetId = passTarget.riderKey;
           st.passSide = this.choosePassSideOnce(rank, count, st, passTarget);
         }
+      } else {
+        st.forceCPassCloseSec = Math.max(0, st.forceCPassCloseSec - dt * 2.5);
       }
 
       if (passTarget !== null && st.passSide !== 0) {
@@ -4520,7 +4677,11 @@ export class PackPositioning3D {
         const passMin = isBotErgAutoPass ? envMin : minLane;
         const passMax = isBotErgAutoPass ? envMax : maxLane;
         const passLane = clamp(
-          passTarget.laneM + st.passSide * clearance,
+          clamp(
+            passTarget.laneM + st.passSide * clearance,
+            st.laneM - 1.25,
+            st.laneM + 1.25
+          ),
           passMin,
           passMax
         );
@@ -5571,6 +5732,54 @@ export class PackPositioning3D {
         );
         st.visualDistM = st.smoothBaseDistM + st.visualDistOffsetM;
       }
+
+      // Blocked-wall bailout: if Pass 3 pushes an active-duty filterer opposite their
+      // committed side for > 1.0 s without forward progress, release with a 2.5 s cooldown.
+      if (
+        st.activeDutyFilterActive &&
+        st.activeDutyFilterSide !== 0 &&
+        !st.effectiveRotatingOff
+      ) {
+        const gEndRank = this.groupEndRank[st.groupIndex];
+        const groupFrontSt =
+          gEndRank >= 0 && gEndRank < count
+            ? this.activeStates[this.sortedIndices[gEndRank]]
+            : null;
+        const relDistM =
+          st.visualDistM - (groupFrontSt ? groupFrontSt.visualDistM : st.visualDistM);
+        const madeForwardProgress =
+          Number.isFinite(st.activeDutyBestRelDistM) &&
+          relDistM > st.activeDutyBestRelDistM + 0.25;
+        if (!Number.isFinite(st.activeDutyBestRelDistM) || madeForwardProgress) {
+          st.activeDutyBestRelDistM = relDistM;
+          st.activeDutyOpposedSec = 0;
+        } else {
+          const pushOpposesFilter = latDelta * st.activeDutyFilterSide < -1e-4;
+          if (pushOpposesFilter) {
+            st.activeDutyOpposedSec += dt;
+          } else {
+            st.activeDutyOpposedSec = Math.max(0, st.activeDutyOpposedSec - dt * 0.5);
+          }
+          if (st.activeDutyOpposedSec > 1.0) {
+            st.activeDutyFilterActive = false;
+            st.activeDutyFilterSide = 0;
+            st.activeDutyFilterStaggerIdx = 0;
+            st.activeDutyOpposedSec = 0;
+            st.activeDutyBestRelDistM = NaN;
+            const rider = riders[i];
+            rider.activeDutyFilterActive = false;
+            rider.activeDutyFilterSide = 0;
+            rider.activeDutyFilterCommitSec = 0;
+            rider.activeDutyFilterBlockerId = null;
+            rider.activeDutyFilterStaggerIdx = 0;
+            rider.blockedDurationSec = 0;
+            triggerActiveDutyFilterCooldown(rider, 2.5);
+          }
+        }
+      } else {
+        st.activeDutyOpposedSec = 0;
+        st.activeDutyBestRelDistM = NaN;
+      }
     }
 
     // -------------------------------------------------------------------------
@@ -6012,6 +6221,13 @@ export class PackPositioning3D {
       riders[i].sprintTrainPilotAvoiding = st.trainPilotAvoiding;
       riders[i].draftLeaderId = st.draftLeaderId;
       riders[i].protectTargetKey = st.protectTargetKey;
+      setRiderForceCPassActive(riders[i], st.passTargetId !== null);
+      if (st.tetherReleasedMateId !== null) {
+        riders[i].tetheredTeammateId = null;
+        riders[i].tetheredTeammateName = null;
+        triggerPlayerTetherReleaseCooldown(riders[i], st.tetherReleasedMateId);
+        st.tetherReleasedMateId = null;
+      }
     }
   }
 
@@ -6402,14 +6618,20 @@ export class PackPositioning3D {
         activeDutyFilterActive: false,
         activeDutyFilterSide: 0,
         activeDutyFilterStaggerIdx: 0,
+        activeDutyOpposedSec: 0,
+        activeDutyBestRelDistM: NaN,
         surgeSlipSide: 0,
         surgeSlipTimerSec: 0,
         surgeSlipBlockerId: null,
         isBoxedIn: false,
+        isHumanAutoPassiveDraft: false,
         hasPlayerSurgeIntent: false,
         boxEscapeSide: 0,
         boxEscapeCommitSec: 0,
+        boxEscapeIntentSec: 0,
+        boxEscapeCooldownSec: 0,
         tetheredTeammateId: null,
+        tetherReleasedMateId: null,
         hasTrailingTetheredPlayer: false,
         rotateOffTargetRiderId: null,
         rotState: 'WORKING_LINE',
@@ -6442,6 +6664,9 @@ export class PackPositioning3D {
         isIntentionalMovingUp: false,
         isMovingUp: false,
         autoMovingUpSurgeTimerSec: 0,
+        forceCPassCloseSec: 0,
+        isDraftRole: false,
+        prevSurgeSlipTimerSec: 0,
         isPushingThroughTraffic: false,
         isDraftingOrCruising: true,
         isHoldingDraftLine: false,
