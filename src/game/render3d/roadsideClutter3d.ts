@@ -85,16 +85,24 @@ export interface RoadsideClutterStats3D {
 }
 
 const SLICE_LEN_M = 20;
-// Tall landmarks (trees, poles, guardrails, fences, boulders) span full sightline -100m..+500m
-const WINDOW_BEHIND_M = 100;
-const WINDOW_AHEAD_M = 500;
-const SLICE_RING_COUNT = 34; // Covers 680m (> 600m active far window) with zero aliasing
+// Far landmarks (midground 18-tri tree silhouettes, poles, guardrails, fences, boulders, outcrops)
+const WINDOW_BEHIND_M = 80;
+const WINDOW_AHEAD_M = 460;
+const SLICE_RING_COUNT = 30; // Covers 600m (> 540m active far window) with zero aliasing
 
-// Dense low ground cover (grass tufts, wildflowers, low shrubs) restricted to -35m..+185m
-// where it reads clearly, cutting far transparent/double-sided overdraw by >50%
-const NEAR_WINDOW_BEHIND_M = 35;
-const NEAR_WINDOW_AHEAD_M = 185;
-const NEAR_SLICE_RING_COUNT = 14; // Covers 280m (> 220m active near window) with zero aliasing
+// Mid-near foliage & hero roadside trees (-28m..+165m): swaps cleanly to 18-tri midground silhouettes past ~165m
+export const HERO_TREE_WINDOW_AHEAD_M = 165;
+const NEAR_WINDOW_BEHIND_M = 28;
+const NEAR_WINDOW_AHEAD_M = HERO_TREE_WINDOW_AHEAD_M;
+const NEAR_SLICE_RING_COUNT = 12; // Covers 240m (> 193m active near window) with zero aliasing
+
+// Ultra-near grass tufts & wildflowers capped tightly to ~74m with smooth 15m GPU scale-to-zero fade (57m..72m)
+export const GRASS_WINDOW_AHEAD_M = 74;
+export const GRASS_FADE_START_M = 57;
+export const GRASS_FADE_END_M = 72;
+const GRASS_WINDOW_BEHIND_M = 16;
+const GRASS_SLICE_RING_COUNT = 6; // Covers 120m (> 90m active grass window) with zero aliasing
+
 const INVALID_SLICE_ID = -2147483648;
 const TELEPORT_SLICE_JUMP_THRESHOLD = 10; // >200m jump populates synchronously (init/teleport)
 
@@ -104,20 +112,20 @@ const MIN_CLEAR_BUSH_ROCK_M = 5.2;
 const MIN_CLEAR_TREE_M = 7.5;
 const MIN_CHUTE_CLEAR_M = 8.5;
 
-const GRASS_PER_SLICE = 152; // Dense multi-blade swaying roadside grass softening verge-to-hill seam
-const FLOWER_PER_SLICE = 12; // ~130 active wildflower clusters
-const BUSH_PER_SLICE = 42; // Dense multi-scale botanical bushes & creekside shrubs across embankments (6m-42m)
+const GRASS_PER_SLICE = 112; // Dense roadside verge grass within 74m (672 slot cap vs 2,128 previously)
+const FLOWER_PER_SLICE = 10; // Wildflower accents within 74m
+const BUSH_PER_SLICE = 32; // Botanical bushes & creekside shrubs within 165m
 const ROCK_PER_SLICE = 16; // Faceted boulders & shale ledges embedded into steep cut-banks
 const GUARDRAIL_PER_SLICE = 10; // Support posts every 3m on steep downhill drop-offs (>18 deg) & bridges
 const POST_PER_SLICE = 4; // Sparse highway signs / green mileposts / orange-white snow poles
 const FENCE_PER_SLICE = 2; // Occasional broken pastoral segments (~15-20% flat/rolling, one side only)
 const POLE_PER_SLICE = 1; // Utility poles every 60m
-const TREE_PRIMARY_PER_SLICE = 15; // Primary near-corridor accent trees + sapling companions
-const TREE_SECONDARY_PER_SLICE = 8; // Secondary near-corridor accent trees (aspen or watered desert yard trees)
-const MIDGROUND_TREE_PER_SLICE = 52; // ~1,200-1,600 single-draw-call midground forest carpet (55m-280m)
-const OUTCROP_PER_SLICE = 24; // Multi-slab layered rock outcrops for dry/semi-arid/cut-bank/tundra slopes
-const DESERT_SCRUB_PER_SLICE = 56; // Rich splayed desert scrub / creosote / sagebrush / yucca clusters
-const MIDGROUND_OUTCROP_PER_SLICE = 52; // Single-draw-call midground rock-outcrop + scrub silhouette carpet (55m-280m)
+const TREE_PRIMARY_PER_SLICE = 14; // Primary near-corridor hero trees + sapling companions (-28m..+165m)
+const TREE_SECONDARY_PER_SLICE = 8; // Secondary near-corridor hero trees (-28m..+165m)
+const MIDGROUND_TREE_PER_SLICE = 40; // Single-draw-call 18-tri midground forest carpet (55m-280m)
+const OUTCROP_PER_SLICE = 22; // Multi-slab layered rock outcrops for dry/semi-arid/cut-bank/tundra slopes
+const DESERT_SCRUB_PER_SLICE = 42; // Splayed desert scrub / creosote / sagebrush / yucca clusters (-28m..+165m)
+const MIDGROUND_OUTCROP_PER_SLICE = 40; // Single-draw-call midground rock-outcrop + scrub silhouette carpet
 
 const LAYER_GRASS = 0;
 const LAYER_FLOWER = 1;
@@ -137,23 +145,27 @@ const LAYER_DESERT_SCRUB = 14;
 const LAYER_MIDGROUND_OUTCROP = 15;
 const LAYER_COUNT = 16;
 
-const LAYER_IS_NEAR: readonly boolean[] = [
-  true, // grass
-  true, // wildflowers
-  true, // bushes
-  false, // rocks
-  false, // guardrails
-  false, // posts
-  false, // fences
-  false, // poles
-  false, // trees A foliage
-  false, // trees B foliage
-  false, // trees A trunk
-  false, // trees B trunk
-  false, // midground forest silhouette carpet (55m-280m)
-  false, // multi-slab layered rock outcrops (5.4m-55m)
-  true, // splayed desert scrub / chaparral / warm-desert yucca (-35m..+185m)
-  false, // midground rock-outcrop + scrub silhouette carpet (55m-280m)
+const TIER_GRASS = 0;
+const TIER_NEAR = 1;
+const TIER_FAR = 2;
+
+const LAYER_TIER: readonly number[] = [
+  TIER_GRASS, // 0: grass (-16m..+74m, GPU fade 57..72m)
+  TIER_GRASS, // 1: wildflowers (-16m..+74m)
+  TIER_NEAR, // 2: bushes (-28m..+165m, GPU fade 135..160m)
+  TIER_FAR, // 3: rocks (-80m..+460m)
+  TIER_FAR, // 4: guardrails
+  TIER_FAR, // 5: posts
+  TIER_FAR, // 6: fences
+  TIER_FAR, // 7: poles
+  TIER_NEAR, // 8: hero trees A foliage (-28m..+165m, GPU fade 145..165m)
+  TIER_NEAR, // 9: hero trees B foliage (-28m..+165m, GPU fade 145..165m)
+  TIER_NEAR, // 10: hero trees A trunk (-28m..+165m, GPU fade 145..165m)
+  TIER_NEAR, // 11: hero trees B trunk (-28m..+165m, GPU fade 145..165m)
+  TIER_FAR, // 12: 18-tri midground forest silhouette carpet (-80m..+460m)
+  TIER_FAR, // 13: multi-slab layered rock outcrops
+  TIER_NEAR, // 14: splayed desert scrub (-28m..+165m)
+  TIER_FAR, // 15: midground rock-outcrop + scrub silhouette carpet
 ];
 
 const PER_SLICE_CAPS: readonly number[] = [
@@ -534,9 +546,9 @@ function mergeColoredParts(
 // ============================================================================
 
 function createGrassTuftGeometry(): THREE.BufferGeometry {
-  // 3 crossed alpha-cutout multi-blade grass tuft cards (6 triangles total, UV-mapped to procedural blade & seed-plume texture).
-  // Sunk -0.10m below ground so sloped banks never show floating grass roots; upward-biased normals shade softly under sunlight.
-  const planes = 3;
+  // 2 crossed alpha-cutout multi-blade grass tuft cards (4 triangles total) with baked vertex-color
+  // root darkening (0.60 at soil root -> 1.05 sunlit tip) for free ambient occlusion and 33% less overdraw.
+  const planes = 2;
   const verts = planes * 6;
   const pos = new Float32Array(verts * 3);
   const norm = new Float32Array(verts * 3);
@@ -572,12 +584,12 @@ function createGrassTuftGeometry(): THREE.BufferGeometry {
   };
 
   for (let k = 0; k < planes; k++) {
-    const ang = (k * Math.PI) / planes + 0.17;
+    const ang = k * (Math.PI * 0.5) + 0.24;
     const ca = Math.cos(ang);
     const sa = Math.sin(ang);
-    const hw = 0.68;
+    const hw = 0.72;
     const yBot = -0.10;
-    const yTop = 1.05;
+    const yTop = 1.04;
     // Slight organic lean per crossed card so clusters look ruffled by summer breeze
     const leanX = -sa * 0.14;
     const leanZ = ca * 0.14;
@@ -587,8 +599,9 @@ function createGrassTuftGeometry(): THREE.BufferGeometry {
     const xR = hw * ca;
     const zR = hw * sa;
 
-    const baseLum = 0.74;
-    const topLum = 1.04;
+    // Strong vertex-color root darkening for free contact AO against the gravel/verge soil
+    const baseLum = 0.60;
+    const topLum = 1.05;
 
     pushVert(xL, yBot, zL, -ca * 0.25, 0.94, -sa * 0.25, 0, 0, baseLum);
     pushVert(xR, yBot, zR, ca * 0.25, 0.94, sa * 0.25, 1, 0, baseLum);
@@ -643,7 +656,7 @@ function createWildflowerGeometry(): THREE.BufferGeometry {
 }
 
 function createBushGeometry(): THREE.BufferGeometry {
-  // Volumetric crossed alpha-cutout botanical shrub/wattle leaf-cluster cards (6 intersecting cards = 12 triangles)
+  // Volumetric crossed alpha-cutout botanical shrub/wattle leaf-cluster cards (4 intersecting cards = 8 triangles)
   // rooted -0.18m into terrain/verge with spherical outward normals for soft organic sunlight shading.
   const cards: ReadonlyArray<{
     cx: number;
@@ -654,12 +667,10 @@ function createBushGeometry(): THREE.BufferGeometry {
     yaw: number;
     pitch: number;
   }> = [
-    { cx: 0.0, cy: 0.44, cz: 0.0, hw: 0.86, hh: 0.64, yaw: 0.15, pitch: 0.16 },
-    { cx: 0.0, cy: 0.44, cz: 0.0, hw: 0.84, hh: 0.62, yaw: 1.20, pitch: -0.14 },
-    { cx: 0.0, cy: 0.46, cz: 0.0, hw: 0.82, hh: 0.62, yaw: 2.25, pitch: 0.18 },
-    { cx: 0.34, cy: 0.36, cz: 0.22, hw: 0.68, hh: 0.52, yaw: 0.72, pitch: 0.58 },
-    { cx: -0.32, cy: 0.38, cz: -0.20, hw: 0.66, hh: 0.52, yaw: 2.68, pitch: 0.62 },
-    { cx: 0.02, cy: 0.66, cz: -0.02, hw: 0.78, hh: 0.68, yaw: 1.75, pitch: 1.12 },
+    { cx: 0.0, cy: 0.44, cz: 0.0, hw: 0.92, hh: 0.66, yaw: 0.18, pitch: 0.16 },
+    { cx: 0.0, cy: 0.44, cz: 0.0, hw: 0.90, hh: 0.64, yaw: 1.72, pitch: -0.14 },
+    { cx: 0.24, cy: 0.38, cz: 0.16, hw: 0.78, hh: 0.56, yaw: 0.94, pitch: 0.52 },
+    { cx: -0.10, cy: 0.64, cz: -0.08, hw: 0.84, hh: 0.70, yaw: 2.38, pitch: 1.05 },
   ];
 
   const totalVerts = cards.length * 6;
@@ -935,17 +946,22 @@ export class RoadsideClutter3D {
   private readonly sliceWriteCursors = new Int32Array(LAYER_COUNT);
   private readonly farSlotActiveCounts = new Int32Array(SLICE_RING_COUNT * LAYER_COUNT);
   private readonly nearSlotActiveCounts = new Int32Array(NEAR_SLICE_RING_COUNT * LAYER_COUNT);
+  private readonly grassSlotActiveCounts = new Int32Array(GRASS_SLICE_RING_COUNT * LAYER_COUNT);
   private readonly layerActiveTotals = new Int32Array(LAYER_COUNT);
   private readonly tmpConeSphere = new THREE.Sphere();
 
   private readonly farSlotSliceId = new Int32Array(SLICE_RING_COUNT);
   private readonly nearSlotSliceId = new Int32Array(NEAR_SLICE_RING_COUNT);
+  private readonly grassSlotSliceId = new Int32Array(GRASS_SLICE_RING_COUNT);
   private readonly farSlotDirty = new Uint8Array(SLICE_RING_COUNT);
   private readonly nearSlotDirty = new Uint8Array(NEAR_SLICE_RING_COUNT);
+  private readonly grassSlotDirty = new Uint8Array(GRASS_SLICE_RING_COUNT);
   private lastMinFarSlice = 1;
   private lastMaxFarSlice = 0;
   private lastMinNearSlice = 1;
   private lastMaxNearSlice = 0;
+  private lastMinGrassSlice = 1;
+  private lastMaxGrassSlice = 0;
   private lastCamSlice = INVALID_SLICE_ID;
   private hasInitializedWindow = false;
   private hasPendingSliceWork = false;
@@ -974,6 +990,7 @@ export class RoadsideClutter3D {
 
   // Course-specific tree, post & scrub meshes (swapped cleanly when biome, region, or snowline changes)
   private readonly foliageTimeUniform = { value: 0 };
+  private readonly cameraPosUniform = { value: new THREE.Vector3() };
   private treePrimaryMat: THREE.MeshLambertMaterial | null = null;
   private treeSecondaryMat: THREE.MeshLambertMaterial | null = null;
   private midgroundTreeMat: THREE.MeshLambertMaterial | null = null;
@@ -1045,6 +1062,7 @@ export class RoadsideClutter3D {
     this.root.name = 'roadside-clutter-3d-root';
     this.farSlotSliceId.fill(INVALID_SLICE_ID);
     this.nearSlotSliceId.fill(INVALID_SLICE_ID);
+    this.grassSlotSliceId.fill(INVALID_SLICE_ID);
     this.initStaticLayers();
   }
 
@@ -1056,11 +1074,19 @@ export class RoadsideClutter3D {
       geom: THREE.BufferGeometry,
       mat: THREE.MeshLambertMaterial
     ): THREE.InstancedMesh => {
-      const ringCount = LAYER_IS_NEAR[layerIdx] ? NEAR_SLICE_RING_COUNT : SLICE_RING_COUNT;
+      const tier = LAYER_TIER[layerIdx];
+      const ringCount =
+        tier === TIER_GRASS
+          ? GRASS_SLICE_RING_COUNT
+          : tier === TIER_NEAR
+            ? NEAR_SLICE_RING_COUNT
+            : SLICE_RING_COUNT;
       const cap = ringCount * PER_SLICE_CAPS[layerIdx];
       const mesh = new THREE.InstancedMesh(geom, mat, cap);
       mesh.name = name;
       mesh.visible = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
       mesh.frustumCulled = false;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
@@ -1096,11 +1122,12 @@ export class RoadsideClutter3D {
       this.textures.push(tex);
     }
 
-    // 1. Alpha-textured multi-blade swaying roadside grass tufts
+    // 1. Alpha-textured multi-blade swaying roadside grass tufts (capped at 72m with smooth 15m fade-out)
     const grassMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: grassTex,
-      alphaTest: 0.36,
+      transparent: false,
+      alphaTest: 0.42,
       vertexColors: true,
       flatShading: false,
       side: THREE.DoubleSide,
@@ -1109,6 +1136,9 @@ export class RoadsideClutter3D {
     attachFoliageWindShader(grassMat, this.foliageTimeUniform, 'clutter-grass-wind', {
       swayStartY: 0.04,
       swayStrength: 0.85,
+      cameraPosUniform: this.cameraPosUniform,
+      fadeStartM: GRASS_FADE_START_M,
+      fadeEndM: GRASS_FADE_END_M,
     });
     const grassGeom = createGrassTuftGeometry();
     this.materials.push(grassMat);
@@ -1118,6 +1148,7 @@ export class RoadsideClutter3D {
     // 2. Wildflowers (DoubleSide leaves + blossom tint shader on upper tips y > 0.48)
     const flowerMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
+      transparent: false,
       vertexColors: true,
       flatShading: false,
       side: THREE.DoubleSide,
@@ -1139,11 +1170,12 @@ export class RoadsideClutter3D {
     this.geometries.push(flowerGeom);
     makeRingMesh('clutter-wildflowers', LAYER_FLOWER, flowerGeom, flowerMat);
 
-    // 3. Alpha-textured botanical bushes & creekside native shrubs
+    // 3. Alpha-textured botanical bushes & creekside native shrubs (smooth GPU fade 135m..160m)
     const bushMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: this.foliageAtlases.get('shrub')!,
-      alphaTest: 0.40,
+      transparent: false,
+      alphaTest: 0.44,
       vertexColors: true,
       flatShading: false,
       side: THREE.DoubleSide,
@@ -1152,6 +1184,9 @@ export class RoadsideClutter3D {
     attachFoliageWindShader(bushMat, this.foliageTimeUniform, 'clutter-bush-wind', {
       swayStartY: 0.14,
       swayStrength: 0.55,
+      cameraPosUniform: this.cameraPosUniform,
+      fadeStartM: 135,
+      fadeEndM: 160,
     });
     const bushGeom = createBushGeometry();
     this.materials.push(bushMat);
@@ -1202,39 +1237,67 @@ export class RoadsideClutter3D {
     makeRingMesh('clutter-fences', LAYER_FENCE, fenceGeom, propMat);
     makeRingMesh('clutter-poles', LAYER_POLE, poleGeom, propMat);
 
-    // 6. Accent trees (paired trunk + alpha-cutout botanical leaf-cluster foliage for primary & secondary biome archetypes)
+    // 6. Hero roadside accent trees (-28m..+165m, smooth fade 145m..165m into midground/scenery LOD silhouettes)
     const treePrimaryMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: this.foliageAtlases.get('broadleaf')!,
-      alphaTest: 0.42,
+      transparent: false,
+      alphaTest: 0.45,
       side: THREE.DoubleSide,
       vertexColors: true,
       flatShading: false,
       fog: true,
     });
-    attachFoliageWindShader(treePrimaryMat, this.foliageTimeUniform, 'clutter-tree-a-foliage-wind');
+    attachFoliageWindShader(treePrimaryMat, this.foliageTimeUniform, 'clutter-tree-a-foliage-wind', {
+      cameraPosUniform: this.cameraPosUniform,
+      fadeStartM: 145,
+      fadeEndM: 165,
+    });
     this.treePrimaryMat = treePrimaryMat;
     this.materials.push(treePrimaryMat);
 
     const treeSecondaryMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: this.foliageAtlases.get('conifer')!,
-      alphaTest: 0.42,
+      transparent: false,
+      alphaTest: 0.45,
       side: THREE.DoubleSide,
       vertexColors: true,
       flatShading: false,
       fog: true,
     });
-    attachFoliageWindShader(treeSecondaryMat, this.foliageTimeUniform, 'clutter-tree-b-foliage-wind');
+    attachFoliageWindShader(treeSecondaryMat, this.foliageTimeUniform, 'clutter-tree-b-foliage-wind', {
+      cameraPosUniform: this.cameraPosUniform,
+      fadeStartM: 145,
+      fadeEndM: 165,
+    });
     this.treeSecondaryMat = treeSecondaryMat;
     this.materials.push(treeSecondaryMat);
 
     const treeTrunkMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
+      transparent: false,
       vertexColors: true,
       flatShading: true,
       fog: true,
     });
+    // Match hero foliage distance fade on trunks so trunks never linger after canopies fade at 165m
+    const trunkCamUniform = this.cameraPosUniform;
+    treeTrunkMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uCamPos = trunkCamUniform;
+      shader.vertexShader =
+        `uniform vec3 uCamPos;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          #ifdef USE_INSTANCING
+            float trunkDist = length(instanceMatrix[3].xyz - uCamPos);
+            float trunkFade = 1.0 - smoothstep(145.0, 165.0, trunkDist);
+            transformed *= trunkFade;
+          #endif`
+        );
+    };
+    treeTrunkMat.customProgramCacheKey = () => 'clutter-tree-trunk-fade145_165';
     this.treeTrunkMat = treeTrunkMat;
     this.materials.push(treeTrunkMat);
 
@@ -1254,7 +1317,8 @@ export class RoadsideClutter3D {
     const midgroundTreeMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: this.foliageAtlases.get('conifer')!,
-      alphaTest: 0.36,
+      transparent: false,
+      alphaTest: 0.42,
       side: THREE.DoubleSide,
       vertexColors: true,
       flatShading: false,
@@ -1611,6 +1675,12 @@ export class RoadsideClutter3D {
         anyActive = true;
       }
     }
+    for (let slot = 0; slot < GRASS_SLICE_RING_COUNT; slot++) {
+      if (this.grassSlotSliceId[slot] !== INVALID_SLICE_ID) {
+        this.grassSlotDirty[slot] = 1;
+        anyActive = true;
+      }
+    }
     if (anyActive) {
       this.hasPendingSliceWork = true;
     }
@@ -1678,8 +1748,12 @@ export class RoadsideClutter3D {
     for (let slot = 0; slot < NEAR_SLICE_RING_COUNT; slot++) {
       this.clearNearSlot(slot);
     }
+    for (let slot = 0; slot < GRASS_SLICE_RING_COUNT; slot++) {
+      this.clearGrassSlot(slot);
+    }
     this.farSlotDirty.fill(0);
     this.nearSlotDirty.fill(0);
+    this.grassSlotDirty.fill(0);
     this.layerActiveTotals.fill(0);
     for (let l = 0; l < this.layerMeshes.length; l++) {
       this.layerMeshes[l].visible = false;
@@ -1688,6 +1762,8 @@ export class RoadsideClutter3D {
     this.lastMaxFarSlice = 0;
     this.lastMinNearSlice = 1;
     this.lastMaxNearSlice = 0;
+    this.lastMinGrassSlice = 1;
+    this.lastMaxGrassSlice = 0;
     this.lastCamSlice = INVALID_SLICE_ID;
     this.hasInitializedWindow = false;
     this.hasPendingSliceWork = false;
@@ -1699,7 +1775,7 @@ export class RoadsideClutter3D {
     this.farSlotSliceId[slot] = INVALID_SLICE_ID;
     const activeOff = slot * LAYER_COUNT;
     for (let l = 0; l < LAYER_COUNT; l++) {
-      if (LAYER_IS_NEAR[l]) continue;
+      if (LAYER_TIER[l] !== TIER_FAR) continue;
       const prevCount = this.farSlotActiveCounts[activeOff + l];
       if (prevCount === 0) continue;
       const cap = PER_SLICE_CAPS[l];
@@ -1720,7 +1796,7 @@ export class RoadsideClutter3D {
     this.nearSlotSliceId[slot] = INVALID_SLICE_ID;
     const activeOff = slot * LAYER_COUNT;
     for (let l = 0; l < LAYER_COUNT; l++) {
-      if (!LAYER_IS_NEAR[l]) continue;
+      if (LAYER_TIER[l] !== TIER_NEAR) continue;
       const prevCount = this.nearSlotActiveCounts[activeOff + l];
       if (prevCount === 0) continue;
       const cap = PER_SLICE_CAPS[l];
@@ -1730,6 +1806,27 @@ export class RoadsideClutter3D {
         mesh.setMatrixAt(base + k, ZERO_MATRIX);
       }
       this.nearSlotActiveCounts[activeOff + l] = 0;
+      this.layerActiveTotals[l] = Math.max(0, this.layerActiveTotals[l] - prevCount);
+      this.layerNeedsMatrixUpload[l] = 1;
+    }
+  }
+
+  private clearGrassSlot(slot: number): void {
+    this.grassSlotDirty[slot] = 0;
+    if (this.grassSlotSliceId[slot] === INVALID_SLICE_ID) return;
+    this.grassSlotSliceId[slot] = INVALID_SLICE_ID;
+    const activeOff = slot * LAYER_COUNT;
+    for (let l = 0; l < LAYER_COUNT; l++) {
+      if (LAYER_TIER[l] !== TIER_GRASS) continue;
+      const prevCount = this.grassSlotActiveCounts[activeOff + l];
+      if (prevCount === 0) continue;
+      const cap = PER_SLICE_CAPS[l];
+      const base = slot * cap;
+      const mesh = this.layerMeshes[l];
+      for (let k = 0; k < prevCount; k++) {
+        mesh.setMatrixAt(base + k, ZERO_MATRIX);
+      }
+      this.grassSlotActiveCounts[activeOff + l] = 0;
       this.layerActiveTotals[l] = Math.max(0, this.layerActiveTotals[l] - prevCount);
       this.layerNeedsMatrixUpload[l] = 1;
     }
@@ -1770,8 +1867,10 @@ export class RoadsideClutter3D {
   }
 
   /**
-   * Updates the tiered sliding-window clutter ring buffers for `cameraDistM` with strictly zero heap allocations.
-   * Tall landmarks cover `-100m..+500m`; dense low grass/wildflowers/shrubs cover `-35m..+185m`.
+   * Updates the 3-tier sliding-window clutter ring buffers for `cameraDistM` with strictly zero heap allocations:
+   * - Grass/wildflowers: `-16m..+74m` (GPU scale-to-zero fade `57m..72m`)
+   * - Bushes/scrub/hero roadside trees: `-28m..+165m` (GPU fade `135m..165m`)
+   * - Far landmarks & 18-tri midground silhouettes: `-80m..+460m`
    * During continuous riding, rebuilds at most 1 newly entered 20m slice per frame to eliminate frame spikes.
    */
   public update(
@@ -1784,6 +1883,12 @@ export class RoadsideClutter3D {
     if (this.disposed || !this.spline || !this.terrain) return;
     if (typeof raceTime === 'number' && Number.isFinite(raceTime)) {
       this.foliageTimeUniform.value = raceTime;
+    }
+    if (cameraPos) {
+      this.cameraPosUniform.value.copy(cameraPos);
+    } else {
+      this.spline.sampleRoadFrame(cameraDistM, 0, this.tmpFrame);
+      this.cameraPosUniform.value.copy(this.tmpFrame.position);
     }
     this.updateSafetyConeVisibility(sceneryDrawDistanceM, cameraPos, cameraFrustum);
     if (this.maxValidSlice < this.minValidSlice) return;
@@ -1800,12 +1905,16 @@ export class RoadsideClutter3D {
     const farAhead = WINDOW_AHEAD_M * drawScale;
     const nearBehind = NEAR_WINDOW_BEHIND_M * drawScale;
     const nearAhead = NEAR_WINDOW_AHEAD_M * drawScale;
+    const grassBehind = GRASS_WINDOW_BEHIND_M * drawScale;
+    const grassAhead = GRASS_WINDOW_AHEAD_M * drawScale;
 
     const camSlice = Math.floor(cameraDistM / SLICE_LEN_M);
     const rawMinFar = Math.floor((cameraDistM - farBehind) / SLICE_LEN_M);
     const rawMaxFar = Math.floor((cameraDistM + farAhead) / SLICE_LEN_M);
     const rawMinNear = Math.floor((cameraDistM - nearBehind) / SLICE_LEN_M);
     const rawMaxNear = Math.floor((cameraDistM + nearAhead) / SLICE_LEN_M);
+    const rawMinGrass = Math.floor((cameraDistM - grassBehind) / SLICE_LEN_M);
+    const rawMaxGrass = Math.floor((cameraDistM + grassAhead) / SLICE_LEN_M);
 
     const minFarSlice = this.spline.hasWrappedLeadIn
       ? rawMinFar
@@ -1819,6 +1928,12 @@ export class RoadsideClutter3D {
     const maxNearSlice = this.spline.hasWrappedLeadOut
       ? rawMaxNear
       : Math.min(this.maxValidSlice, rawMaxNear);
+    const minGrassSlice = this.spline.hasWrappedLeadIn
+      ? rawMinGrass
+      : Math.max(this.minValidSlice, rawMinGrass);
+    const maxGrassSlice = this.spline.hasWrappedLeadOut
+      ? rawMaxGrass
+      : Math.min(this.maxValidSlice, rawMaxGrass);
 
     if (
       this.hasInitializedWindow &&
@@ -1826,7 +1941,9 @@ export class RoadsideClutter3D {
       minFarSlice === this.lastMinFarSlice &&
       maxFarSlice === this.lastMaxFarSlice &&
       minNearSlice === this.lastMinNearSlice &&
-      maxNearSlice === this.lastMaxNearSlice
+      maxNearSlice === this.lastMaxNearSlice &&
+      minGrassSlice === this.lastMinGrassSlice &&
+      maxGrassSlice === this.lastMaxGrassSlice
     ) {
       return;
     }
@@ -1841,6 +1958,8 @@ export class RoadsideClutter3D {
     this.lastMaxFarSlice = maxFarSlice;
     this.lastMinNearSlice = minNearSlice;
     this.lastMaxNearSlice = maxNearSlice;
+    this.lastMinGrassSlice = minGrassSlice;
+    this.lastMaxGrassSlice = maxGrassSlice;
     this.layerNeedsMatrixUpload.fill(0);
     this.layerNeedsColorUpload.fill(0);
 
@@ -1857,6 +1976,12 @@ export class RoadsideClutter3D {
         this.clearNearSlot(slot);
       }
     }
+    for (let slot = 0; slot < GRASS_SLICE_RING_COUNT; slot++) {
+      const existing = this.grassSlotSliceId[slot];
+      if (existing !== INVALID_SLICE_ID && (existing < minGrassSlice || existing > maxGrassSlice)) {
+        this.clearGrassSlot(slot);
+      }
+    }
 
     // 2. Populate missing or dirty slices (synchronously on initial mount / teleport; max 1 slice/frame during riding)
     if (isTeleportOrInit) {
@@ -1871,27 +1996,64 @@ export class RoadsideClutter3D {
         const needNear =
           inNear &&
           (this.nearSlotSliceId[nearSlot] !== sliceIdx || this.nearSlotDirty[nearSlot] === 1);
-        if (needFar || needNear) {
-          this.buildSlice(sliceIdx, needFar ? farSlot : -1, needNear ? nearSlot : -1);
+        const inGrass = sliceIdx >= minGrassSlice && sliceIdx <= maxGrassSlice;
+        const grassSlot = inGrass
+          ? ((sliceIdx % GRASS_SLICE_RING_COUNT) + GRASS_SLICE_RING_COUNT) % GRASS_SLICE_RING_COUNT
+          : -1;
+        const needGrass =
+          inGrass &&
+          (this.grassSlotSliceId[grassSlot] !== sliceIdx || this.grassSlotDirty[grassSlot] === 1);
+        if (needFar || needNear || needGrass) {
+          this.buildSlice(
+            sliceIdx,
+            needFar ? farSlot : -1,
+            needNear ? nearSlot : -1,
+            needGrass ? grassSlot : -1
+          );
         }
       }
       this.hasInitializedWindow = true;
       this.hasPendingSliceWork = false;
     } else {
-      // Budgeted continuous mode: find the closest single missing or dirty slice to the camera (prefer near cover)
+      // Budgeted continuous mode: find the closest single missing or dirty slice (prefer grass -> near -> far)
       let chosenSlice = INVALID_SLICE_ID;
       let bestDist = Infinity;
       let remainingMissing = 0;
 
-      for (let sliceIdx = minNearSlice; sliceIdx <= maxNearSlice; sliceIdx++) {
-        const nearSlot =
-          ((sliceIdx % NEAR_SLICE_RING_COUNT) + NEAR_SLICE_RING_COUNT) % NEAR_SLICE_RING_COUNT;
-        if (this.nearSlotSliceId[nearSlot] !== sliceIdx || this.nearSlotDirty[nearSlot] === 1) {
+      for (let sliceIdx = minGrassSlice; sliceIdx <= maxGrassSlice; sliceIdx++) {
+        const grassSlot =
+          ((sliceIdx % GRASS_SLICE_RING_COUNT) + GRASS_SLICE_RING_COUNT) % GRASS_SLICE_RING_COUNT;
+        if (this.grassSlotSliceId[grassSlot] !== sliceIdx || this.grassSlotDirty[grassSlot] === 1) {
           remainingMissing++;
           const d = Math.abs(sliceIdx - camSlice);
           if (d < bestDist) {
             bestDist = d;
             chosenSlice = sliceIdx;
+          }
+        }
+      }
+
+      if (chosenSlice === INVALID_SLICE_ID) {
+        for (let sliceIdx = minNearSlice; sliceIdx <= maxNearSlice; sliceIdx++) {
+          const nearSlot =
+            ((sliceIdx % NEAR_SLICE_RING_COUNT) + NEAR_SLICE_RING_COUNT) % NEAR_SLICE_RING_COUNT;
+          if (this.nearSlotSliceId[nearSlot] !== sliceIdx || this.nearSlotDirty[nearSlot] === 1) {
+            remainingMissing++;
+            const d = Math.abs(sliceIdx - camSlice);
+            if (d < bestDist) {
+              bestDist = d;
+              chosenSlice = sliceIdx;
+            }
+          }
+        }
+      } else {
+        for (let sliceIdx = minNearSlice; sliceIdx <= maxNearSlice; sliceIdx++) {
+          if (sliceIdx === chosenSlice) continue;
+          const nearSlot =
+            ((sliceIdx % NEAR_SLICE_RING_COUNT) + NEAR_SLICE_RING_COUNT) % NEAR_SLICE_RING_COUNT;
+          if (this.nearSlotSliceId[nearSlot] !== sliceIdx || this.nearSlotDirty[nearSlot] === 1) {
+            remainingMissing++;
+            break;
           }
         }
       }
@@ -1909,7 +2071,6 @@ export class RoadsideClutter3D {
           }
         }
       } else {
-        // Check if there are also any far slices missing/dirty so we keep draining on subsequent frames
         for (let sliceIdx = minFarSlice; sliceIdx <= maxFarSlice; sliceIdx++) {
           if (sliceIdx === chosenSlice) continue;
           const farSlot = ((sliceIdx % SLICE_RING_COUNT) + SLICE_RING_COUNT) % SLICE_RING_COUNT;
@@ -1932,7 +2093,18 @@ export class RoadsideClutter3D {
           chosenSlice >= minNearSlice &&
           chosenSlice <= maxNearSlice &&
           (this.nearSlotSliceId[nearSlot] !== chosenSlice || this.nearSlotDirty[nearSlot] === 1);
-        this.buildSlice(chosenSlice, needFar ? farSlot : -1, needNear ? nearSlot : -1);
+        const grassSlot =
+          ((chosenSlice % GRASS_SLICE_RING_COUNT) + GRASS_SLICE_RING_COUNT) % GRASS_SLICE_RING_COUNT;
+        const needGrass =
+          chosenSlice >= minGrassSlice &&
+          chosenSlice <= maxGrassSlice &&
+          (this.grassSlotSliceId[grassSlot] !== chosenSlice || this.grassSlotDirty[grassSlot] === 1);
+        this.buildSlice(
+          chosenSlice,
+          needFar ? farSlot : -1,
+          needNear ? nearSlot : -1,
+          needGrass ? grassSlot : -1
+        );
       }
 
       this.hasPendingSliceWork = remainingMissing > 1;
@@ -1964,15 +2136,23 @@ export class RoadsideClutter3D {
     let midgroundTrees = 0;
     let midgroundOutcrops = 0;
 
+    for (let slot = 0; slot < GRASS_SLICE_RING_COUNT; slot++) {
+      if (this.grassSlotSliceId[slot] === INVALID_SLICE_ID) continue;
+      const off = slot * LAYER_COUNT;
+      grass += this.grassSlotActiveCounts[off + LAYER_GRASS];
+      flowers += this.grassSlotActiveCounts[off + LAYER_FLOWER];
+    }
+
     for (let slot = 0; slot < NEAR_SLICE_RING_COUNT; slot++) {
       if (this.nearSlotSliceId[slot] === INVALID_SLICE_ID) continue;
       const off = slot * LAYER_COUNT;
-      grass += this.nearSlotActiveCounts[off + LAYER_GRASS];
-      flowers += this.nearSlotActiveCounts[off + LAYER_FLOWER];
       const bCount = this.nearSlotActiveCounts[off + LAYER_BUSH];
       const dsCount = this.nearSlotActiveCounts[off + LAYER_DESERT_SCRUB];
       desertScrub += dsCount;
       bushes += bCount + dsCount;
+      trees +=
+        this.nearSlotActiveCounts[off + LAYER_TREE_A] +
+        this.nearSlotActiveCounts[off + LAYER_TREE_B];
     }
 
     for (let slot = 0; slot < SLICE_RING_COUNT; slot++) {
@@ -1988,9 +2168,6 @@ export class RoadsideClutter3D {
         this.farSlotActiveCounts[off + LAYER_POST] +
         this.farSlotActiveCounts[off + LAYER_FENCE] +
         this.farSlotActiveCounts[off + LAYER_POLE];
-      trees +=
-        this.farSlotActiveCounts[off + LAYER_TREE_A] +
-        this.farSlotActiveCounts[off + LAYER_TREE_B];
       midgroundTrees += this.farSlotActiveCounts[off + LAYER_MIDGROUND_TREE];
       midgroundOutcrops += this.farSlotActiveCounts[off + LAYER_MIDGROUND_OUTCROP];
     }
@@ -2281,14 +2458,20 @@ export class RoadsideClutter3D {
     this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
   }
 
-  private buildSlice(sliceIdx: number, farSlot: number, nearSlot: number): void {
+  private buildSlice(
+    sliceIdx: number,
+    farSlot: number,
+    nearSlot: number,
+    grassSlot: number
+  ): void {
     const spline = this.spline!;
     const terrain = this.terrain!;
     const spec = this.spec;
     const seed = this.seed;
     const buildFar = farSlot >= 0;
     const buildNear = nearSlot >= 0;
-    if (!buildFar && !buildNear) return;
+    const buildGrass = grassSlot >= 0;
+    if (!buildFar && !buildNear && !buildGrass) return;
 
     if (buildFar) {
       if (this.farSlotSliceId[farSlot] !== INVALID_SLICE_ID) {
@@ -2303,6 +2486,13 @@ export class RoadsideClutter3D {
       }
       this.nearSlotSliceId[nearSlot] = sliceIdx;
       this.nearSlotDirty[nearSlot] = 0;
+    }
+    if (buildGrass) {
+      if (this.grassSlotSliceId[grassSlot] !== INVALID_SLICE_ID) {
+        this.clearGrassSlot(grassSlot);
+      }
+      this.grassSlotSliceId[grassSlot] = sliceIdx;
+      this.grassSlotDirty[grassSlot] = 0;
     }
     this.sliceWriteCursors.fill(0);
 
@@ -2606,7 +2796,7 @@ export class RoadsideClutter3D {
           ? 0.74
           : 0.58
         : 0.04;
-    if (baseTreeBudget > 0 && pocketRoll > pocketThreshold) {
+    if (buildNear && baseTreeBudget > 0 && pocketRoll > pocketThreshold) {
       const maxTries = 28;
       for (let t = 0; t < maxTries && sliceTreeAnchorCount < baseTreeBudget; t++) {
         const salt = sliceSaltBase + 9000 + t * 13;
@@ -2716,12 +2906,12 @@ export class RoadsideClutter3D {
     }
 
     // -------------------------------------------------------------------------
-    // 2 & 3. Near Ground Cover (-35m..+185m): Ditch Grass / Dry Bunchgrass, Wildflowers, Woodland Bushes & Splayed Desert Scrub
+    // 2. Ultra-Near Grass & Wildflowers (-16m..+74m, GPU scale-to-zero fade 57m..72m)
     // -------------------------------------------------------------------------
-    if (buildNear) {
-      const townFactor = inTown ? 0.30 : 1.0;
-      const isLowQuality = this.graphicsPreset === 'low';
-      const nearFoliageScale = isLowQuality ? 0.16 : clutterDensityScale;
+    const townFactor = inTown ? 0.30 : 1.0;
+    const isLowQuality = this.graphicsPreset === 'low';
+    const nearFoliageScale = isLowQuality ? 0.16 : clutterDensityScale;
+    if (buildGrass) {
       const climateGrassScale = clamp(sliceGrassWeight / 0.14, isAustraliaBushland ? 0.95 : 0.38, 1.25);
       const effectiveGrassDensity = isAustraliaBushland ? 1.0 : spec.grassDensity;
       const grassCount = Math.min(
@@ -2791,7 +2981,7 @@ export class RoadsideClutter3D {
         const hex = activeGrassPal[Math.floor(seededRand(seed, salt + 11) * activeGrassPal.length)];
         const shade = (isAustraliaBushland ? 0.94 : 0.90) + seededRand(seed, salt + 12) * 0.22;
         this.composeUpYawMat(wx, gy, wz, yaw, wScale, hScale, wScale, tiltX, tiltZ);
-        this.pushSliceInstance(LAYER_GRASS, nearSlot, this.tmpMat, hex, shade);
+        this.pushSliceInstance(LAYER_GRASS, grassSlot, this.tmpMat, hex, shade);
       }
 
       const flowerScale = localAridityI < 12 ? 0.35 : localAridityI < 22 ? 0.65 : 1.0;
@@ -2839,8 +3029,14 @@ export class RoadsideClutter3D {
         const yaw = seededRand(seed, salt + 6) * Math.PI * 2;
         const hex = spec.flowerPalette[Math.floor(seededRand(seed, salt + 7) * spec.flowerPalette.length)];
         this.composeUpYawMat(wx, gy, wz, yaw, scaleW, scaleH, scaleW);
-        this.pushSliceInstance(LAYER_FLOWER, nearSlot, this.tmpMat, hex);
+        this.pushSliceInstance(LAYER_FLOWER, grassSlot, this.tmpMat, hex);
       }
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Mid-Near Shrubs & Splayed Desert Scrub (-28m..+165m)
+    // -------------------------------------------------------------------------
+    if (buildNear) {
 
       // Constant-budget shrub & splayed desert scrub allocation:
       // Reinvests arid tree suppression into multi-scale desert bushes, sagebrush & splayed scrub across embankments
@@ -3177,8 +3373,11 @@ export class RoadsideClutter3D {
       }
 
       // -------------------------------------------------------------------------
-      // 5. Dense Near-Corridor Accent Trees, Cut-Bank Ridge Groves & Arid Irrigated Yard Pass (6.8m-55m)
+      // 5. Dense Near-Corridor Hero Trees (-28m..+165m), Cut-Bank Ridge Groves & Arid Irrigated Yard Pass
       // -------------------------------------------------------------------------
+    }
+
+    if (buildNear) {
       const placePairedTreeInstance = (
         wx: number,
         gy: number,
@@ -3204,8 +3403,8 @@ export class RoadsideClutter3D {
           isIrrigatedYard,
           isAustraliaBushland && !useSecondary
         );
-        this.pushSliceInstanceColor(foliageLayer, slot, this.tmpMat, this.tmpColor);
-        this.pushSliceInstanceColor(trunkLayer, slot, this.tmpMat, WHITE_COLOR);
+        this.pushSliceInstanceColor(foliageLayer, nearSlot, this.tmpMat, this.tmpColor);
+        this.pushSliceInstanceColor(trunkLayer, nearSlot, this.tmpMat, WHITE_COLOR);
         return true;
       };
 
@@ -3391,11 +3590,33 @@ export class RoadsideClutter3D {
         }
       }
 
+    }
+
+    if (buildFar) {
       // -------------------------------------------------------------------------
-      // 6. Constant-Budget Midground Carpet (55m-280m):
+      // 6. Constant-Budget Midground Carpet (55m-280m, 18-tri silhouettes):
       // Wooded pixels below treeline spawn 3D tree silhouettes (`LAYER_MIDGROUND_TREE`);
       // dry 'bare', arid/semi-arid, or above-treeline slopes spawn 3D rock-outcrop + scrub silhouettes (`LAYER_MIDGROUND_OUTCROP`).
       // -------------------------------------------------------------------------
+      const tintRockColorAt = (wx: number, wz: number, salt: number): void => {
+        const hex = spec.rockPalette[Math.floor(seededRand(seed, salt + 9) * spec.rockPalette.length)];
+        const shade = 0.86 + seededRand(seed, salt + 10) * 0.24;
+        this.tmpColor.setHex(hex).multiplyScalar(shade);
+        if (
+          terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample) &&
+          this.tmpSatSample.cover !== 'water'
+        ) {
+          this.tmpSatColor
+            .setRGB(
+              this.tmpSatSample.r / 255,
+              this.tmpSatSample.g / 255,
+              this.tmpSatSample.b / 255,
+              THREE.SRGBColorSpace
+            )
+            .multiplyScalar(shade);
+          this.tmpColor.lerp(this.tmpSatColor, 0.55);
+        }
+      };
       const midCarpetBudget = Math.min(
         MIDGROUND_TREE_PER_SLICE,
         Math.round(MIDGROUND_TREE_PER_SLICE * (inTown ? 0.38 : 0.96) * clutterDensityScale)
@@ -3575,11 +3796,11 @@ export class RoadsideClutter3D {
       }
     }
 
-    // Record exact written counts per layer so clearFarSlot / clearNearSlot clear efficiently
+    // Record exact written counts per layer so clearFarSlot / clearNearSlot / clearGrassSlot clear efficiently
     if (buildFar) {
       const farOff = farSlot * LAYER_COUNT;
       for (let l = 0; l < LAYER_COUNT; l++) {
-        if (!LAYER_IS_NEAR[l]) {
+        if (LAYER_TIER[l] === TIER_FAR) {
           const written = this.sliceWriteCursors[l];
           this.farSlotActiveCounts[farOff + l] = written;
           this.layerActiveTotals[l] += written;
@@ -3589,9 +3810,19 @@ export class RoadsideClutter3D {
     if (buildNear) {
       const nearOff = nearSlot * LAYER_COUNT;
       for (let l = 0; l < LAYER_COUNT; l++) {
-        if (LAYER_IS_NEAR[l]) {
+        if (LAYER_TIER[l] === TIER_NEAR) {
           const written = this.sliceWriteCursors[l];
           this.nearSlotActiveCounts[nearOff + l] = written;
+          this.layerActiveTotals[l] += written;
+        }
+      }
+    }
+    if (buildGrass) {
+      const grassOff = grassSlot * LAYER_COUNT;
+      for (let l = 0; l < LAYER_COUNT; l++) {
+        if (LAYER_TIER[l] === TIER_GRASS) {
+          const written = this.sliceWriteCursors[l];
+          this.grassSlotActiveCounts[grassOff + l] = written;
           this.layerActiveTotals[l] += written;
         }
       }

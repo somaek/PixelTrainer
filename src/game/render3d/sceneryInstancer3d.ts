@@ -42,6 +42,7 @@ import {
 } from './terrainMeshBuilder.ts';
 import {
   attachFoliageWindShader,
+  buildMidgroundTreeSilhouetteGeo,
   buildPairedTreeGeometry,
   composeNaturalTreeMatrix,
   computeGeographicTreelineM,
@@ -50,6 +51,7 @@ import {
   isAustraliaRegion,
   isWesternNorthAmerica,
   sampleTreeFoliageColor,
+  type MidgroundTreeSilhouetteStyle,
 } from './treeGeometry3d.ts';
 import {
   createFoliageAtlasTexture,
@@ -76,6 +78,9 @@ export interface SceneryBuildStats3D {
 const SEGMENT_LENGTH_M = 2000;
 export const BUILDING_CULL_RADIUS_M = 5200;
 export const FOREST_CULL_RADIUS_M = 6400;
+/** Distance threshold where 250m forest chunks switch from hero trees to 18-tri LOD silhouettes. */
+export const TREE_HERO_LOD_DIST_M = 170;
+const FOREST_SUBCHUNK_COUNT = 8;
 const MAX_LIVE_SEGMENTS = 10;
 const STREAM_BEHIND_SEGMENTS = 2;
 const STREAM_AHEAD_SEGMENTS = 4;
@@ -102,6 +107,12 @@ type TreeVariantId =
   | 'aridTree'
   | 'eucalyptus';
 type RuralPropKind = 'fence' | 'stoneWall' | 'post';
+
+function getLodStyleForTreeVariant(variant: TreeVariantId): MidgroundTreeSilhouetteStyle {
+  if (variant === 'pine' || variant === 'snowPine' || variant === 'cypress') return 'conifer';
+  if (variant === 'eucalyptus') return 'eucalyptus';
+  return 'broadleaf';
+}
 
 interface BiomeScenerySpec {
   trees: [TreeVariantId, TreeVariantId, TreeVariantId?];
@@ -1028,7 +1039,8 @@ export class SceneryInstancer3D {
       const famMat = new THREE.MeshLambertMaterial({
         color: 0xffffff,
         map: atlasTex,
-        alphaTest: 0.42,
+        transparent: false,
+        alphaTest: 0.45,
         side: THREE.DoubleSide,
         vertexColors: true,
         flatShading: false,
@@ -1038,6 +1050,25 @@ export class SceneryInstancer3D {
       this.materials.push(famMat);
       this.lambertMaterials.push(famMat);
       this.sharedMats.set(`treeFoliage:${fam}`, famMat);
+
+      // Shared 18-tri distant LOD silhouette material reusing the exact same foliage atlas (0 extra VRAM)
+      const lodMat = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        map: atlasTex,
+        transparent: false,
+        alphaTest: 0.44,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        flatShading: false,
+        fog: true,
+      });
+      attachFoliageWindShader(lodMat, this.spectatorTimeUniform, `scenery-tree-lod-${fam}`, {
+        trunkUvBypass: true,
+        swayStartY: 2.2,
+      });
+      this.materials.push(lodMat);
+      this.lambertMaterials.push(lodMat);
+      this.sharedMats.set(`treeLodMat:${fam}`, lodMat);
     }
     this.sharedMats.set('treeFoliage', this.sharedMats.get('treeFoliage:broadleaf')!);
 
@@ -1055,6 +1086,12 @@ export class SceneryInstancer3D {
       this.geometries.push(trunkGeo, foliageGeo);
       this.sharedGeoms.set(`tree:${v}:trunk`, trunkGeo);
       this.sharedGeoms.set(`tree:${v}:foliage`, foliageGeo);
+    }
+
+    for (const lodStyle of ['conifer', 'eucalyptus', 'broadleaf'] as const) {
+      const lodGeo = buildMidgroundTreeSilhouetteGeo(707, lodStyle);
+      this.geometries.push(lodGeo);
+      this.sharedGeoms.set(`treeLod:${lodStyle}`, lodGeo);
     }
 
     // 2. Building wall & roof textures/materials (both gable & block archetypes)
@@ -1608,6 +1645,25 @@ export class SceneryInstancer3D {
         anyVisible = true;
         continue;
       }
+
+      // Per-250m forest sub-chunk Hero <-> 18-tri LOD silhouette handoff
+      const lodBand = child.userData?.lodBand as 'hero' | 'far' | undefined;
+      if (lodBand === 'hero' || lodBand === 'far') {
+        const cx = child.userData.chunkCenterX as number;
+        const cz = child.userData.chunkCenterZ as number;
+        const cr = child.userData.chunkRadius as number;
+        const edgeDist = Math.hypot(cx - camX, cz - camZ) - cr;
+        if (lodBand === 'hero') {
+          if (edgeDist > TREE_HERO_LOD_DIST_M) {
+            child.visible = false;
+            continue;
+          }
+        } else if (edgeDist <= TREE_HERO_LOD_DIST_M || edgeDist > maxDistM) {
+          child.visible = false;
+          continue;
+        }
+      }
+
       const dx = bs.center.x - camX;
       const dz = bs.center.z - camZ;
       const lim = maxDistM + bs.radius;
@@ -2137,6 +2193,12 @@ export class SceneryInstancer3D {
     let forestMinZ = Infinity;
     let forestMaxZ = -Infinity;
 
+    // 8 x 250m spatial sub-chunk bounds for tight frustum culling & 170m Hero->LOD handoff
+    const subMinX = new Float64Array(FOREST_SUBCHUNK_COUNT).fill(Infinity);
+    const subMaxX = new Float64Array(FOREST_SUBCHUNK_COUNT).fill(-Infinity);
+    const subMinZ = new Float64Array(FOREST_SUBCHUNK_COUNT).fill(Infinity);
+    const subMaxZ = new Float64Array(FOREST_SUBCHUNK_COUNT).fill(-Infinity);
+
     let farmHeroMinX = Infinity;
     let farmHeroMaxX = -Infinity;
     let farmHeroMinZ = Infinity;
@@ -2156,7 +2218,7 @@ export class SceneryInstancer3D {
     const whiteColor = this.whiteColor;
 
     const pushLocal = (slotKey: string, x: number, z: number) => {
-      if (slotKey.startsWith('tree:')) {
+      if (slotKey.startsWith('tree:') || slotKey.startsWith('treeLod:')) {
         if (x < forestMinX) forestMinX = x;
         if (x > forestMaxX) forestMaxX = x;
         if (z < forestMinZ) forestMinZ = z;
@@ -2531,8 +2593,20 @@ export class SceneryInstancer3D {
         tmpMat,
         ageMultiplier * taper.heightScale
       );
+
+      const alongM = roadHit ? roadHit.distAlongCourseM : segStartM;
+      const subIdx = clamp(
+        Math.floor(((alongM - segStartM) / SEGMENT_LENGTH_M) * FOREST_SUBCHUNK_COUNT),
+        0,
+        FOREST_SUBCHUNK_COUNT - 1
+      );
+      if (tx < subMinX[subIdx]) subMinX[subIdx] = tx;
+      if (tx > subMaxX[subIdx]) subMaxX[subIdx] = tx;
+      if (tz < subMinZ[subIdx]) subMinZ[subIdx] = tz;
+      if (tz > subMaxZ[subIdx]) subMaxZ[subIdx] = tz;
+
       tmpColor.copy(whiteColor);
-      pushLocal(`tree:${variant}:trunk`, tx, tz);
+      pushLocal(`tree:c${subIdx}:${variant}:trunk`, tx, tz);
 
       sampleTreeFoliageColor(
         biomeId,
@@ -2544,7 +2618,12 @@ export class SceneryInstancer3D {
         isIrrigatedYard,
         this.activeIsAustralia && variant === 'eucalyptus'
       );
-      pushLocal(`tree:${variant}:foliage`, tx, tz);
+      pushLocal(`tree:c${subIdx}:${variant}:foliage`, tx, tz);
+
+      // Matching 18-tri far LOD silhouette in the same 250m sub-chunk for distances > TREE_HERO_LOD_DIST_M
+      const lodStyle = getLodStyleForTreeVariant(variant);
+      const lodFam = getFoliageTextureFamilyForTree(variant);
+      pushLocal(`treeLod:c${subIdx}:${lodStyle}:${lodFam}`, tx, tz);
 
       treeCount++;
       return variant;
@@ -3648,7 +3727,24 @@ export class SceneryInstancer3D {
     farmHeroGroup.updateMatrix();
     group.add(farmHeroGroup);
 
+    const subCenterX = new Float64Array(FOREST_SUBCHUNK_COUNT);
+    const subCenterZ = new Float64Array(FOREST_SUBCHUNK_COUNT);
+    const subRadius = new Float64Array(FOREST_SUBCHUNK_COUNT);
+    for (let s = 0; s < FOREST_SUBCHUNK_COUNT; s++) {
+      if (Number.isFinite(subMinX[s])) {
+        subCenterX[s] = (subMinX[s] + subMaxX[s]) * 0.5;
+        subCenterZ[s] = (subMinZ[s] + subMaxZ[s]) * 0.5;
+        subRadius[s] =
+          Math.hypot((subMaxX[s] - subMinX[s]) * 0.5, (subMaxZ[s] - subMinZ[s]) * 0.5) + 14;
+      }
+    }
+
     const materialForSlot = (slotKey: string): THREE.Material => {
+      if (slotKey.startsWith('treeLod:')) {
+        const lastColon = slotKey.lastIndexOf(':');
+        const fam = lastColon >= 0 ? slotKey.slice(lastColon + 1) : 'broadleaf';
+        return this.sharedMats.get(`treeLodMat:${fam}`) ?? this.sharedMats.get('treeLodMat:broadleaf')!;
+      }
       if (slotKey.endsWith(':trunk')) return this.sharedMats.get('treeTrunk')!;
       if (slotKey.startsWith('tree:') && slotKey.endsWith(':foliage')) {
         const variant = slotKey.slice(5, -8) as TreeVariantId;
@@ -3682,10 +3778,33 @@ export class SceneryInstancer3D {
     buckets.forEach((bucket, slotKey) => {
       const count = bucket.matrices.length / 16;
       if (count === 0) return;
-      const baseSlotKey = slotKey.startsWith('farmHero:')
-        ? slotKey.slice('farmHero:'.length)
-        : slotKey;
-      const geom = this.sharedGeoms.get(baseSlotKey);
+
+      let baseSlotKey = slotKey;
+      let geomKey = slotKey;
+      let lodBand: 'hero' | 'far' | undefined;
+      let chunkIdx = -1;
+
+      if (slotKey.startsWith('farmHero:')) {
+        baseSlotKey = slotKey.slice('farmHero:'.length);
+        geomKey = baseSlotKey;
+      } else if (slotKey.startsWith('tree:c')) {
+        const secondColon = slotKey.indexOf(':', 6);
+        chunkIdx = Number.parseInt(slotKey.slice(6, secondColon), 10);
+        baseSlotKey = `tree:${slotKey.slice(secondColon + 1)}`;
+        geomKey = baseSlotKey;
+        lodBand = 'hero';
+      } else if (slotKey.startsWith('treeLod:c')) {
+        const secondColon = slotKey.indexOf(':', 9);
+        chunkIdx = Number.parseInt(slotKey.slice(9, secondColon), 10);
+        const rest = slotKey.slice(secondColon + 1); // `${lodStyle}:${lodFam}`
+        const styleColon = rest.indexOf(':');
+        const lodStyle = styleColon >= 0 ? rest.slice(0, styleColon) : rest;
+        baseSlotKey = `treeLod:${rest}`;
+        geomKey = `treeLod:${lodStyle}`;
+        lodBand = 'far';
+      }
+
+      const geom = this.sharedGeoms.get(geomKey);
       if (!geom) return;
       const mat = materialForSlot(baseSlotKey);
       const mesh = new THREE.InstancedMesh(geom, mat, count);
@@ -3695,15 +3814,26 @@ export class SceneryInstancer3D {
       mesh.userData.fullCount = count;
       mesh.userData.slotKey = baseSlotKey;
 
+      if (lodBand !== undefined && chunkIdx >= 0 && chunkIdx < FOREST_SUBCHUNK_COUNT) {
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        mesh.userData.lodBand = lodBand;
+        mesh.userData.chunkCenterX = subCenterX[chunkIdx];
+        mesh.userData.chunkCenterZ = subCenterZ[chunkIdx];
+        mesh.userData.chunkRadius = subRadius[chunkIdx];
+        mesh.visible = lodBand !== 'far';
+      }
+
       const usesInstanceColor =
         baseSlotKey.endsWith(':foliage') ||
+        baseSlotKey.startsWith('treeLod:') ||
         baseSlotKey.endsWith(':wall') ||
         baseSlotKey.endsWith(':roof') ||
         baseSlotKey === 'prop:barrier' ||
         baseSlotKey === 'prop:spectator' ||
         baseSlotKey === 'prop:tractor';
 
-      // Coprime golden-ratio stride distributes thinned counts evenly over the entire 2km segment
+      // Coprime golden-ratio stride distributes thinned counts evenly over the sub-chunk/segment
       let stride = count > 2 ? Math.max(1, Math.floor(count * 0.6180339)) : 1;
       while (stride > 1 && gcd(stride, count) !== 1) {
         stride--;
@@ -3729,7 +3859,7 @@ export class SceneryInstancer3D {
       mesh.count = slotKey.startsWith('farmHero:')
         ? count
         : this.computeScaledInstanceCount(count, baseSlotKey);
-      if (slotKey.startsWith('tree:')) {
+      if (slotKey.startsWith('tree:') || slotKey.startsWith('treeLod:')) {
         forestGroup.add(mesh);
       } else if (slotKey.startsWith('farmHero:')) {
         farmHeroGroup.add(mesh);

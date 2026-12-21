@@ -234,7 +234,7 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
     <>
     <div
       data-testid="hud-group-gaps"
-      className="pointer-events-auto w-full max-h-[236px] min-h-[76px] shrink flex flex-col overflow-hidden bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 font-mono shadow-lg select-none"
+      className="pointer-events-auto w-full max-h-[236px] min-h-[76px] shrink flex flex-col overflow-hidden bg-slate-950/90 border border-white/15 rounded-lg px-2.5 py-1.5 font-mono shadow-lg select-none"
     >
       <div className="shrink-0 border-b border-white/10 pb-1.5 mb-1">
         <div className="flex items-center justify-between gap-2">
@@ -409,7 +409,7 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
     {showRaceFormationPill && raceFormationHud && (
       <div
         data-testid="hud-race-formation-pill"
-        className="pointer-events-none shrink-0 w-full bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-md px-2 py-1 font-mono shadow-md select-none flex items-center justify-between gap-2 text-[10.5px] tabular-nums"
+        className="pointer-events-none shrink-0 w-full bg-slate-950/90 border border-white/15 rounded-md px-2 py-1 font-mono shadow-md select-none flex items-center justify-between gap-2 text-[10.5px] tabular-nums"
       >
         <div className="min-w-0 flex items-center gap-1.5 truncate">
           <span className="font-bold uppercase tracking-wider text-slate-100 whitespace-nowrap">
@@ -623,7 +623,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
           data-testid="hud-trainer-commands"
           className={`pointer-events-auto ${
             embedded ? '' : 'absolute right-2.5 z-20'
-          } ${dockWidthClass} bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-lg p-2 font-mono shadow-lg select-none flex flex-col gap-1.5`}
+          } ${dockWidthClass} bg-slate-950/90 border border-white/15 rounded-lg p-2 font-mono shadow-lg select-none flex flex-col gap-1.5`}
           style={embedded ? undefined : { bottom: `${bottomOffsetPx}px` }}
         >
           {/* Section 1: Compact Team Orders (2x2 Grid) or Group Ride Pace Grid */}

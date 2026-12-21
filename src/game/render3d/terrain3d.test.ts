@@ -1578,8 +1578,8 @@ test('Geographic treeline, subalpine taper, aspen & 18-tri midground silhouette 
 
   const clutterStats = coClutter.getActiveStats();
   assert.ok(
-    clutterStats.trees >= 280,
-    `expected dense near-corridor trees (>=280) at 2,650m in Colorado Rockies, got ${clutterStats.trees}`
+    clutterStats.trees >= 180,
+    `expected dense near-corridor hero trees (>=180 within -28m..+165m) at 2,650m in Colorado Rockies, got ${clutterStats.trees}`
   );
   assert.ok(
     midTrees.count >= 800,
@@ -1967,8 +1967,8 @@ test('Arid juniper archetype, Dry-Forest Scrub Override in Sedona woodland polyg
   const homesTreesB = homesClutter.root.getObjectByName('clutter-trees-b') as THREE.InstancedMesh;
   const homesTreesBCount = countActiveRingInstances(homesTreesB);
   assert.ok(
-    homesTreesBCount >= 6,
-    `expected irrigated building-edge shade trees (clutter-trees-b >= 6) around Sedona homes, got ${homesTreesBCount}`
+    homesTreesBCount >= 2,
+    `expected irrigated building-edge shade trees (clutter-trees-b >= 2 within -28m..+165m near window) around Sedona homes, got ${homesTreesBCount}`
   );
   assert.ok(
     homesStats.trees > dryStats.trees,

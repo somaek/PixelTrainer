@@ -17,15 +17,22 @@ import {
 import {
   buildEucalyptusTreeGeometry,
   buildMidgroundTreeSilhouetteGeo,
+  buildPairedTreeGeometry,
   getFoliageTextureFamilyForTree,
   isAustraliaRegion,
   type MidgroundTreeSilhouetteStyle,
 } from './treeGeometry3d.ts';
-import { CourseSpline3D } from './courseSpline3d.ts';
+import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import { Terrain3D } from './terrainMeshBuilder.ts';
 import { createFallbackOsmSceneryDataset } from './osmLandcover3d.ts';
-import { SceneryInstancer3D } from './sceneryInstancer3d.ts';
-import { RoadsideClutter3D } from './roadsideClutter3d.ts';
+import { SceneryInstancer3D, TREE_HERO_LOD_DIST_M } from './sceneryInstancer3d.ts';
+import {
+  GRASS_FADE_END_M,
+  GRASS_FADE_START_M,
+  GRASS_WINDOW_AHEAD_M,
+  HERO_TREE_WINDOW_AHEAD_M,
+  RoadsideClutter3D,
+} from './roadsideClutter3d.ts';
 import { buildCourseRoadMeshes } from './roadMeshBuilder.ts';
 
 function makeAdelaideHillsCourse(): CourseRoute {
@@ -238,3 +245,107 @@ test('Adelaide Hills course builds sunlit arid terrain detail, weathered road, E
   clutter.dispose();
   terrain.dispose();
 });
+
+test('Foliage GPU budgets: tight grass fade cap, <=150 tri hero trees, Lambert non-transparent shadow-free meshes, and 250m chunked tree LOD swap', async () => {
+  assert.ok(GRASS_WINDOW_AHEAD_M <= 75, `grass ahead window (${GRASS_WINDOW_AHEAD_M}m) should be <= 75m`);
+  assert.ok(
+    GRASS_FADE_END_M <= 75 && GRASS_FADE_END_M - GRASS_FADE_START_M >= 12,
+    `grass smooth fade (${GRASS_FADE_START_M}..${GRASS_FADE_END_M}m) should span >= 12m within 75m`
+  );
+  assert.ok(HERO_TREE_WINDOW_AHEAD_M <= 180, `roadside hero tree window (${HERO_TREE_WINDOW_AHEAD_M}m) <= 180m`);
+  assert.ok(TREE_HERO_LOD_DIST_M <= 180, `scenery hero tree LOD threshold (${TREE_HERO_LOD_DIST_M}m) <= 180m`);
+
+  for (const variant of [
+    'pine',
+    'snowPine',
+    'deciduous',
+    'aspen',
+    'cypress',
+    'umbrella',
+    'aridTree',
+    'eucalyptus',
+  ] as const) {
+    const { trunkGeo, foliageGeo } = buildPairedTreeGeometry(variant);
+    const totalTris =
+      trunkGeo.getAttribute('position').count / 3 +
+      foliageGeo.getAttribute('position').count / 3;
+    assert.ok(
+      totalTris <= 150,
+      `hero tree ${variant} should stay <= 150 tris after trim, got ${totalTris}`
+    );
+    trunkGeo.dispose();
+    foliageGeo.dispose();
+  }
+
+  const course = makeAdelaideHillsCourse();
+  const spline = new CourseSpline3D(course);
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, course, 'arid', undefined, {
+    satelliteOverlayEnabled: false,
+  });
+  const osm = createFallbackOsmSceneryDataset(spline, terrain, course);
+
+  const clutter = new RoadsideClutter3D();
+  clutter.configureForCourse(spline, terrain, osm, course, 'arid');
+  const camFrame = createRoadFrame3D();
+  spline.sampleRoadFrame(400, 0, camFrame);
+  const camPos = new THREE.Vector3(camFrame.position.x, camFrame.position.y + 4, camFrame.position.z);
+  clutter.update(400, 0.5, 1100, camPos);
+
+  const grassMesh = clutter.root.getObjectByName('clutter-grass') as THREE.InstancedMesh;
+  const bushMesh = clutter.root.getObjectByName('clutter-bushes') as THREE.InstancedMesh;
+  const treeMesh = clutter.root.getObjectByName('clutter-trees-a') as THREE.InstancedMesh;
+  for (const mesh of [grassMesh, bushMesh, treeMesh]) {
+    assert.ok(mesh, 'expected clutter foliage mesh');
+    assert.equal(mesh.castShadow, false, `${mesh.name} must not cast shadows`);
+    assert.equal(mesh.receiveShadow, false, `${mesh.name} must not receive shadows`);
+    const mat = mesh.material as THREE.MeshLambertMaterial;
+    assert.ok(mat instanceof THREE.MeshLambertMaterial, `${mesh.name} must use MeshLambertMaterial`);
+    assert.equal(mat.transparent, false, `${mesh.name} must have transparent: false`);
+  }
+  const grassTris = grassMesh.geometry.getAttribute('position').count / 3;
+  assert.ok(grassTris <= 6, `grass tuft should be <= 6 tris, got ${grassTris}`);
+
+  const scenery = new SceneryInstancer3D();
+  scenery.buildForCourse(spline, terrain, osm, course, 'arid', 4);
+  scenery.update(
+    camPos,
+    1.0,
+    0.016,
+    400,
+    4000,
+    400,
+    camFrame.tangent.x,
+    camFrame.tangent.z
+  );
+
+  let visibleHeroChunks = 0;
+  let visibleFarLodChunks = 0;
+  let hiddenHeroFarAway = 0;
+  scenery.root.traverse((obj) => {
+    if (!(obj instanceof THREE.InstancedMesh)) return;
+    const band = obj.userData?.lodBand as 'hero' | 'far' | undefined;
+    if (!band) return;
+    assert.equal(obj.castShadow, false, `${obj.name} forest mesh must not cast shadows`);
+    assert.equal(obj.receiveShadow, false, `${obj.name} forest mesh must not receive shadows`);
+    const mat = obj.material as THREE.MeshLambertMaterial;
+    assert.ok(mat instanceof THREE.MeshLambertMaterial, `${obj.name} must use MeshLambertMaterial`);
+    assert.equal(mat.transparent, false, `${obj.name} must have transparent: false`);
+
+    if (band === 'hero') {
+      if (obj.visible) visibleHeroChunks++;
+      else hiddenHeroFarAway++;
+    } else if (band === 'far' && obj.visible) {
+      visibleFarLodChunks++;
+    }
+  });
+
+  assert.ok(visibleHeroChunks > 0, 'near 250m forest chunks should render hero trees');
+  assert.ok(visibleFarLodChunks > 0, 'distant forest chunks (>170m) should render 18-tri LOD silhouettes');
+  assert.ok(hiddenHeroFarAway > 0, 'distant hero tree chunks (>170m) should be hidden when LOD takes over');
+
+  scenery.dispose();
+  clutter.dispose();
+  terrain.dispose();
+});
+

@@ -10871,7 +10871,7 @@ export default function App() {
                         <div
                           data-testid="hud-outside-wind-badge"
                           title="Riding in the exposed outside passing lane — paying wind drag to filter or move up"
-                          className="absolute right-full mr-2 top-1/2 -translate-y-1/2 bg-slate-950/88 backdrop-blur-sm border border-sky-400/75 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
+                          className="absolute right-full mr-2 top-1/2 -translate-y-1/2 bg-slate-950/92 border border-sky-400/75 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
                         >
                           <span className="text-[10px] font-pixel text-sky-300 tracking-wide">
                             WIND
@@ -10884,7 +10884,7 @@ export default function App() {
 
                       <div
                         data-testid="hud-player-telemetry"
-                        className="bg-slate-950/88 backdrop-blur-sm text-white font-mono px-3.5 py-1.5 border border-[#FFD700]/80 rounded-lg flex flex-col items-center gap-1 shadow-xl whitespace-nowrap tabular-nums"
+                        className="bg-slate-950/92 text-white font-mono px-3.5 py-1.5 border border-[#FFD700]/80 rounded-lg flex flex-col items-center gap-1 shadow-xl whitespace-nowrap tabular-nums"
                       >
                         {/* Row 1: Rider Output (SPD, PRO, YOU/W', HR, CAD) */}
                         <div
@@ -11048,7 +11048,7 @@ export default function App() {
                             <div
                               data-testid="hud-boxed-in-badge"
                               title={`Boxed in behind slower traffic — physiological W' burn governed to ${boxedGovernedWatts}W until lane opens`}
-                              className="bg-slate-950/88 backdrop-blur-sm border border-amber-400/75 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
+                              className="bg-slate-950/92 border border-amber-400/75 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
                             >
                               <span className="text-[10px] font-pixel text-amber-300 tracking-wide">
                                 BOXED IN
@@ -11062,7 +11062,7 @@ export default function App() {
                             <div
                               data-testid="hud-manual-brake-badge"
                               title="Feathered brakes active (Hold B to ramp braking pressure, release to let off)"
-                              className="bg-slate-950/88 backdrop-blur-sm border border-rose-400/80 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
+                              className="bg-slate-950/92 border border-rose-400/80 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
                             >
                               <span className="text-[10px] font-pixel text-rose-300 tracking-wide">
                                 BRAKE
@@ -11164,7 +11164,7 @@ export default function App() {
                           data-countdown-phase={startCountdownHud.phase}
                           role="status"
                           aria-live="assertive"
-                          className={`pointer-events-none select-none mt-2 bg-slate-950/88 backdrop-blur-md border ${borderTone} rounded-xl px-5 py-3 shadow-2xl flex flex-col items-center gap-1.5 transition-all duration-200 ${
+                          className={`pointer-events-none select-none mt-2 bg-slate-950/92 border ${borderTone} rounded-xl px-5 py-3 shadow-2xl flex flex-col items-center gap-1.5 transition-all duration-200 ${
                             isGo && startCountdownHud.goFlashRemainingSec < 0.35
                               ? 'opacity-40 scale-95'
                               : 'opacity-100 scale-100'

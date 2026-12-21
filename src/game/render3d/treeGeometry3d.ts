@@ -403,23 +403,21 @@ export function buildOrganicTrunk(
   barkBaseHex = 0x573f2c,
   barkTopHex = 0x73563d
 ): THREE.BufferGeometry {
-  const radialSides = 6;
+  const radialSides = 5;
   const ringHeights: number[] = [
     -1.4,
-    -0.42,
+    -0.36,
     0.0,
-    height * 0.25,
-    height * 0.52,
-    height * 0.78,
+    height * 0.34,
+    height * 0.68,
     height,
   ];
   const ringRadii: number[] = [
     baseRadius * 1.62, // Wide flared root skirt at -1.4m
     baseRadius * 1.24,
     baseRadius,
-    baseRadius + (topRadius - baseRadius) * 0.28,
-    baseRadius + (topRadius - baseRadius) * 0.56,
-    baseRadius + (topRadius - baseRadius) * 0.82,
+    baseRadius + (topRadius - baseRadius) * 0.36,
+    baseRadius + (topRadius - baseRadius) * 0.72,
     topRadius,
   ];
 
@@ -484,8 +482,8 @@ export function buildOrganicTrunk(
     pushTri(topRing[s], topRing[sNext], topCapPt);
   }
 
-  // Add 2-3 angled upper fork limbs
-  const branchSides = 5;
+  // Add 2-4 angled upper fork limbs (4-sided single-segment tapered limbs for low vertex cost)
+  const branchSides = 4;
   for (let b = 0; b < branchSpecs.length; b++) {
     const spec = branchSpecs[b];
     const startY = clamp(spec.startFrac, 0.15, 0.96) * height;
@@ -501,7 +499,7 @@ export function buildOrganicTrunk(
     const tangentU = new THREE.Vector3().crossVectors(upRef, axis).normalize();
     const tangentV = new THREE.Vector3().crossVectors(axis, tangentU).normalize();
 
-    const segs = 2;
+    const segs = 1;
     const bRings: Array<Array<{ x: number; y: number; z: number }>> = [];
     for (let k = 0; k <= segs; k++) {
       const frac = k / segs;
@@ -788,7 +786,9 @@ function buildAlphaLeafClusterGeo(
   const crownCy = minY + (maxY - minY) * 0.42;
   const crownCz = (minZ + maxZ) * 0.5;
 
-  const cardsPerCluster = 3;
+  // 2 crossed orthogonal/tilted cards per cluster (4 tris/cluster instead of 6) cuts alpha-test
+  // fragment overdraw by 33% while slightly fuller card radii preserve volumetric silhouette density.
+  const cardsPerCluster = 2;
   const totalVerts = clusters.length * cardsPerCluster * 6;
   const pos = new Float32Array(totalVerts * 3);
   const norm = new Float32Array(totalVerts * 3);
@@ -826,15 +826,15 @@ function buildAlphaLeafClusterGeo(
 
     for (let k = 0; k < cardsPerCluster; k++) {
       const salt = i * 41 + k * 13;
-      const yaw = baseYaw + (k * Math.PI) / cardsPerCluster + (seededRand(seed, salt + 1) - 0.5) * 0.28;
-      // Third card tilts flatter (umbrella/canopy cap) so overhead and low angles both stay lush
+      const yaw = baseYaw + (k * Math.PI) * 0.5 + (seededRand(seed, salt + 1) - 0.5) * 0.28;
+      // Second card tilts gently flatter like an angled canopy cap so overhead & road views stay full
       const pitch =
-        k === 2
-          ? 0.72 + (seededRand(seed, salt + 2) - 0.5) * 0.32 + tiltBias * 0.35
-          : (seededRand(seed, salt + 2) - 0.5) * 0.45 + tiltBias * (k === 0 ? 0.45 : -0.35);
+        k === 1
+          ? 0.52 + (seededRand(seed, salt + 2) - 0.5) * 0.30 + tiltBias * 0.38
+          : (seededRand(seed, salt + 2) - 0.5) * 0.38 + tiltBias * 0.25;
 
-      const hw = c.radiusXZ * (0.94 + seededRand(seed, salt + 3) * 0.16);
-      const hh = c.radiusY * (0.92 + seededRand(seed, salt + 4) * 0.18);
+      const hw = c.radiusXZ * (1.02 + seededRand(seed, salt + 3) * 0.14);
+      const hh = c.radiusY * (0.98 + seededRand(seed, salt + 4) * 0.15);
 
       // Local right & up basis vectors for this tilted leaf card
       const cosY = Math.cos(yaw);
@@ -936,22 +936,17 @@ export function buildBroadleafTreeGeometry(seed = 101): PairedTreeGeometry {
   );
 
   const clusters: LeafClusterCardSpec[] = [
-    // Inner core & crown dome
-    { x: 0.10, y: 5.05, z: -0.06, radiusXZ: 1.85, radiusY: 1.48 },
-    { x: -0.28, y: 5.95, z: 0.16, radiusXZ: 1.55, radiusY: 1.28 },
-    { x: 0.42, y: 5.62, z: -0.46, radiusXZ: 1.48, radiusY: 1.22 },
-    // Lower spreading bough clusters
-    { x: 1.38, y: 4.02, z: 0.52, radiusXZ: 1.58, radiusY: 1.24 },
-    { x: -1.32, y: 3.88, z: 0.64, radiusXZ: 1.54, radiusY: 1.22 },
-    { x: -0.34, y: 4.14, z: -1.38, radiusXZ: 1.52, radiusY: 1.20 },
-    { x: 0.92, y: 4.22, z: -1.04, radiusXZ: 1.44, radiusY: 1.18 },
-    { x: 0.45, y: 3.78, z: 1.26, radiusXZ: 1.42, radiusY: 1.14 },
-    { x: -1.14, y: 4.46, z: -0.68, radiusXZ: 1.46, radiusY: 1.18 },
-    // Mid-upper shoulder sprays
-    { x: 1.06, y: 5.08, z: 0.24, radiusXZ: 1.38, radiusY: 1.16 },
-    { x: -0.92, y: 5.18, z: 0.36, radiusXZ: 1.34, radiusY: 1.14 },
-    { x: -0.12, y: 5.26, z: -0.96, radiusXZ: 1.32, radiusY: 1.12 },
-    { x: 0.22, y: 6.38, z: -0.10, radiusXZ: 1.18, radiusY: 1.04 },
+    // Inner core & sunlit crown crest (9 trimmed clusters = 36 alpha-test tris)
+    { x: 0.08, y: 5.15, z: -0.06, radiusXZ: 1.98, radiusY: 1.56 },
+    { x: -0.26, y: 6.08, z: 0.14, radiusXZ: 1.54, radiusY: 1.32 },
+    { x: 0.24, y: 6.38, z: -0.14, radiusXZ: 1.24, radiusY: 1.08 },
+    // Lower & mid spreading boughs
+    { x: 1.38, y: 4.10, z: 0.52, radiusXZ: 1.66, radiusY: 1.30 },
+    { x: -1.32, y: 3.96, z: 0.64, radiusXZ: 1.62, radiusY: 1.28 },
+    { x: -0.34, y: 4.22, z: -1.36, radiusXZ: 1.58, radiusY: 1.26 },
+    { x: 0.96, y: 4.42, z: -0.98, radiusXZ: 1.52, radiusY: 1.24 },
+    { x: 0.48, y: 3.92, z: 1.24, radiusXZ: 1.50, radiusY: 1.22 },
+    { x: -1.04, y: 4.86, z: -0.46, radiusXZ: 1.48, radiusY: 1.22 },
   ];
 
   const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
@@ -1009,25 +1004,21 @@ export function buildEucalyptusTreeGeometry(seed = 657): PairedTreeGeometry {
     0xdfd9cb  // Iconic pale creamy-silver Australian gum upper bark
   );
 
-  // Open, asymmetric, multi-tiered airy gum foliage clusters perched on high limbs (y = 4.6m..9.8m)
+  // Open, asymmetric, multi-tiered airy gum foliage clusters perched on high limbs (8 trimmed clusters = 32 alpha-test tris)
   const clusters: LeafClusterCardSpec[] = [
-    // Limb 1 outer & mid feathery droop
-    { x: 1.85, y: 5.85, z: 0.82, radiusXZ: 1.85, radiusY: 1.42, tiltBias: 0.24 },
-    { x: 1.15, y: 6.55, z: 0.46, radiusXZ: 1.62, radiusY: 1.32, tiltBias: 0.28 },
+    // Limb 1 outer feathery droop
+    { x: 1.78, y: 5.95, z: 0.78, radiusXZ: 1.94, radiusY: 1.48, tiltBias: 0.24 },
     // Limb 2 sweeping opposite spray
-    { x: -1.52, y: 6.32, z: 1.48, radiusXZ: 1.82, radiusY: 1.40, tiltBias: 0.22 },
-    { x: -0.95, y: 6.95, z: 0.85, radiusXZ: 1.56, radiusY: 1.28, tiltBias: 0.26 },
+    { x: -1.48, y: 6.42, z: 1.42, radiusXZ: 1.90, radiusY: 1.46, tiltBias: 0.22 },
     // Limb 3 back-side open tier
-    { x: -1.18, y: 6.82, z: -1.56, radiusXZ: 1.76, radiusY: 1.36, tiltBias: 0.25 },
-    { x: -0.58, y: 7.42, z: -0.88, radiusXZ: 1.48, radiusY: 1.24, tiltBias: 0.28 },
+    { x: -1.12, y: 6.92, z: -1.48, radiusXZ: 1.84, radiusY: 1.42, tiltBias: 0.25 },
     // Limb 4 & sunlit upper gum crest
-    { x: 1.12, y: 7.56, z: -1.18, radiusXZ: 1.68, radiusY: 1.34, tiltBias: 0.26 },
-    { x: 0.28, y: 7.95, z: 0.18, radiusXZ: 1.92, radiusY: 1.46, tiltBias: 0.30 },
-    { x: -0.55, y: 8.38, z: 0.45, radiusXZ: 1.54, radiusY: 1.26, tiltBias: 0.28 },
-    { x: 0.72, y: 8.58, z: -0.32, radiusXZ: 1.48, radiusY: 1.22, tiltBias: 0.30 },
-    { x: 0.12, y: 9.15, z: -0.05, radiusXZ: 1.38, radiusY: 1.16, tiltBias: 0.32 },
+    { x: 1.10, y: 7.58, z: -1.12, radiusXZ: 1.76, radiusY: 1.38, tiltBias: 0.26 },
+    { x: 0.24, y: 7.95, z: 0.16, radiusXZ: 2.02, radiusY: 1.52, tiltBias: 0.30 },
+    { x: -0.54, y: 8.42, z: 0.42, radiusXZ: 1.62, radiusY: 1.32, tiltBias: 0.28 },
+    { x: 0.14, y: 9.15, z: -0.06, radiusXZ: 1.46, radiusY: 1.22, tiltBias: 0.32 },
     // Lower wispy hanging sub-bough
-    { x: 0.88, y: 5.12, z: -0.62, radiusXZ: 1.35, radiusY: 1.15, tiltBias: 0.20 },
+    { x: 0.88, y: 5.20, z: -0.60, radiusXZ: 1.44, radiusY: 1.22, tiltBias: 0.20 },
   ];
 
   const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
@@ -1069,13 +1060,11 @@ export function buildCypressTreeGeometry(seed = 202): PairedTreeGeometry {
   );
 
   const clusters: LeafClusterCardSpec[] = [
-    { x: 0.02, y: 2.25, z: -0.02, radiusXZ: 1.02, radiusY: 1.18, tiltBias: 0.12 },
-    { x: 0.06, y: 3.25, z: 0.04, radiusXZ: 1.18, radiusY: 1.30, tiltBias: 0.12 },
-    { x: -0.05, y: 4.35, z: 0.05, radiusXZ: 1.14, radiusY: 1.32, tiltBias: 0.12 },
-    { x: 0.05, y: 5.45, z: -0.04, radiusXZ: 0.98, radiusY: 1.22, tiltBias: 0.10 },
-    { x: 0.08, y: 6.48, z: 0.02, radiusXZ: 0.78, radiusY: 1.08, tiltBias: 0.10 },
-    { x: 0.11, y: 7.36, z: -0.03, radiusXZ: 0.56, radiusY: 0.92, tiltBias: 0.08 },
-    { x: 0.12, y: 8.02, z: -0.02, radiusXZ: 0.36, radiusY: 0.68, tiltBias: 0.06 },
+    { x: 0.02, y: 2.35, z: -0.02, radiusXZ: 1.08, radiusY: 1.34, tiltBias: 0.12 },
+    { x: 0.06, y: 3.72, z: 0.04, radiusXZ: 1.22, radiusY: 1.48, tiltBias: 0.12 },
+    { x: -0.04, y: 5.18, z: 0.04, radiusXZ: 1.08, radiusY: 1.42, tiltBias: 0.10 },
+    { x: 0.08, y: 6.52, z: -0.02, radiusXZ: 0.80, radiusY: 1.24, tiltBias: 0.08 },
+    { x: 0.12, y: 7.75, z: -0.02, radiusXZ: 0.46, radiusY: 0.92, tiltBias: 0.06 },
   ];
 
   const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
@@ -1125,15 +1114,12 @@ export function buildUmbrellaPineTreeGeometry(seed = 303): PairedTreeGeometry {
   );
 
   const clusters: LeafClusterCardSpec[] = [
-    { x: 1.55, y: 5.05, z: 0.38, radiusXZ: 1.72, radiusY: 0.88, tiltBias: 0.55 },
-    { x: -1.16, y: 4.98, z: 1.18, radiusXZ: 1.66, radiusY: 0.86, tiltBias: 0.55 },
-    { x: -0.98, y: 5.10, z: -1.24, radiusXZ: 1.62, radiusY: 0.85, tiltBias: 0.55 },
-    { x: 1.02, y: 5.16, z: -1.10, radiusXZ: 1.58, radiusY: 0.84, tiltBias: 0.55 },
-    { x: 0.22, y: 5.02, z: 1.48, radiusXZ: 1.52, radiusY: 0.82, tiltBias: 0.55 },
-    { x: -1.58, y: 5.14, z: -0.14, radiusXZ: 1.52, radiusY: 0.84, tiltBias: 0.55 },
-    { x: 0.28, y: 5.58, z: -0.14, radiusXZ: 1.88, radiusY: 0.92, tiltBias: 0.58 },
-    { x: -0.58, y: 5.52, z: 0.38, radiusXZ: 1.62, radiusY: 0.88, tiltBias: 0.58 },
-    { x: 0.18, y: 6.02, z: 0.08, radiusXZ: 1.68, radiusY: 0.86, tiltBias: 0.60 },
+    { x: 1.52, y: 5.05, z: 0.42, radiusXZ: 1.82, radiusY: 0.94, tiltBias: 0.55 },
+    { x: -1.24, y: 5.02, z: 1.12, radiusXZ: 1.78, radiusY: 0.92, tiltBias: 0.55 },
+    { x: -1.04, y: 5.12, z: -1.22, radiusXZ: 1.76, radiusY: 0.92, tiltBias: 0.55 },
+    { x: 1.06, y: 5.16, z: -1.08, radiusXZ: 1.72, radiusY: 0.90, tiltBias: 0.55 },
+    { x: 0.14, y: 5.56, z: 0.12, radiusXZ: 2.02, radiusY: 0.98, tiltBias: 0.58 },
+    { x: 0.16, y: 6.02, z: 0.04, radiusXZ: 1.76, radiusY: 0.90, tiltBias: 0.60 },
   ];
 
   const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
@@ -1186,24 +1172,19 @@ export function buildConiferTreeGeometry(
   );
 
   const clusters: LeafClusterCardSpec[] = [
-    // Lower broad bough skirt (y = 2.0..2.8m)
-    { x: 1.18, y: 2.25, z: 0.35, radiusXZ: 1.52, radiusY: 0.98, tiltBias: 0.42 },
-    { x: -0.96, y: 2.18, z: 0.82, radiusXZ: 1.50, radiusY: 0.96, tiltBias: 0.42 },
-    { x: -0.32, y: 2.30, z: -1.18, radiusXZ: 1.48, radiusY: 0.96, tiltBias: 0.42 },
-    { x: 0.56, y: 2.48, z: -0.92, radiusXZ: 1.42, radiusY: 0.94, tiltBias: 0.42 },
-    // Mid-lower boughs (y = 3.3..4.0m)
-    { x: -1.04, y: 3.45, z: -0.35, radiusXZ: 1.38, radiusY: 0.95, tiltBias: 0.40 },
-    { x: 0.94, y: 3.55, z: 0.56, radiusXZ: 1.34, radiusY: 0.94, tiltBias: 0.40 },
-    { x: 0.12, y: 3.62, z: -0.98, radiusXZ: 1.32, radiusY: 0.92, tiltBias: 0.40 },
-    { x: -0.22, y: 3.50, z: 0.96, radiusXZ: 1.34, radiusY: 0.92, tiltBias: 0.40 },
-    // Mid-upper whorls (y = 4.6..5.8m)
-    { x: 0.68, y: 4.82, z: -0.46, radiusXZ: 1.24, radiusY: 0.92, tiltBias: 0.36 },
-    { x: -0.66, y: 4.92, z: 0.48, radiusXZ: 1.22, radiusY: 0.90, tiltBias: 0.36 },
-    { x: 0.04, y: 5.55, z: 0.04, radiusXZ: 1.32, radiusY: 0.98, tiltBias: 0.34 },
-    // Upper tapered leader & spire (y = 6.3..8.1m)
-    { x: -0.22, y: 6.42, z: -0.18, radiusXZ: 1.05, radiusY: 0.94, tiltBias: 0.28 },
-    { x: 0.16, y: 7.22, z: 0.12, radiusXZ: 0.82, radiusY: 0.88, tiltBias: 0.22 },
-    { x: 0.04, y: 7.92, z: 0.02, radiusXZ: 0.56, radiusY: 0.78, tiltBias: 0.16 },
+    // Lower broad bough skirt (y = 2.1..2.6m) — 9 trimmed clusters = 36 alpha-test tris
+    { x: 1.16, y: 2.28, z: 0.42, radiusXZ: 1.64, radiusY: 1.08, tiltBias: 0.42 },
+    { x: -1.04, y: 2.22, z: 0.72, radiusXZ: 1.62, radiusY: 1.06, tiltBias: 0.42 },
+    { x: -0.12, y: 2.34, z: -1.18, radiusXZ: 1.60, radiusY: 1.06, tiltBias: 0.42 },
+    // Mid-lower boughs (y = 3.5..3.8m)
+    { x: -0.96, y: 3.52, z: -0.44, radiusXZ: 1.48, radiusY: 1.04, tiltBias: 0.40 },
+    { x: 0.92, y: 3.60, z: 0.48, radiusXZ: 1.46, radiusY: 1.04, tiltBias: 0.40 },
+    // Mid-upper whorls (y = 4.9..5.6m)
+    { x: 0.42, y: 4.92, z: -0.52, radiusXZ: 1.38, radiusY: 1.02, tiltBias: 0.36 },
+    { x: -0.34, y: 5.45, z: 0.36, radiusXZ: 1.36, radiusY: 1.02, tiltBias: 0.34 },
+    // Upper tapered leader & spire (y = 6.5..7.9m)
+    { x: -0.14, y: 6.55, z: -0.10, radiusXZ: 1.08, radiusY: 1.02, tiltBias: 0.26 },
+    { x: 0.06, y: 7.82, z: 0.04, radiusXZ: 0.66, radiusY: 0.92, tiltBias: 0.16 },
   ];
 
   const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, snowTipped);
@@ -1253,15 +1234,12 @@ export function buildAspenTreeGeometry(seed = 505): PairedTreeGeometry {
   );
 
   const clusters: LeafClusterCardSpec[] = [
-    { x: 0.08, y: 5.35, z: -0.05, radiusXZ: 1.48, radiusY: 1.36 },
-    { x: 0.92, y: 4.35, z: 0.36, radiusXZ: 1.24, radiusY: 1.15 },
-    { x: -0.84, y: 4.24, z: 0.44, radiusXZ: 1.22, radiusY: 1.12 },
-    { x: -0.20, y: 4.58, z: -0.92, radiusXZ: 1.18, radiusY: 1.14 },
-    { x: 0.62, y: 5.20, z: -0.62, radiusXZ: 1.16, radiusY: 1.12 },
-    { x: -0.68, y: 5.45, z: -0.26, radiusXZ: 1.14, radiusY: 1.14 },
-    { x: 0.52, y: 5.95, z: -0.38, radiusXZ: 1.12, radiusY: 1.16 },
-    { x: -0.22, y: 6.62, z: 0.14, radiusXZ: 1.04, radiusY: 1.12 },
-    { x: 0.10, y: 7.12, z: -0.04, radiusXZ: 0.86, radiusY: 0.96 },
+    { x: 0.08, y: 5.38, z: -0.04, radiusXZ: 1.56, radiusY: 1.44 },
+    { x: 0.92, y: 4.38, z: 0.36, radiusXZ: 1.34, radiusY: 1.22 },
+    { x: -0.84, y: 4.28, z: 0.44, radiusXZ: 1.32, radiusY: 1.20 },
+    { x: -0.18, y: 4.68, z: -0.90, radiusXZ: 1.28, radiusY: 1.20 },
+    { x: 0.46, y: 6.08, z: -0.32, radiusXZ: 1.22, radiusY: 1.22 },
+    { x: -0.06, y: 7.05, z: 0.06, radiusXZ: 0.98, radiusY: 1.08 },
   ];
 
   const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
@@ -1319,15 +1297,13 @@ export function buildAridJuniperTreeGeometry(seed = 606): PairedTreeGeometry {
     0x7d6e5f
   );
 
-  // Compact asymmetrical alpha-textured juniper foliage tufts (max.y ~ 3.25m)
+  // Compact asymmetrical alpha-textured juniper foliage tufts (max.y ~ 3.25m, 5 clusters = 20 alpha-test tris)
   const clusters: LeafClusterCardSpec[] = [
-    { x: 0.82, y: 1.52, z: 0.30, radiusXZ: 1.06, radiusY: 0.62, tiltBias: 0.40 },
-    { x: -0.62, y: 1.44, z: 0.68, radiusXZ: 1.00, radiusY: 0.58, tiltBias: 0.40 },
-    { x: -0.66, y: 1.66, z: -0.54, radiusXZ: 0.96, radiusY: 0.56, tiltBias: 0.40 },
-    { x: 0.48, y: 1.88, z: -0.68, radiusXZ: 0.88, radiusY: 0.54, tiltBias: 0.40 },
-    { x: 0.08, y: 2.22, z: 0.06, radiusXZ: 1.04, radiusY: 0.68, tiltBias: 0.42 },
-    { x: -0.36, y: 2.52, z: 0.24, radiusXZ: 0.78, radiusY: 0.52, tiltBias: 0.42 },
-    { x: 0.22, y: 2.72, z: -0.14, radiusXZ: 0.72, radiusY: 0.52, tiltBias: 0.42 },
+    { x: 0.80, y: 1.54, z: 0.30, radiusXZ: 1.12, radiusY: 0.64, tiltBias: 0.40 },
+    { x: -0.64, y: 1.48, z: 0.64, radiusXZ: 1.06, radiusY: 0.60, tiltBias: 0.40 },
+    { x: -0.58, y: 1.72, z: -0.58, radiusXZ: 1.02, radiusY: 0.58, tiltBias: 0.40 },
+    { x: 0.12, y: 2.18, z: 0.04, radiusXZ: 1.14, radiusY: 0.72, tiltBias: 0.42 },
+    { x: 0.14, y: 2.68, z: -0.08, radiusXZ: 0.82, radiusY: 0.54, tiltBias: 0.42 },
   ];
 
   const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
@@ -2038,19 +2014,54 @@ export function attachFoliageWindShader(
     swayStartY?: number;
     swayStrength?: number;
     trunkUvBypass?: boolean;
+    cameraPosUniform?: { value: THREE.Vector3 };
+    fadeStartM?: number;
+    fadeEndM?: number;
   }
 ): void {
   const swayStartY = options?.swayStartY ?? 1.8;
   const swayStrength = options?.swayStrength ?? 1.0;
   const trunkUvBypass = Boolean(options?.trunkUvBypass);
+  const cameraPosUniform = options?.cameraPosUniform;
+  const fadeStartM = options?.fadeStartM;
+  const fadeEndM = options?.fadeEndM;
+  const hasDistanceFade =
+    Boolean(cameraPosUniform) &&
+    typeof fadeStartM === 'number' &&
+    typeof fadeEndM === 'number' &&
+    fadeEndM > fadeStartM;
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
+    if (hasDistanceFade && cameraPosUniform) {
+      shader.uniforms.uCamPos = cameraPosUniform;
+    }
+
+    const uniformDecl = hasDistanceFade
+      ? `uniform float uTime;\nuniform vec3 uCamPos;\n`
+      : `uniform float uTime;\n`;
+
+    const fadeSnippet = hasDistanceFade
+      ? `
+        float instFade = 1.0;
+        #ifdef USE_INSTANCING
+          vec3 instWorldPos = instanceMatrix[3].xyz;
+          float camDist = length(instWorldPos - uCamPos);
+          instFade = 1.0 - smoothstep(${fadeStartM!.toFixed(1)}, ${fadeEndM!.toFixed(1)}, camDist);
+        #endif
+        if (instFade <= 0.002) {
+          transformed = vec3(0.0);
+        } else {
+          transformed *= instFade;`
+      : '';
+
+    const fadeClose = hasDistanceFade ? `\n        }` : '';
+
     shader.vertexShader =
-      `uniform float uTime;\n` +
+      uniformDecl +
       shader.vertexShader.replace(
         '#include <begin_vertex>',
-        `#include <begin_vertex>
+        `#include <begin_vertex>${fadeSnippet}
         float crownFlex = clamp((position.y - ${swayStartY.toFixed(2)}) * ${(0.24 * swayStrength).toFixed(3)}, 0.0, 1.0);
         if (crownFlex > 0.0) {
           vec2 worldAnchor = vec2(0.0);
@@ -2061,7 +2072,7 @@ export function attachFoliageWindShader(
           float gust = sin(phase) * 0.095 + cos(phase * 0.63 + position.x * 0.8) * 0.045;
           transformed.x += gust * crownFlex;
           transformed.z += sin(phase * 0.82 + position.z * 0.7) * 0.075 * crownFlex;
-        }`
+        }${fadeClose}`
       );
     if (trunkUvBypass) {
       shader.fragmentShader = shader.fragmentShader.replace(
@@ -2078,5 +2089,6 @@ export function attachFoliageWindShader(
       );
     }
   };
-  material.customProgramCacheKey = () => `${cacheKey}-${trunkUvBypass ? 'trk' : 'leaf'}`;
+  material.customProgramCacheKey = () =>
+    `${cacheKey}-${trunkUvBypass ? 'trk' : 'leaf'}-${hasDistanceFade ? `fade${Math.round(fadeStartM!)}_${Math.round(fadeEndM!)}` : 'nofade'}`;
 }

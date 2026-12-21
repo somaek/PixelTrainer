@@ -49,7 +49,7 @@ export const ChaingangHudBanner: React.FC<ChaingangHudBannerProps> = ({
     <div
       data-testid="chaingang-hud-banner"
       data-chaingang-mode={chaingangState.mode}
-      className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 bg-slate-950/75 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1 text-slate-100 font-mono text-[11px] shadow-md whitespace-nowrap"
+      className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 bg-slate-950/90 border border-white/15 rounded-lg px-2.5 py-1 text-slate-100 font-mono text-[11px] shadow-md whitespace-nowrap"
     >
       <span
         data-testid="chaingang-hud-cue"
