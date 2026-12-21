@@ -1075,7 +1075,7 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                         {GRAPHICS_PRESETS[graphicsPreset].description}
                       </span>
                     </div>
-                    <div className="grid grid-cols-3 gap-1.5" data-testid="startline-graphics-quality-group">
+                    <div className="grid grid-cols-4 gap-1.5" data-testid="startline-graphics-quality-group">
                       {GRAPHICS_PRESET_TIERS_ORDERED.map((tier) => {
                         const cfg = GRAPHICS_PRESETS[tier];
                         const active = graphicsPreset === tier;

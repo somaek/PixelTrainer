@@ -41,6 +41,7 @@ import {
   type Terrain3D,
 } from './terrainMeshBuilder.ts';
 import {
+  attachDistanceDitherShader,
   attachFoliageWindShader,
   buildMidgroundTreeSilhouetteGeo,
   buildPairedTreeGeometry,
@@ -82,8 +83,12 @@ export const FOREST_CULL_RADIUS_M = 6400;
 export const TREE_HERO_LOD_DIST_M = 170;
 const FOREST_SUBCHUNK_COUNT = 8;
 const MAX_LIVE_SEGMENTS = 10;
-const STREAM_BEHIND_SEGMENTS = 2;
+const MAX_LIVE_SEGMENTS_ULTRA = 12;
+const STREAM_BEHIND_SEGMENTS = 1;
 const STREAM_AHEAD_SEGMENTS = 4;
+const STREAM_AHEAD_SEGMENTS_ULTRA = 6;
+const CULL_BEHIND_ALLOWANCE_M = 75;
+const CULL_BEHIND_ALLOWANCE_REAR_M = 120;
 
 const MIN_CLEAR_TARMAC_M = 5.2;
 const MIN_CLEAR_TREE_M = 9.5;
@@ -902,6 +907,9 @@ export class SceneryInstancer3D {
   private readonly textures: THREE.Texture[] = [];
 
   private readonly spectatorTimeUniform = { value: 0 };
+  private readonly cameraPosUniform = { value: new THREE.Vector3() };
+  private readonly ditherStartUniform = { value: 5165 };
+  private readonly ditherEndUniform = { value: 5195 };
   private readonly sharedGeoms = new Map<string, THREE.BufferGeometry>();
   private readonly sharedMats = new Map<string, THREE.Material>();
 
@@ -979,7 +987,7 @@ export class SceneryInstancer3D {
 
   private computeScaledInstanceCount(fullCount: number, slotKey?: string): number {
     if (fullCount <= 0) return 0;
-    if (this.graphicsPreset === 'high') return fullCount;
+    if (this.graphicsPreset === 'high' || this.graphicsPreset === 'ultra') return fullCount;
     const density = getGraphicsPresetConfig(this.graphicsPreset).sceneryDensityScale;
     if (this.graphicsPreset === 'low' && slotKey) {
       // On Low, keep sparse landmark trees & buildings (~22%) and suppress dense roadside clutter props
@@ -1043,13 +1051,20 @@ export class SceneryInstancer3D {
       return mat;
     };
 
-    // 1. Paired organic tree archetypes (trunk + alpha-cutout botanical leaf-cluster foliage) + GPU wind sway
+    // 1. Paired organic tree archetypes (trunk + alpha-cutout botanical leaf-cluster foliage) + GPU wind sway & opaque Bayer dither
     const treeTrunkMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
       flatShading: true,
       fog: true,
     });
+    attachDistanceDitherShader(
+      treeTrunkMat,
+      this.cameraPosUniform,
+      this.ditherStartUniform,
+      this.ditherEndUniform,
+      'scenery-tree-trunk'
+    );
     this.materials.push(treeTrunkMat);
     this.sharedMats.set('treeTrunk', treeTrunkMat);
 
@@ -1073,7 +1088,11 @@ export class SceneryInstancer3D {
         flatShading: false,
         fog: true,
       });
-      attachFoliageWindShader(famMat, this.spectatorTimeUniform, `scenery-tree-foliage-${fam}`);
+      attachFoliageWindShader(famMat, this.spectatorTimeUniform, `scenery-tree-foliage-${fam}`, {
+        cameraPosUniform: this.cameraPosUniform,
+        ditherStartUniform: this.ditherStartUniform,
+        ditherEndUniform: this.ditherEndUniform,
+      });
       this.materials.push(famMat);
       this.lambertMaterials.push(famMat);
       this.sharedMats.set(`treeFoliage:${fam}`, famMat);
@@ -1092,6 +1111,9 @@ export class SceneryInstancer3D {
       attachFoliageWindShader(lodMat, this.spectatorTimeUniform, `scenery-tree-lod-${fam}`, {
         trunkUvBypass: true,
         swayStartY: 2.2,
+        cameraPosUniform: this.cameraPosUniform,
+        ditherStartUniform: this.ditherStartUniform,
+        ditherEndUniform: this.ditherEndUniform,
       });
       this.materials.push(lodMat);
       this.lambertMaterials.push(lodMat);
@@ -1164,7 +1186,14 @@ export class SceneryInstancer3D {
     }
 
     // 3. Roadside furniture & farmland hero props (streetlights, race barriers, farm silos, tractors)
-    makeLambert('prop', { color: 0xffffff, vertexColors: true, fog: true });
+    const propMat = makeLambert('prop', { color: 0xffffff, vertexColors: true, fog: true });
+    attachDistanceDitherShader(
+      propMat,
+      this.cameraPosUniform,
+      this.ditherStartUniform,
+      this.ditherEndUniform,
+      'scenery-prop'
+    );
     const lightG = createStreetLightGeometry();
     const barrierG = createRaceBarrierGeometry();
     const farmSiloG = createFarmSiloGeometry();
@@ -1485,13 +1514,17 @@ export class SceneryInstancer3D {
     camFwdX?: number,
     camFwdZ?: number,
     sceneryDrawDistanceM?: number,
-    cameraFrustum?: THREE.Frustum
+    cameraFrustum?: THREE.Frustum,
+    isRearView = false
   ): void {
     if (this.disposed) return;
     this.spectatorTimeUniform.value = Number.isFinite(raceTime) ? raceTime : 0;
+    this.cameraPosUniform.value.copy(cameraPos);
 
     const qualityCfg = getGraphicsPresetConfig(this.graphicsPreset);
     const drawScale = qualityCfg.drawDistanceScale;
+    const treeHeroLodDistM = qualityCfg.treeHeroLodDistM;
+    const behindAllowanceM = isRearView ? CULL_BEHIND_ALLOWANCE_REAR_M : CULL_BEHIND_ALLOWANCE_M;
     const camX = cameraPos.x;
     const camZ = cameraPos.z;
     const hasFogCap = typeof maxFogDistM === 'number' && Number.isFinite(maxFogDistM);
@@ -1512,6 +1545,10 @@ export class SceneryInstancer3D {
       ? Math.min(scaledForestBase, Math.max(700, maxFogDistM!))
       : scaledForestBase;
 
+    // Crossfade opaque trees/props via 4x4 Bayer screen-door dither over the outer 30m inside fog
+    this.ditherEndUniform.value = Math.max(120, effForestDist - 5);
+    this.ditherStartUniform.value = Math.max(80, this.ditherEndUniform.value - 30);
+
     const hasDir =
       typeof camFwdX === 'number' &&
       typeof camFwdZ === 'number' &&
@@ -1528,7 +1565,9 @@ export class SceneryInstancer3D {
         hasDir,
         camFwdX ?? 0,
         camFwdZ ?? 0,
-        cameraFrustum
+        cameraFrustum,
+        treeHeroLodDistM,
+        behindAllowanceM
       );
     }
 
@@ -1548,7 +1587,7 @@ export class SceneryInstancer3D {
         const lim = effTownDist + this.finishChuteRadius;
         const inRange =
           dx * dx + dz * dz <= lim * lim &&
-          (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(this.finishChuteRadius + 95));
+          (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(this.finishChuteRadius + behindAllowanceM));
         this.finishChuteGroup.visible = inRange
           ? this.cullGroupChildren(
               this.finishChuteGroup,
@@ -1558,7 +1597,9 @@ export class SceneryInstancer3D {
               hasDir,
               camFwdX ?? 0,
               camFwdZ ?? 0,
-              cameraFrustum
+              cameraFrustum,
+              treeHeroLodDistM,
+              behindAllowanceM
             )
           : false;
       }
@@ -1576,8 +1617,15 @@ export class SceneryInstancer3D {
         ? spline.mapToCanonicalCircuitDistance(cameraDistM)
         : cameraDistM;
       const camSeg = clamp(Math.floor(canonicalCamDistM / SEGMENT_LENGTH_M), 0, this.maxSegIdx);
-      const streamAheadSegs = this.graphicsPreset === 'low' ? 1 : STREAM_AHEAD_SEGMENTS;
-      const winMin = Math.max(0, camSeg - STREAM_BEHIND_SEGMENTS);
+      const baseAheadSegs =
+        this.graphicsPreset === 'low'
+          ? 2
+          : this.graphicsPreset === 'ultra'
+            ? STREAM_AHEAD_SEGMENTS_ULTRA
+            : STREAM_AHEAD_SEGMENTS;
+      const streamAheadSegs = isRearView ? STREAM_BEHIND_SEGMENTS : baseAheadSegs;
+      const streamBehindSegs = isRearView ? baseAheadSegs : STREAM_BEHIND_SEGMENTS;
+      const winMin = Math.max(0, camSeg - streamBehindSegs);
       const winMax = Math.min(this.maxSegIdx, camSeg + streamAheadSegs);
 
       const wanted = this.wantedSegScratch;
@@ -1597,7 +1645,7 @@ export class SceneryInstancer3D {
           }
         }
         // Wrap behind across the loop start/rejoin seam into the loop tail segments
-        const underflowBehind = this.circuitRejoinSegIdx - (camSeg - STREAM_BEHIND_SEGMENTS);
+        const underflowBehind = this.circuitRejoinSegIdx - (camSeg - streamBehindSegs);
         const canWrapBehind =
           spline.hasWrappedLeadIn ||
           cameraDistM >= spline.circuitRejoinDistM + spline.circuitLoopLengthM * 0.5;
@@ -1640,7 +1688,9 @@ export class SceneryInstancer3D {
             hasDir,
             camFwdX ?? 0,
             camFwdZ ?? 0,
-            cameraFrustum
+            cameraFrustum,
+            treeHeroLodDistM,
+            behindAllowanceM
           );
         }
         this.evictFarthestSegmentIfNeeded(camSeg, wanted);
@@ -1656,7 +1706,9 @@ export class SceneryInstancer3D {
     hasDir: boolean,
     camFwdX: number,
     camFwdZ: number,
-    cameraFrustum?: THREE.Frustum
+    cameraFrustum?: THREE.Frustum,
+    treeHeroLodDistM = TREE_HERO_LOD_DIST_M,
+    behindAllowanceM = CULL_BEHIND_ALLOWANCE_M
   ): boolean {
     const children = group.children;
     let anyVisible = false;
@@ -1681,11 +1733,11 @@ export class SceneryInstancer3D {
         const cr = child.userData.chunkRadius as number;
         const edgeDist = Math.hypot(cx - camX, cz - camZ) - cr;
         if (lodBand === 'hero') {
-          if (edgeDist > TREE_HERO_LOD_DIST_M) {
+          if (edgeDist > treeHeroLodDistM) {
             child.visible = false;
             continue;
           }
-        } else if (edgeDist <= TREE_HERO_LOD_DIST_M || edgeDist > maxDistM) {
+        } else if (edgeDist <= treeHeroLodDistM || edgeDist > maxDistM) {
           child.visible = false;
           continue;
         }
@@ -1696,7 +1748,7 @@ export class SceneryInstancer3D {
       const lim = maxDistM + bs.radius;
       const inRange =
         dx * dx + dz * dz <= lim * lim &&
-        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(bs.radius + 95));
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(bs.radius + behindAllowanceM));
       if (!inRange) {
         child.visible = false;
         continue;
@@ -1720,7 +1772,9 @@ export class SceneryInstancer3D {
     hasDir: boolean,
     camFwdX: number,
     camFwdZ: number,
-    cameraFrustum?: THREE.Frustum
+    cameraFrustum?: THREE.Frustum,
+    treeHeroLodDistM = TREE_HERO_LOD_DIST_M,
+    behindAllowanceM = CULL_BEHIND_ALLOWANCE_M
   ): void {
     let townVis = false;
     if (seg.hasTown) {
@@ -1729,7 +1783,7 @@ export class SceneryInstancer3D {
       const lim = effTownDist + seg.townRadius;
       if (
         dx * dx + dz * dz <= lim * lim &&
-        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.townRadius + 95))
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.townRadius + behindAllowanceM))
       ) {
         townVis = this.cullGroupChildren(
           seg.townGroup,
@@ -1739,7 +1793,9 @@ export class SceneryInstancer3D {
           hasDir,
           camFwdX,
           camFwdZ,
-          cameraFrustum
+          cameraFrustum,
+          treeHeroLodDistM,
+          behindAllowanceM
         );
       }
     }
@@ -1752,7 +1808,7 @@ export class SceneryInstancer3D {
       const lim = effForestDist + seg.forestRadius;
       if (
         dx * dx + dz * dz <= lim * lim &&
-        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.forestRadius + 95))
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.forestRadius + behindAllowanceM))
       ) {
         forestVis = this.cullGroupChildren(
           seg.forestGroup,
@@ -1762,7 +1818,9 @@ export class SceneryInstancer3D {
           hasDir,
           camFwdX,
           camFwdZ,
-          cameraFrustum
+          cameraFrustum,
+          treeHeroLodDistM,
+          behindAllowanceM
         );
       }
     }
@@ -1775,7 +1833,7 @@ export class SceneryInstancer3D {
       const lim = effTownDist + seg.farmHeroRadius;
       if (
         dx * dx + dz * dz <= lim * lim &&
-        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.farmHeroRadius + 95))
+        (!hasDir || dx * camFwdX + dz * camFwdZ >= -(seg.farmHeroRadius + behindAllowanceM))
       ) {
         farmHeroVis = this.cullGroupChildren(
           seg.farmHeroGroup,
@@ -1785,7 +1843,9 @@ export class SceneryInstancer3D {
           hasDir,
           camFwdX,
           camFwdZ,
-          cameraFrustum
+          cameraFrustum,
+          treeHeroLodDistM,
+          behindAllowanceM
         );
       }
     }
@@ -2095,7 +2155,8 @@ export class SceneryInstancer3D {
   }
 
   private evictFarthestSegmentIfNeeded(camSeg: number, wantedSegs: number[]): void {
-    while (this.liveSegments.size > MAX_LIVE_SEGMENTS) {
+    const maxLive = this.graphicsPreset === 'ultra' ? MAX_LIVE_SEGMENTS_ULTRA : MAX_LIVE_SEGMENTS;
+    while (this.liveSegments.size > maxLive) {
       let victimIdx = -1;
       let farthestDist = -1;
       for (let i = 0; i < this.segmentsList.length; i++) {

@@ -1979,11 +1979,31 @@ export function composeNaturalTreeMatrix(
   return outMatrix.compose(_scratchPos, _scratchLeanQuat, _scratchScale);
 }
 
+const BAYER4_DITHER_FN_GLSL = /* glsl */ `
+float vpBayer4x4(vec2 fragCoord) {
+  float x = mod(floor(fragCoord.x), 4.0);
+  float y = mod(floor(fragCoord.y), 4.0);
+  float m0 = 0.0;
+  if (y < 0.5) {
+    m0 = x < 0.5 ? 0.0 : (x < 1.5 ? 8.0 : (x < 2.5 ? 2.0 : 10.0));
+  } else if (y < 1.5) {
+    m0 = x < 0.5 ? 12.0 : (x < 1.5 ? 4.0 : (x < 2.5 ? 14.0 : 6.0));
+  } else if (y < 2.5) {
+    m0 = x < 0.5 ? 3.0 : (x < 1.5 ? 11.0 : (x < 2.5 ? 1.0 : 9.0));
+  } else {
+    m0 = x < 0.5 ? 15.0 : (x < 1.5 ? 7.0 : (x < 2.5 ? 13.0 : 5.0));
+  }
+  return (m0 + 0.5) / 16.0;
+}
+`;
+
 /**
  * Attaches a lightweight zero-CPU vertex-shader foliage breeze (`onBeforeCompile`)
  * to a `MeshLambertMaterial` driven by a shared `uTime` uniform.
- * Gently sways upper crown vertices (`y > 2.0m`) with a slow sinusoidal wind wave
- * offset by world/instance `(x, z)` coordinates.
+ * Supports:
+ * - Smooth vertex scale-to-zero fade (`fadeStartM`/`fadeEndM` or live uniforms)
+ * - Optional opaque 4x4 Bayer screen-door distance dither in the fragment shader
+ *   (keeps `transparent: false` so Early-Z and depth writes remain intact).
  */
 export function attachFoliageWindShader(
   material: THREE.MeshLambertMaterial,
@@ -1996,45 +2016,82 @@ export function attachFoliageWindShader(
     cameraPosUniform?: { value: THREE.Vector3 };
     fadeStartM?: number;
     fadeEndM?: number;
+    fadeStartUniform?: { value: number };
+    fadeEndUniform?: { value: number };
+    ditherStartUniform?: { value: number };
+    ditherEndUniform?: { value: number };
   }
 ): void {
   const swayStartY = options?.swayStartY ?? 1.8;
   const swayStrength = options?.swayStrength ?? 1.0;
   const trunkUvBypass = Boolean(options?.trunkUvBypass);
   const cameraPosUniform = options?.cameraPosUniform;
+  const fadeStartUniform = options?.fadeStartUniform;
+  const fadeEndUniform = options?.fadeEndUniform;
   const fadeStartM = options?.fadeStartM;
   const fadeEndM = options?.fadeEndM;
-  const hasDistanceFade =
+  const hasUniformFade = Boolean(cameraPosUniform && fadeStartUniform && fadeEndUniform);
+  const hasStaticFade =
+    !hasUniformFade &&
     Boolean(cameraPosUniform) &&
     typeof fadeStartM === 'number' &&
     typeof fadeEndM === 'number' &&
     fadeEndM > fadeStartM;
+  const hasDistanceFade = hasUniformFade || hasStaticFade;
+  const ditherStartUniform = options?.ditherStartUniform;
+  const ditherEndUniform = options?.ditherEndUniform;
+  const hasDitherFade = Boolean(cameraPosUniform && ditherStartUniform && ditherEndUniform);
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
-    if (hasDistanceFade && cameraPosUniform) {
+    if ((hasDistanceFade || hasDitherFade) && cameraPosUniform) {
       shader.uniforms.uCamPos = cameraPosUniform;
     }
+    if (hasUniformFade && fadeStartUniform && fadeEndUniform) {
+      shader.uniforms.uFadeStartM = fadeStartUniform;
+      shader.uniforms.uFadeEndM = fadeEndUniform;
+    }
+    if (hasDitherFade && ditherStartUniform && ditherEndUniform) {
+      shader.uniforms.uDitherStartM = ditherStartUniform;
+      shader.uniforms.uDitherEndM = ditherEndUniform;
+    }
 
-    const uniformDecl = hasDistanceFade
-      ? `uniform float uTime;\nuniform vec3 uCamPos;\n`
-      : `uniform float uTime;\n`;
+    let uniformDecl = `uniform float uTime;\n`;
+    if (hasDistanceFade || hasDitherFade) {
+      uniformDecl += `uniform vec3 uCamPos;\n`;
+    }
+    if (hasUniformFade) {
+      uniformDecl += `uniform float uFadeStartM;\nuniform float uFadeEndM;\n`;
+    }
+    if (hasDitherFade) {
+      uniformDecl += `varying float vDitherCamDist;\n`;
+    }
 
-    const fadeSnippet = hasDistanceFade
-      ? `
+    let fadeSnippet = '';
+    if (hasDistanceFade) {
+      const fadeStartExpr = hasUniformFade ? 'uFadeStartM' : fadeStartM!.toFixed(1);
+      const fadeEndExpr = hasUniformFade ? 'max(uFadeStartM + 1.0, uFadeEndM)' : fadeEndM!.toFixed(1);
+      fadeSnippet = `
         float instFade = 1.0;
         #ifdef USE_INSTANCING
           vec3 instWorldPos = instanceMatrix[3].xyz;
           float camDist = length(instWorldPos - uCamPos);
-          instFade = 1.0 - smoothstep(${fadeStartM!.toFixed(1)}, ${fadeEndM!.toFixed(1)}, camDist);
+          instFade = 1.0 - smoothstep(${fadeStartExpr}, ${fadeEndExpr}, camDist);
         #endif
         if (instFade <= 0.002) {
           transformed = vec3(0.0);
         } else {
-          transformed *= instFade;`
-      : '';
+          transformed *= instFade;`;
+    }
 
     const fadeClose = hasDistanceFade ? `\n        }` : '';
+    const ditherVertAssign = hasDitherFade
+      ? `\n        vec3 _ditherWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        #ifdef USE_INSTANCING
+          _ditherWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+        #endif
+        vDitherCamDist = length(_ditherWorldPos - uCamPos);`
+      : '';
 
     shader.vertexShader =
       uniformDecl +
@@ -2051,8 +2108,21 @@ export function attachFoliageWindShader(
           float gust = sin(phase) * 0.095 + cos(phase * 0.63 + position.x * 0.8) * 0.045;
           transformed.x += gust * crownFlex;
           transformed.z += sin(phase * 0.82 + position.z * 0.7) * 0.075 * crownFlex;
-        }${fadeClose}`
+        }${fadeClose}${ditherVertAssign}`
       );
+    if (hasDitherFade) {
+      shader.fragmentShader =
+        `uniform float uDitherStartM;\nuniform float uDitherEndM;\nvarying float vDitherCamDist;\n` +
+        BAYER4_DITHER_FN_GLSL +
+        shader.fragmentShader.replace(
+          '#include <alphatest_fragment>',
+          `#include <alphatest_fragment>
+          if (vDitherCamDist > uDitherStartM) {
+            float ditherKeep = 1.0 - smoothstep(uDitherStartM, max(uDitherStartM + 1.0, uDitherEndM), vDitherCamDist);
+            if (ditherKeep <= 0.001 || vpBayer4x4(gl_FragCoord.xy) > ditherKeep) discard;
+          }`
+        );
+    }
     if (trunkUvBypass) {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <map_fragment>',
@@ -2069,5 +2139,49 @@ export function attachFoliageWindShader(
     }
   };
   material.customProgramCacheKey = () =>
-    `${cacheKey}-${trunkUvBypass ? 'trk' : 'leaf'}-${hasDistanceFade ? `fade${Math.round(fadeStartM!)}_${Math.round(fadeEndM!)}` : 'nofade'}`;
+    `${cacheKey}-${trunkUvBypass ? 'trk' : 'leaf'}-${hasUniformFade ? 'ufade' : hasStaticFade ? `fade${Math.round(fadeStartM!)}_${Math.round(fadeEndM!)}` : 'nofade'}-${hasDitherFade ? 'bayer4' : 'nodith'}`;
+}
+
+/**
+ * Attaches an opaque 4x4 Bayer screen-door distance crossfade to a plain MeshLambertMaterial
+ * (without existing custom `onBeforeCompile` hooks). Preserves `transparent: false` and Early-Z
+ * while fading outer props/trunks cleanly inside the horizon fog band.
+ */
+export function attachDistanceDitherShader(
+  material: THREE.MeshLambertMaterial,
+  cameraPosUniform: { value: THREE.Vector3 },
+  ditherStartUniform: { value: number },
+  ditherEndUniform: { value: number },
+  cacheKey = 'opaque-dither-bayer4'
+): void {
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uCamPos = cameraPosUniform;
+    shader.uniforms.uDitherStartM = ditherStartUniform;
+    shader.uniforms.uDitherEndM = ditherEndUniform;
+
+    shader.vertexShader =
+      `uniform vec3 uCamPos;\nvarying float vDitherCamDist;\n` +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec3 _ditherWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        #ifdef USE_INSTANCING
+          _ditherWorldPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+        #endif
+        vDitherCamDist = length(_ditherWorldPos - uCamPos);`
+      );
+
+    shader.fragmentShader =
+      `uniform float uDitherStartM;\nuniform float uDitherEndM;\nvarying float vDitherCamDist;\n` +
+      BAYER4_DITHER_FN_GLSL +
+      shader.fragmentShader.replace(
+        '#include <alphatest_fragment>',
+        `#include <alphatest_fragment>
+        if (vDitherCamDist > uDitherStartM) {
+          float ditherKeep = 1.0 - smoothstep(uDitherStartM, max(uDitherStartM + 1.0, uDitherEndM), vDitherCamDist);
+          if (ditherKeep <= 0.001 || vpBayer4x4(gl_FragCoord.xy) > ditherKeep) discard;
+        }`
+      );
+  };
+  material.customProgramCacheKey = () => `${cacheKey}-bayer4`;
 }

@@ -51,6 +51,7 @@ import {
 import {
   createAtmosphericHazeUniforms,
   FOG_EXP2_92_DIST_FACTOR,
+  FOG_EXP2_95_DIST_FACTOR,
   FOG_ONSET_DIST_M,
   installAtmosphericBeerLambertFogChunk,
   SkySystem3D,
@@ -310,6 +311,8 @@ export class ThreeSceneRenderer {
   private fog: THREE.FogExp2;
   private activeFogFarM = 21500;
   private activeFog92M = 21267;
+  private activeFog95M = 5160;
+  private activeFogCullCapM = 5200;
   private roadCullFrameCounter = 0;
   private lastRoadCullCamX = Number.NaN;
   private lastRoadCullCamY = Number.NaN;
@@ -960,6 +963,7 @@ export class ThreeSceneRenderer {
           this.activeFogFarM
         );
       }
+      const isRearView = this.cameraRig.getEffectiveMode() === 'rear-view';
       if (this.scenery) {
         const distM = this.cameraRig.getSmoothedDistM();
         this.scenery.update(
@@ -967,15 +971,24 @@ export class ThreeSceneRenderer {
           this.raceClockSec,
           0,
           distM,
-          this.activeFog92M,
+          this.activeFogCullCapM,
           distM,
           this.tmpCamFwd.x,
           this.tmpCamFwd.z,
-          presetCfg.sceneryDrawDistanceM
+          presetCfg.sceneryDrawDistanceM,
+          this.tmpFrustum,
+          isRearView
         );
       }
       if (this.roadsideClutter) {
-        this.roadsideClutter.update(this.cameraRig.getSmoothedDistM(), this.raceClockSec);
+        this.roadsideClutter.update(
+          this.cameraRig.getSmoothedDistM(),
+          this.raceClockSec,
+          presetCfg.sceneryDrawDistanceM,
+          this.camera.position,
+          this.tmpFrustum,
+          isRearView
+        );
       }
       if (this.hudVisible && this.showOverlayTags && !this.disposed) {
         this.renderOverlayHud();
@@ -1557,18 +1570,20 @@ export class ThreeSceneRenderer {
         );
       }
       const tClutter0 = performance.now();
+      const isRearView = this.cameraRig.getEffectiveMode() === 'rear-view';
       if (this.scenery) {
         this.scenery.update(
           this.camera.position,
           this.raceClockSec,
           simVisualDt,
           camDistM,
-          this.activeFog92M,
+          this.activeFogCullCapM,
           camDistM,
           this.tmpCamFwd.x,
           this.tmpCamFwd.z,
           presetDrawDistM,
-          this.tmpFrustum
+          this.tmpFrustum,
+          isRearView
         );
       }
       if (this.roadsideClutter) {
@@ -1577,7 +1592,8 @@ export class ThreeSceneRenderer {
           this.raceClockSec,
           presetDrawDistM,
           this.camera.position,
-          this.tmpFrustum
+          this.tmpFrustum,
+          isRearView
         );
       }
       const tWebgl0 = performance.now();
@@ -1618,18 +1634,20 @@ export class ThreeSceneRenderer {
           this.activeFogFarM
         );
       }
+      const isRearView = this.cameraRig.getEffectiveMode() === 'rear-view';
       if (this.scenery) {
         this.scenery.update(
           this.camera.position,
           this.raceClockSec,
           simVisualDt,
           camDistM,
-          this.activeFog92M,
+          this.activeFogCullCapM,
           camDistM,
           this.tmpCamFwd.x,
           this.tmpCamFwd.z,
           presetDrawDistM,
-          this.tmpFrustum
+          this.tmpFrustum,
+          isRearView
         );
       }
       if (this.roadsideClutter) {
@@ -1638,7 +1656,8 @@ export class ThreeSceneRenderer {
           this.raceClockSec,
           presetDrawDistM,
           this.camera.position,
-          this.tmpFrustum
+          this.tmpFrustum,
+          isRearView
         );
       }
 
@@ -1827,12 +1846,13 @@ export class ThreeSceneRenderer {
         this.raceClockSec,
         0,
         liveDistM,
-        this.activeFog92M,
+        this.activeFogCullCapM,
         liveDistM,
         this.tmpCamFwd.x,
         this.tmpCamFwd.z,
         getGraphicsPresetConfig(this.graphicsPreset).sceneryDrawDistanceM,
-        this.tmpFrustum
+        this.tmpFrustum,
+        this.cameraRig.getEffectiveMode() === 'rear-view'
       );
     }
     console.info('[Scenery3D]', stats);
@@ -2048,20 +2068,33 @@ export class ThreeSceneRenderer {
     const presetCfg = getGraphicsPresetConfig(this.graphicsPreset);
     this.backgroundColor.copy(atmo.horizonColor);
     this.fog.color.copy(atmo.horizonColor);
-    // Push fog back gently at ~40m helicopter altitude so distant vistas stay expansive,
-    // and pull fog closer on Medium/Low presets to mask shortened draw distances
+    // Tie Beer-Lambert fog dynamically to the active preset's sceneryDrawDistanceM so haze reaches
+    // ~95% opacity roughly 40m BEFORE the hard scenery/segment cull distance (weather fog can be denser).
+    const FOG_95_LEAD_M = 40;
     const fogScale = this.cameraRig.getEffectiveMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
-    const effectiveDensity = Math.max(
-      1e-5,
-      (atmo.fogDensity * presetCfg.fogDensityScale) / fogScale
+    const weatherDensity = atmo.fogDensity / fogScale;
+    const fog95TargetM = Math.max(
+      FOG_ONSET_DIST_M + 120,
+      presetCfg.sceneryDrawDistanceM - FOG_95_LEAD_M
     );
+    const presetMatchedDensity = FOG_EXP2_95_DIST_FACTOR / (fog95TargetM - FOG_ONSET_DIST_M);
+    const effectiveDensity = Math.max(1e-5, weatherDensity, presetMatchedDensity);
     this.fog.density = effectiveDensity;
-    this.activeFogFarM = atmo.fogFar * fogScale * presetCfg.drawDistanceScale;
     this.activeFog92M = FOG_ONSET_DIST_M + FOG_EXP2_92_DIST_FACTOR / effectiveDensity;
+    this.activeFog95M = FOG_ONSET_DIST_M + FOG_EXP2_95_DIST_FACTOR / effectiveDensity;
+    this.activeFogCullCapM = this.activeFog95M + FOG_95_LEAD_M;
+    this.activeFogFarM = Math.max(
+      presetCfg.sceneryDrawDistanceM,
+      atmo.fogFar * fogScale * presetCfg.drawDistanceScale
+    );
+    const terrainHazeScale = Math.min(
+      fogScale / presetCfg.fogDensityScale,
+      atmo.fogDensity / effectiveDensity
+    );
     this.skySystem.syncHazeUniforms(
       this.hazeUniforms,
       this.valleyBaseY,
-      fogScale / presetCfg.fogDensityScale
+      Math.max(0.15, terrainHazeScale)
     );
 
     this.sunLight.color.copy(atmo.sunColor);

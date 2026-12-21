@@ -159,6 +159,7 @@ const NEAR_SAT_STREAM_RADIUS_M = 9200;
 const NEAR_SAT_STREAM_RADIUS_SQ = NEAR_SAT_STREAM_RADIUS_M * NEAR_SAT_STREAM_RADIUS_M;
 const NEAR_SAT_PREVIEW_RADIUS_M = 10500;
 const NEAR_SAT_PREVIEW_RADIUS_SQ = NEAR_SAT_PREVIEW_RADIUS_M * NEAR_SAT_PREVIEW_RADIUS_M;
+const NEAR_SAT_LRU_CAPACITY_ULTRA = 128;
 const NEAR_SAT_LRU_CAPACITY_HIGH = 96;
 const NEAR_SAT_LRU_CAPACITY_MEDIUM = 48;
 const NEAR_SAT_LRU_CAPACITY_LOW = 0;
@@ -1468,6 +1469,9 @@ export class Terrain3D {
   });
   private lastCameraX = 0;
   private lastCameraZ = 0;
+  private lastCameraFwdX = 0;
+  private lastCameraFwdZ = 0;
+  private lastHasCameraFwd = false;
   private getCameraPos: (() => THREE.Vector3 | null) | null = null;
   private onTextureUpdated: (() => void) | null = null;
   private onOverviewPixelsReady: (() => void) | null = null;
@@ -1871,6 +1875,7 @@ export class Terrain3D {
   private getNearSatLruCapacity(): number {
     if (this.graphicsPreset === 'low') return NEAR_SAT_LRU_CAPACITY_LOW;
     if (this.graphicsPreset === 'medium') return NEAR_SAT_LRU_CAPACITY_MEDIUM;
+    if (this.graphicsPreset === 'ultra') return NEAR_SAT_LRU_CAPACITY_ULTRA;
     return NEAR_SAT_LRU_CAPACITY_HIGH;
   }
 
@@ -1928,7 +1933,9 @@ export class Terrain3D {
     this.visTick++;
     this.lastVisUpdateMs = getNowMs();
 
-    const drawScale = getGraphicsPresetConfig(this.graphicsPreset).drawDistanceScale;
+    const presetCfg = getGraphicsPresetConfig(this.graphicsPreset);
+    const drawScale = presetCfg.drawDistanceScale;
+    const extraLookaheadM = presetCfg.extraSatLookaheadChunks * NEAR_CHUNK_SIZE_M;
     const hasFwd =
       typeof cameraFwdX === 'number' &&
       typeof cameraFwdZ === 'number' &&
@@ -1938,12 +1945,18 @@ export class Terrain3D {
     const useDirectionalCull = fwdLen > 1e-4;
     const fx = useDirectionalCull ? cameraFwdX! / fwdLen : 0;
     const fz = useDirectionalCull ? cameraFwdZ! / fwdLen : 0;
-    const minAlong = -(NEAR_CHUNK_CULL_BEHIND_M * drawScale + NEAR_CHUNK_HALF_DIAG_M);
-    const maxAlong = NEAR_CHUNK_CULL_AHEAD_M * drawScale + NEAR_CHUNK_HALF_DIAG_M;
+    this.lastHasCameraFwd = useDirectionalCull;
+    this.lastCameraFwdX = fx;
+    this.lastCameraFwdZ = fz;
+    const minAlong = -(NEAR_CHUNK_CULL_BEHIND_M * Math.min(1.0, drawScale) + NEAR_CHUNK_HALF_DIAG_M);
+    const maxAlong = NEAR_CHUNK_CULL_AHEAD_M * drawScale + extraLookaheadM + NEAR_CHUNK_HALF_DIAG_M;
     const nearLatLimit = NEAR_CHUNK_CULL_LATERAL_M * drawScale + NEAR_CHUNK_HALF_DIAG_M;
     const maxLatSq = nearLatLimit * nearLatLimit;
     const nearRadiusSq =
-      (NEAR_CHUNK_CULL_RADIUS_M * drawScale) * (NEAR_CHUNK_CULL_RADIUS_M * drawScale);
+      (NEAR_CHUNK_CULL_RADIUS_M * drawScale + extraLookaheadM) *
+      (NEAR_CHUNK_CULL_RADIUS_M * drawScale + extraLookaheadM);
+    const nearSatStreamR = NEAR_SAT_STREAM_RADIUS_M + extraLookaheadM;
+    const nearSatStreamRSq = nearSatStreamR * nearSatStreamR;
 
     const scaledFarBase = FAR_CHUNK_CULL_RADIUS_M * drawScale;
     const effectiveFarCullR =
@@ -1967,7 +1980,7 @@ export class Terrain3D {
         visible = distSq <= nearRadiusSq;
       }
       chunk.mesh.visible = visible;
-      if (visible && distSq <= NEAR_SAT_STREAM_RADIUS_SQ) {
+      if (visible && distSq <= nearSatStreamRSq) {
         chunk.lastUsedTick = this.visTick;
         const needsSatInMode =
           this.terrainColorMode === 'satellite' || this.terrainColorMode === 'blended';
@@ -2567,11 +2580,16 @@ export class Terrain3D {
         const camX = this.lastCameraX;
         const camZ = this.lastCameraZ;
 
-        // Priority 1: Immediate foreground Tier 1 chunks within 1.8km of camera so nearby ground bakes at full Z=14 first
+        const extraLookaheadM =
+          getGraphicsPresetConfig(this.graphicsPreset).extraSatLookaheadChunks * NEAR_CHUNK_SIZE_M;
+        const immR = NEAR_SAT_IMMEDIATE_RADIUS_M + extraLookaheadM;
+        const streamR = NEAR_SAT_STREAM_RADIUS_M + extraLookaheadM;
+
+        // Priority 1: Immediate foreground Tier 1 chunks ahead of camera so nearby ground bakes at full Z=14 first
         const immediateNear = this.collectNearSatCandidates(
           camX,
           camZ,
-          NEAR_SAT_IMMEDIATE_RADIUS_SQ
+          immR * immR
         );
         if (immediateNear.length > 0) {
           await this.processNearSatBatch(sessionToken, immediateNear, spline, stylization);
@@ -2592,8 +2610,8 @@ export class Terrain3D {
           continue;
         }
 
-        // Priority 3: Remaining high-res Z=14 Tier 1 chunks within 5.5km of active camera
-        const nearCands = this.collectNearSatCandidates(camX, camZ, NEAR_SAT_STREAM_RADIUS_SQ);
+        // Priority 3: Remaining high-res Z=14 Tier 1 chunks within stream lookahead radius
+        const nearCands = this.collectNearSatCandidates(camX, camZ, streamR * streamR);
         if (nearCands.length > 0) {
           await this.processNearSatBatch(sessionToken, nearCands, spline, stylization);
           if (this.isSessionStale(sessionToken)) return;
@@ -2656,6 +2674,9 @@ export class Terrain3D {
     if (getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear <= 0) {
       return [];
     }
+    const useFwd = this.lastHasCameraFwd;
+    const fx = this.lastCameraFwdX;
+    const fz = this.lastCameraFwdZ;
     const out: Array<{ chunk: NearChunkRuntime; distSq: number }> = [];
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
@@ -2664,7 +2685,12 @@ export class Terrain3D {
       const dz = chunk.centerZ - camZ;
       const distSq = dx * dx + dz * dz;
       if (distSq <= maxDistSq) {
-        out.push({ chunk, distSq });
+        // Strongly prioritize chunks ahead of camera look direction (~80% forward bias);
+        // penalize chunks strictly behind (>80m) so road-ahead chunks finish baking first
+        const along = useFwd ? dx * fx + dz * fz : 0;
+        const behindPenaltySq = useFwd && along < -(NEAR_CHUNK_HALF_DIAG_M + 80) ? 4.0 : 1.0;
+        const fwdBonus = useFwd && along > 0 ? 0.65 : 1.0;
+        out.push({ chunk, distSq: distSq * behindPenaltySq * fwdBonus });
       }
     }
     out.sort((a, b) => a.distSq - b.distSq);
@@ -2960,7 +2986,10 @@ export class Terrain3D {
         const liveDz = chunk.centerZ - this.lastCameraZ;
         const liveDistSq = liveDx * liveDx + liveDz * liveDz;
         // Abort stale near chunk immediately if camera has moved out of streaming range
-        if (liveDistSq > NEAR_SAT_STREAM_RADIUS_SQ * 1.44) {
+        const extraLookaheadM =
+          getGraphicsPresetConfig(this.graphicsPreset).extraSatLookaheadChunks * NEAR_CHUNK_SIZE_M;
+        const abortStreamR = NEAR_SAT_STREAM_RADIUS_M + extraLookaheadM;
+        if (liveDistSq > abortStreamR * abortStreamR * 1.44) {
           chunk.satState = chunk.satTexture ? 'overview' : 'idle';
           continue;
         }

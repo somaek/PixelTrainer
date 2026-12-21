@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type GraphicsPresetTier = 'high' | 'medium' | 'low';
+export type GraphicsPresetTier = 'low' | 'medium' | 'high' | 'ultra';
 
 export type SkyCloudQuality3D = 'full' | 'simplified' | 'flat';
 
@@ -26,6 +26,14 @@ export interface GraphicsPresetConfig {
   readonly sceneryDensityScale: number;
   /** Near/midground roadside clutter retention (`0..1`). */
   readonly clutterDensityScale: number;
+  /** Roadside grass smooth height/size fade start distance (meters). */
+  readonly grassFadeStartM: number;
+  /** Roadside grass smooth height/size fade end cutoff distance (meters). */
+  readonly grassFadeEndM: number;
+  /** Distance threshold where 250m forest chunks switch from hero trees to 18-tri LOD silhouettes. */
+  readonly treeHeroLodDistM: number;
+  /** Extra 480m near-satellite/terrain chunks to pre-bake ahead of the High lookahead window. */
+  readonly extraSatLookaheadChunks: number;
   readonly cloudQuality: SkyCloudQuality3D;
   readonly terrainSatMaxResNear: number;
   readonly terrainSatMaxResFar: number;
@@ -41,52 +49,6 @@ export interface GraphicsPresetConfig {
 }
 
 export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> = {
-  high: {
-    tier: 'high',
-    label: 'High',
-    shortLabel: 'High',
-    description: '1.5x DPR cap, 1024px shadows, full scenery & 24 name tags',
-    maxPixelRatio: 1.5,
-    sceneryDrawDistanceM: 5200,
-    drawDistanceScale: 1.0,
-    fogDensityScale: 1.0,
-    sceneryDensityScale: 1.0,
-    clutterDensityScale: 1.0,
-    cloudQuality: 'full',
-    terrainSatMaxResNear: 512,
-    terrainSatMaxResFar: 768,
-    terrainNearDetailEnabled: true,
-    terrainMaxAnisotropy: 4,
-    skipDistantWheelSpin: false,
-    shadowsEnabled: true,
-    shadowMapSize: 1024,
-    shadowFrustumHalfExtentM: 30,
-    maxVisibleNameTags: 24,
-    antialias: true,
-  },
-  medium: {
-    tier: 'medium',
-    label: 'Med',
-    shortLabel: 'Med',
-    description: '1.25x DPR cap, 512px shadows, 70% scenery & 14 name tags',
-    maxPixelRatio: 1.25,
-    sceneryDrawDistanceM: 3640,
-    drawDistanceScale: 0.7,
-    fogDensityScale: 1.38,
-    sceneryDensityScale: 0.55,
-    clutterDensityScale: 0.55,
-    cloudQuality: 'simplified',
-    terrainSatMaxResNear: 256,
-    terrainSatMaxResFar: 512,
-    terrainNearDetailEnabled: true,
-    terrainMaxAnisotropy: 2,
-    skipDistantWheelSpin: false,
-    shadowsEnabled: true,
-    shadowMapSize: 512,
-    shadowFrustumHalfExtentM: 24,
-    maxVisibleNameTags: 14,
-    antialias: true,
-  },
   low: {
     tier: 'low',
     label: 'Low',
@@ -98,6 +60,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     fogDensityScale: 1.95,
     sceneryDensityScale: 0.22,
     clutterDensityScale: 0.22,
+    grassFadeStartM: 40,
+    grassFadeEndM: 58,
+    treeHeroLodDistM: 110,
+    extraSatLookaheadChunks: 0,
     cloudQuality: 'flat',
     terrainSatMaxResNear: 0,
     terrainSatMaxResFar: 256,
@@ -110,16 +76,98 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     maxVisibleNameTags: 8,
     antialias: false,
   },
+  medium: {
+    tier: 'medium',
+    label: 'Med',
+    shortLabel: 'Med',
+    description: '1.25x DPR cap, 512px shadows, 70% scenery & 14 name tags',
+    maxPixelRatio: 1.25,
+    sceneryDrawDistanceM: 3640,
+    drawDistanceScale: 0.7,
+    fogDensityScale: 1.38,
+    sceneryDensityScale: 0.55,
+    clutterDensityScale: 0.55,
+    grassFadeStartM: 50,
+    grassFadeEndM: 70,
+    treeHeroLodDistM: 145,
+    extraSatLookaheadChunks: 0,
+    cloudQuality: 'simplified',
+    terrainSatMaxResNear: 256,
+    terrainSatMaxResFar: 512,
+    terrainNearDetailEnabled: true,
+    terrainMaxAnisotropy: 2,
+    skipDistantWheelSpin: false,
+    shadowsEnabled: true,
+    shadowMapSize: 512,
+    shadowFrustumHalfExtentM: 24,
+    maxVisibleNameTags: 14,
+    antialias: true,
+  },
+  high: {
+    tier: 'high',
+    label: 'High',
+    shortLabel: 'High',
+    description: '1.5x DPR cap, 1024px shadows, full scenery & 24 name tags',
+    maxPixelRatio: 1.5,
+    sceneryDrawDistanceM: 5200,
+    drawDistanceScale: 1.0,
+    fogDensityScale: 1.0,
+    sceneryDensityScale: 1.0,
+    clutterDensityScale: 1.0,
+    grassFadeStartM: 57,
+    grassFadeEndM: 72,
+    treeHeroLodDistM: 170,
+    extraSatLookaheadChunks: 0,
+    cloudQuality: 'full',
+    terrainSatMaxResNear: 512,
+    terrainSatMaxResFar: 768,
+    terrainNearDetailEnabled: true,
+    terrainMaxAnisotropy: 4,
+    skipDistantWheelSpin: false,
+    shadowsEnabled: true,
+    shadowMapSize: 1024,
+    shadowFrustumHalfExtentM: 30,
+    maxVisibleNameTags: 24,
+    antialias: true,
+  },
+  ultra: {
+    tier: 'ultra',
+    label: 'Ultra',
+    shortLabel: 'Ultra',
+    description: '1.5x DPR cap, 2048px shadows, 9km draw distance, 340m hero trees & 32 name tags',
+    maxPixelRatio: 1.5,
+    sceneryDrawDistanceM: 9000,
+    drawDistanceScale: 1.73,
+    fogDensityScale: 0.58,
+    sceneryDensityScale: 1.0,
+    clutterDensityScale: 1.0,
+    grassFadeStartM: 112,
+    grassFadeEndM: 140,
+    treeHeroLodDistM: 340,
+    extraSatLookaheadChunks: 3,
+    cloudQuality: 'full',
+    terrainSatMaxResNear: 512,
+    terrainSatMaxResFar: 1024,
+    terrainNearDetailEnabled: true,
+    terrainMaxAnisotropy: 8,
+    skipDistantWheelSpin: false,
+    shadowsEnabled: true,
+    shadowMapSize: 2048,
+    shadowFrustumHalfExtentM: 42,
+    maxVisibleNameTags: 32,
+    antialias: true,
+  },
 };
 
 export const GRAPHICS_PRESET_TIERS_ORDERED: readonly GraphicsPresetTier[] = [
-  'high',
-  'medium',
   'low',
+  'medium',
+  'high',
+  'ultra',
 ];
 
 export function isValidGraphicsPresetTier(value: unknown): value is GraphicsPresetTier {
-  return value === 'high' || value === 'medium' || value === 'low';
+  return value === 'low' || value === 'medium' || value === 'high' || value === 'ultra';
 }
 
 export function normalizeGraphicsPresetTier(value: unknown): GraphicsPresetTier {

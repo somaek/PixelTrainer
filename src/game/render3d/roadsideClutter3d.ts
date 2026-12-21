@@ -48,6 +48,7 @@ import {
 } from './terrainMeshBuilder.ts';
 import {
   AUSTRALIA_CREEKSIDE_BUSH_PALETTE,
+  attachDistanceDitherShader,
   attachFoliageWindShader,
   buildDesertScrubGeo,
   buildLayeredOutcropGeo,
@@ -96,12 +97,12 @@ const NEAR_WINDOW_BEHIND_M = 28;
 const NEAR_WINDOW_AHEAD_M = HERO_TREE_WINDOW_AHEAD_M;
 const NEAR_SLICE_RING_COUNT = 12; // Covers 240m (> 193m active near window) with zero aliasing
 
-// Ultra-near grass tufts & wildflowers capped tightly to ~74m with smooth 15m GPU scale-to-zero fade (57m..72m)
+// Ultra-near grass tufts & wildflowers: 57..72m on High (default), 112..140m on Ultra via live uniforms
 export const GRASS_WINDOW_AHEAD_M = 74;
 export const GRASS_FADE_START_M = 57;
 export const GRASS_FADE_END_M = 72;
-const GRASS_WINDOW_BEHIND_M = 16;
-const GRASS_SLICE_RING_COUNT = 6; // Covers 120m (> 90m active grass window) with zero aliasing
+const GRASS_WINDOW_BEHIND_M = 20;
+const GRASS_SLICE_RING_COUNT = 10; // Covers 200m (supports Ultra 140m ahead + 20-30m behind with zero aliasing)
 
 const INVALID_SLICE_ID = -2147483648;
 const TELEPORT_SLICE_JUMP_THRESHOLD = 10; // >200m jump populates synchronously (init/teleport)
@@ -1021,6 +1022,10 @@ export class RoadsideClutter3D {
   // Course-specific tree, post & scrub meshes (swapped cleanly when biome, region, or snowline changes)
   private readonly foliageTimeUniform = { value: 0 };
   private readonly cameraPosUniform = { value: new THREE.Vector3() };
+  private readonly grassFadeStartUniform = { value: GRASS_FADE_START_M };
+  private readonly grassFadeEndUniform = { value: GRASS_FADE_END_M };
+  private readonly farDitherStartUniform = { value: WINDOW_AHEAD_M - 35 };
+  private readonly farDitherEndUniform = { value: WINDOW_AHEAD_M - 5 };
   private treePrimaryMat: THREE.MeshLambertMaterial | null = null;
   private treeSecondaryMat: THREE.MeshLambertMaterial | null = null;
   private midgroundTreeMat: THREE.MeshLambertMaterial | null = null;
@@ -1167,8 +1172,8 @@ export class RoadsideClutter3D {
       swayStartY: 0.04,
       swayStrength: 0.85,
       cameraPosUniform: this.cameraPosUniform,
-      fadeStartM: GRASS_FADE_START_M,
-      fadeEndM: GRASS_FADE_END_M,
+      fadeStartUniform: this.grassFadeStartUniform,
+      fadeEndUniform: this.grassFadeEndUniform,
     });
     const grassGeom = createGrassTuftGeometry();
     this.materials.push(grassMat);
@@ -1230,6 +1235,13 @@ export class RoadsideClutter3D {
       flatShading: false,
       fog: true,
     });
+    attachDistanceDitherShader(
+      desertScrubMat,
+      this.cameraPosUniform,
+      this.farDitherStartUniform,
+      this.farDitherEndUniform,
+      'clutter-desert-scrub'
+    );
     this.materials.push(desertScrubMat);
 
     // 4. Rocks & cut-bank boulders
@@ -1239,6 +1251,13 @@ export class RoadsideClutter3D {
       flatShading: false,
       fog: true,
     });
+    attachDistanceDitherShader(
+      rockMat,
+      this.cameraPosUniform,
+      this.farDitherStartUniform,
+      this.farDitherEndUniform,
+      'clutter-rock'
+    );
     const rockGeom = createBoulderGeometry();
     this.materials.push(rockMat);
     this.geometries.push(rockGeom);
@@ -1251,6 +1270,13 @@ export class RoadsideClutter3D {
       flatShading: false,
       fog: true,
     });
+    attachDistanceDitherShader(
+      propMat,
+      this.cameraPosUniform,
+      this.farDitherStartUniform,
+      this.farDitherEndUniform,
+      'clutter-prop'
+    );
     this.materials.push(propMat);
 
     const railGeom = createGuardrailGeometry('metal');
@@ -1358,6 +1384,9 @@ export class RoadsideClutter3D {
       swayStartY: 2.2,
       swayStrength: 0.75,
       trunkUvBypass: true,
+      cameraPosUniform: this.cameraPosUniform,
+      ditherStartUniform: this.farDitherStartUniform,
+      ditherEndUniform: this.farDitherEndUniform,
     });
     this.midgroundTreeMat = midgroundTreeMat;
     this.materials.push(midgroundTreeMat);
@@ -1762,6 +1791,9 @@ export class RoadsideClutter3D {
   }
 
   public setGraphicsPreset(tier: GraphicsPresetTier): void {
+    const cfg = getGraphicsPresetConfig(tier);
+    this.grassFadeStartUniform.value = cfg.grassFadeStartM;
+    this.grassFadeEndUniform.value = cfg.grassFadeEndM;
     if (this.graphicsPreset === tier) return;
     this.graphicsPreset = tier;
     this.invalidateAllSlices();
@@ -1908,7 +1940,8 @@ export class RoadsideClutter3D {
     raceTime?: number,
     sceneryDrawDistanceM?: number,
     cameraPos?: THREE.Vector3,
-    cameraFrustum?: THREE.Frustum
+    cameraFrustum?: THREE.Frustum,
+    isRearView = false
   ): void {
     if (this.disposed || !this.spline || !this.terrain) return;
     if (typeof raceTime === 'number' && Number.isFinite(raceTime)) {
@@ -1924,19 +1957,30 @@ export class RoadsideClutter3D {
     if (this.maxValidSlice < this.minValidSlice) return;
 
     const qualityCfg = getGraphicsPresetConfig(this.graphicsPreset);
+    this.grassFadeStartUniform.value = qualityCfg.grassFadeStartM;
+    this.grassFadeEndUniform.value = qualityCfg.grassFadeEndM;
     const drawDistFactor =
       typeof sceneryDrawDistanceM === 'number' &&
       Number.isFinite(sceneryDrawDistanceM) &&
       sceneryDrawDistanceM > 0
         ? Math.min(1.0, sceneryDrawDistanceM / 2600)
         : 1.0;
-    const drawScale = Math.min(qualityCfg.drawDistanceScale, drawDistFactor);
-    const farBehind = WINDOW_BEHIND_M * drawScale;
-    const farAhead = WINDOW_AHEAD_M * drawScale;
-    const nearBehind = NEAR_WINDOW_BEHIND_M * drawScale;
-    const nearAhead = NEAR_WINDOW_AHEAD_M * drawScale;
-    const grassBehind = GRASS_WINDOW_BEHIND_M * drawScale;
-    const grassAhead = GRASS_WINDOW_AHEAD_M * drawScale;
+    const drawScale = Math.min(1.0, qualityCfg.drawDistanceScale, drawDistFactor);
+    const farBehindBase = Math.min(WINDOW_BEHIND_M, 80) * drawScale;
+    const farAheadBase = WINDOW_AHEAD_M * drawScale;
+    const farBehind = isRearView ? farAheadBase : farBehindBase;
+    const farAhead = isRearView ? farBehindBase : farAheadBase;
+    this.farDitherEndUniform.value = Math.max(60, farAheadBase - 5);
+    this.farDitherStartUniform.value = Math.max(30, this.farDitherEndUniform.value - 30);
+
+    const nearBehindBase = NEAR_WINDOW_BEHIND_M * drawScale;
+    const nearAheadBase = NEAR_WINDOW_AHEAD_M * drawScale;
+    const nearBehind = isRearView ? nearAheadBase : nearBehindBase;
+    const nearAhead = isRearView ? nearBehindBase : nearAheadBase;
+    const grassAheadBase = qualityCfg.grassFadeEndM + 4;
+    const grassBehindBase = Math.min(GRASS_WINDOW_BEHIND_M, Math.max(16, GRASS_WINDOW_BEHIND_M * drawScale));
+    const grassBehind = isRearView ? grassAheadBase : grassBehindBase;
+    const grassAhead = isRearView ? grassBehindBase : grassAheadBase;
 
     const camSlice = Math.floor(cameraDistM / SLICE_LEN_M);
     const rawMinFar = Math.floor((cameraDistM - farBehind) / SLICE_LEN_M);

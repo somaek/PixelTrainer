@@ -124,18 +124,42 @@ test('graphicsPresets defines high, medium, and low tiers with DPR caps, shadows
   saveGraphicsPresetPreference('low', mockStorage);
   assert.equal(loadGraphicsPresetPreference(mockStorage), 'low');
 
-  // Normalizes legacy 'full' tier to 'high'
+  saveGraphicsPresetPreference('ultra', mockStorage);
+  assert.equal(backing.get(GRAPHICS_PRESET_STORAGE_KEY), 'ultra');
+  assert.equal(loadGraphicsPresetPreference(mockStorage), 'ultra');
+
+  // Normalizes legacy 'full' tier to 'high' and preserves 'ultra'
   assert.equal(normalizeGraphicsPresetTier('full'), 'high');
   assert.equal(normalizeGraphicsPresetTier('medium'), 'medium');
   assert.equal(normalizeGraphicsPresetTier('low'), 'low');
+  assert.equal(normalizeGraphicsPresetTier('ultra'), 'ultra');
 
   // DPR caps: min(devicePixelRatio, preset.maxPixelRatio)
+  assert.equal(computePresetPixelRatio('ultra', 2.0), 1.5);
   assert.equal(computePresetPixelRatio('high', 2.0), 1.5);
   assert.equal(computePresetPixelRatio('high', 1.0), 1.0);
   assert.equal(computePresetPixelRatio('medium', 2.0), 1.25);
   assert.equal(computePresetPixelRatio('low', 2.0), 1.0);
 
-  // Unified High / Med / Low contracts
+  // Unified Low / Med / High / Ultra contracts
+  assert.equal(GRAPHICS_PRESETS.ultra.shadowsEnabled, true);
+  assert.equal(GRAPHICS_PRESETS.ultra.shadowMapSize, 2048);
+  assert.ok(GRAPHICS_PRESETS.ultra.shadowFrustumHalfExtentM > GRAPHICS_PRESETS.high.shadowFrustumHalfExtentM);
+  assert.ok(GRAPHICS_PRESETS.ultra.maxVisibleNameTags >= 28 && GRAPHICS_PRESETS.ultra.maxVisibleNameTags <= 32);
+  assert.ok(
+    GRAPHICS_PRESETS.ultra.sceneryDrawDistanceM >= GRAPHICS_PRESETS.high.sceneryDrawDistanceM * 1.6 &&
+      GRAPHICS_PRESETS.ultra.sceneryDrawDistanceM <= GRAPHICS_PRESETS.high.sceneryDrawDistanceM * 2.0
+  );
+  assert.ok(GRAPHICS_PRESETS.ultra.grassFadeEndM >= 120 && GRAPHICS_PRESETS.ultra.grassFadeEndM <= 150);
+  assert.ok(
+    GRAPHICS_PRESETS.ultra.grassFadeEndM - GRAPHICS_PRESETS.ultra.grassFadeStartM >= 25 &&
+      GRAPHICS_PRESETS.ultra.grassFadeEndM - GRAPHICS_PRESETS.ultra.grassFadeStartM <= 30
+  );
+  assert.ok(GRAPHICS_PRESETS.ultra.treeHeroLodDistM >= 300 && GRAPHICS_PRESETS.ultra.treeHeroLodDistM <= 400);
+  assert.ok(GRAPHICS_PRESETS.ultra.extraSatLookaheadChunks >= 2 && GRAPHICS_PRESETS.ultra.extraSatLookaheadChunks <= 3);
+  assert.equal(GRAPHICS_PRESETS.ultra.antialias, true);
+  assert.equal(GRAPHICS_PRESETS.ultra.cloudQuality, 'full');
+
   assert.equal(GRAPHICS_PRESETS.high.shadowsEnabled, true);
   assert.equal(GRAPHICS_PRESETS.high.shadowMapSize, 1024);
   assert.equal(GRAPHICS_PRESETS.high.maxVisibleNameTags, 24);
@@ -162,6 +186,7 @@ test('graphicsPresets defines high, medium, and low tiers with DPR caps, shadows
     45
   );
 
+  assert.equal(getGraphicsPresetConfig('ultra').tier, 'ultra');
   assert.equal(getGraphicsPresetConfig('high').tier, 'high');
   assert.equal(getGraphicsPresetConfig('medium').tier, 'medium');
   assert.equal(getGraphicsPresetConfig('low').tier, 'low');

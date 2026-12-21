@@ -269,7 +269,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                       {GRAPHICS_PRESETS[graphicsPreset].label} ({GRAPHICS_PRESETS[graphicsPreset].maxPixelRatio}x DPR)
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-1" data-testid="pause-graphics-quality-group">
+                  <div className="grid grid-cols-4 gap-1" data-testid="pause-graphics-quality-group">
                     {GRAPHICS_PRESET_TIERS_ORDERED.map((tier) => {
                       const cfg = GRAPHICS_PRESETS[tier];
                       const active = graphicsPreset === tier;
