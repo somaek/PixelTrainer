@@ -119,6 +119,13 @@ import {
   stepNeutralPaceCar,
 } from './game/paceCar.ts';
 import {
+  createManualBrakeState,
+  mergeManualAndCornerBrake,
+  resetManualBrakeState,
+  stepManualFeatheredBrake,
+  type ManualBrakeState,
+} from './game/manualBraking.ts';
+import {
   GROUP_RIDE_DEFAULT_ORDER,
   GROUP_RIDE_PULL_DURATION_SEC,
   clampGroupRidePullDuration,
@@ -887,6 +894,7 @@ export default function App() {
   const [pacelineDebugEnabled, setPacelineDebugEnabled] = useState<boolean>(false);
   const pacelineDebugEnabledRef = useRef<boolean>(false);
   const corneringSolverRef = useRef<CorneringPhysicsSolver | null>(null);
+  const manualBrakeStateRef = useRef<ManualBrakeState>(createManualBrakeState());
   const [is3DRendererReady, setIs3DRendererReady] = useState<boolean>(false);
   const [hudToast, setHudToast] = useState<string | null>(null);
   const hudToastTimerRef = useRef<number | null>(null);
@@ -1711,6 +1719,7 @@ export default function App() {
     useState<BotErgHudSnapshot | null>(null);
   const resumeCareerMidRaceRef = useRef<(() => void) | null>(null);
   const resumeCareerStageRaceRef = useRef<(() => void) | null>(null);
+  const requestRideLaunchRef = useRef<((launch: PendingRideLaunch) => void) | null>(null);
   const [careerTrainingHudSnapshot, setCareerTrainingHudSnapshot] =
     useState<TrainingHudSnapshot | null>(null);
   const [careerDsHudSnapshot, setCareerDsHudSnapshot] =
@@ -5256,104 +5265,6 @@ export default function App() {
       const liveRoster = materializeWorldRoster(baseRoster, career.worldRosterOverlay, career);
       setEphemeralRosterOverride(tourDiv, liveRoster);
 
-      const refCp = resolveReferenceCpWatts({
-        smartTrainerMode: bleStateRef.current.trainerStatus === 'connected',
-        userPowerProfile: userPowerProfileRef.current,
-        riderCriticalPower: career.playerStats.criticalPower,
-      });
-      const initWorkoutSample = req.structuredWorkout
-        ? sampleStructuredWorkoutAtTime(req.structuredWorkout, 0, refCp, 100)
-        : null;
-      const band = getTrainingZoneBand(req.type);
-      const targetMinW = initWorkoutSample
-        ? Math.round(refCp * initWorkoutSample.bandMinPctCp)
-        : Math.round(refCp * band.minPctCp);
-      const targetMaxW = initWorkoutSample
-        ? Math.round(refCp * initWorkoutSample.bandMaxPctCp)
-        : Math.round(refCp * band.maxPctCp);
-
-      const useCompanionEscort = isCareerStructuredWorkoutSession(
-        req.type,
-        req.structuredWorkout
-      );
-      const canEnableErg = Boolean(
-        req.structuredWorkout &&
-          bleStateRef.current.trainerStatus === 'connected' &&
-          bleStateRef.current.supportsSimControl
-      );
-      const useBotErg =
-        req.type === 'z2_group' &&
-        !req.structuredWorkout &&
-        !canEnableErg &&
-        (req.botErgEnabled ?? true);
-      const botErgEnabledDefault = useBotErg;
-
-      const targetDurationSec = req.structuredWorkout
-        ? req.structuredWorkout.totalDurationSec
-        : Math.max(300, Math.round(req.durationMinutes * 60));
-      careerTrainingTrackerRef.current = createTrainingTrackerState({
-        type: req.type,
-        referenceCpWatts: refCp,
-        targetDurationSec,
-        goalMode: useCompanionEscort ? 'workout' : useBotErg ? 'bot_erg' : 'paceline',
-      });
-      careerDsTrackerRef.current = null;
-      if (useCompanionEscort) {
-        careerEscortStateRef.current = createWorkoutEscortState();
-        careerEscortModeRef.current = 'camp-escort';
-        setCareerEscortHudMode('camp-escort');
-      } else {
-        careerEscortStateRef.current = null;
-        careerEscortModeRef.current = null;
-        setCareerEscortHudMode(null);
-      }
-      if (useBotErg) {
-        const initBotState = createBotErgState({
-          referenceCpWatts: refCp,
-          enabled: botErgEnabledDefault,
-        });
-        careerBotErgStateRef.current = initBotState;
-        setCareerBotErgHudSnapshot(getBotErgHudSnapshot(initBotState));
-      } else {
-        careerBotErgStateRef.current = null;
-        setCareerBotErgHudSnapshot(null);
-      }
-      careerWorkoutBiasPctRef.current = 100;
-      setCareerWorkoutBiasPct(100);
-      careerWorkoutSampleRef.current = initWorkoutSample;
-      setCareerWorkoutHudSample(initWorkoutSample);
-      careerWorkoutErgEnabledRef.current = canEnableErg;
-      setCareerWorkoutErgEnabled(canEnableErg);
-      if (canEnableErg && initWorkoutSample) {
-        careerWorkoutLastStepIdxRef.current = initWorkoutSample.activeStep?.index ?? -1;
-        careerWorkoutLastErgWattsRef.current = initWorkoutSample.targetWatts;
-        careerWorkoutLastErgSentMsRef.current = performance.now();
-        void bluetoothCyclingManager.sendTargetPower(initWorkoutSample.targetWatts);
-      } else {
-        careerWorkoutLastStepIdxRef.current = -1;
-        careerWorkoutLastErgWattsRef.current = null;
-        careerWorkoutLastErgSentMsRef.current = 0;
-        void bluetoothCyclingManager.exitErgMode();
-      }
-      activeCareerSessionRef.current = {
-        kind: 'training',
-        slotIndex: slotIdx,
-        eventId: req.targetEventId,
-        type: req.type,
-        targetDurationMin: req.durationMinutes,
-        rodeWithTeamLeader: req.rodeWithTeamLeader,
-        referenceCpWatts: refCp,
-        targetMinW,
-        targetMaxW,
-        structuredWorkout: req.structuredWorkout,
-        grantReconBuff: req.grantReconBuff,
-        useCompanionEscort,
-        botErgEnabledDefault,
-        useBotErgRacePack: useBotErg,
-      };
-      setCareerTrainingHudSnapshot(getTrainingHudSnapshot(careerTrainingTrackerRef.current));
-      setCareerDsHudSnapshot(null);
-
       const teammates = liveRoster
         .filter((r) => r.team === career.currentTeam && r.id !== career.playerRiderId)
         .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
@@ -5371,17 +5282,30 @@ export default function App() {
         trainingStyle: req.type === 'chaingang' ? 'chaingang' : 'paceline',
       };
 
+      // Defer session refs, workout trackers, CP/ERG calculation, and bot-ERG setup until
+      // executePendingRideLaunch so any smart trainer paired at the start line takes effect live.
       setIsCareerHubOpen(false);
-      startGame({
+      requestRideLaunchRef.current?.({
+        kind: 'career-training',
+        slotIndex: slotIdx,
         playerRiderId: career.playerRiderId,
+        riderCriticalPower: career.playerStats.criticalPower,
         route: routeToUse,
         pelotonSize: riderIds.length,
-        makeup: 'group-ride',
         difficulty,
+        division: tourDiv,
         groupRideSelection: groupSel,
+        trainingType: req.type,
+        durationMinutes: req.durationMinutes,
+        rodeWithTeamLeader: req.rodeWithTeamLeader,
+        targetEventId: req.targetEventId,
+        structuredWorkout: req.structuredWorkout,
+        grantReconBuff: req.grantReconBuff,
+        botErgEnabled: req.botErgEnabled,
+        returnTo: 'career-hub',
       });
     },
-    [activeRoute, difficulty, startGame]
+    [activeRoute, difficulty]
   );
 
   const handleLaunchCareerRace = useCallback(
@@ -5658,40 +5582,34 @@ export default function App() {
             ? racePlan.secondaryLeaderId
             : selectedDayTeammates[0]?.id;
 
-      careerTrainingTrackerRef.current = null;
-      careerEscortStateRef.current = null;
-      careerEscortModeRef.current = null;
-      setCareerEscortHudMode(null);
-      careerBotErgStateRef.current = null;
-      setCareerBotErgHudSnapshot(null);
-      careerDsTrackerRef.current = createDsExecutionTracker({
-        role: item.assignedRole,
-        stageJob,
-        referenceCpWatts: effectiveCareer.playerStats.criticalPower,
-        referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
-        protectedLeaderId: dayProtectedLeaderId,
-      });
-      activeCareerSessionRef.current = {
-        kind: 'race',
-        slotIndex: slotIdx,
-        scheduleItem: item,
-        competitionMultiplier: item.tier === 1 ? 2 : item.tier === 2 ? 1.5 : 1,
-        preRaceRatingRank: Math.min(fieldSize, preRaceRatingRank),
-        fieldSize,
-        expectedRank,
-        isStageRace: false,
-      };
-      setCareerTrainingHudSnapshot(null);
-      setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
+      const competitionMultiplier: 1 | 1.5 | 2 | 4 =
+        item.tier === 1 ? 2 : item.tier === 2 ? 1.5 : 1;
+      const clampedPreRaceRank = Math.min(fieldSize, preRaceRatingRank);
 
+      // Defer session refs and DS execution tracker until executePendingRideLaunch so backing out
+      // of Start-Line Bluetooth Pairing leaves zero stale Career race state.
       setIsCareerHubOpen(false);
       if (item.kind === 'nationals') {
-        startGame({
+        requestRideLaunchRef.current?.({
+          kind: 'career-single-day-race',
+          slotIndex: slotIdx,
+          scheduleItem: item,
           playerRiderId: career.playerRiderId,
           route: routeToUse,
           pelotonSize: Math.min(36, liveRoster.length),
           makeup: 'national-championships',
           difficulty,
+          division: tourDiv,
+          competitionMultiplier,
+          preRaceRatingRank: clampedPreRaceRank,
+          fieldSize,
+          expectedRank,
+          stageJob,
+          protectedLeaderId: dayProtectedLeaderId,
+          referenceCpWatts: effectiveCareer.playerStats.criticalPower,
+          referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
+          reconBuffActive: Boolean(item.reconBuffActive),
+          returnTo: 'career-hub',
         });
       } else if (item.kind === 'worlds') {
         const wSel = buildDefaultWorldChampionshipsTeamSelection(
@@ -5699,13 +5617,27 @@ export default function App() {
           tourDiv,
           60
         );
-        startGame({
+        requestRideLaunchRef.current?.({
+          kind: 'career-single-day-race',
+          slotIndex: slotIdx,
+          scheduleItem: item,
           playerRiderId: career.playerRiderId,
           route: routeToUse,
           pelotonSize: 60,
           makeup: 'world-championships',
           difficulty,
+          division: tourDiv,
           customTeamSelection: wSel,
+          competitionMultiplier,
+          preRaceRatingRank: clampedPreRaceRank,
+          fieldSize,
+          expectedRank,
+          stageJob,
+          protectedLeaderId: dayProtectedLeaderId,
+          referenceCpWatts: effectiveCareer.playerStats.criticalPower,
+          referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
+          reconBuffActive: Boolean(item.reconBuffActive),
+          returnTo: 'career-hub',
         });
       } else {
         const orderedSquadIds =
@@ -5736,18 +5668,32 @@ export default function App() {
         } else {
           jobs[career.playerRiderId] = 'win-stage';
         }
-        startGame({
+        requestRideLaunchRef.current?.({
+          kind: 'career-single-day-race',
+          slotIndex: slotIdx,
+          scheduleItem: item,
           playerRiderId: career.playerRiderId,
           route: routeToUse,
           pelotonSize: 72,
           makeup: 'team',
           difficulty,
+          division: tourDiv,
           customTeamSelection: tSel,
           stageJobs: jobs,
+          competitionMultiplier,
+          preRaceRatingRank: clampedPreRaceRank,
+          fieldSize,
+          expectedRank,
+          stageJob,
+          protectedLeaderId: dayProtectedLeaderId,
+          referenceCpWatts: effectiveCareer.playerStats.criticalPower,
+          referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
+          reconBuffActive: Boolean(item.reconBuffActive),
+          returnTo: 'career-hub',
         });
       }
     },
-    [activeRoute, difficulty, startGame, openTourStageBriefing, savedRoutes, savedCustomTours]
+    [activeRoute, difficulty, openTourStageBriefing, savedRoutes, savedCustomTours]
   );
 
   const handleSelectSeasonSlot = useCallback(
@@ -6287,9 +6233,169 @@ export default function App() {
           executeResumeSingleRide(alignedRide);
           return;
         }
+        case 'career-training': {
+          const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
+          if (stale) return;
+
+          // Re-read live Bluetooth trainer state after Start-Line Pairing so ERG mode,
+          // reference CP, workout watt bands, and bot-ERG reflect any newly paired trainer.
+          const isTrainerConnected = bleStateRef.current.trainerStatus === 'connected';
+          const refCp = resolveReferenceCpWatts({
+            smartTrainerMode: isTrainerConnected,
+            userPowerProfile: userPowerProfileRef.current,
+            riderCriticalPower: launch.riderCriticalPower,
+          });
+          const initWorkoutSample = launch.structuredWorkout
+            ? sampleStructuredWorkoutAtTime(launch.structuredWorkout, 0, refCp, 100)
+            : null;
+          const band = getTrainingZoneBand(launch.trainingType);
+          const targetMinW = initWorkoutSample
+            ? Math.round(refCp * initWorkoutSample.bandMinPctCp)
+            : Math.round(refCp * band.minPctCp);
+          const targetMaxW = initWorkoutSample
+            ? Math.round(refCp * initWorkoutSample.bandMaxPctCp)
+            : Math.round(refCp * band.maxPctCp);
+
+          const useCompanionEscort = isCareerStructuredWorkoutSession(
+            launch.trainingType,
+            launch.structuredWorkout
+          );
+          const canEnableErg = Boolean(
+            launch.structuredWorkout &&
+              isTrainerConnected &&
+              bleStateRef.current.supportsSimControl
+          );
+          const useBotErg =
+            launch.trainingType === 'z2_group' &&
+            !launch.structuredWorkout &&
+            !canEnableErg &&
+            (launch.botErgEnabled ?? true);
+          const botErgEnabledDefault = useBotErg;
+
+          const targetDurationSec = launch.structuredWorkout
+            ? launch.structuredWorkout.totalDurationSec
+            : Math.max(300, Math.round(launch.durationMinutes * 60));
+          careerTrainingTrackerRef.current = createTrainingTrackerState({
+            type: launch.trainingType,
+            referenceCpWatts: refCp,
+            targetDurationSec,
+            goalMode: useCompanionEscort ? 'workout' : useBotErg ? 'bot_erg' : 'paceline',
+          });
+          careerDsTrackerRef.current = null;
+          if (useCompanionEscort) {
+            careerEscortStateRef.current = createWorkoutEscortState();
+            careerEscortModeRef.current = 'camp-escort';
+            setCareerEscortHudMode('camp-escort');
+          } else {
+            careerEscortStateRef.current = null;
+            careerEscortModeRef.current = null;
+            setCareerEscortHudMode(null);
+          }
+          if (useBotErg) {
+            const initBotState = createBotErgState({
+              referenceCpWatts: refCp,
+              enabled: botErgEnabledDefault,
+            });
+            careerBotErgStateRef.current = initBotState;
+            setCareerBotErgHudSnapshot(getBotErgHudSnapshot(initBotState));
+          } else {
+            careerBotErgStateRef.current = null;
+            setCareerBotErgHudSnapshot(null);
+          }
+          careerWorkoutBiasPctRef.current = 100;
+          setCareerWorkoutBiasPct(100);
+          careerWorkoutSampleRef.current = initWorkoutSample;
+          setCareerWorkoutHudSample(initWorkoutSample);
+          careerWorkoutErgEnabledRef.current = canEnableErg;
+          setCareerWorkoutErgEnabled(canEnableErg);
+          if (canEnableErg && initWorkoutSample) {
+            careerWorkoutLastStepIdxRef.current = initWorkoutSample.activeStep?.index ?? -1;
+            careerWorkoutLastErgWattsRef.current = initWorkoutSample.targetWatts;
+            careerWorkoutLastErgSentMsRef.current = performance.now();
+            void bluetoothCyclingManager.sendTargetPower(initWorkoutSample.targetWatts);
+          } else {
+            careerWorkoutLastStepIdxRef.current = -1;
+            careerWorkoutLastErgWattsRef.current = null;
+            careerWorkoutLastErgSentMsRef.current = 0;
+            void bluetoothCyclingManager.exitErgMode();
+          }
+          activeCareerSessionRef.current = {
+            kind: 'training',
+            slotIndex: launch.slotIndex,
+            eventId: launch.targetEventId,
+            type: launch.trainingType,
+            targetDurationMin: launch.durationMinutes,
+            rodeWithTeamLeader: launch.rodeWithTeamLeader,
+            referenceCpWatts: refCp,
+            targetMinW,
+            targetMaxW,
+            structuredWorkout: launch.structuredWorkout,
+            grantReconBuff: launch.grantReconBuff,
+            useCompanionEscort,
+            botErgEnabledDefault,
+            useBotErgRacePack: useBotErg,
+          };
+          setCareerTrainingHudSnapshot(getTrainingHudSnapshot(careerTrainingTrackerRef.current));
+          setCareerDsHudSnapshot(null);
+
+          startGame({
+            playerRiderId: launch.playerRiderId,
+            route: alignedRoute,
+            pelotonSize: launch.pelotonSize,
+            makeup: 'group-ride',
+            difficulty: launch.difficulty,
+            groupRideSelection: launch.groupRideSelection,
+          });
+          return;
+        }
+        case 'career-single-day-race': {
+          const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
+          if (stale) return;
+          const careerSlot =
+            careerSlotsRef.current[launch.slotIndex] ?? loadCareerSlots()[launch.slotIndex];
+          if (careerSlot) {
+            hydrateCareerEphemeralRoster(careerSlot, launch.reconBuffActive);
+          }
+          careerTrainingTrackerRef.current = null;
+          careerEscortStateRef.current = null;
+          careerEscortModeRef.current = null;
+          setCareerEscortHudMode(null);
+          careerBotErgStateRef.current = null;
+          setCareerBotErgHudSnapshot(null);
+          careerDsTrackerRef.current = createDsExecutionTracker({
+            role: launch.scheduleItem.assignedRole,
+            stageJob: launch.stageJob,
+            referenceCpWatts: launch.referenceCpWatts,
+            referenceMaxSprintWatts: launch.referenceMaxSprintWatts,
+            protectedLeaderId: launch.protectedLeaderId,
+          });
+          activeCareerSessionRef.current = {
+            kind: 'race',
+            slotIndex: launch.slotIndex,
+            scheduleItem: launch.scheduleItem,
+            competitionMultiplier: launch.competitionMultiplier,
+            preRaceRatingRank: launch.preRaceRatingRank,
+            fieldSize: launch.fieldSize,
+            expectedRank: launch.expectedRank,
+            isStageRace: false,
+          };
+          setCareerTrainingHudSnapshot(null);
+          setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
+
+          startGame({
+            playerRiderId: launch.playerRiderId,
+            route: alignedRoute,
+            pelotonSize: launch.pelotonSize,
+            makeup: launch.makeup,
+            difficulty: launch.difficulty,
+            customTeamSelection: launch.customTeamSelection,
+            stageJobs: launch.stageJobs,
+          });
+          return;
+        }
       }
     },
-    [prepareRouteWithDem, startGame, launchTourStage, executeResumeSingleRide]
+    [prepareRouteWithDem, startGame, launchTourStage, executeResumeSingleRide, hydrateCareerEphemeralRoster]
   );
 
   const requestRideLaunch = useCallback(
@@ -6308,6 +6414,8 @@ export default function App() {
     },
     [briefingContext, executePendingRideLaunch]
   );
+
+  requestRideLaunchRef.current = requestRideLaunch;
 
   const handleResumeCareerStageRace = useCallback(() => {
     const slotIdx = activeCareerSlotIndexRef.current;
@@ -7586,6 +7694,19 @@ export default function App() {
           threeRendererRef.current?.setLookBack(true);
         }
       } else if (
+        e.code === 'KeyB' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        gameState === 'playing' &&
+        !hasSecondaryRaceModalOpen &&
+        !briefingContext
+      ) {
+        e.preventDefault();
+        if (!e.repeat) {
+          manualBrakeStateRef.current.isHeld = true;
+        }
+      } else if (
         e.code === 'KeyT' &&
         !e.metaKey &&
         !e.ctrlKey &&
@@ -7712,21 +7833,30 @@ export default function App() {
       if (e.key === 'ArrowDown' || e.code === 'ArrowDown') {
         threeRendererRef.current?.setLookBack(false);
       }
+      if (e.code === 'KeyB' || e.key === 'b' || e.key === 'B') {
+        resetManualBrakeState(manualBrakeStateRef.current);
+      }
     };
 
-    const clearLookBack = () => {
+    const clearHeldInputs = () => {
       threeRendererRef.current?.setLookBack(false);
+      resetManualBrakeState(manualBrakeStateRef.current);
     };
+
+    if (gameState !== 'playing' || hasSecondaryRaceModalOpen || Boolean(briefingContext)) {
+      resetManualBrakeState(manualBrakeStateRef.current);
+    }
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('blur', clearLookBack);
-    document.addEventListener('visibilitychange', clearLookBack);
+    window.addEventListener('blur', clearHeldInputs);
+    document.addEventListener('visibilitychange', clearHeldInputs);
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', clearLookBack);
-      document.removeEventListener('visibilitychange', clearLookBack);
+      window.removeEventListener('blur', clearHeldInputs);
+      document.removeEventListener('visibilitychange', clearHeldInputs);
+      resetManualBrakeState(manualBrakeStateRef.current);
     };
   }, [
     gameState,
@@ -8776,6 +8906,34 @@ export default function App() {
             corneringSolver.clearRiders(riders);
           }
 
+          // Merge hold-B progressive feathered manual braking with automatic corner braking
+          let manualPlayerBrakeDecelMps2 = 0;
+          for (let rIdx = 0; rIdx < riders.length; rIdx++) {
+            const r = riders[rIdx];
+            if (r.isPlayer) {
+              const manualBrake = stepManualFeatheredBrake(
+                manualBrakeStateRef.current,
+                simDt,
+                r.speed,
+                Boolean(r.hasFinished)
+              );
+              const mergedBrake = mergeManualAndCornerBrake({
+                cornerDecelMps2: corneringSolver.getBrakeDecelAt(rIdx),
+                cornerIntensity: r.brakeIntensity ?? 0,
+                cornerIsBraking: Boolean(r.isBraking),
+                manualBrake,
+              });
+              r.isBraking = mergedBrake.isBraking;
+              r.brakeIntensity = mergedBrake.brakeIntensity;
+              r.isManualBraking = manualBrake.isActive;
+              r.manualBrakeLevel = manualBrake.normalizedLevel;
+              manualPlayerBrakeDecelMps2 = manualBrake.decelMps2;
+            } else if (r.isManualBraking) {
+              r.isManualBraking = false;
+              r.manualBrakeLevel = 0;
+            }
+          }
+
           // Evaluate symmetric rear-of-pack Accordion Tax (with recent corner-braking double-penalty guard)
           updatePelotonAccordionTax(riders, simDt);
 
@@ -9482,6 +9640,9 @@ export default function App() {
             const isHairpin = currentSector.id === 's4' && rider.distance >= 30000 && rider.distance <= 31500;
             const roadCrr = getCrrForRoadType(currentSector.roadType);
             const cornerBrakeDecel = corneringSolver.getBrakeDecelAt(rIdx);
+            const effectiveBrakeDecel = rider.isPlayer
+              ? Math.max(cornerBrakeDecel, manualPlayerBrakeDecelMps2)
+              : cornerBrakeDecel;
             const effectivePropulsiveWatts = Math.max(0, rider.power - (rider.trafficPushTaxWatts ?? 0));
             const physStep = stepPhysics({
               speedMps: rider.speed,
@@ -9493,7 +9654,7 @@ export default function App() {
               posture: rider.posture,
               dtSeconds: simDt,
               crr: roadCrr,
-              brakeDecelMps2: cornerBrakeDecel,
+              brakeDecelMps2: effectiveBrakeDecel,
               accordionDragMultiplier: rider.accordionSurgeDragMultiplier,
             });
 
@@ -10241,6 +10402,13 @@ export default function App() {
                   !playerState.tetheredTeammateId &&
                   !playerState.hasFinished
               );
+              const isPlayerManualBraking = Boolean(
+                playerState.isManualBraking && !playerState.hasFinished
+              );
+              const manualBrakeLevel = Math.max(
+                0,
+                Math.min(1, playerState.manualBrakeLevel ?? 0)
+              );
               const boxedGovernedWatts = Math.round(
                 typeof playerState.physioPowerWatts === 'number' &&
                   Number.isFinite(playerState.physioPowerWatts)
@@ -10536,105 +10704,104 @@ export default function App() {
                     />
                   </div>
 
-                  {/* TOP-CENTER TRAINER TELEMETRY + BANNERS + RADIO */}
+                  {/* TOP-CENTER TRAINER TELEMETRY + FLANKING STATUS CARDS + BANNERS + RADIO */}
                   <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 max-w-[calc(100vw-562px)] sm:max-w-[calc(100vw-612px)]">
-                    <div
-                      data-testid="hud-player-telemetry"
-                      className="bg-slate-950/88 backdrop-blur-sm text-white font-mono px-3.5 py-1.5 border border-[#FFD700]/80 rounded-lg flex flex-col items-center gap-1 shadow-xl whitespace-nowrap tabular-nums"
-                    >
-                      {/* Row 1: Rider Output (SPD, PRO, YOU/W', HR, CAD) */}
+                    <div className="relative flex items-center justify-center">
+                      {/* Left Flanking Card: Exposed Outside Wind (zero-shift outside center HUD) */}
+                      {isPlayerInOutsideWind && (
+                        <div
+                          data-testid="hud-outside-wind-badge"
+                          title="Riding in the exposed outside passing lane — paying wind drag to filter or move up"
+                          className="absolute right-full mr-2 top-1/2 -translate-y-1/2 bg-slate-950/88 backdrop-blur-sm border border-sky-400/75 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
+                        >
+                          <span className="text-[10px] font-pixel text-sky-300 tracking-wide">
+                            WIND
+                          </span>
+                          <span className="text-[10px] font-mono font-semibold text-sky-100/90 mt-0.5">
+                            EXPOSED
+                          </span>
+                        </div>
+                      )}
+
                       <div
-                        data-testid="hud-telemetry-row-1"
-                        className="flex items-center justify-center gap-2 sm:gap-2.5 border-b border-white/15 pb-1 w-full"
+                        data-testid="hud-player-telemetry"
+                        className="bg-slate-950/88 backdrop-blur-sm text-white font-mono px-3.5 py-1.5 border border-[#FFD700]/80 rounded-lg flex flex-col items-center gap-1 shadow-xl whitespace-nowrap tabular-nums"
                       >
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-[10.5px] text-[#FFD700] font-pixel">SPD</span>
-                          <span className="text-[15px] lg:text-[17px] font-bold text-white leading-none">
-                            {speedKph}
-                          </span>
-                          <span className="text-[10.5px] text-slate-300">km/h</span>
-                        </div>
-                        <span className="text-white/25">|</span>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-[10.5px] text-[#FFD700] font-pixel">PRO</span>
-                          <span className="text-[16px] lg:text-[19px] font-extrabold text-[#FFD700] leading-none tracking-tight">
-                            {proWatts}W
-                          </span>
-                          <span className="text-[11px] text-slate-200 font-semibold">({proWkg})</span>
-                          {isPlayerBoxedIn && (
-                            <span
-                              data-testid="hud-boxed-in-badge"
-                              title={`Boxed in behind slower traffic — physiological W' burn governed to ${boxedGovernedWatts}W until lane opens`}
-                              className="ml-0.5 px-1 py-0.5 text-[9.5px] leading-none font-bold uppercase tracking-wide rounded bg-amber-500/20 border border-amber-400/70 text-amber-300"
-                            >
-                              BOXED IN · {boxedGovernedWatts}W
-                            </span>
-                          )}
-                        </div>
-                        <span className="text-white/25">|</span>
-                        {isBleTrainerLive ? (
+                        {/* Row 1: Rider Output (SPD, PRO, YOU/W', HR, CAD) */}
+                        <div
+                          data-testid="hud-telemetry-row-1"
+                          className="flex items-center justify-center gap-2 sm:gap-2.5 border-b border-white/15 pb-1 w-full"
+                        >
                           <div className="flex items-baseline gap-1">
-                            <span className="text-[10.5px] text-[#00E5FF] font-pixel">YOU</span>
-                            <span className="text-[16px] lg:text-[19px] font-extrabold text-[#00E5FF] leading-none tracking-tight">
-                              {realWatts}W
+                            <span className="text-[10.5px] text-[#FFD700] font-pixel">SPD</span>
+                            <span className="text-[15px] lg:text-[17px] font-bold text-white leading-none">
+                              {speedKph}
+                            </span>
+                            <span className="text-[10.5px] text-slate-300">km/h</span>
+                          </div>
+                          <span className="text-white/25">|</span>
+                          <div className="flex items-baseline gap-1">
+                            <span className="text-[10.5px] text-[#FFD700] font-pixel">PRO</span>
+                            <span className="text-[16px] lg:text-[19px] font-extrabold text-[#FFD700] leading-none tracking-tight">
+                              {proWatts}W
+                            </span>
+                            <span className="text-[11px] text-slate-200 font-semibold">({proWkg})</span>
+                          </div>
+                          <span className="text-white/25">|</span>
+                          {isBleTrainerLive ? (
+                            <div className="flex items-baseline gap-1">
+                              <span className="text-[10.5px] text-[#00E5FF] font-pixel">YOU</span>
+                              <span className="text-[16px] lg:text-[19px] font-extrabold text-[#00E5FF] leading-none tracking-tight">
+                                {realWatts}W
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="flex items-baseline gap-1" data-testid="hud-player-wprime">
+                              <span className="text-[10.5px] text-[#00E5FF] font-pixel">W&apos;</span>
+                              <span
+                                className={`text-[16px] lg:text-[19px] font-extrabold leading-none tracking-tight ${
+                                  playerWPrimePct <= 15
+                                    ? 'text-rose-400'
+                                    : playerWPrimePct <= 40
+                                    ? 'text-[#FFD700]'
+                                    : 'text-[#00E5FF]'
+                                }`}
+                              >
+                                {playerWPrimePct}%
+                              </span>
+                            </div>
+                          )}
+                          <span className="text-white/25">|</span>
+                          <div className="flex items-baseline gap-1">
+                            <span className="text-[10.5px] text-rose-400 font-pixel">HR</span>
+                            <span className="text-[15px] lg:text-[17px] font-bold text-rose-300 leading-none">
+                              {hrBpm}
                             </span>
                           </div>
-                        ) : (
-                          <div className="flex items-baseline gap-1" data-testid="hud-player-wprime">
-                            <span className="text-[10.5px] text-[#00E5FF] font-pixel">W&apos;</span>
+                          <span className="text-white/25">|</span>
+                          <div className="flex items-baseline gap-1">
+                            <span className="text-[10.5px] text-slate-300 font-pixel">CAD</span>
+                            <span className="text-[15px] lg:text-[17px] font-bold text-slate-100 leading-none">
+                              {cadRpm}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Row 2: Race & Course Info (DRAFT, GRADE, TO GO, LAP, POS) */}
+                        <div
+                          data-testid="hud-telemetry-row-2"
+                          className="flex items-center justify-center gap-2 sm:gap-2.5 pt-0.5 w-full"
+                        >
+                          <div className="flex items-baseline gap-1">
+                            <span className="text-[10.5px] text-emerald-400 font-pixel">DRAFT</span>
                             <span
-                              className={`text-[16px] lg:text-[19px] font-extrabold leading-none tracking-tight ${
-                                playerWPrimePct <= 15
-                                  ? 'text-rose-400'
-                                  : playerWPrimePct <= 40
-                                  ? 'text-[#FFD700]'
-                                  : 'text-[#00E5FF]'
+                              className={`text-[15px] lg:text-[16px] font-bold leading-none ${
+                                draftPct > 5 ? 'text-emerald-300' : 'text-slate-300'
                               }`}
                             >
-                              {playerWPrimePct}%
+                              -{draftPct}%
                             </span>
                           </div>
-                        )}
-                        <span className="text-white/25">|</span>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-[10.5px] text-rose-400 font-pixel">HR</span>
-                          <span className="text-[15px] lg:text-[17px] font-bold text-rose-300 leading-none">
-                            {hrBpm}
-                          </span>
-                        </div>
-                        <span className="text-white/25">|</span>
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-[10.5px] text-slate-300 font-pixel">CAD</span>
-                          <span className="text-[15px] lg:text-[17px] font-bold text-slate-100 leading-none">
-                            {cadRpm}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Row 2: Race & Course Info (DRAFT, GRADE, TO GO, LAP, POS) */}
-                      <div
-                        data-testid="hud-telemetry-row-2"
-                        className="flex items-center justify-center gap-2 sm:gap-2.5 pt-0.5 w-full"
-                      >
-                        <div className="flex items-baseline gap-1">
-                          <span className="text-[10.5px] text-emerald-400 font-pixel">DRAFT</span>
-                          <span
-                            className={`text-[15px] lg:text-[16px] font-bold leading-none ${
-                              draftPct > 5 ? 'text-emerald-300' : 'text-slate-300'
-                            }`}
-                          >
-                            -{draftPct}%
-                          </span>
-                          {isPlayerInOutsideWind && (
-                            <span
-                              data-testid="hud-outside-wind-badge"
-                              title="Riding in the exposed outside passing lane — paying wind drag to filter or move up"
-                              className="ml-0.5 px-1 py-0.5 text-[9.5px] leading-none font-bold uppercase tracking-wide rounded bg-sky-500/20 border border-sky-400/70 text-sky-300"
-                            >
-                              WIND
-                            </span>
-                          )}
-                        </div>
                         <span className="text-white/25">|</span>
                         <div className="flex items-baseline gap-1">
                           <span className="text-[10.5px] text-amber-400 font-pixel">GRADE</span>
@@ -10712,7 +10879,51 @@ export default function App() {
                             </div>
                           </>
                         )}
+                        </div>
                       </div>
+
+                      {/* Right Flanking Cards: Boxed In & Active Feathered Brake (zero-shift outside center HUD) */}
+                      {(isPlayerBoxedIn || isPlayerManualBraking) && (
+                        <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                          {isPlayerBoxedIn && (
+                            <div
+                              data-testid="hud-boxed-in-badge"
+                              title={`Boxed in behind slower traffic — physiological W' burn governed to ${boxedGovernedWatts}W until lane opens`}
+                              className="bg-slate-950/88 backdrop-blur-sm border border-amber-400/75 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
+                            >
+                              <span className="text-[10px] font-pixel text-amber-300 tracking-wide">
+                                BOXED IN
+                              </span>
+                              <span className="text-[11px] font-mono font-bold text-amber-100 mt-0.5">
+                                {boxedGovernedWatts}W
+                              </span>
+                            </div>
+                          )}
+                          {isPlayerManualBraking && (
+                            <div
+                              data-testid="hud-manual-brake-badge"
+                              title="Feathered brakes active (Hold B to ramp braking pressure, release to let off)"
+                              className="bg-slate-950/88 backdrop-blur-sm border border-rose-400/80 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
+                            >
+                              <span className="text-[10px] font-pixel text-rose-300 tracking-wide">
+                                BRAKE
+                              </span>
+                              <div className="flex items-center gap-0.5 mt-1" aria-hidden="true">
+                                {[0.15, 0.35, 0.55, 0.75, 0.92].map((threshold, segIdx) => (
+                                  <span
+                                    key={segIdx}
+                                    className={`w-2 h-1.5 rounded-[2px] transition-colors duration-75 ${
+                                      manualBrakeLevel >= threshold
+                                        ? 'bg-rose-400'
+                                        : 'bg-rose-950/90 border border-rose-400/25'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
 
                     {isGroupRideHud &&
@@ -12124,10 +12335,15 @@ export default function App() {
             ? seasonSlots[launchSeasonSlotIdx]
             : null;
         const launchFatigueState = (() => {
-          if (activeCareerSessionRef.current?.kind === 'race') {
+          const careerRaceSlotIdx =
+            activeCareerSessionRef.current?.kind === 'race'
+              ? activeCareerSessionRef.current.slotIndex
+              : pendingRideLaunch.kind === 'career-single-day-race'
+                ? pendingRideLaunch.slotIndex
+                : null;
+          if (careerRaceSlotIdx !== null) {
             const cSlot =
-              careerSlotsRef.current[activeCareerSessionRef.current.slotIndex] ??
-              careerSlots[activeCareerSessionRef.current.slotIndex];
+              careerSlotsRef.current[careerRaceSlotIdx] ?? careerSlots[careerRaceSlotIdx];
             if (cSlot) {
               return {
                 fatigue: cSlot.playerFatigue,

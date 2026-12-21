@@ -1979,7 +1979,11 @@ export function applyBlockedPowerGovernor(
     const isSprintingOrLaunching =
       isSprinting ||
       self.targetRole === 'attack';
+    const isDirectWattPlayer = Boolean(
+      self.isPlayer && (self.isTrainerControlled || self.controlMode === 'manual')
+    );
     const isCruisingDraftRider =
+      !isDirectWattPlayer &&
       (self.targetRole === 'draft' ||
         self.targetRole === 'recover' ||
         (self.isPlayer && self.targetRole === 'auto')) &&
@@ -2010,7 +2014,58 @@ export function applyBlockedPowerGovernor(
       slipMeta.timeSinceLastSlipSec += dt;
     }
     const prevSlipTimer = self.surgeSlipTimerSec ?? 0;
-    const nextSlipTimer = Math.max(0, prevSlipTimer - dt);
+    let nextSlipTimer = Math.max(0, prevSlipTimer - dt);
+    const manualSideActive = self.isPlayer && getEffectivePlayerLaneSide(self) !== null;
+    // Prevent mid-overtake snap-back into the blocker's wheel: while a surging human player is
+    // still clearing surgeSlipBlockerId and holding surging wattage, keep the passing lane active
+    // until they actually clear past the blocker or ease off the pedals.
+    if (
+      self.isPlayer &&
+      !isHumanAutoPassiveDraft &&
+      !manualSideActive &&
+      prevSlipTimer > 0 &&
+      (self.surgeSlipSide ?? 0) !== 0 &&
+      self.surgeSlipBlockerId
+    ) {
+      const holdSurplusW = self.isTrainerControlled
+        ? blockedCfg.surgeSlipMinSurplusTrainerW
+        : blockedCfg.surgeSlipMinSurplusManualW;
+      let slipBlocker: RiderState | null = null;
+      let slipBlockerDist = 0;
+      for (let j = rank + 1; j < n; j++) {
+        const bIdx = draft3DSortedIndices[j];
+        const dz = draft3DDistScratch[bIdx] - selfDist;
+        if (dz > 4.5) break;
+        if (riders[bIdx].id === self.surgeSlipBlockerId) {
+          slipBlocker = riders[bIdx];
+          slipBlockerDist = draft3DDistScratch[bIdx];
+          break;
+        }
+      }
+      if (!slipBlocker) {
+        for (let j = rank - 1; j >= 0; j--) {
+          const bIdx = draft3DSortedIndices[j];
+          const dz = selfDist - draft3DDistScratch[bIdx];
+          if (dz > 0.5) break;
+          if (riders[bIdx].id === self.surgeSlipBlockerId) {
+            slipBlocker = riders[bIdx];
+            slipBlockerDist = draft3DDistScratch[bIdx];
+            break;
+          }
+        }
+      }
+      if (slipBlocker && !slipBlocker.hasFinished) {
+        const dzToBlocker = slipBlockerDist - selfDist;
+        const blockerRefW = Number.isFinite(slipBlocker.power) ? slipBlocker.power : 0;
+        const stillSurgingPast =
+          desiredWatts >= blockerRefW + holdSurplusW ||
+          (self.speed > slipBlocker.speed + 0.12 &&
+            desiredWatts >= blockerRefW + holdSurplusW * 0.5);
+        if (dzToBlocker >= -0.35 && dzToBlocker <= 4.5 && stillSurgingPast) {
+          nextSlipTimer = Math.max(nextSlipTimer, 0.35);
+        }
+      }
+    }
     self.surgeSlipTimerSec = nextSlipTimer;
     if (nextSlipTimer > 0 && (self.surgeSlipSide ?? 0) !== 0) {
       slipMeta.lastSide = self.surgeSlipSide as -1 | 1;
@@ -2018,13 +2073,13 @@ export function applyBlockedPowerGovernor(
     }
     if (nextSlipTimer <= 0) {
       if (prevSlipTimer > 0 && !isSprinting && !isAttacking) {
-        slipMeta.cooldownSec = SURGE_SLIP_REARM_COOLDOWN_SEC;
+        slipMeta.cooldownSec = self.isPlayer
+          ? blockedCfg.surgeSlipPlayerRearmCooldownSec
+          : SURGE_SLIP_REARM_COOLDOWN_SEC;
       }
       self.surgeSlipSide = 0;
       self.surgeSlipBlockerId = null;
     }
-
-    const manualSideActive = self.isPlayer && getEffectivePlayerLaneSide(self) !== null;
     const isTrainAnchorAligning =
       self.sprintTrainStatus === 'FORMING_TRAIN' &&
       Boolean(self.sprintTrainAnchorId && self.sprintTrainAnchorId === self.id);
@@ -2036,11 +2091,25 @@ export function applyBlockedPowerGovernor(
       isActiveSprintTrainMember && (self.sprintTrainSlotIndex ?? -1) === 0;
 
     if (hasAvoidBlock && primaryBlockerId !== null) {
+      const playerSurplusAbovePrimaryW = desiredWatts - primaryMatchWatts;
+      const playerBreakoutSurplusW = self.isTrainerControlled
+        ? blockedCfg.surgeSlipMinSurplusTrainerW
+        : blockedCfg.surgeSlipMinSurplusManualW;
+      const isPlayerBreakingOut =
+        self.isPlayer &&
+        !isHumanAutoPassiveDraft &&
+        playerSurplusAbovePrimaryW >= playerBreakoutSurplusW;
       playerBlockedByTetheredMate = Boolean(
-        self.isPlayer && self.tetheredTeammateId && primaryBlockerId === self.tetheredTeammateId
+        self.isPlayer &&
+          self.tetheredTeammateId &&
+          primaryBlockerId === self.tetheredTeammateId
       );
-      const isHighSurplusEscape = desiredWatts - primaryMatchWatts >= 180;
-      const isPassiveFollowRole = !isActivePushIntent && !isSprintingOrLaunching && !isHighSurplusEscape;
+      const isHighSurplusEscape = playerSurplusAbovePrimaryW >= 180;
+      const isPassiveFollowRole =
+        !isActivePushIntent &&
+        !isSprintingOrLaunching &&
+        !isHighSurplusEscape &&
+        !isPlayerBreakingOut;
       blockedByOwnFollowTarget = Boolean(
         (primaryIsOwnTrainAhead && !isTrainAnchorAligning && !isSprintingOrLaunching && !isHighSurplusEscape) ||
           playerBlockedByTetheredMate ||
@@ -2177,7 +2246,8 @@ export function applyBlockedPowerGovernor(
             } else {
               const spaceLeft = selfLane + maxEscapeLane;
               const spaceRight = maxEscapeLane - selfLane;
-              chosenSide = spaceRight >= spaceLeft ? 1 : -1;
+              // Prefer the open left move-up channel on ties when adequate left clearance exists
+              chosenSide = spaceLeft >= 0.95 ? -1 : spaceRight >= spaceLeft ? 1 : -1;
             }
 
             const lockedSide: -1 | 0 | 1 =
@@ -2201,7 +2271,8 @@ export function applyBlockedPowerGovernor(
                 (lockedSide === -1 && leftOpen) || (lockedSide === 1 && rightOpen);
               if (lockedStillOpen) {
                 chosenSide = lockedSide;
-              } else {
+              } else if (!self.isPlayer) {
+                // For AI, avoid oscillating; for an actively surging human player, flip immediately to the open side!
                 canCommitSlip = false;
               }
             }
@@ -2543,7 +2614,7 @@ export function apply3DSoftWheelLockAndBlocking(
     self.wasSpeedCappedByLock = false;
     self.speedCapMatchWatts = undefined;
 
-    if (self.hasFinished) {
+    if (self.hasFinished || self.isManualBraking) {
       self.isWheelLocked3D = false;
       self.wheelLockLeaderId = null;
       self.wheelLockGapM = undefined;
@@ -2668,19 +2739,6 @@ export function apply3DSoftWheelLockAndBlocking(
         }
       }
 
-      const wheelGap = centerGap - BIKE_LENGTH;
-      const isExistingLeader = prevLeaderId !== null && other.id === prevLeaderId;
-      const maxGap = isExistingLeader
-        ? WHEEL_LOCK_3D_RETAIN_GAP_M
-        : WHEEL_LOCK_3D_SOFT_TETHER_MAX_GAP_M;
-      if (wheelGap > maxGap) continue;
-
-      const latDiff = Math.abs(draft3DLaneScratch[otherIdx] - selfLane);
-      const maxLat = isExistingLeader
-        ? WHEEL_LOCK_3D_LATERAL_RETAIN_M
-        : WHEEL_LOCK_3D_LATERAL_M;
-      if (latDiff > maxLat) continue;
-
       const isProtectPreferred =
         (self.protectTargetKey != null && other.id === self.protectTargetKey) ||
         (self.protectTargetKey === undefined &&
@@ -2691,8 +2749,26 @@ export function apply3DSoftWheelLockAndBlocking(
           other.targetRole !== 'recover' &&
           !other.isPullOrderRecovering &&
           other.stageJob === desiredProtectJob);
+
+      const wheelGap = centerGap - BIKE_LENGTH;
+      const isExistingLeader = prevLeaderId !== null && other.id === prevLeaderId;
+      const maxGap = isProtectPreferred
+        ? WHEEL_LOCK_3D_RETAIN_GAP_M + 1.5
+        : isExistingLeader
+        ? WHEEL_LOCK_3D_RETAIN_GAP_M
+        : WHEEL_LOCK_3D_SOFT_TETHER_MAX_GAP_M;
+      if (wheelGap > maxGap) continue;
+
+      const latDiff = Math.abs(draft3DLaneScratch[otherIdx] - selfLane);
+      const maxLat = isProtectPreferred
+        ? Math.max(WHEEL_LOCK_3D_LATERAL_RETAIN_M * 2.2, 1.25)
+        : isExistingLeader
+        ? WHEEL_LOCK_3D_LATERAL_RETAIN_M
+        : WHEEL_LOCK_3D_LATERAL_M;
+      if (latDiff > maxLat) continue;
+
       const effectiveGap =
-        centerGap - (isProtectPreferred ? WHEEL_LOCK_3D_PROTECT_TIEBREAK_M : 0);
+        centerGap - (isProtectPreferred ? WHEEL_LOCK_3D_PROTECT_TIEBREAK_M * 2.2 : 0);
 
       if (isExistingLeader) {
         prevLeaderCand = other;
@@ -2754,18 +2830,40 @@ export function apply3DSoftWheelLockAndBlocking(
     const rawAccelDelta = selfAccel - leaderAccel;
     const accelDelta = effectiveSelfAccel - leaderAccel;
     const closingSpeed = self.speed - bestLeader.speed;
+    const isPlayerTetheredToBest = Boolean(
+      self.isPlayer && self.tetheredTeammateId && bestLeader.id === self.tetheredTeammateId
+    );
+    const isProtectedLeaderOnDomestique = Boolean(
+      !self.isPlayer && self.protectTargetKey && bestLeader.id === self.protectTargetKey
+    );
+    const playerDirectWattBreakout = Boolean(
+      self.isPlayer &&
+        (self.isTrainerControlled || self.controlMode === 'manual') &&
+        !self.isBoxedIn &&
+        !isPlayerTetheredToBest &&
+        (self.surgeSlipSurplusSec ?? 0) >= PELOTON_POSITIONING_CONFIG.blocked.surgeSlipSustainSec
+    );
+    const breakoutAccelThreshold =
+      self.isPlayer &&
+      (self.isTrainerControlled || self.controlMode === 'manual') &&
+      !self.isBoxedIn &&
+      !isPlayerTetheredToBest
+        ? 0.055
+        : WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2;
 
-    if (accelDelta >= WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2) {
+    if (accelDelta >= breakoutAccelThreshold) {
       self.wheelLockSurgeTimer = (self.wheelLockSurgeTimer ?? 0) + dt;
     } else {
       self.wheelLockSurgeTimer = Math.max(0, (self.wheelLockSurgeTimer ?? 0) - dt * 2.5);
     }
 
     const brokeOut =
-      accelDelta >= WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2 ||
-      (self.wheelLockSurgeTimer ?? 0) >= WHEEL_LOCK_3D_SURGE_HOLD_SEC ||
-      (closingSpeed >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS && accelDelta >= -0.05) ||
-      (bestLeader.isBonked && closingSpeed > 0.25);
+      !isProtectedLeaderOnDomestique &&
+      (playerDirectWattBreakout ||
+        accelDelta >= WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2 ||
+        (self.wheelLockSurgeTimer ?? 0) >= WHEEL_LOCK_3D_SURGE_HOLD_SEC ||
+        (closingSpeed >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS && accelDelta >= -0.05) ||
+        (bestLeader.isBonked && closingSpeed > 0.25));
 
     if (brokeOut) {
       self.wheelLockBreakoutTimer = WHEEL_LOCK_3D_BREAKOUT_COOLDOWN_SEC;

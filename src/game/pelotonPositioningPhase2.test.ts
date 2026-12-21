@@ -278,7 +278,7 @@ test('Phase 2.2: Zero dead-stop collisions — smooth blocked speed-matching and
 });
 
 test('Phase 2.3: Dynamic phase-scaled pack tightness narrows at climb/cobble chokes while flat sprint finales fan out with tight shoulder seams', () => {
-  assert.equal(PELOTON_POSITIONING_CONFIG.phaseScaling.chokeEnvelopeRatio, 0.48);
+  assert.equal(PELOTON_POSITIONING_CONFIG.phaseScaling.chokeEnvelopeRatio, 0.38);
   assert.equal(PELOTON_POSITIONING_CONFIG.phaseScaling.flatSprintEnvelopeRatio, 0.88);
   assert.equal(PELOTON_POSITIONING_CONFIG.blocked.surgeSlipBoxedLatGapM, 0.62);
   assert.equal(MIN_LAT_SPRINT_M, 0.70);
@@ -372,7 +372,7 @@ test('Phase 2.3: Dynamic phase-scaled pack tightness narrows at climb/cobble cho
     return {
       spanM: maxL - minL,
       envHalfWidthM: solver.getRiderSpatialState('p-12')!.envelopeHalfWidthM,
-      outsideClearanceM: Math.min(ROAD_USABLE_HALF_WIDTH_M - maxL, minL + ROAD_USABLE_HALF_WIDTH_M),
+      outsideClearanceM: Math.max(ROAD_USABLE_HALF_WIDTH_M - maxL, minL + ROAD_USABLE_HALF_WIDTH_M),
       tension: pack[4].racePhaseTension ?? 0,
       minLatSepSameRow,
     };

@@ -196,6 +196,7 @@ Switch quality live from the Title Screen (top-left) or the **Pause Menu (`P` / 
 | | `N` | Toggle 3D projected rider name & bib tags |
 | | `V` | Toggle 3D aerodynamic draft cone visualizer |
 | **Lane & Paceline** | `←` / `→` | Step to **Left** / **Right** side of road for 45s (tap opposite to return **Center**) |
+| | `Hold B` | **Feathered Brakes** — light speed scrub that ramps smoothly firmer the longer you hold |
 | | `O` | **Rotate Off** the front (press again while dropping back to merge early) |
 | | `Y` | **Yell** at groupmates to share pulls |
 | | `D` | Toggle **Paceline Debug** overlay (working lanes & rotation states) |

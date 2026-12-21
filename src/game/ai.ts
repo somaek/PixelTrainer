@@ -75,6 +75,7 @@ import {
   BIKE_LENGTH,
 } from './physics.ts';
 import { createPeloton, hasPhenotype, isLeaderTeamRole } from './roster.ts';
+import { PELOTON_POSITIONING_CONFIG } from './pelotonPositioningConfig.ts';
 import {
   GEL_ABSORPTION_DURATION_SEC,
   GEL_GLYCOGEN_FRACTION,
@@ -621,6 +622,146 @@ function getDomestiqueProtectedOrTeamLeader(
     }
   }
   return protectedLeader ?? primaryLeader;
+}
+
+export interface ProtectedLeaderWheelGlueResult {
+  protectorId: string;
+  targetPower: number;
+  posture: AeroPosture;
+  wheelGapM: number;
+}
+
+/**
+ * Computes longitudinal wheel-glue catch-up power when an AI team leader is riding
+ * behind their protecting domestique (human Career/Team domestique or AI protector)
+ * so the leader fights to stay glued on the domestique's wheel during move-up surges
+ * and lane shifts instead of drifting off the back.
+ */
+export function computeProtectedLeaderWheelGlueDecision(
+  rider: RiderState,
+  allRiders: RiderState[]
+): ProtectedLeaderWheelGlueResult | null {
+  if (
+    isHumanControlledRider(rider) ||
+    !isLeaderTeamRole(rider.teamRole) ||
+    !rider.team ||
+    rider.hasFinished ||
+    rider.isBonked ||
+    (rider.sprintTrainStatus && rider.sprintTrainStatus !== 'IDLE')
+  ) {
+    return null;
+  }
+
+  const glueCfg = PELOTON_POSITIONING_CONFIG.protectedLeaderGlue;
+  const desiredProtectJob =
+    rider.teamRole === 'leader'
+      ? 'protect-leader'
+      : rider.teamRole === 'secondary-leader'
+      ? 'protect-secondary'
+      : rider.teamRole === 'third-leader'
+      ? 'protect-third'
+      : null;
+
+  let protector: RiderState | null = null;
+  if (rider.protectTargetKey) {
+    for (let i = 0; i < allRiders.length; i++) {
+      const m = allRiders[i];
+      if (m.id === rider.protectTargetKey) {
+        const dAhead = m.distance - rider.distance;
+        if (
+          m.team === rider.team &&
+          !m.hasFinished &&
+          !m.isBonked &&
+          m.pacelinePhase !== 'rotating-off' &&
+          m.targetRole !== 'recover' &&
+          dAhead >= glueCfg.acquireLongMinM &&
+          dAhead <= glueCfg.aiCatchupMaxDistM
+        ) {
+          protector = m;
+        }
+        break;
+      }
+    }
+  }
+
+  if (!protector) {
+    let bestHumanDist = Infinity;
+    let bestAiDist = Infinity;
+    let bestHuman: RiderState | null = null;
+    let bestAi: RiderState | null = null;
+    for (let i = 0; i < allRiders.length; i++) {
+      const m = allRiders[i];
+      if (
+        m.id === rider.id ||
+        m.team !== rider.team ||
+        m.teamRole !== 'domestique' ||
+        m.hasFinished ||
+        m.isBonked ||
+        m.pacelinePhase === 'rotating-off' ||
+        m.targetRole === 'recover' ||
+        m.isPullOrderRecovering
+      ) {
+        continue;
+      }
+      const dAhead = m.distance - rider.distance;
+      if (dAhead < glueCfg.acquireLongMinM || dAhead > glueCfg.aiCatchupMaxDistM) continue;
+      const isHumanProt =
+        m.isPlayer &&
+        (m.careerProtectedLeaderId === rider.id ||
+          (desiredProtectJob !== null && m.stageJob === desiredProtectJob));
+      const isMatchingAiProt = desiredProtectJob !== null && m.stageJob === desiredProtectJob;
+      if (isHumanProt && dAhead < bestHumanDist) {
+        bestHumanDist = dAhead;
+        bestHuman = m;
+      } else if (isMatchingAiProt && dAhead < bestAiDist) {
+        bestAiDist = dAhead;
+        bestAi = m;
+      }
+    }
+    protector = bestHuman ?? bestAi;
+  }
+
+  if (!protector) return null;
+
+  const centerGapM = protector.distance - rider.distance;
+  const wheelGapM = Math.max(0, centerGapM - BIKE_LENGTH);
+  const speedDeficitMps = (protector.speed || 0) - (rider.speed || 0);
+  if (wheelGapM <= glueCfg.aiCatchupMinWheelGapM && speedDeficitMps <= 0.20) {
+    return null;
+  }
+
+  const catchupBoostMps = Math.max(0, Math.min(2.0, Math.max(0, wheelGapM - 0.35) * 0.60));
+  const targetSpeedMps = Math.max(rider.speed || 0, (protector.speed || 0) + catchupBoostMps);
+  const totalMassKg = Math.max(45, (rider.weightKg || 70) + (rider.bikeWeightKg || 7.2));
+  const reqWatts = calculateRequiredPowerForSpeed({
+    currentSpeedMps: Math.max(1.4, rider.speed || 0),
+    targetSpeedMps: Math.max(1.4, targetSpeedMps),
+    totalMassKg,
+    gradient: rider.currentGradient ?? 0,
+    cdaBase: rider.cdaBase,
+    draftReduction: rider.draftBenefit,
+    posture: 'drops',
+    accelTimeConstantSec: 1.0,
+  });
+
+  const wPrimeRatio = rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 0.5;
+  const maxCpMult =
+    wPrimeRatio < 0.20
+      ? 1.05
+      : wPrimeRatio < 0.40
+      ? 1.22
+      : glueCfg.aiCatchupMaxCpRatio;
+  const maxAllowedWatts = Math.min(
+    rider.maxSprintPower || rider.criticalPower * 2.5,
+    Math.round(rider.criticalPower * maxCpMult)
+  );
+  const targetPower = Math.max(0, Math.min(maxAllowedWatts, Math.round(reqWatts)));
+  return {
+    protectorId: protector.id,
+    targetPower,
+    posture: targetPower > rider.criticalPower * 1.05 ? 'drops' : 'hoods',
+    wheelGapM,
+  };
 }
 
 function isGroup2DomestiqueBehindGroup1Leader(
@@ -7023,6 +7164,18 @@ function computeAiDecision(
       };
     }
     const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
+    const wheelGlue = computeProtectedLeaderWheelGlueDecision(rider, allRiders);
+    if (wheelGlue && wheelGlue.targetPower > draftEval.calculatedWatts) {
+      rider.followTargetId = wheelGlue.protectorId;
+      return {
+        targetPower: wheelGlue.targetPower,
+        posture: wheelGlue.posture,
+        role: 'draft' as TacticalRole,
+      };
+    }
+    if (wheelGlue) {
+      rider.followTargetId = wheelGlue.protectorId;
+    }
     return {
       targetPower: draftEval.calculatedWatts,
       posture: 'hoods' as AeroPosture,

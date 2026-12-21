@@ -18,6 +18,10 @@ import {
   getResolvedPlayerRiderIdInSelection,
   PelotonMakeup,
 } from './roster.ts';
+import type { TrainingSessionType } from '../career/careerProgression.ts';
+import type { CareerScheduleItem } from '../career/careerState.ts';
+import type { CareerSlotIndex } from '../career/careerStorage.ts';
+import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.ts';
 
 export type PendingLaunchReturnTarget =
   | 'single-rider'
@@ -92,6 +96,48 @@ export type PendingRideLaunch =
       route: CourseRoute;
       division: TourDivision;
       returnTo: 'saved-rides' | 'season-hub' | 'career-hub';
+    }
+  | {
+      kind: 'career-training';
+      slotIndex: CareerSlotIndex;
+      playerRiderId: string;
+      riderCriticalPower: number;
+      route: CourseRoute;
+      pelotonSize: number;
+      difficulty: DifficultyLevel;
+      division: TourDivision;
+      groupRideSelection: GroupRideSelection;
+      trainingType: TrainingSessionType;
+      durationMinutes: number;
+      rodeWithTeamLeader: boolean;
+      targetEventId: string;
+      structuredWorkout?: ParsedStructuredWorkout;
+      grantReconBuff?: boolean;
+      botErgEnabled?: boolean;
+      returnTo: 'career-hub';
+    }
+  | {
+      kind: 'career-single-day-race';
+      slotIndex: CareerSlotIndex;
+      scheduleItem: CareerScheduleItem;
+      playerRiderId: string;
+      route: CourseRoute;
+      pelotonSize: number;
+      makeup: 'team' | 'national-championships' | 'world-championships';
+      difficulty: DifficultyLevel;
+      division: TourDivision;
+      customTeamSelection?: StageRaceTeamSelection;
+      stageJobs?: Record<string, StageJob>;
+      competitionMultiplier: 1 | 1.5 | 2 | 4;
+      preRaceRatingRank: number;
+      fieldSize: number;
+      expectedRank: number;
+      stageJob: StageJob;
+      protectedLeaderId?: string;
+      referenceCpWatts: number;
+      referenceMaxSprintWatts: number;
+      reconBuffActive: boolean;
+      returnTo: 'career-hub';
     };
 
 export interface PendingLaunchSummary {
@@ -146,6 +192,25 @@ function getIndividualMakeupLabel(
     case 'random':
     default:
       return 'Single Race · Random Mix';
+  }
+}
+
+function getCareerTrainingTypeLabel(trainingType: TrainingSessionType): string {
+  switch (trainingType) {
+    case 'z2_group':
+      return 'Z2 Group Ride';
+    case 'recon':
+      return 'Course Recon';
+    case 'chaingang':
+      return 'Chaingang';
+    case 'intervals_threshold':
+      return 'Threshold Intervals';
+    case 'intervals_vo2':
+      return 'VO2 Max Intervals';
+    case 'intervals_sprint':
+      return 'Sprint Intervals';
+    default:
+      return 'Training Ride';
   }
 }
 
@@ -280,6 +345,41 @@ export function resolvePendingLaunchSummary(
         route: launch.route,
         resumeProgressLabel: `Resuming at ${kmDone} / ${launch.route.totalDistanceKm} km`,
         fieldSummary: `${launch.ride.lockedRoster.length} riders · ${launch.ride.difficulty.toUpperCase()}`,
+      };
+    }
+
+    case 'career-training': {
+      const workoutTitle = launch.structuredWorkout?.name?.trim();
+      const baseLabel = workoutTitle
+        ? `Career Workout · ${workoutTitle}`
+        : `Career Training · ${getCareerTrainingTypeLabel(launch.trainingType)}`;
+      return {
+        stepBadgeLabel: '★ FINAL STEP · CAREER TRAINING & PAIRING ★',
+        modeLabel: `${baseLabel} · ${launch.groupRideSelection.teamName}`,
+        isResume: false,
+        playerRiderId: launch.playerRiderId,
+        division: launch.division,
+        route: launch.route,
+        fieldSummary: `${Math.round(launch.durationMinutes)} min · ${launch.pelotonSize} ${launch.pelotonSize === 1 ? 'rider' : 'riders'}`,
+      };
+    }
+
+    case 'career-single-day-race': {
+      const item = launch.scheduleItem;
+      const modeLabel =
+        item.kind === 'nationals'
+          ? 'Career National Championships'
+          : item.kind === 'worlds'
+            ? 'Career World Championships'
+            : `Career Race · ${item.eventName}`;
+      return {
+        stepBadgeLabel: '★ FINAL STEP · CAREER RACE START LINE & PAIRING ★',
+        modeLabel,
+        isResume: false,
+        playerRiderId: launch.playerRiderId,
+        division: launch.division,
+        route: launch.route,
+        fieldSummary: `${launch.pelotonSize} riders · ${launch.difficulty.toUpperCase()}`,
       };
     }
   }

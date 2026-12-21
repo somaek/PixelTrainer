@@ -132,3 +132,115 @@ test('resolvePendingLaunchSummary marks mid-stage saved tour resume with progres
   assert.match(summary.resumeProgressLabel || '', /12\.4/);
   assert.match(summary.stepBadgeLabel, /STAGE 2\/2/);
 });
+
+test('resolvePendingLaunchSummary formats Career training rides and structured workouts', () => {
+  const freeRide: PendingRideLaunch = {
+    kind: 'career-training',
+    slotIndex: 0,
+    playerRiderId: 'player-1',
+    riderCriticalPower: 310,
+    route: SAMPLE_ROUTE,
+    pelotonSize: 6,
+    difficulty: 'normal',
+    division: 'mens',
+    groupRideSelection: {
+      division: 'mens',
+      teamName: 'Alpecin - Deceuninck',
+      playerRiderId: 'player-1',
+      riderIds: ['player-1', 'm1', 'm2', 'm3', 'm4', 'm5'],
+      trainingStyle: 'paceline',
+    },
+    trainingType: 'z2_group',
+    durationMinutes: 60,
+    rodeWithTeamLeader: true,
+    targetEventId: 'season-1-evt',
+    returnTo: 'career-hub',
+  };
+  const freeSummary = resolvePendingLaunchSummary(freeRide);
+  assert.equal(freeSummary.isResume, false);
+  assert.equal(freeSummary.playerRiderId, 'player-1');
+  assert.match(freeSummary.stepBadgeLabel, /CAREER TRAINING/);
+  assert.match(freeSummary.modeLabel, /Z2 Group Ride/);
+  assert.match(freeSummary.modeLabel, /Alpecin - Deceuninck/);
+  assert.match(freeSummary.fieldSummary, /60 min/);
+  assert.match(freeSummary.fieldSummary, /6 riders/);
+
+  const structured: PendingRideLaunch = {
+    ...freeRide,
+    pelotonSize: 1,
+    groupRideSelection: { ...freeRide.groupRideSelection, riderIds: ['player-1'] },
+    trainingType: 'intervals_threshold',
+    structuredWorkout: {
+      source: 'intervals_calendar',
+      name: '3x12 Threshold',
+      totalDurationSec: 3600,
+      estimatedIf: 0.9,
+      steps: [],
+      classifiedType: 'intervals_threshold',
+      specificStatSplit: {},
+    },
+  };
+  const structuredSummary = resolvePendingLaunchSummary(structured);
+  assert.match(structuredSummary.modeLabel, /Career Workout · 3x12 Threshold/);
+  assert.match(structuredSummary.fieldSummary, /1 rider$/);
+});
+
+test('resolvePendingLaunchSummary formats Career single-day races across classic, nationals, and worlds', () => {
+  const baseRace: Extract<PendingRideLaunch, { kind: 'career-single-day-race' }> = {
+    kind: 'career-single-day-race',
+    slotIndex: 0,
+    scheduleItem: {
+      eventId: 'season-2-flanders',
+      eventName: 'Ronde van Vlaanderen',
+      kind: 'season',
+      tier: 1,
+      stageCount: 1,
+      mandatoryByDs: true,
+      nominated: true,
+      inviteEligible: true,
+      playerDecision: 'enter',
+      status: 'upcoming',
+      assignedRole: 'domestique',
+      trainingSessionsUsedInBlock: 0,
+      reconBuffActive: false,
+    },
+    playerRiderId: 'player-1',
+    route: SAMPLE_ROUTE,
+    pelotonSize: 72,
+    makeup: 'team',
+    difficulty: 'hard',
+    division: 'mens',
+    competitionMultiplier: 2,
+    preRaceRatingRank: 15,
+    fieldSize: 72,
+    expectedRank: 20,
+    stageJob: 'protect-leader',
+    referenceCpWatts: 340,
+    referenceMaxSprintWatts: 1200,
+    reconBuffActive: false,
+    returnTo: 'career-hub',
+  };
+
+  const classicSummary = resolvePendingLaunchSummary(baseRace);
+  assert.equal(classicSummary.isResume, false);
+  assert.match(classicSummary.stepBadgeLabel, /CAREER RACE/);
+  assert.match(classicSummary.modeLabel, /Ronde van Vlaanderen/);
+  assert.match(classicSummary.fieldSummary, /72 riders · HARD/);
+
+  const nationalsSummary = resolvePendingLaunchSummary({
+    ...baseRace,
+    pelotonSize: 36,
+    makeup: 'national-championships',
+    scheduleItem: { ...baseRace.scheduleItem, kind: 'nationals' },
+  });
+  assert.equal(nationalsSummary.modeLabel, 'Career National Championships');
+
+  const worldsSummary = resolvePendingLaunchSummary({
+    ...baseRace,
+    pelotonSize: 60,
+    makeup: 'world-championships',
+    scheduleItem: { ...baseRace.scheduleItem, kind: 'worlds' },
+  });
+  assert.equal(worldsSummary.modeLabel, 'Career World Championships');
+});
+

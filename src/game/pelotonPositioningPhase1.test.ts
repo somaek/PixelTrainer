@@ -274,16 +274,16 @@ test('Phase 1.3: Surge-to-Slip obeys 0.40s sustain gate, trainer vs manual thres
     draftBenefit: 0.40,
   });
 
-  // Brief 0.25s trainer blip (< 0.40s sustain gate) must NOT engage Surge-to-Slip
-  for (let i = 0; i < 5; i++) {
+  // Brief 0.15s trainer blip (< 0.25s sustain gate) must NOT engage Surge-to-Slip
+  for (let i = 0; i < 3; i++) {
     player.desiredPowerWatts = 460;
     player.power = 460;
     applyBlockedPowerGovernor([rivalBlocker, player], { dtSeconds: dt });
   }
-  assert.equal(player.surgeSlipSide ?? 0, 0, 'brief 0.25s trainer blip does not trigger Surge-to-Slip');
+  assert.equal(player.surgeSlipSide ?? 0, 0, 'brief 0.15s trainer blip does not trigger Surge-to-Slip');
 
-  // Sustained >= 0.75s triggers Surge-to-Slip for cruising draft rider and PackPositioning3D steers player laterally into clean air
-  for (let i = 0; i < 11; i++) {
+  // Sustained >= 0.25s triggers Surge-to-Slip for trainer rider and PackPositioning3D steers player laterally into clean air
+  for (let i = 0; i < 6; i++) {
     player.desiredPowerWatts = 460;
     player.power = 460;
     applyBlockedPowerGovernor([rivalBlocker, player], { dtSeconds: dt });
@@ -1011,7 +1011,7 @@ test('Hydrogen Step 1/4: AUTO suppression, SURGE_SLIP cooldown & side-lock with 
   assert.equal(autoBoxSt.boxEscapeIntentSec, 0, 'AUTO passive human never accumulates boxEscapeIntentSec');
   assert.equal(boxedAuto.surgeSlipSide ?? 0, 0, 'AUTO passive human never arms SURGE_SLIP while boxed in');
 
-  // 5. Trainer human BOXED_IN_ESCAPE requires >=0.45s sustained intent and enters 2.5s cooldown after expiring
+  // 5. Trainer human BOXED_IN_ESCAPE requires >= boxEscapeIntentSec (0.18s) sustained intent and enters cooldown after expiring
   const posTrainer = new PackPositioning3D();
   const tf = makeRider({ id: 'tf', team: 'R1', distance: 1002.4, speed: 11.4, power: 230, targetPower: 230, lane3dM: 0.0 });
   const tl = makeRider({ id: 'tl', team: 'R2', distance: 1000.2, speed: 11.4, power: 230, targetPower: 230, lane3dM: -0.78 });
@@ -1031,17 +1031,17 @@ test('Hydrogen Step 1/4: AUTO suppression, SURGE_SLIP cooldown & side-lock with 
     draftBenefit: 0.42,
   });
   const trainerStateMap = (posTrainer as unknown as { stateMap: Map<string, { boxEscapeSide: number; boxEscapeCommitSec: number; boxEscapeIntentSec: number; boxEscapeCooldownSec: number }> }).stateMap;
-  for (let i = 0; i < 8; i++) {
-    // 8 * 0.05 = 0.40s < 0.45s
+  for (let i = 0; i < 3; i++) {
+    // 3 * 0.05 = 0.15s < 0.18s
     boxedTrainer.desiredPowerWatts = 560;
     boxedTrainer.power = 230;
     boxedTrainer.isBoxedIn = true;
     posTrainer.update([tf, tl, tr, boxedTrainer], spline, 0.05, 20000, false);
   }
   const tStEarly = trainerStateMap.get('player-trainer-box')!;
-  assert.equal(tStEarly.boxEscapeCommitSec, 0, 'BOXED_IN_ESCAPE does not arm before 0.45s sustained intent');
+  assert.equal(tStEarly.boxEscapeCommitSec, 0, 'BOXED_IN_ESCAPE does not arm before configured sustained intent');
   for (let i = 0; i < 2; i++) {
-    // 10 * 0.05 = 0.50s >= 0.45s
+    // 5 * 0.05 = 0.25s >= 0.18s
     boxedTrainer.desiredPowerWatts = 560;
     boxedTrainer.power = 230;
     boxedTrainer.isBoxedIn = true;
@@ -1049,8 +1049,8 @@ test('Hydrogen Step 1/4: AUTO suppression, SURGE_SLIP cooldown & side-lock with 
     posTrainer.update([tf, tl, tr, boxedTrainer], spline, 0.05, 20000, false);
   }
   const tStArmed = trainerStateMap.get('player-trainer-box')!;
-  assert.ok(tStArmed.boxEscapeCommitSec > 0 && tStArmed.boxEscapeSide !== 0, 'BOXED_IN_ESCAPE arms once intent >= 0.45s');
-  // Drain commit timer while keeping rider boxed in -> must arm 2.5s cooldown
+  assert.ok(tStArmed.boxEscapeCommitSec > 0 && tStArmed.boxEscapeSide !== 0, 'BOXED_IN_ESCAPE arms once intent >= boxEscapeIntentSec');
+  // Drain commit timer while keeping rider boxed in -> must arm boxEscapeCooldownSec
   for (let i = 0; i < 20; i++) {
     boxedTrainer.desiredPowerWatts = 560;
     boxedTrainer.power = 230;
@@ -1060,8 +1060,8 @@ test('Hydrogen Step 1/4: AUTO suppression, SURGE_SLIP cooldown & side-lock with 
     if (trainerStateMap.get('player-trainer-box')!.boxEscapeCooldownSec > 0) break;
   }
   assert.ok(
-    trainerStateMap.get('player-trainer-box')!.boxEscapeCooldownSec > 1.5,
-    'BOXED_IN_ESCAPE sets 2.5s cooldown after commit expires'
+    trainerStateMap.get('player-trainer-box')!.boxEscapeCooldownSec > 0.25,
+    'BOXED_IN_ESCAPE sets cooldown after commit expires'
   );
 });
 

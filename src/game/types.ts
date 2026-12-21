@@ -507,8 +507,10 @@ export interface RiderState {
   dist3dM?: number;       // Physical 3D longitudinal position in meters (smoothBaseDistM + visualDistOffsetM)
   lastAccelMps2?: number; // Instantaneous longitudinal acceleration from last physics step (m/s^2)
   isCornerCoasting?: boolean; // True while 3D tight-cornering animation has parked cranks and paused pedaling (0W cutoff)
-  isBraking?: boolean; // True when corner/traffic braking envelope is actively decelerating the rider
+  isBraking?: boolean; // True when corner/traffic/manual braking envelope is actively decelerating the rider
   brakeIntensity?: number; // 0..1 progressive feathered braking intensity
+  isManualBraking?: boolean; // True while player is holding B for manual feathered brakes
+  manualBrakeLevel?: number; // 0..1 normalized progressive manual feathered brake gauge level
   effectiveCurvatureRadPerM?: number; // Rider's realized line-adjusted signed curvature κ_eff at current station (rad/m)
   effectiveCurvatureAheadRadPerM?: number; // Rider's realized line-adjusted signed curvature ~12m ahead (rad/m)
   cornerLineQuality?: number; // 0..1 alignment with optimal minimum-curvature racing line (penalized when boxed in)

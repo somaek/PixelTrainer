@@ -12,19 +12,31 @@ export const PELOTON_POSITIONING_CONFIG = {
   /** Pillar 1: No Wasted Player Watts (Surge-to-Slip + Blocked Fatigue Parity) */
   blocked: {
     /** Sustained surplus above blocker-match wattage required for manual Surge-to-Slip (W) */
-    surgeSlipMinSurplusManualW: 35,
-    /** Higher surplus gate for smart trainers to ignore normal cadence/wattage jitter (W) */
-    surgeSlipMinSurplusTrainerW: 48,
+    surgeSlipMinSurplusManualW: 28,
+    /** Smart-trainer surplus gate (~20W) — responsive move-ups while still ignoring minor cadence jitter (W) */
+    surgeSlipMinSurplusTrainerW: 20,
     /** Continuous sustain duration before Surge-to-Slip steps laterally into clean air (s) */
-    surgeSlipSustainSec: 0.40,
-    /** Higher sustained surplus required for cruising/drafting riders behind their own locked/draft wheel (W) */
-    surgeSlipCruisingBreakoutSurplusW: 65,
+    surgeSlipSustainSec: 0.25,
+    /** Higher sustained surplus required for AI cruising/drafting riders behind a wheel (W) */
+    surgeSlipCruisingBreakoutSurplusW: 55,
+    /** Rapid re-arm cooldown for active surging human players so multi-wheel move-ups never stall (s) */
+    surgeSlipPlayerRearmCooldownSec: 0.35,
     /** Decay rate (s/s) for surge-slip accumulator when surplus drops below threshold */
     surgeSlipDecayRate: 2.0,
     /** Lateral offset applied from blocker center toward the clearest passing lane (m) */
     surgeSlipMaxBiasM: 1.15,
     /** Minimum lateral clearance required to treat an adjacent passing lane as open (m) */
     surgeSlipBoxedLatGapM: 0.62,
+    /** Sustain duration before a truly boxed-in surging player starts parting passive neighbors (s) */
+    boxEscapeIntentSec: 0.18,
+    /** Cooldown after a box-escape maneuver completes (s) */
+    boxEscapeCooldownSec: 0.45,
+    /** Pass 3 lateral collision share absorbed by surging/escaping player vs passive rider */
+    playerEscapePass3WeightVsPassive: 0.14,
+    /** Pass 3 lateral collision share absorbed by surging/escaping player vs passive wheel-holder */
+    playerEscapePass3WeightVsWheelHolder: 0.28,
+    /** Minimum Hard Core separation share absorbed by surging/escaping player */
+    playerEscapeHardCoreMinWeight: 0.14,
     /** Speed deficit below group front pace at which a fading rider is exempt from straight-road braking & power clamping (m/s) */
     fadingBlockerSpeedDeltaMps: 1.5,
     /** Hysteresis commitment duration once Surge-to-Slip selects a passing side (s) */
@@ -97,6 +109,44 @@ export const PELOTON_POSITIONING_CONFIG = {
     noCutInMaxLatM: 0.85,
   },
 
+  /** Pillar 3B: Glue-Like Protected-Leader Wheel-Hold Behind Protecting Domestique */
+  protectedLeaderGlue: {
+    /** Minimum center-to-center distance ahead for a protecting domestique to anchor leader (m) */
+    acquireLongMinM: 0.40,
+    /** Maximum center-to-center distance ahead for human domestique anchor acquisition (m) */
+    humanAcquireLongMaxM: 6.5,
+    /** Maximum center-to-center distance ahead for AI domestique anchor acquisition (m) */
+    aiAcquireLongMaxM: 6.0,
+    /** Maximum center-to-center distance while maintaining active wheel-glue (m) */
+    holdLongMaxM: 8.5,
+    /** Wide lateral tolerance so sharp direction changes or rival bumps never break the glue (m) */
+    holdLatMaxM: 2.35,
+    /** High-gain lateral mirroring blend toward domestique's predicted lane (0..1) */
+    mirrorGain: 0.94,
+    /** Velocity lookahead (s) so leader anticipates domestique lane shifts immediately */
+    velLeadSec: 0.14,
+    /** Max single-frame target step (m) when mirroring a fast domestique direction change */
+    maxStepPerFrameM: 1.25,
+    /** Aggressive Pass 3 collision share absorbed by glued leader vs standard rival */
+    pass3WeightVsRival: 0.08,
+    /** Aggressive Pass 3 collision share absorbed by glued leader vs moving-up rival */
+    pass3WeightVsPriorityRival: 0.20,
+    /** Minimal Hard Core separation share absorbed by glued leader while preserving frame non-overlap */
+    hardCoreMinWeight: 0.12,
+    /** Strong AI wake-solver penalty blocking rivals from wedging into the domestique–leader pocket */
+    noCutInPenalty: 0.88,
+    /** Maximum center-to-center pocket gap defended against rival cut-ins (m) */
+    noCutInMaxGapM: 5.5,
+    /** Maximum lateral offset between domestique and leader for pocket defense (m) */
+    noCutInMaxLatM: 1.05,
+    /** Wheel gap (m) above which AI protected leader adds longitudinal catch-up watts */
+    aiCatchupMinWheelGapM: 0.55,
+    /** Maximum longitudinal distance (m) over which AI leader surges to stay glued to domestique */
+    aiCatchupMaxDistM: 9.0,
+    /** Maximum CP ratio burst for AI leader fighting to stay on domestique's wheel */
+    aiCatchupMaxCpRatio: 1.38,
+  },
+
   /** Pillar 4: Effort Over Micro-Steering (Phase 2) */
   magneticSlot: {
     /** Forward scan distance for open lateral passing/tuck-in slots (m) */
@@ -131,22 +181,28 @@ export const PELOTON_POSITIONING_CONFIG = {
     outsideWindDraftFloorCap: 0.18,
   },
 
-  /** Pillar 6: Dynamic Outside Passing Lane & Phase-Scaled Stakes (Phase 2) */
+  /** Pillar 6: Dynamic Left Move-Up Channel, Right-Biased Peloton & Phase-Scaled Fan-Out */
   phaseScaling: {
     /** Lookahead distance for climbs, cobbles, sterrato, and sprint/KOM choke points (m) */
     chokeLookaheadM: 1200,
-    /** Final distance to finish where stakes ramp to peak tightness (m) */
+    /** Final distance to finish where core race tension ramps to peak tightness (m) */
     finalKmDistanceM: 5000,
+    /** Final distance to finish where flat/rolling pelotons fan out across full road width (m) */
+    sprintFanOutFinalKmDistanceM: 10000,
+    /** Distance before an intermediate sprint banner where flat/rolling pelotons fan out across road width (m) */
+    intermediateSprintFanOutLookaheadM: 1500,
     /** Pack speed threshold above which intensity strings the bunch out (m/s) */
     highIntensitySpeedMps: 12.6,
-    /** Generous early/mid-race pack width fraction of usable road corridor */
-    earlyEnvelopeRatio: 0.64,
-    /** Strung-out climb/cobble/corner choke & mid-race high-pace pack width fraction keeping outside lane open */
-    chokeEnvelopeRatio: 0.48,
-    /** Wide flat/rolling sprint finale pack width fraction inside final 5km so trains & sprinters fan out */
+    /** Compact early/mid-race pack width fraction of usable road corridor (keeps open left channel!) */
+    earlyEnvelopeRatio: 0.54,
+    /** Strung-out climb/cobble/corner choke & high-pace pack width fraction keeping outside lane open */
+    chokeEnvelopeRatio: 0.38,
+    /** Wide flat/rolling sprint finale & intermediate sprint pack width fraction across road */
     flatSprintEnvelopeRatio: 0.88,
-    /** Target clear outside passing lane width reserved at high tension (m) */
-    outsideLaneWidthM: 1.05,
+    /** Strength (0..1) anchoring the cruising peloton band toward the right edge, leaving the left side open */
+    rightBiasAnchorStrength: 0.90,
+    /** Target clear outside passing lane width reserved on the left side during normal & choke racing (m) */
+    outsideLaneWidthM: 1.35,
     /** Early/mid-race smart-trainer wheel-hold cushion multiplier */
     earlyTrainerAssistBonus: 1.25,
     /** Choke-point / final-5km smart-trainer wheel-hold cushion multiplier */
@@ -288,6 +344,32 @@ export function findDistanceToNextChokeM(
     }
   }
 
+  return nearestM <= lookaheadM ? nearestM : Infinity;
+}
+
+/**
+ * Zero-GC scan returning distance (meters) from `distanceM` to the nearest upcoming
+ * intermediate sprint banner (`type === 'sprint'`). Returns `Infinity` when none is
+ * within `intermediateSprintFanOutLookaheadM`.
+ */
+export function findDistanceToNextSprintBannerM(
+  route: CourseRoute | null | undefined,
+  distanceM: number
+): number {
+  const lookaheadM = PELOTON_POSITIONING_CONFIG.phaseScaling.intermediateSprintFanOutLookaheadM;
+  if (!route || !route.banners || route.banners.length === 0) return Infinity;
+  let nearestM = Infinity;
+  const banners = route.banners;
+  for (let i = 0; i < banners.length; i++) {
+    const b = banners[i];
+    if (b.type !== 'sprint') continue;
+    const bDistM = b.distanceKm * 1000;
+    const aheadM = bDistM - distanceM;
+    if (aheadM >= -30 && aheadM <= lookaheadM) {
+      const clampedAhead = aheadM < 0 ? 0 : aheadM;
+      if (clampedAhead < nearestM) nearestM = clampedAhead;
+    }
+  }
   return nearestM <= lookaheadM ? nearestM : Infinity;
 }
 
