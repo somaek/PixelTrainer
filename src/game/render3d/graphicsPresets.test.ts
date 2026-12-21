@@ -159,6 +159,10 @@ test('graphicsPresets defines high, medium, and low tiers with DPR caps, shadows
   assert.ok(GRAPHICS_PRESETS.ultra.extraSatLookaheadChunks >= 2 && GRAPHICS_PRESETS.ultra.extraSatLookaheadChunks <= 3);
   assert.equal(GRAPHICS_PRESETS.ultra.antialias, true);
   assert.equal(GRAPHICS_PRESETS.ultra.cloudQuality, 'full');
+  assert.equal(GRAPHICS_PRESETS.ultra.riderIkUpdateStride, 1);
+  assert.equal(GRAPHICS_PRESETS.ultra.riderDistantIkStride, 1);
+  assert.ok(GRAPHICS_PRESETS.ultra.riderFullAnimDistM >= GRAPHICS_PRESETS.high.riderFullAnimDistM);
+  assert.ok(GRAPHICS_PRESETS.ultra.riderMidAnimDistM >= GRAPHICS_PRESETS.high.riderMidAnimDistM);
 
   assert.equal(GRAPHICS_PRESETS.high.shadowsEnabled, true);
   assert.equal(GRAPHICS_PRESETS.high.shadowMapSize, 1024);

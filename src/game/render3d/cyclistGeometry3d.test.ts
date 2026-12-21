@@ -1377,6 +1377,11 @@ test('PelotonRenderer3D keeps tires cleanly above road & highlight ring, deepens
 });
 
 test('PelotonRenderer3D gates secondary motion and dynamic ankling by camera distance and graphics preset', () => {
+  assert.equal(resolveRiderAnimationDetailLevel(10 * 10, 'ultra', true, false), 2);
+  assert.equal(resolveRiderAnimationDetailLevel(55 * 55, 'ultra', true, false), 2);
+  assert.equal(resolveRiderAnimationDetailLevel(90 * 90, 'ultra', true, false), 1);
+  assert.equal(resolveRiderAnimationDetailLevel(120 * 120, 'ultra', true, false), 0);
+  assert.equal(resolveRiderAnimationDetailLevel(10 * 10, 'ultra', false, false), 2);
   assert.equal(resolveRiderAnimationDetailLevel(10 * 10, 'high', true, false), 2);
   assert.equal(resolveRiderAnimationDetailLevel(50 * 50, 'high', true, false), 1);
   assert.equal(resolveRiderAnimationDetailLevel(100 * 100, 'high', true, false), 0);

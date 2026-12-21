@@ -437,20 +437,24 @@ export function resolveRiderAnimationDetailLevel(
   useCulling: boolean,
   isFocusRider: boolean
 ): 0 | 1 | 2 {
+  const cfg = getGraphicsPresetConfig(qualityTier);
+  const fullDistSq = cfg.riderFullAnimDistM * cfg.riderFullAnimDistM;
+  const midDistSq = cfg.riderMidAnimDistM * cfg.riderMidAnimDistM;
+
   if (!useCulling) {
-    if (qualityTier === 'high') return 2;
+    if (cfg.riderFullAnimDistM > 0) return 2;
     if (qualityTier === 'medium') return 1;
     return isFocusRider ? 1 : 0;
   }
-  if (qualityTier === 'high') {
-    if (isFocusRider || camDistSq <= 32 * 32) return 2;
-    if (camDistSq <= 70 * 70) return 1;
+  if (cfg.riderFullAnimDistM > 0) {
+    if (isFocusRider || camDistSq <= fullDistSq) return 2;
+    if (camDistSq <= midDistSq) return 1;
     return 0;
   }
   if (qualityTier === 'medium') {
-    return isFocusRider || camDistSq <= 50 * 50 ? 1 : 0;
+    return isFocusRider || camDistSq <= midDistSq ? 1 : 0;
   }
-  return isFocusRider && camDistSq <= 15 * 15 ? 1 : 0;
+  return isFocusRider && camDistSq <= midDistSq ? 1 : 0;
 }
 
 // True-to-life 700c metric WorldTour road bike constants (origin = tire road contact midpoint)
@@ -1894,7 +1898,10 @@ export class PelotonRenderer3D {
     const rootPosX = this.root.position.x;
     const rootPosY = this.root.position.y;
     const rootPosZ = this.root.position.z;
-    const skipDistantWheelSpin = getGraphicsPresetConfig(this.graphicsPreset).skipDistantWheelSpin;
+    const presetCfg = getGraphicsPresetConfig(this.graphicsPreset);
+    const skipDistantWheelSpin = presetCfg.skipDistantWheelSpin;
+    const ikUpdateStride = presetCfg.riderIkUpdateStride;
+    const distantIkStride = presetCfg.riderDistantIkStride;
 
     let ringShown = false;
 
@@ -2981,11 +2988,13 @@ export class PelotonRenderer3D {
         // Tier-0 Full 2-Bone Analytical IK (0m–110m or focus rider)
         const shouldSolveIk =
           !useCulling ||
-          detailLevel === 2 ||
+          isFocusRider ||
           !state.ikCacheValid ||
-          (detailLevel === 1
-            ? camDistSq <= 35 * 35 || (i % 2) === (this.frameCounter % 2)
-            : (i % 3) === (this.frameCounter % 3));
+          (detailLevel === 2
+            ? ikUpdateStride <= 1 || (i % ikUpdateStride) === (this.frameCounter % ikUpdateStride)
+            : detailLevel === 1
+              ? distantIkStride <= 1 || camDistSq <= 35 * 35 || (i % 2) === (this.frameCounter % 2)
+              : distantIkStride <= 1 || (i % distantIkStride) === (this.frameCounter % distantIkStride));
 
         const shoulderPump =
           detailLevel === 0 ? 0 : pose.shoulderPumpAmpM * heightScale * cadenceActiveBlend * sinPedal;

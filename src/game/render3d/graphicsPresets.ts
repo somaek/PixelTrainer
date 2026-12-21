@@ -46,6 +46,14 @@ export interface GraphicsPresetConfig {
   readonly shadowFrustumHalfExtentM: number;
   readonly maxVisibleNameTags: number;
   readonly antialias: boolean;
+  /** Full-motion rider animation detail-2 distance threshold in meters (0 disables level 2). */
+  readonly riderFullAnimDistM: number;
+  /** Medium rider animation detail-1 distance threshold in meters. */
+  readonly riderMidAnimDistM: number;
+  /** Frame stride for nearby/full-detail rider 2-bone IK updates (1 = 60 Hz every frame). */
+  readonly riderIkUpdateStride: number;
+  /** Frame stride for distant (detailLevel 0) rider 2-bone IK updates (1 = 60 Hz every frame). */
+  readonly riderDistantIkStride: number;
 }
 
 export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> = {
@@ -75,6 +83,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     shadowFrustumHalfExtentM: 0,
     maxVisibleNameTags: 8,
     antialias: false,
+    riderFullAnimDistM: 0,
+    riderMidAnimDistM: 15,
+    riderIkUpdateStride: 2,
+    riderDistantIkStride: 3,
   },
   medium: {
     tier: 'medium',
@@ -102,6 +114,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     shadowFrustumHalfExtentM: 24,
     maxVisibleNameTags: 14,
     antialias: true,
+    riderFullAnimDistM: 0,
+    riderMidAnimDistM: 50,
+    riderIkUpdateStride: 1,
+    riderDistantIkStride: 3,
   },
   high: {
     tier: 'high',
@@ -129,6 +145,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     shadowFrustumHalfExtentM: 30,
     maxVisibleNameTags: 24,
     antialias: true,
+    riderFullAnimDistM: 32,
+    riderMidAnimDistM: 70,
+    riderIkUpdateStride: 1,
+    riderDistantIkStride: 3,
   },
   ultra: {
     tier: 'ultra',
@@ -156,6 +176,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     shadowFrustumHalfExtentM: 42,
     maxVisibleNameTags: 32,
     antialias: true,
+    riderFullAnimDistM: 60,
+    riderMidAnimDistM: 110,
+    riderIkUpdateStride: 1,
+    riderDistantIkStride: 1,
   },
 };
 
