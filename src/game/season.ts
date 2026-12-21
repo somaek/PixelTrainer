@@ -64,6 +64,7 @@ import { CLASSIC_ROUTE } from './track.ts';
 import type { SavedSingleRideData } from './savedEvents.ts';
 import {
   getAdjacentUciCategories,
+  isExhibitionCategory,
   resolveUciRaceCategory,
   type SeasonCampaignLevel,
   type UciRaceCategory,
@@ -355,7 +356,8 @@ export function computeScaledSeasonPoints(
 export function buildFallbackMensTourDeFrance(
   availableRoutes: CourseRoute[] = SHIPPED_COURSE_ROUTES
 ): StageRaceDefinition {
-  const routes = availableRoutes.length > 0 ? availableRoutes : [CLASSIC_ROUTE];
+  const officialRoutes = availableRoutes.filter((r) => !isExhibitionCategory(r.uciCategory));
+  const routes = officialRoutes.length > 0 ? officialRoutes : [CLASSIC_ROUTE];
   const pickByKeyword = (keywords: string[], fallbackIdx: number): CourseRoute => {
     for (const kw of keywords) {
       const found = routes.find(
@@ -415,8 +417,10 @@ export function resolveGrandTourFinaleForDivision(
   availableRoutes: CourseRoute[] = SHIPPED_COURSE_ROUTES
 ): StageRaceDefinition {
   const allTours: StageRaceDefinition[] = [
-    ...savedCustomTours,
-    ...STAGE_RACE_PRESETS.map((p) => p.preset),
+    ...savedCustomTours.filter((t) => !isExhibitionCategory(t.uciCategory)),
+    ...STAGE_RACE_PRESETS.map((p) => p.preset).filter(
+      (t) => !isExhibitionCategory(t.uciCategory)
+    ),
   ];
 
   if (division === 'womens') {
@@ -465,7 +469,7 @@ export function getAvailableSeasonClassicRoutes(
   );
 
   for (const r of [...shippedClassics, ...savedRoutes, ...shippedOthers]) {
-    if (r && r.id && !byId.has(r.id)) {
+    if (r && r.id && !isExhibitionCategory(r.uciCategory) && !byId.has(r.id)) {
       byId.set(r.id, r);
     }
   }
@@ -486,10 +490,17 @@ export function getAvailableSeasonStageRaces(
 ): StageRaceDefinition[] {
   const byId = new Map<string, StageRaceDefinition>();
   for (const preset of STAGE_RACE_PRESETS) {
-    byId.set(preset.preset.id, preset.preset);
+    if (!isExhibitionCategory(preset.preset.uciCategory)) {
+      byId.set(preset.preset.id, preset.preset);
+    }
   }
   for (const custom of savedCustomTours) {
-    if (custom && custom.id && custom.stages?.length > 0) {
+    if (
+      custom &&
+      custom.id &&
+      custom.stages?.length > 0 &&
+      !isExhibitionCategory(custom.uciCategory)
+    ) {
       byId.set(custom.id, custom);
     }
   }
@@ -640,20 +651,31 @@ export function buildDefaultSeasonCalendar(
   let monument2: CourseRoute;
 
   if (campaignLevel !== 'mixed') {
-    const customRoutes = savedRoutes.filter((r) => r && r.id);
+    const customRoutes = savedRoutes.filter(
+      (r) => r && r.id && !isExhibitionCategory(r.uciCategory)
+    );
     const shippedClassicRoutes = SHIPPED_COURSE_ROUTES.filter(
       (r) =>
-        r.raceClassification === 'classic' || r.id.toLowerCase().startsWith('classic-')
+        !isExhibitionCategory(r.uciCategory) &&
+        (r.raceClassification === 'classic' || r.id.toLowerCase().startsWith('classic-'))
     );
     const shippedOtherRoutes = SHIPPED_COURSE_ROUTES.filter(
       (r) =>
-        r.raceClassification !== 'classic' && !r.id.toLowerCase().startsWith('classic-')
+        !isExhibitionCategory(r.uciCategory) &&
+        r.raceClassification !== 'classic' &&
+        !r.id.toLowerCase().startsWith('classic-')
     );
     const shippedRoutePool = [...shippedClassicRoutes, ...shippedOtherRoutes];
     const customTourPool = savedCustomTours.filter(
-      (t) => t && t.id && t.stages?.length > 0
+      (t) =>
+        t &&
+        t.id &&
+        t.stages?.length > 0 &&
+        !isExhibitionCategory(t.uciCategory)
     );
-    const shippedTourPool = STAGE_RACE_PRESETS.map((p) => p.preset);
+    const shippedTourPool = STAGE_RACE_PRESETS.map((p) => p.preset).filter(
+      (t) => !isExhibitionCategory(t.uciCategory)
+    );
 
     const usedRouteIds = new Set<string>();
     const usedTourIds = new Set<string>();

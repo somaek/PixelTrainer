@@ -239,7 +239,7 @@ test('urbanZones round-trip cleanly in portable route and stage-race JSON while 
 });
 
 test('uciCategory round-trips for route and stage-race JSON and legacy payloads fall back cleanly', () => {
-  for (const cat of ['worldtour', 'proseries', 'class1'] as const) {
+  for (const cat of ['worldtour', 'proseries', 'class1', 'exhibition'] as const) {
     const route: CourseRoute = { ...makeRichSampleRoute(), id: `cat-route-${cat}`, uciCategory: cat };
     const restoredRoute = parseCourseRouteFromJson(serializeCourseRouteToJson(route));
     assert.equal(restoredRoute.uciCategory, cat);

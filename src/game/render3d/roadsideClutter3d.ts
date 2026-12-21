@@ -47,6 +47,7 @@ import {
   type Terrain3D,
 } from './terrainMeshBuilder.ts';
 import {
+  AUSTRALIA_CREEKSIDE_BUSH_PALETTE,
   attachFoliageWindShader,
   buildDesertScrubGeo,
   buildLayeredOutcropGeo,
@@ -56,9 +57,17 @@ import {
   composeNaturalTreeMatrix,
   computeGeographicTreelineM,
   computeSubalpineTreelineTaper,
+  getFoliageTextureFamilyForTree,
+  isAustraliaRegion,
   isWesternNorthAmerica,
   sampleTreeFoliageColor,
+  type MidgroundTreeSilhouetteStyle,
 } from './treeGeometry3d.ts';
+import {
+  createFoliageAtlasTexture,
+  createGrassTuftTexture,
+  type FoliageTextureFamily,
+} from './foliageTextures3d.ts';
 
 export interface RoadsideClutterStats3D {
   activeSlices: number;
@@ -90,14 +99,14 @@ const INVALID_SLICE_ID = -2147483648;
 const TELEPORT_SLICE_JUMP_THRESHOLD = 10; // >200m jump populates synchronously (init/teleport)
 
 const MIN_CLEAR_FURNITURE_M = 4.4;
-const MIN_CLEAR_GRASS_M = 4.8;
+const MIN_CLEAR_GRASS_M = 4.35;
 const MIN_CLEAR_BUSH_ROCK_M = 5.2;
 const MIN_CLEAR_TREE_M = 7.5;
 const MIN_CHUTE_CLEAR_M = 8.5;
 
-const GRASS_PER_SLICE = 96; // Thicker multi-tone ditch grass ribbons outside gravel shoulder
+const GRASS_PER_SLICE = 152; // Dense multi-blade swaying roadside grass softening verge-to-hill seam
 const FLOWER_PER_SLICE = 12; // ~130 active wildflower clusters
-const BUSH_PER_SLICE = 42; // Dense multi-scale scrub bushes & chaparral across embankments (6m-42m)
+const BUSH_PER_SLICE = 42; // Dense multi-scale botanical bushes & creekside shrubs across embankments (6m-42m)
 const ROCK_PER_SLICE = 16; // Faceted boulders & shale ledges embedded into steep cut-banks
 const GUARDRAIL_PER_SLICE = 10; // Support posts every 3m on steep downhill drop-offs (>18 deg) & bridges
 const POST_PER_SLICE = 4; // Sparse highway signs / green mileposts / orange-white snow poles
@@ -178,9 +187,20 @@ type TreeArchetype =
   | 'cypress'
   | 'umbrella'
   | 'aridTree'
-  | 'aspen';
+  | 'aspen'
+  | 'eucalyptus';
 type FenceArchetype = 'fence' | 'stoneWall' | 'postFence';
 type RailArchetype = 'metal' | 'timber';
+
+// Sun-bleached golden-blonde Australian summer roadside grass (Adelaide Hills / Fox Creek Rd)
+const AUSTRALIA_SUMMER_GRASS_PALETTE: readonly number[] = [
+  0xd4bd74,
+  0xcbb066,
+  0xdec982,
+  0xc0a35a,
+  0xd0b86e,
+  0xa5a454,
+];
 
 interface BiomeClutterSpec {
   grassPalette: readonly number[];
@@ -514,81 +534,76 @@ function mergeColoredParts(
 // ============================================================================
 
 function createGrassTuftGeometry(): THREE.BufferGeometry {
-  // Crossed 3-plane tapered tuft: base at y=-0.08 (sunk into slope), crown up to y=1.0
-  // Two crossed blades per plane so clumps look lush and directional without high poly count
+  // 3 crossed alpha-cutout multi-blade grass tuft cards (6 triangles total, UV-mapped to procedural blade & seed-plume texture).
+  // Sunk -0.10m below ground so sloped banks never show floating grass roots; upward-biased normals shade softly under sunlight.
   const planes = 3;
-  const trisPerPlane = 2; // 2 tapered blades per crossed card
-  const verts = planes * trisPerPlane * 3;
+  const verts = planes * 6;
   const pos = new Float32Array(verts * 3);
+  const norm = new Float32Array(verts * 3);
+  const uv = new Float32Array(verts * 2);
   const col = new Float32Array(verts * 3);
   let p = 0;
+  let u = 0;
+
+  const pushVert = (
+    vx: number,
+    vy: number,
+    vz: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    uCoord: number,
+    vCoord: number,
+    lum: number
+  ) => {
+    pos[p] = vx;
+    pos[p + 1] = vy;
+    pos[p + 2] = vz;
+    norm[p] = nx;
+    norm[p + 1] = ny;
+    norm[p + 2] = nz;
+    col[p] = lum;
+    col[p + 1] = lum;
+    col[p + 2] = lum;
+    p += 3;
+    uv[u] = uCoord;
+    uv[u + 1] = vCoord;
+    u += 2;
+  };
 
   for (let k = 0; k < planes; k++) {
-    const ang = (k * Math.PI) / planes;
+    const ang = (k * Math.PI) / planes + 0.17;
     const ca = Math.cos(ang);
     const sa = Math.sin(ang);
+    const hw = 0.68;
+    const yBot = -0.10;
+    const yTop = 1.05;
+    // Slight organic lean per crossed card so clusters look ruffled by summer breeze
+    const leanX = -sa * 0.14;
+    const leanZ = ca * 0.14;
 
-    // Primary tall central blade
-    const xL = -0.38 * ca;
-    const zL = -0.38 * sa;
-    const xR = 0.38 * ca;
-    const zR = 0.38 * sa;
-    const tipLeanX = 0.14 * ca - 0.12 * sa;
-    const tipLeanZ = 0.14 * sa + 0.12 * ca;
+    const xL = -hw * ca;
+    const zL = -hw * sa;
+    const xR = hw * ca;
+    const zR = hw * sa;
 
-    pos[p] = xL;
-    pos[p + 1] = -0.08;
-    pos[p + 2] = zL;
-    pos[p + 3] = xR;
-    pos[p + 4] = -0.08;
-    pos[p + 5] = zR;
-    pos[p + 6] = tipLeanX;
-    pos[p + 7] = 1.0;
-    pos[p + 8] = tipLeanZ;
-    col[p] = 0.56;
-    col[p + 1] = 0.56;
-    col[p + 2] = 0.56;
-    col[p + 3] = 0.56;
-    col[p + 4] = 0.56;
-    col[p + 5] = 0.56;
-    col[p + 6] = 1.0;
-    col[p + 7] = 1.0;
-    col[p + 8] = 1.0;
-    p += 9;
+    const baseLum = 0.74;
+    const topLum = 1.04;
 
-    // Secondary shorter splaying blade offset outward
-    const sx0 = 0.12 * ca - 0.18 * sa;
-    const sz0 = 0.12 * sa + 0.18 * ca;
-    const sx1 = 0.54 * ca + 0.10 * sa;
-    const sz1 = 0.54 * sa - 0.10 * ca;
-    const sTipX = 0.44 * ca - 0.16 * sa;
-    const sTipZ = 0.44 * sa + 0.16 * ca;
+    pushVert(xL, yBot, zL, -ca * 0.25, 0.94, -sa * 0.25, 0, 0, baseLum);
+    pushVert(xR, yBot, zR, ca * 0.25, 0.94, sa * 0.25, 1, 0, baseLum);
+    pushVert(xR + leanX, yTop, zR + leanZ, ca * 0.18, 0.97, sa * 0.18, 1, 1, topLum);
 
-    pos[p] = sx0;
-    pos[p + 1] = -0.08;
-    pos[p + 2] = sz0;
-    pos[p + 3] = sx1;
-    pos[p + 4] = -0.08;
-    pos[p + 5] = sz1;
-    pos[p + 6] = sTipX;
-    pos[p + 7] = 0.72;
-    pos[p + 8] = sTipZ;
-    col[p] = 0.58;
-    col[p + 1] = 0.58;
-    col[p + 2] = 0.58;
-    col[p + 3] = 0.58;
-    col[p + 4] = 0.58;
-    col[p + 5] = 0.58;
-    col[p + 6] = 0.95;
-    col[p + 7] = 0.95;
-    col[p + 8] = 0.95;
-    p += 9;
+    pushVert(xL, yBot, zL, -ca * 0.25, 0.94, -sa * 0.25, 0, 0, baseLum);
+    pushVert(xR + leanX, yTop, zR + leanZ, ca * 0.18, 0.97, sa * 0.18, 1, 1, topLum);
+    pushVert(xL + leanX, yTop, zL + leanZ, -ca * 0.18, 0.97, -sa * 0.18, 0, 1, topLum);
   }
 
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
   g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-  g.computeVertexNormals();
   g.computeBoundingSphere();
   return g;
 }
@@ -628,25 +643,106 @@ function createWildflowerGeometry(): THREE.BufferGeometry {
 }
 
 function createBushGeometry(): THREE.BufferGeometry {
-  // Multi-blob rounded low-poly shrub rooted -0.18m into terrain/verge
-  const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
+  // Volumetric crossed alpha-cutout botanical shrub/wattle leaf-cluster cards (6 intersecting cards = 12 triangles)
+  // rooted -0.18m into terrain/verge with spherical outward normals for soft organic sunlight shading.
+  const cards: ReadonlyArray<{
+    cx: number;
+    cy: number;
+    cz: number;
+    hw: number;
+    hh: number;
+    yaw: number;
+    pitch: number;
+  }> = [
+    { cx: 0.0, cy: 0.44, cz: 0.0, hw: 0.86, hh: 0.64, yaw: 0.15, pitch: 0.16 },
+    { cx: 0.0, cy: 0.44, cz: 0.0, hw: 0.84, hh: 0.62, yaw: 1.20, pitch: -0.14 },
+    { cx: 0.0, cy: 0.46, cz: 0.0, hw: 0.82, hh: 0.62, yaw: 2.25, pitch: 0.18 },
+    { cx: 0.34, cy: 0.36, cz: 0.22, hw: 0.68, hh: 0.52, yaw: 0.72, pitch: 0.58 },
+    { cx: -0.32, cy: 0.38, cz: -0.20, hw: 0.66, hh: 0.52, yaw: 2.68, pitch: 0.62 },
+    { cx: 0.02, cy: 0.66, cz: -0.02, hw: 0.78, hh: 0.68, yaw: 1.75, pitch: 1.12 },
+  ];
 
-  const mainBlob = new THREE.IcosahedronGeometry(0.68, 0);
-  mainBlob.scale(1.18, 0.78, 1.12);
-  mainBlob.translate(0, 0.34, 0);
-  parts.push({ geom: mainBlob, color: 0xebebeb });
+  const totalVerts = cards.length * 6;
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  const uv = new Float32Array(totalVerts * 2);
+  const col = new Float32Array(totalVerts * 3);
+  let p = 0;
+  let u = 0;
 
-  const sideA = new THREE.DodecahedronGeometry(0.46, 0);
-  sideA.scale(1.15, 0.72, 1.05);
-  sideA.translate(0.42, 0.18, 0.24);
-  parts.push({ geom: sideA, color: 0xd9d9d9 });
+  const pushVert = (vx: number, vy: number, vz: number, uCoord: number, vCoord: number) => {
+    pos[p] = vx;
+    pos[p + 1] = vy;
+    pos[p + 2] = vz;
 
-  const sideB = new THREE.DodecahedronGeometry(0.42, 0);
-  sideB.scale(1.05, 0.75, 1.12);
-  sideB.translate(-0.38, 0.20, -0.22);
-  parts.push({ geom: sideB, color: 0xffffff });
+    let nx = vx;
+    let ny = (vy - 0.30) * 0.9 + 0.58;
+    let nz = vz;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len;
+    ny /= len;
+    nz /= len;
+    norm[p] = nx;
+    norm[p + 1] = ny;
+    norm[p + 2] = nz;
 
-  return mergeColoredParts(parts);
+    const hT = clamp((vy + 0.15) / 1.15, 0, 1);
+    const lum = 0.64 + hT * 0.44;
+    col[p] = lum * (0.98 + hT * 0.04);
+    col[p + 1] = lum * (0.99 + hT * 0.02);
+    col[p + 2] = lum * (0.96 - hT * 0.02);
+    p += 3;
+
+    uv[u] = uCoord;
+    uv[u + 1] = vCoord;
+    u += 2;
+  };
+
+  for (let i = 0; i < cards.length; i++) {
+    const c = cards[i];
+    const cosY = Math.cos(c.yaw);
+    const sinY = Math.sin(c.yaw);
+    const cosP = Math.cos(c.pitch);
+    const sinP = Math.sin(c.pitch);
+
+    const rx = cosY * c.hw;
+    const rz = -sinY * c.hw;
+    const ux = sinY * sinP * c.hh;
+    const uy = cosP * c.hh;
+    const uz = cosY * sinP * c.hh;
+
+    const x00 = c.cx - rx - ux;
+    const y00 = c.cy - uy;
+    const z00 = c.cz - rz - uz;
+
+    const x10 = c.cx + rx - ux;
+    const y10 = c.cy - uy;
+    const z10 = c.cz + rz - uz;
+
+    const x11 = c.cx + rx + ux;
+    const y11 = c.cy + uy;
+    const z11 = c.cz + rz + uz;
+
+    const x01 = c.cx - rx + ux;
+    const y01 = c.cy + uy;
+    const z01 = c.cz - rz + uz;
+
+    pushVert(x00, y00, z00, 0, 0);
+    pushVert(x10, y10, z10, 1, 0);
+    pushVert(x11, y11, z11, 1, 1);
+
+    pushVert(x00, y00, z00, 0, 0);
+    pushVert(x11, y11, z11, 1, 1);
+    pushVert(x01, y01, z01, 0, 1);
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeBoundingSphere();
+  return g;
 }
 
 function createBoulderGeometry(): THREE.BufferGeometry {
@@ -708,6 +804,28 @@ function createDelineatorPostGeometry(): THREE.BufferGeometry {
   return mergeColoredParts(parts);
 }
 
+/**
+ * Authentic Australian rural white reflective guide post (Adelaide Hills / Fox Creek Rd):
+ * Slender white flat-blade post rooted -0.28m below grade with a crisp crimson reflector strip
+ * and silver-white delineator tab near the top.
+ */
+function createAustralianGuidePostGeometry(): THREE.BufferGeometry {
+  const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
+  const post = new THREE.BoxGeometry(0.105, 1.28, 0.048);
+  post.translate(0, 0.36, 0); // -0.28m to +1.00m
+  parts.push({ geom: post, color: 0xf5f7fa });
+
+  const redReflector = new THREE.BoxGeometry(0.114, 0.13, 0.058);
+  redReflector.translate(0, 0.86, 0);
+  parts.push({ geom: redReflector, color: 0xdc2626 });
+
+  const whiteReflector = new THREE.BoxGeometry(0.112, 0.07, 0.056);
+  whiteReflector.translate(0, 0.72, 0);
+  parts.push({ geom: whiteReflector, color: 0xe2e8f0 });
+
+  return mergeColoredParts(parts);
+}
+
 function createSafetyConeGeometry(): THREE.BufferGeometry {
   const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
 
@@ -746,14 +864,18 @@ function createFenceOrWallGeometry(kind: FenceArchetype): THREE.BufferGeometry {
     cap.translate(0, 0.90, 0);
     parts.push({ geom: cap, color: 0xb8b2a6 });
   } else if (kind === 'postFence') {
-    for (const pz of [-3.2, 0.0, 3.2]) {
-      const post = new THREE.CylinderGeometry(0.08, 0.10, 1.4, 5);
-      post.translate(0, 0.32, pz);
-      parts.push({ geom: post, color: 0x876747 });
+    // Authentic rural weathered timber-post & 4-strand taut galvanized wire farm fence
+    for (const pz of [-3.4, 0.0, 3.4]) {
+      const post = new THREE.CylinderGeometry(0.068, 0.088, 1.52, 5);
+      post.translate(0, 0.36, pz); // rooted -0.40m to +1.12m
+      parts.push({ geom: post, color: 0x7d6c5a });
     }
-    const wireBar = new THREE.BoxGeometry(0.05, 0.07, 9.7);
-    wireBar.translate(0, 0.78, 0);
-    parts.push({ geom: wireBar, color: 0xa18262 });
+    // Thin taut galvanized steel farm wire strands
+    for (const wy of [0.34, 0.56, 0.78, 1.00]) {
+      const strand = new THREE.BoxGeometry(0.022, 0.022, 9.85);
+      strand.translate(0, wy, 0);
+      parts.push({ geom: strand, color: 0x9aa4ae });
+    }
   } else {
     for (const pz of [-4.0, -2.0, 0.0, 2.0, 4.0]) {
       const post = new THREE.BoxGeometry(0.14, 1.55, 0.14);
@@ -805,6 +927,8 @@ export class RoadsideClutter3D {
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.MeshLambertMaterial[] = [];
+  private readonly textures: THREE.Texture[] = [];
+  private readonly foliageAtlases = new Map<FoliageTextureFamily, THREE.DataTexture>();
   private readonly layerMeshes: THREE.InstancedMesh[] = [];
   private readonly layerNeedsMatrixUpload = new Uint8Array(LAYER_COUNT);
   private readonly layerNeedsColorUpload = new Uint8Array(LAYER_COUNT);
@@ -836,6 +960,7 @@ export class RoadsideClutter3D {
   private seed = 0;
   private treelineM = 2250;
   private isWesternMontane = false;
+  private isAustralia = false;
   private minValidSlice = 0;
   private maxValidSlice = -1;
   private seaLevelY: number | null = null;
@@ -847,9 +972,11 @@ export class RoadsideClutter3D {
   private bridgeSpans: Array<{ startM: number; endM: number }> = [];
   private course: CourseRoute | null = null;
 
-  // Course-specific tree & scrub meshes (swapped cleanly when biome, climate, or snowline changes)
+  // Course-specific tree, post & scrub meshes (swapped cleanly when biome, region, or snowline changes)
   private readonly foliageTimeUniform = { value: 0 };
   private treePrimaryMat: THREE.MeshLambertMaterial | null = null;
+  private treeSecondaryMat: THREE.MeshLambertMaterial | null = null;
+  private midgroundTreeMat: THREE.MeshLambertMaterial | null = null;
   private treeTrunkMat: THREE.MeshLambertMaterial | null = null;
   private treePrimaryGeom: THREE.BufferGeometry | null = null;
   private treeSecondaryGeom: THREE.BufferGeometry | null = null;
@@ -861,6 +988,7 @@ export class RoadsideClutter3D {
   private midgroundOutcropGeom: THREE.BufferGeometry | null = null;
   private fenceMeshGeom: THREE.BufferGeometry | null = null;
   private railMeshGeom: THREE.BufferGeometry | null = null;
+  private postMeshGeom: THREE.BufferGeometry | null = null;
   private coneGeom: THREE.BufferGeometry | null = null;
   private coneMat: THREE.MeshLambertMaterial | null = null;
   private coneMesh: THREE.InstancedMesh | null = null;
@@ -951,13 +1079,36 @@ export class RoadsideClutter3D {
       return mesh;
     };
 
-    // 1. Grass tufts (DoubleSide crossed blades)
+    // Bake procedural alpha-cutout botanical foliage & grass atlases (zero network calls)
+    const grassTex = createGrassTuftTexture(4);
+    this.textures.push(grassTex);
+    const families: readonly FoliageTextureFamily[] = [
+      'broadleaf',
+      'conifer',
+      'mediterranean',
+      'eucalyptus',
+      'shrub',
+    ];
+    for (let fi = 0; fi < families.length; fi++) {
+      const fam = families[fi];
+      const tex = createFoliageAtlasTexture(fam, 4);
+      this.foliageAtlases.set(fam, tex);
+      this.textures.push(tex);
+    }
+
+    // 1. Alpha-textured multi-blade swaying roadside grass tufts
     const grassMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
+      map: grassTex,
+      alphaTest: 0.36,
       vertexColors: true,
       flatShading: false,
       side: THREE.DoubleSide,
       fog: true,
+    });
+    attachFoliageWindShader(grassMat, this.foliageTimeUniform, 'clutter-grass-wind', {
+      swayStartY: 0.04,
+      swayStrength: 0.85,
     });
     const grassGeom = createGrassTuftGeometry();
     this.materials.push(grassMat);
@@ -988,17 +1139,33 @@ export class RoadsideClutter3D {
     this.geometries.push(flowerGeom);
     makeRingMesh('clutter-wildflowers', LAYER_FLOWER, flowerGeom, flowerMat);
 
-    // 3. Bushes & chaparral clumps
+    // 3. Alpha-textured botanical bushes & creekside native shrubs
     const bushMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
+      map: this.foliageAtlases.get('shrub')!,
+      alphaTest: 0.40,
       vertexColors: true,
       flatShading: false,
+      side: THREE.DoubleSide,
       fog: true,
+    });
+    attachFoliageWindShader(bushMat, this.foliageTimeUniform, 'clutter-bush-wind', {
+      swayStartY: 0.14,
+      swayStrength: 0.55,
     });
     const bushGeom = createBushGeometry();
     this.materials.push(bushMat);
     this.geometries.push(bushGeom);
     makeRingMesh('clutter-bushes', LAYER_BUSH, bushGeom, bushMat);
+
+    // 3B. Untextured faceted desert scrub material (for non-UV buildDesertScrubGeo)
+    const desertScrubMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      flatShading: false,
+      fog: true,
+    });
+    this.materials.push(desertScrubMat);
 
     // 4. Rocks & cut-bank boulders
     const rockMat = new THREE.MeshLambertMaterial({
@@ -1012,7 +1179,7 @@ export class RoadsideClutter3D {
     this.geometries.push(rockGeom);
     makeRingMesh('clutter-rocks', LAYER_ROCK, rockGeom, rockMat);
 
-    // 5. Furniture material (guardrails, posts, fences/walls, poles)
+    // 5. Furniture material (guardrails, regional guide posts, post-and-wire fences/walls, poles)
     const propMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -1026,24 +1193,41 @@ export class RoadsideClutter3D {
     const fenceGeom = createFenceOrWallGeometry('fence');
     const poleGeom = createUtilityPoleGeometry();
     this.railMeshGeom = railGeom;
+    this.postMeshGeom = postGeom;
     this.fenceMeshGeom = fenceGeom;
-    this.geometries.push(postGeom, poleGeom);
+    this.geometries.push(poleGeom);
 
     makeRingMesh('clutter-guardrails', LAYER_GUARDRAIL, railGeom, propMat);
     makeRingMesh('clutter-posts', LAYER_POST, postGeom, propMat);
     makeRingMesh('clutter-fences', LAYER_FENCE, fenceGeom, propMat);
     makeRingMesh('clutter-poles', LAYER_POLE, poleGeom, propMat);
 
-    // 6. Accent trees (paired trunk + foliage meshes for primary + secondary biome archetypes)
-    const treeFoliageMat = new THREE.MeshLambertMaterial({
+    // 6. Accent trees (paired trunk + alpha-cutout botanical leaf-cluster foliage for primary & secondary biome archetypes)
+    const treePrimaryMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
+      map: this.foliageAtlases.get('broadleaf')!,
+      alphaTest: 0.42,
+      side: THREE.DoubleSide,
       vertexColors: true,
-      flatShading: true,
+      flatShading: false,
       fog: true,
     });
-    attachFoliageWindShader(treeFoliageMat, this.foliageTimeUniform, 'clutter-tree-foliage-wind');
-    this.treePrimaryMat = treeFoliageMat;
-    this.materials.push(treeFoliageMat);
+    attachFoliageWindShader(treePrimaryMat, this.foliageTimeUniform, 'clutter-tree-a-foliage-wind');
+    this.treePrimaryMat = treePrimaryMat;
+    this.materials.push(treePrimaryMat);
+
+    const treeSecondaryMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      map: this.foliageAtlases.get('conifer')!,
+      alphaTest: 0.42,
+      side: THREE.DoubleSide,
+      vertexColors: true,
+      flatShading: false,
+      fog: true,
+    });
+    attachFoliageWindShader(treeSecondaryMat, this.foliageTimeUniform, 'clutter-tree-b-foliage-wind');
+    this.treeSecondaryMat = treeSecondaryMat;
+    this.materials.push(treeSecondaryMat);
 
     const treeTrunkMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
@@ -1061,15 +1245,31 @@ export class RoadsideClutter3D {
     this.treePrimaryTrunkGeom = pairA.trunkGeo;
     this.treeSecondaryTrunkGeom = pairB.trunkGeo;
 
-    makeRingMesh('clutter-trees-a', LAYER_TREE_A, this.treePrimaryGeom, treeFoliageMat);
-    makeRingMesh('clutter-trees-b', LAYER_TREE_B, this.treeSecondaryGeom, treeFoliageMat);
+    makeRingMesh('clutter-trees-a', LAYER_TREE_A, this.treePrimaryGeom, treePrimaryMat);
+    makeRingMesh('clutter-trees-b', LAYER_TREE_B, this.treeSecondaryGeom, treeSecondaryMat);
     makeRingMesh('clutter-trees-a-trunk', LAYER_TREE_A_TRUNK, this.treePrimaryTrunkGeom, treeTrunkMat);
     makeRingMesh('clutter-trees-b-trunk', LAYER_TREE_B_TRUNK, this.treeSecondaryTrunkGeom, treeTrunkMat);
 
-    // 6B. Single-draw-call Midground Forest Silhouette Carpet (55m-280m, ~18 triangles per tree)
-    this.midgroundTreeGeom = buildMidgroundTreeSilhouetteGeo(707);
-    this.geometries.push(this.midgroundTreeGeom);
-    makeRingMesh('clutter-midground-trees', LAYER_MIDGROUND_TREE, this.midgroundTreeGeom, treeFoliageMat);
+    // 6B. Single-draw-call Biome-Aware Midground Forest Silhouette Carpet (55m-280m, 18 triangles per tree)
+    const midgroundTreeMat = new THREE.MeshLambertMaterial({
+      color: 0xffffff,
+      map: this.foliageAtlases.get('conifer')!,
+      alphaTest: 0.36,
+      side: THREE.DoubleSide,
+      vertexColors: true,
+      flatShading: false,
+      fog: true,
+    });
+    attachFoliageWindShader(midgroundTreeMat, this.foliageTimeUniform, 'clutter-midground-tree-wind', {
+      swayStartY: 2.2,
+      swayStrength: 0.75,
+      trunkUvBypass: true,
+    });
+    this.midgroundTreeMat = midgroundTreeMat;
+    this.materials.push(midgroundTreeMat);
+
+    this.midgroundTreeGeom = buildMidgroundTreeSilhouetteGeo(707, 'conifer');
+    makeRingMesh('clutter-midground-trees', LAYER_MIDGROUND_TREE, this.midgroundTreeGeom, midgroundTreeMat);
 
     // 6C. Multi-slab layered rock outcrops, splayed desert scrub, and midground outcrop+scrub silhouettes
     this.outcropGeom = buildLayeredOutcropGeo(809);
@@ -1077,7 +1277,7 @@ export class RoadsideClutter3D {
     makeRingMesh('clutter-outcrops', LAYER_OUTCROP, this.outcropGeom, rockMat);
 
     this.desertScrubGeom = buildDesertScrubGeo(false, 853);
-    makeRingMesh('clutter-desert-scrub', LAYER_DESERT_SCRUB, this.desertScrubGeom, bushMat);
+    makeRingMesh('clutter-desert-scrub', LAYER_DESERT_SCRUB, this.desertScrubGeom, desertScrubMat);
 
     this.midgroundOutcropGeom = buildMidgroundOutcropScrubGeo(911);
     this.geometries.push(this.midgroundOutcropGeom);
@@ -1128,6 +1328,11 @@ export class RoadsideClutter3D {
       isWesternNorthAmerica(spline.meanLat, spline.originLon) &&
       spline.baseElevationM >= 1500 &&
       spline.baseElevationM <= 3550;
+    this.isAustralia = isAustraliaRegion(
+      spline.meanLat,
+      spline.originLon,
+      `${course.id} ${course.name} ${course.description ?? ''}`
+    );
     this.minValidSlice = Math.floor(spline.minDistM / SLICE_LEN_M);
     this.maxValidSlice = Math.floor(spline.maxDistM / SLICE_LEN_M);
     this.seaLevelY = terrain.getSeaLevelSceneY();
@@ -1163,32 +1368,74 @@ export class RoadsideClutter3D {
     }
     this.barrierChutes = chutes;
 
-    // Swap dynamic biome-specific geometries (rail, fence, primary & secondary paired trees) cleanly
+    // Swap dynamic biome- & region-specific geometries (rail, post, fence, paired trees & midground silhouettes)
     const useSnow = nextSpec.hasSnowPines && spline.baseElevationM > this.treelineM - 550;
-    const treeA: TreeArchetype = this.isWesternMontane
-      ? useSnow
-        ? 'snowPine'
-        : 'pine'
-      : useSnow && nextSpec.treePrimary === 'pine'
-        ? 'snowPine'
-        : nextSpec.treePrimary;
-    const treeB: TreeArchetype = this.isWesternMontane
-      ? 'aspen'
-      : useSnow && nextSpec.treeSecondary === 'pine'
-        ? 'snowPine'
-        : nextSpec.treeSecondary;
+    const treeA: TreeArchetype = this.isAustralia
+      ? 'eucalyptus'
+      : this.isWesternMontane
+        ? useSnow
+          ? 'snowPine'
+          : 'pine'
+        : useSnow && nextSpec.treePrimary === 'pine'
+          ? 'snowPine'
+          : nextSpec.treePrimary;
+    const treeB: TreeArchetype = this.isAustralia
+      ? 'deciduous'
+      : this.isWesternMontane
+        ? 'aspen'
+        : useSnow && nextSpec.treeSecondary === 'pine'
+          ? 'snowPine'
+          : nextSpec.treeSecondary;
 
     const pairA = buildPairedTreeGeometry(treeA);
     const pairB = buildPairedTreeGeometry(treeB);
     const effectiveRailKind: RailArchetype =
       this.isWesternMontane || biomeId === 'alpine' ? 'metal' : nextSpec.railKind;
+    const effectiveFenceKind: FenceArchetype = this.isAustralia ? 'postFence' : nextSpec.fenceKind;
+
+    // Select biome-matched midground hillside silhouette (no alpine pine cones on Australian or deciduous hills!)
+    const midStyle: MidgroundTreeSilhouetteStyle = this.isAustralia
+      ? 'eucalyptus'
+      : this.isWesternMontane || biomeId === 'alpine' || biomeId === 'nordic' || biomeId === 'east-asia'
+        ? 'conifer'
+        : 'broadleaf';
+    const midAtlasFamily: FoliageTextureFamily = this.isAustralia
+      ? 'eucalyptus'
+      : midStyle === 'conifer'
+        ? 'conifer'
+        : biomeId === 'mediterranean' || biomeId === 'tuscany' || biomeId === 'arid' || biomeId === 'desert'
+          ? 'mediterranean'
+          : 'broadleaf';
+
+    if (this.treePrimaryMat) {
+      this.treePrimaryMat.map = this.foliageAtlases.get(getFoliageTextureFamilyForTree(treeA))!;
+      this.treePrimaryMat.needsUpdate = true;
+    }
+    if (this.treeSecondaryMat) {
+      this.treeSecondaryMat.map = this.foliageAtlases.get(getFoliageTextureFamilyForTree(treeB))!;
+      this.treeSecondaryMat.needsUpdate = true;
+    }
+    if (this.midgroundTreeMat) {
+      this.midgroundTreeMat.map = this.foliageAtlases.get(midAtlasFamily)!;
+      this.midgroundTreeMat.needsUpdate = true;
+    }
 
     this.swapLayerGeometry(LAYER_GUARDRAIL, createGuardrailGeometry(effectiveRailKind), 'railMeshGeom');
-    this.swapLayerGeometry(LAYER_FENCE, createFenceOrWallGeometry(nextSpec.fenceKind), 'fenceMeshGeom');
+    this.swapLayerGeometry(
+      LAYER_POST,
+      this.isAustralia ? createAustralianGuidePostGeometry() : createDelineatorPostGeometry(),
+      'postMeshGeom'
+    );
+    this.swapLayerGeometry(LAYER_FENCE, createFenceOrWallGeometry(effectiveFenceKind), 'fenceMeshGeom');
     this.swapLayerGeometry(LAYER_TREE_A, pairA.foliageGeo, 'treePrimaryGeom');
     this.swapLayerGeometry(LAYER_TREE_B, pairB.foliageGeo, 'treeSecondaryGeom');
     this.swapLayerGeometry(LAYER_TREE_A_TRUNK, pairA.trunkGeo, 'treePrimaryTrunkGeom');
     this.swapLayerGeometry(LAYER_TREE_B_TRUNK, pairB.trunkGeo, 'treeSecondaryTrunkGeom');
+    this.swapLayerGeometry(
+      LAYER_MIDGROUND_TREE,
+      buildMidgroundTreeSilhouetteGeo(707, midStyle),
+      'midgroundTreeGeom'
+    );
 
     this.buildCourseSafetyCones(spline);
     this.setOsmData(osmData);
@@ -1286,11 +1533,13 @@ export class RoadsideClutter3D {
     nextGeom: THREE.BufferGeometry,
     field:
       | 'railMeshGeom'
+      | 'postMeshGeom'
       | 'fenceMeshGeom'
       | 'treePrimaryGeom'
       | 'treeSecondaryGeom'
       | 'treePrimaryTrunkGeom'
       | 'treeSecondaryTrunkGeom'
+      | 'midgroundTreeGeom'
       | 'desertScrubGeom'
   ): void {
     const oldGeom = this[field];
@@ -1796,6 +2045,8 @@ export class RoadsideClutter3D {
     this.geometries.length = 0;
     this.railMeshGeom?.dispose();
     this.railMeshGeom = null;
+    this.postMeshGeom?.dispose();
+    this.postMeshGeom = null;
     this.fenceMeshGeom?.dispose();
     this.fenceMeshGeom = null;
     this.treePrimaryGeom?.dispose();
@@ -1808,6 +2059,7 @@ export class RoadsideClutter3D {
     this.treeSecondaryTrunkGeom = null;
     this.desertScrubGeom?.dispose();
     this.desertScrubGeom = null;
+    this.midgroundTreeGeom?.dispose();
     this.midgroundTreeGeom = null;
     this.outcropGeom = null;
     this.midgroundOutcropGeom = null;
@@ -1816,11 +2068,19 @@ export class RoadsideClutter3D {
     this.coneGeom = null;
     this.coneMat = null;
 
+    for (let i = 0; i < this.textures.length; i++) {
+      this.textures[i].dispose();
+    }
+    this.textures.length = 0;
+    this.foliageAtlases.clear();
+
     for (let i = 0; i < this.materials.length; i++) {
       this.materials[i].dispose();
     }
     this.materials.length = 0;
     this.treePrimaryMat = null;
+    this.treeSecondaryMat = null;
+    this.midgroundTreeMat = null;
     this.treeTrunkMat = null;
 
     if (this.root.parent) {
@@ -2163,10 +2423,10 @@ export class RoadsideClutter3D {
         }
       }
 
-      // Sparse highway milepost markers (every 1000m or 400m green highway milepost) + orange-white snow poles
+      // Sparse highway milepost markers (every 1000m or 400m green highway milepost) + orange-white snow poles / Australian white guide posts
       const kmCrossed =
         sliceStartM >= 980 && Math.floor((sliceStartM + SLICE_LEN_M) / 1000) > Math.floor(sliceStartM / 1000);
-      const isGreenMilepostSlice = !kmCrossed && ((sliceIdx % 18) + 18) % 18 === 0;
+      const isGreenMilepostSlice = !this.isAustralia && !kmCrossed && ((sliceIdx % 18) + 18) % 18 === 0;
       if (kmCrossed || isGreenMilepostSlice) {
         const markerDistM = kmCrossed
           ? Math.floor((sliceStartM + SLICE_LEN_M) / 1000) * 1000
@@ -2184,8 +2444,8 @@ export class RoadsideClutter3D {
               const gy = terrain.sampleVisualGroundHeight(kx, kz, hit);
               if (Number.isFinite(gy) && !this.isSuppressedWater(kx, kz, gy)) {
                 if (kmCrossed) {
-                  this.composeGradeAlignedMat(kx, gy, kz, 2.2, 1.25, 2.2, 1);
-                  this.pushSliceInstance(LAYER_POST, slot, this.tmpMat, 0xfef08a);
+                  this.composeGradeAlignedMat(kx, gy, kz, this.isAustralia ? 1.25 : 2.2, 1.2, this.isAustralia ? 1.25 : 2.2, 1);
+                  this.pushSliceInstance(LAYER_POST, slot, this.tmpMat, this.isAustralia ? 0xffffff : 0xfef08a);
                 } else {
                   // Realistic green highway milepost sign
                   this.composeGradeAlignedMat(kx, gy, kz, 1.35, 1.35, 1.35, 1);
@@ -2197,19 +2457,20 @@ export class RoadsideClutter3D {
         }
       }
 
-      // Sparse orange-white snow poles (mountain routes) or clean delineators every 40m
+      // Sparse orange-white snow poles (mountain routes) or clean delineators / Australian white reflective guide posts every 40m
       const isSnowPoleZone =
-        this.isWesternMontane ||
-        this.biomeId === 'alpine' ||
-        this.biomeId === 'nordic' ||
-        spline.baseElevationM + roadMidY >= this.treelineM - 1100;
+        !this.isAustralia &&
+        (this.isWesternMontane ||
+          this.biomeId === 'alpine' ||
+          this.biomeId === 'nordic' ||
+          spline.baseElevationM + roadMidY >= this.treelineM - 1100);
       if (((sliceIdx % 2) + 2) % 2 === 0) {
         for (const side of [-1, 1] as const) {
           const isDrop = side < 0 ? leftIsDropOff : rightIsDropOff;
           if (isDrop) continue;
           const pDist = sliceStartM + (side > 0 ? 6.0 : 14.0);
           if (this.isOnBridgeSpan(pDist) || spline.hasSwitchbackDropZoneAtDistance(pDist, side, 28.0)) continue;
-          spline.sampleRoadFrame(pDist, side * 4.65, this.tmpFrame);
+          spline.sampleRoadFrame(pDist, side * (this.isAustralia ? 4.45 : 4.65), this.tmpFrame);
           const px = this.tmpFrame.position.x;
           const pz = this.tmpFrame.position.z;
           if (spline.isNearCrossingOrTurnaroundBulb(px, pz, 14.0) || this.isSuppressedWaterXZ(px, pz)) continue;
@@ -2219,7 +2480,7 @@ export class RoadsideClutter3D {
           const gy = terrain.sampleVisualGroundHeight(px, pz, hit);
           if (!Number.isFinite(gy) || this.isSuppressedWater(px, pz, gy)) continue;
 
-          // Tall slender orange-white snow pole on mountain highways vs standard reflector post
+          // Tall slender orange-white snow pole on mountain highways vs clean white Australian guide post / standard reflector post
           const poleScaleY = isSnowPoleZone ? 1.68 : 1.0;
           const poleScaleXZ = isSnowPoleZone ? 0.84 : 1.0;
           const poleTint = isSnowPoleZone ? 0xfff3e6 : 0xffffff;
@@ -2228,11 +2489,10 @@ export class RoadsideClutter3D {
         }
       }
 
-      // Occasional broken pastoral fence segments (~15-28% of flat/rolling countryside sections,
+      // Occasional broken pastoral / rural post-and-wire farm fence segments (~18-36% of countryside / Australian rural sections,
       // strictly on one side only, NEVER on steep mountain forest cuts)
       const isMountainForestCut =
-        leftIsCutBank ||
-        rightIsCutBank ||
+        (!this.isAustralia && (leftIsCutBank || rightIsCutBank)) ||
         leftIsDropOff ||
         rightIsDropOff ||
         this.isWesternMontane ||
@@ -2246,8 +2506,8 @@ export class RoadsideClutter3D {
           ? this.osmData.isFarmlandAt(roadMidX + midRightX * 22, roadMidZ + midRightZ * 22) ||
             this.osmData.isFarmlandAt(roadMidX - midRightX * 22, roadMidZ - midRightZ * 22)
           : false;
-        // ~18% (or ~28% beside farmland) of flat/rolling countryside slices get a broken pastoral fence segment
-        if (stretchNoise >= (midInFarmland ? 0.72 : 0.82)) {
+        const fenceThreshold = this.isAustralia ? 0.64 : midInFarmland ? 0.72 : 0.82;
+        if (stretchNoise >= fenceThreshold) {
           const fLat = singleSide * (6.2 + (singleSide > 0 ? 0.25 : 0.0));
           for (let sub = 0; sub < 2; sub++) {
             // Broken gap on ~25% of sub-bays for natural weathered pastoral fencing
@@ -2269,7 +2529,7 @@ export class RoadsideClutter3D {
             if (spline.isPointInSwitchbackDropZone(fx, fz, hit, 28.0)) continue;
             const gy = terrain.sampleVisualGroundHeight(fx, fz, hit);
             if (!Number.isFinite(gy) || this.isSuppressedWater(fx, fz, gy)) continue;
-            if (this.estimateSlopeDeg(fx, fz) > 10.5) continue;
+            if (this.estimateSlopeDeg(fx, fz) > (this.isAustralia ? 16.5 : 10.5)) continue;
 
             this.composeGradeAlignedMat(fx, gy, fz, 1.0, 1.0, 1.0, singleSide);
             this.pushSliceInstance(LAYER_FENCE, slot, this.tmpMat, 0xffffff);
@@ -2314,10 +2574,14 @@ export class RoadsideClutter3D {
     // Driven by constant-budget `sliceTreeWeight`, arid cutoff & satellite pixel checks.
     // -------------------------------------------------------------------------
     const isAridClimate = isAridOrSemiAridClimate(localAridityI);
+    const isAustraliaBushland = this.isAustralia;
     let sliceTreeAnchorCount = 0;
-    const climateTreeScale = clamp(sliceTreeWeight / 0.42, 0, 1.35);
-    const effectiveTreeDensity =
-      isAridClimate || spec.isArid ? spec.treeDensity : Math.max(spec.treeDensity, 0.55);
+    const climateTreeScale = clamp(sliceTreeWeight / 0.42, isAustraliaBushland ? 0.55 : 0, 1.35);
+    const effectiveTreeDensity = isAustraliaBushland
+      ? Math.max(spec.treeDensity, 0.52)
+      : isAridClimate || spec.isArid
+        ? spec.treeDensity
+        : Math.max(spec.treeDensity, 0.55);
     const clutterDensityScale = getGraphicsPresetConfig(this.graphicsPreset).clutterDensityScale;
     let baseTreeBudget = Math.min(
       14,
@@ -2329,11 +2593,19 @@ export class RoadsideClutter3D {
           (inTown ? 0.25 : 1.0)
       )
     );
-    if (isAridClimate) {
+    if (isAridClimate && !isAustraliaBushland) {
       baseTreeBudget = Math.min(baseTreeBudget, localAridityI < 12 ? 1 : 2);
+    } else if (isAustraliaBushland) {
+      baseTreeBudget = Math.min(baseTreeBudget, 6);
     }
     const pocketRoll = valueNoise1D(sliceMidM * 0.018, seed + 881);
-    const pocketThreshold = isAridClimate ? (localAridityI < 12 ? 0.74 : 0.58) : 0.04;
+    const pocketThreshold = isAustraliaBushland
+      ? 0.22
+      : isAridClimate
+        ? localAridityI < 12
+          ? 0.74
+          : 0.58
+        : 0.04;
     if (baseTreeBudget > 0 && pocketRoll > pocketThreshold) {
       const maxTries = 28;
       for (let t = 0; t < maxTries && sliceTreeAnchorCount < baseTreeBudget; t++) {
@@ -2409,7 +2681,7 @@ export class RoadsideClutter3D {
         }
 
         const hasPtSat = terrain.sampleSatelliteGroundCover(wx, wz, this.tmpSatSample);
-        if (isAridClimate && !ptInPark) {
+        if (isAridClimate && !isAustraliaBushland && !ptInPark) {
           const satCover = hasPtSat ? this.tmpSatSample.cover : 'unknown';
           const wildAllow = computeWildAridTreeAllowance(localAridityI, satCover, ptInForest);
           if (wildAllow <= 0.001 || seededRand(seed, salt + 14) > wildAllow * 2.2) {
@@ -2434,7 +2706,11 @@ export class RoadsideClutter3D {
         this.sliceTreeAnchorsSalt[sliceTreeAnchorCount] = salt;
         this.sliceTreeAnchorsScale[sliceTreeAnchorCount] =
           taper.heightScale *
-          (isAridClimate && !ptInPark ? 0.72 + seededRand(seed, salt + 15) * 0.24 : 1.0);
+          (isAustraliaBushland
+            ? 0.92 + seededRand(seed, salt + 15) * 0.34
+            : isAridClimate && !ptInPark
+              ? 0.72 + seededRand(seed, salt + 15) * 0.24
+              : 1.0);
         sliceTreeAnchorCount++;
       }
     }
@@ -2445,27 +2721,30 @@ export class RoadsideClutter3D {
     if (buildNear) {
       const townFactor = inTown ? 0.30 : 1.0;
       const isLowQuality = this.graphicsPreset === 'low';
-      const nearFoliageScale = isLowQuality ? 0.14 : clutterDensityScale;
-      const climateGrassScale = clamp(sliceGrassWeight / 0.15, 0.32, 1.18);
+      const nearFoliageScale = isLowQuality ? 0.16 : clutterDensityScale;
+      const climateGrassScale = clamp(sliceGrassWeight / 0.14, isAustraliaBushland ? 0.95 : 0.38, 1.25);
+      const effectiveGrassDensity = isAustraliaBushland ? 1.0 : spec.grassDensity;
       const grassCount = Math.min(
         GRASS_PER_SLICE,
-        Math.round(GRASS_PER_SLICE * spec.grassDensity * climateGrassScale * townFactor * nearFoliageScale)
+        Math.round(GRASS_PER_SLICE * effectiveGrassDensity * climateGrassScale * townFactor * nearFoliageScale)
       );
-      const dryGrassPalette = BIOME_CLUTTER_SPECS.arid.grassPalette;
+      const dryGrassPalette = isAustraliaBushland
+        ? AUSTRALIA_SUMMER_GRASS_PALETTE
+        : BIOME_CLUTTER_SPECS.arid.grassPalette;
       const farmStubblePalette = [0xb59c4a, 0x9fa34a, 0x799f44, 0xc4ad56, 0x8d9746];
-      const useDryBunchgrass = localAridityI < 18;
+      const useDryBunchgrass = isAustraliaBushland || localAridityI < 18;
       for (let g = 0; g < grassCount; g++) {
         const salt = sliceSaltBase + g * 13;
         const distM = sliceStartM + seededRand(seed, salt + 1) * SLICE_LEN_M;
         if (this.isOnBridgeSpan(distM)) continue;
         const itemInChute = this.isInBarrierChute(distM);
         const side = seededRand(seed, salt + 3) < 0.5 ? -1 : 1;
-        // Pack 78% of grass in the immediate ditch ribbon right outside the ±5.1m gravel shoulder (4.85m-14.0m)
-        const ditchRibbon = seededRand(seed, salt + 4) < 0.78;
-        const minLat = itemInChute ? MIN_CHUTE_CLEAR_M : 4.85;
+        // Pack 82% of roadside grass thickly across the gravel-shoulder & embankment seam (4.40m..15.5m)
+        const ditchRibbon = seededRand(seed, salt + 4) < 0.82;
+        const minLat = itemInChute ? MIN_CHUTE_CLEAR_M : 4.40;
         const latAbs = ditchRibbon
-          ? minLat + seededRand(seed, salt + 5) * (14.0 - 4.85)
-          : 14.0 + seededRand(seed, salt + 5) * 14.0;
+          ? minLat + Math.pow(seededRand(seed, salt + 5), 1.15) * (15.5 - 4.40)
+          : 15.5 + seededRand(seed, salt + 5) * 16.5;
         if (latAbs <= 28.0 && spline.hasSwitchbackDropZoneAtDistance(distM, side, 22.0)) continue;
 
         spline.sampleRoadFrame(distM, side * latAbs, this.tmpFrame);
@@ -2494,12 +2773,15 @@ export class RoadsideClutter3D {
         const absElev = spline.baseElevationM + gy;
         if (absElev > this.treelineM + 680) continue;
 
-        // Thicker, taller multi-tone ditch grass tufts (0.45m-0.95m tall golden-green/sage)
-        const wScale = 0.65 + seededRand(seed, salt + 6) * 0.85;
-        const hScale = (0.45 + seededRand(seed, salt + 7) * 0.50) * (grassInFarm ? 0.85 : 1.0);
+        // Lush, taller multi-blade swaying roadside grass tufts (extra golden height on Australian summer verges)
+        const vergeHugBoost = latAbs < 8.5 ? 1.14 : 1.0;
+        const wScale = (0.78 + seededRand(seed, salt + 6) * 0.92) * vergeHugBoost;
+        const hScale =
+          (isAustraliaBushland ? 0.58 + seededRand(seed, salt + 7) * 0.62 : 0.48 + seededRand(seed, salt + 7) * 0.52) *
+          (grassInFarm ? 0.85 : 1.0);
         const yaw = seededRand(seed, salt + 8) * Math.PI * 2;
-        const tiltX = (seededRand(seed, salt + 9) - 0.5) * 0.22;
-        const tiltZ = (seededRand(seed, salt + 10) - 0.5) * 0.22;
+        const tiltX = (seededRand(seed, salt + 9) - 0.5) * 0.20;
+        const tiltZ = (seededRand(seed, salt + 10) - 0.5) * 0.20;
 
         const activeGrassPal = grassInFarm
           ? farmStubblePalette
@@ -2507,7 +2789,7 @@ export class RoadsideClutter3D {
             ? dryGrassPalette
             : spec.grassPalette;
         const hex = activeGrassPal[Math.floor(seededRand(seed, salt + 11) * activeGrassPal.length)];
-        const shade = 0.88 + seededRand(seed, salt + 12) * 0.24;
+        const shade = (isAustraliaBushland ? 0.94 : 0.90) + seededRand(seed, salt + 12) * 0.22;
         this.composeUpYawMat(wx, gy, wz, yaw, wScale, hScale, wScale, tiltX, tiltZ);
         this.pushSliceInstance(LAYER_GRASS, nearSlot, this.tmpMat, hex, shade);
       }
@@ -2712,25 +2994,34 @@ export class RoadsideClutter3D {
           if (absElev > this.treelineM + 520) continue;
 
           const useDesertScrub =
+            !isAustraliaBushland &&
             (inWideSwitchbackSlope || seededRand(seed, salt + 8) < desertScrubShare) &&
             this.sliceWriteCursors[LAYER_DESERT_SCRUB] < DESERT_SCRUB_PER_SLICE;
           const targetLayer = useDesertScrub ? LAYER_DESERT_SCRUB : LAYER_BUSH;
 
           const scaleH = inWideSwitchbackSlope
             ? 0.44 + seededRand(seed, salt + 3) * 0.38 // low alpine scrub on switchback slopes
-            : isAridClimate || spec.isArid
-              ? 0.42 + seededRand(seed, salt + 3) * 0.93 // multi-scale desert creosote, sagebrush & chaparral
-              : useDesertScrub
-                ? 0.50 + seededRand(seed, salt + 3) * 0.72
-                : 0.70 + seededRand(seed, salt + 3) * 1.10;
+            : isAustraliaBushland
+              ? 0.62 + seededRand(seed, salt + 3) * 1.15 // native Australian creekside bush & wattle shrubs
+              : isAridClimate || spec.isArid
+                ? 0.42 + seededRand(seed, salt + 3) * 0.93 // multi-scale desert creosote, sagebrush & chaparral
+                : useDesertScrub
+                  ? 0.50 + seededRand(seed, salt + 3) * 0.72
+                  : 0.70 + seededRand(seed, salt + 3) * 1.10;
           const scaleW =
             useDesertScrub || isAridClimate || spec.isArid
-              ? scaleH * (1.10 + seededRand(seed, salt + 4) * 0.65)
-              : scaleH * (0.90 + seededRand(seed, salt + 4) * 0.45);
+              ? scaleH * (1.12 + seededRand(seed, salt + 4) * 0.58)
+              : scaleH * (0.95 + seededRand(seed, salt + 4) * 0.45);
           const yaw = seededRand(seed, salt + 5) * Math.PI * 2;
-          const pal = useDesertScrub ? desertScrubPal : spec.bushPalette;
+          // In Australia, lower creekside/gully banks get fresher olive-green native bush; dry ridges stay sage
+          const isAustralianCreekBank = isAustraliaBushland && gy <= roadMidY + 1.5;
+          const pal = isAustralianCreekBank
+            ? AUSTRALIA_CREEKSIDE_BUSH_PALETTE
+            : useDesertScrub
+              ? desertScrubPal
+              : spec.bushPalette;
           const hex = pal[Math.floor(seededRand(seed, salt + 6) * pal.length)];
-          const shade = 0.86 + seededRand(seed, salt + 7) * 0.24;
+          const shade = 0.88 + seededRand(seed, salt + 7) * 0.24;
           this.composeUpYawMat(wx, gy, wz, yaw, scaleW, scaleH, scaleW);
           if (this.pushSliceInstance(targetLayer, nearSlot, this.tmpMat, hex, shade)) {
             bushesWritten++;
@@ -2804,11 +3095,17 @@ export class RoadsideClutter3D {
 
         const slopeDeg = this.estimateSlopeDeg(wx, wz);
         const isSteepCutBank = slopeDeg > 20.0;
-        const baseSpawnProb = isSteepCutBank ? 1.0 : clamp(0.38 * climateRockScale, 0.35, 0.96);
+        const baseSpawnProb = isSteepCutBank
+          ? isAustraliaBushland
+            ? 0.65
+            : 1.0
+          : clamp(0.38 * climateRockScale * (isAustraliaBushland ? 0.35 : 1.0), 0.14, 0.96);
         if (seededRand(seed, salt + 4) > baseSpawnProb * (inTown ? 0.35 : 0.95)) continue;
 
         const sizeRoll = seededRand(seed, salt + 5);
-        const rScale = isSteepCutBank ? 0.72 + sizeRoll * 1.28 : 0.42 + sizeRoll * 0.78;
+        const rScale =
+          (isSteepCutBank ? 0.68 + sizeRoll * 1.15 : 0.36 + sizeRoll * 0.64) *
+          (isAustraliaBushland ? 0.78 : 1.0);
         const sx = isSteepCutBank
           ? rScale * (1.15 + seededRand(seed, salt + 6) * 0.52)
           : rScale * (0.85 + seededRand(seed, salt + 6) * 0.35);
@@ -2829,7 +3126,8 @@ export class RoadsideClutter3D {
         : Math.min(
             OUTCROP_PER_SLICE,
             Math.round(
-              (sliceRockWeight * 36 + (leftIsCutBank || rightIsCutBank ? 4 : 0)) * (inTown ? 0.25 : 1.0)
+              (sliceRockWeight * (isAustraliaBushland ? 16 : 36) + (leftIsCutBank || rightIsCutBank ? 3 : 0)) *
+                (inTown ? 0.25 : 1.0)
             )
           );
       const outcropMaxTries = outcropTarget > 0 ? outcropTarget + 10 : 0;
@@ -2903,7 +3201,8 @@ export class RoadsideClutter3D {
           this.tmpColor,
           isAspenInstance,
           this.isWesternMontane,
-          isIrrigatedYard
+          isIrrigatedYard,
+          isAustraliaBushland && !useSecondary
         );
         this.pushSliceInstanceColor(foliageLayer, slot, this.tmpMat, this.tmpColor);
         this.pushSliceInstanceColor(trunkLayer, slot, this.tmpMat, WHITE_COLOR);
@@ -2911,8 +3210,9 @@ export class RoadsideClutter3D {
       };
 
       // ~72% conifer (primary) / ~28% quaking aspen (secondary) on Western NA mountain routes;
-      // in arid/semi-arid biomes, LAYER_TREE_A = wild juniper and LAYER_TREE_B = irrigated broadleaf yard trees
-      const secondaryThreshold = this.isWesternMontane ? 0.72 : 0.62;
+      // in Australia, ~82% tall open Eucalyptus / ~18% native creekside broadleaf;
+      // in non-AU arid/semi-arid biomes, LAYER_TREE_A = wild juniper and LAYER_TREE_B = irrigated broadleaf yard trees
+      const secondaryThreshold = isAustraliaBushland ? 0.82 : this.isWesternMontane ? 0.72 : 0.62;
 
       for (let t = 0; t < sliceTreeAnchorCount; t++) {
         const wx = this.sliceTreeAnchorsX[t];
@@ -2922,7 +3222,7 @@ export class RoadsideClutter3D {
         const taperHeightScale = this.sliceTreeAnchorsScale[t];
         const anchorInPark = this.osmData ? this.osmData.isParkAt(wx, wz) : false;
         const useSecondary =
-          isAridClimate || spec.isArid
+          !isAustraliaBushland && (isAridClimate || spec.isArid)
             ? anchorInPark
             : seededRand(seed, salt + 6) > secondaryThreshold;
 
@@ -3195,7 +3495,11 @@ export class RoadsideClutter3D {
                 this.tmpWeights.shrubWeight * 0.65
             )) *
           mTaper.densityScale *
-          (isAridClimate && !mInPark && !mInTown ? 0.55 : 1.0);
+          (isAustraliaBushland
+            ? 1.15
+            : isAridClimate && !mInPark && !mInTown
+              ? 0.55
+              : 1.0);
 
         const isIrrigatedMid = (isAridClimate || spec.isArid) && (mInPark || mInTown);
         const spawnMidTree =
@@ -3206,8 +3510,9 @@ export class RoadsideClutter3D {
         if (spawnMidTree) {
           const isAspenMid =
             this.isWesternMontane && seededRand(seed, mSalt + 6) > 0.72;
-          const midAgeScale =
-            isAridClimate && !isIrrigatedMid
+          const midAgeScale = isAustraliaBushland
+            ? (0.78 + seededRand(seed, mSalt + 7) * 0.42) * mTaper.heightScale
+            : isAridClimate && !isIrrigatedMid
               ? (0.42 + seededRand(seed, mSalt + 7) * 0.26) * mTaper.heightScale
               : (0.85 + seededRand(seed, mSalt + 7) * 0.45) * mTaper.heightScale;
           composeNaturalTreeMatrix(mx, mGy, mz, seed, mSalt, this.tmpMat, midAgeScale);
@@ -3218,7 +3523,8 @@ export class RoadsideClutter3D {
             this.tmpColor,
             isAspenMid,
             this.isWesternMontane,
-            isIrrigatedMid
+            isIrrigatedMid,
+            isAustraliaBushland
           );
           if (
             this.pushSliceInstanceColor(

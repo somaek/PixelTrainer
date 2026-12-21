@@ -248,7 +248,7 @@ function periodicValueNoise2D(
 }
 
 /**
- * Pre-bakes a tileable 256x256 procedural meadow/grass/pine-duff detail texture
+ * Pre-bakes a tileable 256x256 procedural sunlit meadow/grass/duff detail texture
  * once at startup (zero network calls).
  */
 function buildGroundDetailTexture(): THREE.DataTexture {
@@ -264,17 +264,61 @@ function buildGroundDetailTexture(): THREE.DataTexture {
       const duffGrain = periodicValueNoise2D(u, v, 48, 48, 3343) - 0.5;
       const fineBlade = hash2D(x, y, 3499) - 0.5;
 
-      // Warm earthy meadow / pine-needle duff micro-patches centered around sRGB ~(104, 120, 76)
+      // Fresh sunlit meadow / warm duff micro-patches centered around sRGB ~(112, 136, 84)
       const dryDuffT = smoothstep01((macroMottle + 0.18) * 1.6);
-      const baseR = 92 + dryDuffT * 26;
-      const baseG = 118 - dryDuffT * 8;
-      const baseB = 72 + dryDuffT * 10;
+      const baseR = 104 + dryDuffT * 26;
+      const baseG = 134 - dryDuffT * 8;
+      const baseB = 80 + dryDuffT * 10;
 
       const delta = macroMottle * 24 + clumpNoise * 22 + duffGrain * 18 + fineBlade * 16;
       const idx = (y * size + x) * 4;
-      data[idx] = clamp(Math.round(baseR + delta * 1.05), 24, 235);
-      data[idx + 1] = clamp(Math.round(baseG + delta * 1.12), 28, 240);
-      data[idx + 2] = clamp(Math.round(baseB + delta * 0.85), 18, 215);
+      data[idx] = clamp(Math.round(baseR + delta * 1.05), 28, 240);
+      data[idx + 1] = clamp(Math.round(baseG + delta * 1.12), 32, 244);
+      data[idx + 2] = clamp(Math.round(baseB + delta * 0.85), 22, 220);
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Pre-bakes a tileable 256x256 sunlit golden dry-grass, straw-tussock, and native
+ * olive-sage bushland micro-detail texture for arid, desert, and Australian summer hills
+ * so Tier 1 slopes read warm golden-tan instead of dark pine-needle green.
+ */
+function buildAridGroundDetailTexture(): THREE.DataTexture {
+  const size = TIER1_DETAIL_TEX_SIZE;
+  const data = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const macroMottle = periodicValueNoise2D(u, v, 6, 6, 3607) - 0.5;
+      const clumpNoise = periodicValueNoise2D(u, v, 16, 16, 3727) - 0.5;
+      const strawStreaks = periodicValueNoise2D(u, v, 44, 18, 3847) - 0.5;
+      const fineBlade = hash2D(x, y, 3967) - 0.5;
+
+      // Sunlit dry-grass straw vs muted olive-ochre bushland patches centered around ~(190, 168, 112)
+      const olivePatchT = smoothstep01((macroMottle + 0.12) * 1.5);
+      const baseR = 198 - olivePatchT * 30;
+      const baseG = 175 - olivePatchT * 20;
+      const baseB = 116 - olivePatchT * 18;
+
+      const delta = macroMottle * 22 + clumpNoise * 22 + strawStreaks * 22 + fineBlade * 16;
+      const idx = (y * size + x) * 4;
+      data[idx] = clamp(Math.round(baseR + delta * 1.06), 44, 245);
+      data[idx + 1] = clamp(Math.round(baseG + delta * 0.98), 42, 238);
+      data[idx + 2] = clamp(Math.round(baseB + delta * 0.72), 30, 212);
       data[idx + 3] = 255;
     }
   }
@@ -405,13 +449,13 @@ const BIOME_TERRAIN_PALETTES: Record<SceneryBiomeId, BiomeTerrainPalette> = {
     syntheticRidgeScale: 520,
   },
   arid: {
-    meadow: '#a99754',
-    forest: '#5c6e42',
-    farmland: '#c4a664',
-    rock: '#a86b4c',
+    meadow: '#ccb66e',
+    forest: '#6e834e',
+    farmland: '#d9c07c',
+    rock: '#b67d5a',
     snow: '#eef2f5',
     water: '#327794',
-    arid: '#c69a60',
+    arid: '#d6b274',
     isAridRegion: true,
     syntheticReliefScale: 0.72,
     syntheticRidgeScale: 260,
@@ -464,13 +508,13 @@ const BIOME_TERRAIN_PALETTES: Record<SceneryBiomeId, BiomeTerrainPalette> = {
     syntheticRidgeScale: 165,
   },
   mediterranean: {
-    meadow: '#75944c',
-    forest: '#38633e',
-    farmland: '#a89c52',
-    rock: '#aba393',
+    meadow: '#8aa456',
+    forest: '#426f44',
+    farmland: '#b8aa5e',
+    rock: '#b3ab9c',
     snow: '#f0f4f8',
     water: '#1273b5',
-    arid: '#bfa36f',
+    arid: '#cab078',
     isCoastalRegion: true,
     syntheticReliefScale: 0.85,
     syntheticRidgeScale: 340,
@@ -499,13 +543,13 @@ const BIOME_TERRAIN_PALETTES: Record<SceneryBiomeId, BiomeTerrainPalette> = {
     syntheticRidgeScale: 110,
   },
   tuscany: {
-    meadow: '#7f9144',
-    forest: '#3d5e37',
-    farmland: '#b89f54',
-    rock: '#a68d6d',
+    meadow: '#8fa050',
+    forest: '#45683e',
+    farmland: '#c6ad60',
+    rock: '#b09777',
     snow: '#f2f1eb',
     water: '#2a6f9c',
-    arid: '#c49b62',
+    arid: '#cfa86c',
     syntheticReliefScale: 0.62,
     syntheticRidgeScale: 195,
   },
@@ -1426,7 +1470,9 @@ export class Terrain3D {
 
   // Pre-baked repeatable 256x256 procedural micro-detail textures for Tier 1 close-up terrain
   private groundDetailTex: THREE.DataTexture;
+  private aridGroundDetailTex: THREE.DataTexture;
   private rockBankDetailTex: THREE.DataTexture;
+  private activeIsAridGround = false;
   private readonly detailCamPosUniform = { value: new THREE.Vector3() };
   private readonly nearDetailEnabledUniform = { value: 1.0 };
   private graphicsPreset: GraphicsPresetTier = 'high';
@@ -1450,15 +1496,18 @@ export class Terrain3D {
     this.root.matrixAutoUpdate = false;
     this.root.updateMatrix();
     this.groundDetailTex = buildGroundDetailTexture();
+    this.aridGroundDetailTex = buildAridGroundDetailTexture();
     this.rockBankDetailTex = buildRockBankDetailTexture();
   }
 
   public getTier1DetailTextures(): {
     groundDetailTex: THREE.DataTexture;
+    aridGroundDetailTex: THREE.DataTexture;
     rockBankDetailTex: THREE.DataTexture;
   } {
     return {
       groundDetailTex: this.groundDetailTex,
+      aridGroundDetailTex: this.aridGroundDetailTex,
       rockBankDetailTex: this.rockBankDetailTex,
     };
   }
@@ -1654,6 +1703,7 @@ export class Terrain3D {
     const biasToSceneY = dataset.demVerticalBiasM - spline.baseElevationM;
     this.activeStylization = stylization;
     this.activeSeed = seed;
+    this.activeIsAridGround = Boolean(palette.isAridRegion);
 
     // 1. Build Tier 1 Near Corridor Chunks (480m x 480m, 20m spacing, triangle-safe road trench + UVs)
     this.buildNearChunks(
@@ -2162,6 +2212,7 @@ export class Terrain3D {
       this.waterMaterial = null;
     }
     this.groundDetailTex.dispose();
+    this.aridGroundDetailTex.dispose();
     this.rockBankDetailTex.dispose();
   }
 
@@ -2176,7 +2227,7 @@ export class Terrain3D {
       fog: true,
     });
 
-    const groundTex = this.groundDetailTex;
+    const groundTex = this.activeIsAridGround ? this.aridGroundDetailTex : this.groundDetailTex;
     const rockTex = this.rockBankDetailTex;
     const camPosUni = this.detailCamPosUniform;
     const nearDetailUni = this.nearDetailEnabledUniform;

@@ -408,3 +408,70 @@ test('partitionDisjointBlockStarters produces 0 overlap and settleCareerBlockSib
   }
 });
 
+test('Career Mode parallel calendar never picks Exhibition routes or custom stage races', () => {
+  const baseClassic = SHIPPED_COURSE_ROUTES[0];
+  const exhRoutes: CourseRoute[] = [
+    {
+      ...baseClassic,
+      id: 'exh-career-classic-1',
+      name: 'Exhibition Charity Crit',
+      isCustom: true,
+      raceClassification: 'classic',
+      uciCategory: 'exhibition',
+    },
+    {
+      ...baseClassic,
+      id: 'exh-career-classic-2',
+      name: 'Exhibition Hill Climb',
+      isCustom: true,
+      raceClassification: 'classic',
+      uciCategory: 'exhibition',
+    },
+  ];
+  const exhTours: StageRaceDefinition[] = [
+    {
+      id: 'exh-career-tour-1',
+      name: 'Exhibition Multi-Day Camp',
+      description: 'Must not appear in Career schedule',
+      isCustom: true,
+      uciCategory: 'exhibition',
+      stages: [
+        { id: 's1', stageNumber: 1, name: 'S1', route: baseClassic },
+        { id: 's2', stageNumber: 2, name: 'S2', route: baseClassic },
+      ],
+    },
+  ];
+
+  const baseCal = buildDefaultSeasonCalendar('mens', exhRoutes, exhTours);
+  const career = createNewCareer({
+    slotId: 'exh-career-test',
+    division: 'men',
+    playerName: 'Exhibition Guard',
+    nationality: 'USA',
+    phenotype: 'All-Rounder',
+    originTier: 'worldtour_prospect',
+    heightCm: 178,
+    weightKg: 68,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+  const liveRoster = materializeWorldRoster(PRO_ROSTER, career.worldRosterOverlay, career);
+  const schedule = buildCareerSeasonSchedule(career, liveRoster, baseCal, undefined, {
+    savedRoutes: exhRoutes,
+    savedCustomTours: exhTours,
+  });
+
+  const exhRouteIds = new Set(exhRoutes.map((r) => r.id));
+  const exhTourIds = new Set(exhTours.map((t) => t.id));
+  for (const item of schedule) {
+    assert.ok(!item.routeId || !exhRouteIds.has(item.routeId));
+    assert.ok(!item.tourId || !exhTourIds.has(item.tourId));
+    assert.notEqual(item.uciCategory, 'exhibition');
+    for (const par of item.parallelEvents ?? []) {
+      assert.ok(!par.routeId || !exhRouteIds.has(par.routeId));
+      assert.ok(!par.tourId || !exhTourIds.has(par.tourId));
+      assert.notEqual(par.uciCategory, 'exhibition');
+    }
+  }
+});
+

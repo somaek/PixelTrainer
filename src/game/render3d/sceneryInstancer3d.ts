@@ -46,9 +46,15 @@ import {
   composeNaturalTreeMatrix,
   computeGeographicTreelineM,
   computeSubalpineTreelineTaper,
+  getFoliageTextureFamilyForTree,
+  isAustraliaRegion,
   isWesternNorthAmerica,
   sampleTreeFoliageColor,
 } from './treeGeometry3d.ts';
+import {
+  createFoliageAtlasTexture,
+  type FoliageTextureFamily,
+} from './foliageTextures3d.ts';
 import {
   buildUrbanArchetypeGeometries,
   createUrbanFacadeTexture,
@@ -86,7 +92,15 @@ const PER_SEG_MAX_SPECTATORS = 1200;
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
-type TreeVariantId = 'pine' | 'snowPine' | 'deciduous' | 'aspen' | 'cypress' | 'umbrella' | 'aridTree';
+type TreeVariantId =
+  | 'pine'
+  | 'snowPine'
+  | 'deciduous'
+  | 'aspen'
+  | 'cypress'
+  | 'umbrella'
+  | 'aridTree'
+  | 'eucalyptus';
 type RuralPropKind = 'fence' | 'stoneWall' | 'post';
 
 interface BiomeScenerySpec {
@@ -790,7 +804,7 @@ function createBuildingRoofTexture(): THREE.CanvasTexture | null {
 }
 
 function applyTextureFiltering(
-  tex: THREE.CanvasTexture | null,
+  tex: THREE.Texture | null,
   maxAnisotropy: number
 ): void {
   if (!tex) return;
@@ -847,7 +861,7 @@ export class SceneryInstancer3D {
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
   private readonly lambertMaterials: THREE.MeshLambertMaterial[] = [];
-  private readonly textures: THREE.CanvasTexture[] = [];
+  private readonly textures: THREE.Texture[] = [];
 
   private readonly spectatorTimeUniform = { value: 0 };
   private readonly sharedGeoms = new Map<string, THREE.BufferGeometry>();
@@ -867,6 +881,7 @@ export class SceneryInstancer3D {
   private activeSeed = 0;
   private activeTreelineM = 2250;
   private activeIsWesternMontane = false;
+  private activeIsAustralia = false;
   private activeTotalDistM = 0;
   private activeCanonicalEndDistM = 0;
   private activeSeaLevelY: number | null = null;
@@ -990,7 +1005,7 @@ export class SceneryInstancer3D {
       return mat;
     };
 
-    // 1. Paired organic tree archetypes (trunk + foliage layers) + zero-CPU wind sway shader
+    // 1. Paired organic tree archetypes (trunk + alpha-cutout botanical leaf-cluster foliage) + GPU wind sway
     const treeTrunkMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -1000,15 +1015,31 @@ export class SceneryInstancer3D {
     this.materials.push(treeTrunkMat);
     this.sharedMats.set('treeTrunk', treeTrunkMat);
 
-    const treeFoliageMat = new THREE.MeshLambertMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      flatShading: true,
-      fog: true,
-    });
-    attachFoliageWindShader(treeFoliageMat, this.spectatorTimeUniform, 'scenery-tree-foliage-wind');
-    this.materials.push(treeFoliageMat);
-    this.sharedMats.set('treeFoliage', treeFoliageMat);
+    const foliageFamilies: readonly FoliageTextureFamily[] = [
+      'broadleaf',
+      'conifer',
+      'mediterranean',
+      'eucalyptus',
+    ];
+    for (let fi = 0; fi < foliageFamilies.length; fi++) {
+      const fam = foliageFamilies[fi];
+      const atlasTex = createFoliageAtlasTexture(fam, this.maxAnisotropy);
+      this.textures.push(atlasTex);
+      const famMat = new THREE.MeshLambertMaterial({
+        color: 0xffffff,
+        map: atlasTex,
+        alphaTest: 0.42,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        flatShading: false,
+        fog: true,
+      });
+      attachFoliageWindShader(famMat, this.spectatorTimeUniform, `scenery-tree-foliage-${fam}`);
+      this.materials.push(famMat);
+      this.lambertMaterials.push(famMat);
+      this.sharedMats.set(`treeFoliage:${fam}`, famMat);
+    }
+    this.sharedMats.set('treeFoliage', this.sharedMats.get('treeFoliage:broadleaf')!);
 
     for (const v of [
       'pine',
@@ -1018,6 +1049,7 @@ export class SceneryInstancer3D {
       'cypress',
       'umbrella',
       'aridTree',
+      'eucalyptus',
     ] as const) {
       const { trunkGeo, foliageGeo } = buildPairedTreeGeometry(v);
       this.geometries.push(trunkGeo, foliageGeo);
@@ -1190,6 +1222,11 @@ export class SceneryInstancer3D {
     this.activeSeed = hashString(course.id || course.name || biomeId);
     this.activeTreelineM = computeGeographicTreelineM(spline.meanLat, spline.originLon);
     this.activeIsWesternMontane = isWesternNA && !spec.isArid && spline.baseElevationM >= 1450;
+    this.activeIsAustralia = isAustraliaRegion(
+      spline.meanLat,
+      spline.originLon,
+      `${course.id} ${course.name} ${course.description ?? ''}`
+    );
     this.activeTotalDistM = totalDistM;
     this.activeSeaLevelY = terrain.getSeaLevelSceneY();
     this.activeClimateProfile =
@@ -2457,7 +2494,10 @@ export class SceneryInstancer3D {
         variant = forcedVariant;
       } else {
         const variantRoll = seededRand(seed, salt * 19 + 1);
-        if (isWesternMontane && absElevM >= 1550 && absElevM <= treelineM - 80) {
+        if (this.activeIsAustralia) {
+          // Australian / Adelaide Hills bushland: tall open Eucalyptus / Gum trees + native wattle/gully broadleaf
+          variant = variantRoll < 0.84 ? 'eucalyptus' : 'deciduous';
+        } else if (isWesternMontane && absElevM >= 1550 && absElevM <= treelineM - 80) {
           // Western North American montane mix (~72% conifer, ~28% quaking aspen clusters)
           if (variantRoll < 0.72) {
             variant =
@@ -2501,7 +2541,8 @@ export class SceneryInstancer3D {
         tmpColor,
         variant === 'aspen',
         isWesternMontane,
-        isIrrigatedYard
+        isIrrigatedYard,
+        this.activeIsAustralia && variant === 'eucalyptus'
       );
       pushLocal(`tree:${variant}:foliage`, tx, tz);
 
@@ -3609,7 +3650,11 @@ export class SceneryInstancer3D {
 
     const materialForSlot = (slotKey: string): THREE.Material => {
       if (slotKey.endsWith(':trunk')) return this.sharedMats.get('treeTrunk')!;
-      if (slotKey.endsWith(':foliage')) return this.sharedMats.get('treeFoliage')!;
+      if (slotKey.startsWith('tree:') && slotKey.endsWith(':foliage')) {
+        const variant = slotKey.slice(5, -8) as TreeVariantId;
+        const fam = getFoliageTextureFamilyForTree(variant);
+        return this.sharedMats.get(`treeFoliage:${fam}`) ?? this.sharedMats.get('treeFoliage')!;
+      }
       if (slotKey === 'building:haussmann:wall') return this.sharedMats.get('buildingWall:haussmann')!;
       if (slotKey === 'building:townhouse:wall') return this.sharedMats.get('buildingWall:townhouse')!;
       if (slotKey === 'building:commercial:wall') return this.sharedMats.get('buildingWall:commercial')!;

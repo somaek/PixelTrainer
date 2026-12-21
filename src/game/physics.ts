@@ -265,8 +265,10 @@ export function stepPhysics(params: {
   // Update speed
   let nextSpeed = speedMps + accel * dtSeconds;
 
-  // Minimum crawl speed (5.0 km/h or 1.4 m/s) so riders don't roll backward on steep climbs
-  nextSpeed = Math.max(1.4, nextSpeed);
+  // Standing starts (< 1.4 m/s) smoothly accelerate from 0 m/s and stay stopped at 0W;
+  // once rolling (>= 1.4 m/s), preserve the 5.0 km/h crawl floor so riders don't stall on steep walls.
+  const minSpeedFloor = speedMps < 1.4 ? 0 : 1.4;
+  nextSpeed = Math.max(minSpeedFloor, nextSpeed);
 
   // Maximum terminal aerodynamic speed clamp (~95 km/h = 26.4 m/s)
   nextSpeed = Math.min(26.4, nextSpeed);

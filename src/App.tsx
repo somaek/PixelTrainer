@@ -126,6 +126,15 @@ import {
   type ManualBrakeState,
 } from './game/manualBraking.ts';
 import {
+  createActiveStartCountdownState,
+  createIdleStartCountdownState,
+  isStartCountdownBlocking,
+  stageRidersForStandingStart,
+  stepStartCountdown,
+  type StartCountdownMode,
+  type StartCountdownState,
+} from './game/startCountdown.ts';
+import {
   GROUP_RIDE_DEFAULT_ORDER,
   GROUP_RIDE_PULL_DURATION_SEC,
   clampGroupRidePullDuration,
@@ -2291,6 +2300,17 @@ export default function App() {
   const [yellCooldownSec, setYellCooldownSec] = useState<number>(0);
   const [elapsedSecondsState, setElapsedSecondsState] = useState<number>(0);
   const [paceCarState, setPaceCarState] = useState<NeutralPaceCarState>(simRef.current.paceCar);
+  const startCountdownRef = useRef<StartCountdownState>(createIdleStartCountdownState('race'));
+  const [startCountdownHud, setStartCountdownHud] = useState<StartCountdownState>(() =>
+    createIdleStartCountdownState('race')
+  );
+  const pendingFitStartRef = useRef<{
+    route: CourseRoute;
+    riderName: string;
+    initialDistanceMeters: number;
+    initialElapsedSimSeconds: number;
+  } | null>(null);
+  const pendingStartErgWattsRef = useRef<{ targetWatts: number; stepIdx: number } | null>(null);
   const [showLiveFinishersOverlay, setShowLiveFinishersOverlay] = useState<boolean>(false);
   const [breakawayCoopSession, setBreakawayCoopSession] = useState<BreakawayCoopSessionState>(() =>
     createInitialBreakawayCoopSession()
@@ -2625,6 +2645,16 @@ export default function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (gameState === 'title') {
+      const idle = createIdleStartCountdownState('race');
+      startCountdownRef.current = idle;
+      setStartCountdownHud(idle);
+      pendingFitStartRef.current = null;
+      pendingStartErgWattsRef.current = null;
+    }
+  }, [gameState]);
+
   const commitActiveRaceSession = useCallback(
     (options: {
       player: RiderState;
@@ -2636,6 +2666,8 @@ export default function App() {
       trainerUsedInSession: boolean;
       hideLiveFinishersOverlay?: boolean;
       clearActiveSavedSingleRideId?: boolean;
+      standingStart?: boolean;
+      countdownMode?: StartCountdownMode;
     }) => {
       const {
         player,
@@ -2647,6 +2679,8 @@ export default function App() {
         trainerUsedInSession,
         hideLiveFinishersOverlay = false,
         clearActiveSavedSingleRideId = false,
+        standingStart = false,
+        countdownMode = 'race',
       } = options;
 
       simSpeedRef.current = 1;
@@ -2692,6 +2726,48 @@ export default function App() {
       playerAttackAnnounceGateRef.current = createPlayerAttackAnnounceTracker();
 
       const sim = simRef.current;
+      if (standingStart) {
+        stageRidersForStandingStart(sim.riders, isTrainerConnected);
+        let hasErgHold = Boolean(pendingStartErgWattsRef.current);
+        if (
+          !hasErgHold &&
+          activeCareerSessionRef.current?.kind === 'training' &&
+          activeCareerSessionRef.current.structuredWorkout &&
+          careerWorkoutErgEnabledRef.current &&
+          isTrainerConnected &&
+          bleStateRef.current.supportsSimControl &&
+          careerWorkoutSampleRef.current
+        ) {
+          pendingStartErgWattsRef.current = {
+            targetWatts: careerWorkoutSampleRef.current.targetWatts,
+            stepIdx: careerWorkoutSampleRef.current.activeStep?.index ?? -1,
+          };
+          careerWorkoutLastStepIdxRef.current = -1;
+          careerWorkoutLastErgWattsRef.current = null;
+          careerWorkoutLastErgSentMsRef.current = 0;
+          void bluetoothCyclingManager.exitErgMode();
+          hasErgHold = true;
+        }
+        const activeCountdown = createActiveStartCountdownState({
+          mode: countdownMode,
+          hasStructuredErgHold: hasErgHold,
+        });
+        startCountdownRef.current = activeCountdown;
+        setStartCountdownHud(activeCountdown);
+        pendingFitStartRef.current = {
+          route,
+          riderName: player.name,
+          initialDistanceMeters: Math.max(0, player.distance),
+          initialElapsedSimSeconds: Math.max(0, sim.elapsedSeconds),
+        };
+      } else {
+        const idleCountdown = createIdleStartCountdownState(countdownMode);
+        startCountdownRef.current = idleCountdown;
+        setStartCountdownHud(idleCountdown);
+        pendingFitStartRef.current = null;
+        pendingStartErgWattsRef.current = null;
+      }
+
       setPlayerState({ ...player });
       setAllRidersState([...sim.riders]);
       setGroupsState(sim.groups);
@@ -2710,10 +2786,12 @@ export default function App() {
       raceSessionIdRef.current = raceSessionId;
       trainerUsedInSessionRef.current = trainerUsedInSession;
       setLatestHistoryReceipt(null);
-      startFitRecordingForRide(route, player.name, {
-        initialDistanceMeters: Math.max(0, player.distance),
-        initialElapsedSimSeconds: Math.max(0, sim.elapsedSeconds),
-      });
+      if (!standingStart) {
+        startFitRecordingForRide(route, player.name, {
+          initialDistanceMeters: Math.max(0, player.distance),
+          initialElapsedSimSeconds: Math.max(0, sim.elapsedSeconds),
+        });
+      }
       if (clearActiveSavedSingleRideId) {
         activeSavedSingleRideIdRef.current = null;
       }
@@ -2726,7 +2804,11 @@ export default function App() {
       setWizardStep('none');
       setBriefingContext(null);
       setGameState('playing');
-      soundManager.playAttackChime();
+      if (standingStart) {
+        soundManager.playStartCountdownBeep(5);
+      } else {
+        soundManager.playAttackChime();
+      }
     },
     [startFitRecordingForRide]
   );
@@ -3021,7 +3103,7 @@ export default function App() {
       const isTrainerConnectedAtStart = bleStateRef.current.trainerStatus === 'connected';
       const initialPaceCar = isGroupRideStart
         ? createInactiveNeutralPaceCar()
-        : createNeutralPaceCar(initial, route.totalDistanceKm);
+        : createNeutralPaceCar(initial, route.totalDistanceKm, { standingStart: true });
       const neutralRolloutNote =
         !isGroupRideStart && initialPaceCar.active && initialPaceCar.neutralEndMeters > 0
           ? ` Neutralized rollout behind the 65kg Pace Car (250W→350W) for ${(initialPaceCar.neutralEndMeters / 1000).toFixed(2)}km to KM 0.`
@@ -3099,6 +3181,8 @@ export default function App() {
         raceSessionId: `single-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         trainerUsedInSession: isTrainerConnectedAtStart,
         hideLiveFinishersOverlay: true,
+        standingStart: true,
+        countdownMode: isGroupRideStart ? 'ride' : 'race',
       });
     },
     [
@@ -3539,7 +3623,9 @@ export default function App() {
         ? ' Overnight glycogen carry-over applied (80%–100% starting glycogen for riders finishing below 25%).'
         : '';
 
-      const stagePaceCar = createNeutralPaceCar(initialRiders, route.totalDistanceKm);
+      const stagePaceCar = createNeutralPaceCar(initialRiders, route.totalDistanceKm, {
+        standingStart: true,
+      });
       const stageNeutralNote =
         stagePaceCar.active && stagePaceCar.neutralEndMeters > 0
           ? ` Neutralized rollout behind the Pace Car for ${(stagePaceCar.neutralEndMeters / 1000).toFixed(2)}km to KM 0.`
@@ -3590,6 +3676,8 @@ export default function App() {
         raceSessionId: `stage-${resolvedTourRunId}-s${stage.stageNumber}-${Date.now()}`,
         trainerUsedInSession: isTrainerConnectedOnStage,
         clearActiveSavedSingleRideId: true,
+        standingStart: true,
+        countdownMode: 'race',
       });
     },
     [commitActiveRaceSession, hydrateCareerEphemeralRoster]
@@ -3750,10 +3838,17 @@ export default function App() {
       bleStateRef.current.trainerStatus === 'connected' &&
       bleStateRef.current.supportsSimControl
     ) {
-      careerWorkoutLastStepIdxRef.current = sample.activeStep?.index ?? -1;
-      careerWorkoutLastErgWattsRef.current = sample.targetWatts;
-      careerWorkoutLastErgSentMsRef.current = performance.now();
-      void bluetoothCyclingManager.sendTargetPower(sample.targetWatts);
+      if (isStartCountdownBlocking(startCountdownRef.current)) {
+        pendingStartErgWattsRef.current = {
+          targetWatts: sample.targetWatts,
+          stepIdx: sample.activeStep?.index ?? -1,
+        };
+      } else {
+        careerWorkoutLastStepIdxRef.current = sample.activeStep?.index ?? -1;
+        careerWorkoutLastErgWattsRef.current = sample.targetWatts;
+        careerWorkoutLastErgSentMsRef.current = performance.now();
+        void bluetoothCyclingManager.sendTargetPower(sample.targetWatts);
+      }
     }
   }, []);
 
@@ -3780,10 +3875,17 @@ export default function App() {
       bleStateRef.current.trainerStatus === 'connected' &&
       bleStateRef.current.supportsSimControl
     ) {
-      careerWorkoutLastStepIdxRef.current = sample.activeStep?.index ?? -1;
-      careerWorkoutLastErgWattsRef.current = sample.targetWatts;
-      careerWorkoutLastErgSentMsRef.current = performance.now();
-      void bluetoothCyclingManager.sendTargetPower(sample.targetWatts);
+      if (isStartCountdownBlocking(startCountdownRef.current)) {
+        pendingStartErgWattsRef.current = {
+          targetWatts: sample.targetWatts,
+          stepIdx: sample.activeStep?.index ?? -1,
+        };
+      } else {
+        careerWorkoutLastStepIdxRef.current = sample.activeStep?.index ?? -1;
+        careerWorkoutLastErgWattsRef.current = sample.targetWatts;
+        careerWorkoutLastErgSentMsRef.current = performance.now();
+        void bluetoothCyclingManager.sendTargetPower(sample.targetWatts);
+      }
     }
   }, []);
 
@@ -6309,14 +6411,19 @@ export default function App() {
           careerWorkoutErgEnabledRef.current = canEnableErg;
           setCareerWorkoutErgEnabled(canEnableErg);
           if (canEnableErg && initWorkoutSample) {
-            careerWorkoutLastStepIdxRef.current = initWorkoutSample.activeStep?.index ?? -1;
-            careerWorkoutLastErgWattsRef.current = initWorkoutSample.targetWatts;
-            careerWorkoutLastErgSentMsRef.current = performance.now();
-            void bluetoothCyclingManager.sendTargetPower(initWorkoutSample.targetWatts);
+            careerWorkoutLastStepIdxRef.current = -1;
+            careerWorkoutLastErgWattsRef.current = null;
+            careerWorkoutLastErgSentMsRef.current = 0;
+            pendingStartErgWattsRef.current = {
+              targetWatts: initWorkoutSample.targetWatts,
+              stepIdx: initWorkoutSample.activeStep?.index ?? -1,
+            };
+            void bluetoothCyclingManager.exitErgMode();
           } else {
             careerWorkoutLastStepIdxRef.current = -1;
             careerWorkoutLastErgWattsRef.current = null;
             careerWorkoutLastErgSentMsRef.current = 0;
+            pendingStartErgWattsRef.current = null;
             void bluetoothCyclingManager.exitErgMode();
           }
           activeCareerSessionRef.current = {
@@ -6833,6 +6940,7 @@ export default function App() {
         flushFitBackupToStorage();
         setFitSummary(fitRecorderRef.current.getSummary());
       } else if (
+        !isStartCountdownBlocking(startCountdownRef.current) &&
         activeCareerSessionRef.current?.kind === 'training' &&
         activeCareerSessionRef.current.structuredWorkout &&
         careerWorkoutErgEnabledRef.current &&
@@ -7917,6 +8025,46 @@ export default function App() {
           trainerUsedInSessionRef.current = true;
         }
         const realFrameDt = Math.min(0.25, rawDt);
+
+        const countdownStep = stepStartCountdown(startCountdownRef.current, realFrameDt);
+        startCountdownRef.current = countdownStep.nextState;
+        if (countdownStep.beepSecond !== null) {
+          soundManager.playStartCountdownBeep(countdownStep.beepSecond);
+        }
+        if (countdownStep.justLaunchedGo) {
+          soundManager.playStartGoHorn();
+          const pendingFit = pendingFitStartRef.current;
+          if (pendingFit) {
+            pendingFitStartRef.current = null;
+            startFitRecordingForRide(pendingFit.route, pendingFit.riderName, {
+              initialDistanceMeters: pendingFit.initialDistanceMeters,
+              initialElapsedSimSeconds: pendingFit.initialElapsedSimSeconds,
+            });
+          }
+          const pendingErg = pendingStartErgWattsRef.current;
+          if (pendingErg) {
+            pendingStartErgWattsRef.current = null;
+            if (
+              careerWorkoutErgEnabledRef.current &&
+              bleStateRef.current.trainerStatus === 'connected' &&
+              bleStateRef.current.supportsSimControl
+            ) {
+              careerWorkoutLastStepIdxRef.current = pendingErg.stepIdx;
+              careerWorkoutLastErgWattsRef.current = pendingErg.targetWatts;
+              careerWorkoutLastErgSentMsRef.current = performance.now();
+              void bluetoothCyclingManager.sendTargetPower(pendingErg.targetWatts);
+            }
+          }
+          throttledUiTimerRef.current = 999;
+        }
+        if (countdownStep.displayChanged) {
+          setStartCountdownHud({ ...countdownStep.nextState });
+        }
+        const isCountdownHolding = isStartCountdownBlocking(startCountdownRef.current);
+        if (isCountdownHolding) {
+          stageRidersForStandingStart(simRef.current.riders, isTrainerConnectedNow);
+        }
+
         if (simRef.current.activeRadioAnnouncements.length > 0 && realFrameDt > 0) {
           simRef.current.activeRadioAnnouncements = tickRadioAnnouncements(
             simRef.current.activeRadioAnnouncements,
@@ -7956,8 +8104,8 @@ export default function App() {
           isTrainerConnectedNow,
           autoSpeedStep.autoFastForwardActive
         );
-        const effectiveSimSpeed = stepPlan.effectiveSimSpeed;
-        frameVisualDt = stepPlan.clampedFrameDt;
+        const effectiveSimSpeed = isCountdownHolding ? 1 : stepPlan.effectiveSimSpeed;
+        frameVisualDt = isCountdownHolding ? realFrameDt : stepPlan.clampedFrameDt;
         frameSimSpeed = effectiveSimSpeed;
         const liveRoute = getActiveRoute();
         const routeFinishMeters = liveRoute.totalDistanceKm * 1000;
@@ -7966,7 +8114,8 @@ export default function App() {
         const aiDrainMultiplier = getDifficultyAiDrainMultiplier(currentDifficulty);
         const simStartWallMs = performance.now();
 
-        for (let sub = 0; sub < stepPlan.subSteps; sub++) {
+        const simSubSteps = isCountdownHolding ? 0 : stepPlan.subSteps;
+        for (let sub = 0; sub < simSubSteps; sub++) {
           if (simRef.current.allFinishedAnnounced) break;
           if (sub > 0 && performance.now() - simStartWallMs >= MAX_SIM_WALL_BUDGET_MS) {
             break;
@@ -10386,13 +10535,15 @@ export default function App() {
               const totalField = allRidersState.length || 1;
 
               const isBleTrainerLive = bleState.trainerStatus === 'connected';
-              const speedKph = Math.round(mpsToKph(playerState.speed));
-              const displayProWattsRaw =
-                isBleTrainerLive &&
-                playerState.isTrainerControlled &&
-                typeof playerState.hudProWatts3s === 'number'
-                  ? playerState.hudProWatts3s
-                  : playerState.power;
+              const isStartCountdownHoldingHud = isStartCountdownBlocking(startCountdownHud);
+              const speedKph = isStartCountdownHoldingHud ? 0 : Math.round(mpsToKph(playerState.speed));
+              const displayProWattsRaw = isStartCountdownHoldingHud
+                ? 0
+                : isBleTrainerLive &&
+                  playerState.isTrainerControlled &&
+                  typeof playerState.hudProWatts3s === 'number'
+                ? playerState.hudProWatts3s
+                : playerState.power;
               const proWatts = Math.round(displayProWattsRaw);
               const proWkg = (displayProWattsRaw / Math.max(40, playerState.weightKg)).toFixed(1);
               const isPlayerBoxedIn = Boolean(playerState.isBoxedIn && !playerState.hasFinished);
@@ -10415,9 +10566,9 @@ export default function App() {
                   ? playerState.physioPowerWatts
                   : playerState.power
               );
-              const realWatts = Math.round(
-                playerState.hudRealTrainerWatts3s ?? playerState.realTrainerWatts ?? 0
-              );
+              const realWatts = isStartCountdownHoldingHud
+                ? 0
+                : Math.round(playerState.hudRealTrainerWatts3s ?? playerState.realTrainerWatts ?? 0);
               const playerWPrimePct = Math.max(
                 0,
                 Math.min(
@@ -10428,7 +10579,7 @@ export default function App() {
                 )
               );
               const hrBpm = Math.round(playerState.heartRate);
-              const cadRpm = Math.round(playerState.cadence);
+              const cadRpm = isStartCountdownHoldingHud ? 0 : Math.round(playerState.cadence);
               const draftPct = Math.round((playerState.draftBenefit ?? 0) * 100);
               const surfaceName = getRoadSurfaceLabel(activeSector.roadType);
 
@@ -10561,7 +10712,11 @@ export default function App() {
                 domestiqueDsOrder,
                 isNeutralized: !isGroupRideRider(activePlayerRider) && paceCarState.active,
                 fallbackRealWatts:
-                  bleState.trainerStatus === 'connected' ? bleState.rawPowerWatts : undefined,
+                  bleState.trainerStatus === 'connected'
+                    ? isStartCountdownHoldingHud
+                      ? 0
+                      : bleState.rawPowerWatts
+                    : undefined,
                 smoothedLiveRealWatts: meterSmootherForOverlay.latestLiveReal5s ?? undefined,
                 smoothedTargetProWatts:
                   meterSmootherForOverlay.wasVisible &&
@@ -10686,7 +10841,11 @@ export default function App() {
                       teamRiders={squadList}
                       activeRiderId={selectedRiderId}
                       fallbackRealWatts={
-                        bleState.trainerStatus === 'connected' ? bleState.rawPowerWatts : 0
+                        bleState.trainerStatus === 'connected'
+                          ? isStartCountdownHoldingHud
+                            ? 0
+                            : bleState.rawPowerWatts
+                          : 0
                       }
                       pullDurationSec={groupRidePullDurationSec}
                       domestiqueDsOrder={domestiqueDsOrder}
@@ -10962,6 +11121,98 @@ export default function App() {
                           <span className="font-mono text-[11px] text-amber-200 tabular-nums">
                             {Math.round(paceCarState.powerWatts)}W ({Math.round(mpsToKph(paceCarState.speed))} km/h)
                           </span>
+                        </div>
+                      );
+                    })()}
+
+                    {/* Start-Line 5-Second Countdown & GO Broadcast Gantry Overlay */}
+                    {startCountdownHud.phase !== 'idle' && (() => {
+                      const isGo = startCountdownHud.phase === 'go-flash';
+                      const sec = startCountdownHud.displaySecond;
+                      const isFinalTwo = !isGo && sec <= 2;
+                      const litLights = isGo ? 5 : Math.max(1, Math.min(5, 6 - sec));
+                      const borderTone = isGo
+                        ? 'border-emerald-400/85 shadow-emerald-950/70'
+                        : isFinalTwo
+                        ? 'border-amber-400/80 shadow-amber-950/60'
+                        : 'border-white/20 shadow-black/70';
+                      const numTone = isGo
+                        ? 'text-emerald-300'
+                        : isFinalTwo
+                        ? 'text-amber-300'
+                        : 'text-white';
+                      const kickerText = isGo
+                        ? startCountdownHud.mode === 'race'
+                          ? 'PACE CAR ROLLING'
+                          : 'WATTS LIVE'
+                        : startCountdownHud.mode === 'race'
+                        ? 'STANDING RACE START'
+                        : 'STANDING RIDE START';
+                      const detailText = isGo
+                        ? startCountdownHud.mode === 'race'
+                          ? 'NEUTRALIZED ROLLOUT BEGINS'
+                          : 'ROLL OUT FROM START LINE'
+                        : startCountdownHud.mode === 'race'
+                        ? 'HOLD AT START LINE · 0W · PACE CAR LAUNCHES ON GO'
+                        : startCountdownHud.hasStructuredErgHold
+                        ? 'HOLD AT START LINE · 0W · WATTS & ERG ENABLE ON GO'
+                        : 'HOLD AT START LINE · 0W · WATTS ENABLE ON GO';
+
+                      return (
+                        <div
+                          data-testid="start-countdown-overlay"
+                          data-countdown-phase={startCountdownHud.phase}
+                          role="status"
+                          aria-live="assertive"
+                          className={`pointer-events-none select-none mt-2 bg-slate-950/88 backdrop-blur-md border ${borderTone} rounded-xl px-5 py-3 shadow-2xl flex flex-col items-center gap-1.5 transition-all duration-200 ${
+                            isGo && startCountdownHud.goFlashRemainingSec < 0.35
+                              ? 'opacity-40 scale-95'
+                              : 'opacity-100 scale-100'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`text-[10px] font-pixel tracking-[0.16em] uppercase ${
+                                isGo
+                                  ? 'text-emerald-300'
+                                  : isFinalTwo
+                                  ? 'text-amber-300'
+                                  : 'text-slate-300'
+                              }`}
+                            >
+                              {kickerText}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-2" aria-hidden="true">
+                            {[1, 2, 3, 4, 5].map((idx) => {
+                              const lit = idx <= litLights;
+                              const lightColor = isGo
+                                ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.9)]'
+                                : lit
+                                ? isFinalTwo
+                                  ? 'bg-amber-400 shadow-[0_0_9px_rgba(251,191,36,0.85)]'
+                                  : 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.8)]'
+                                : 'bg-slate-800/90 border border-white/10';
+                              return (
+                                <span
+                                  key={idx}
+                                  className={`w-3.5 h-3.5 rounded-full transition-all duration-150 ${lightColor}`}
+                                />
+                              );
+                            })}
+                          </div>
+
+                          <div
+                            data-testid="start-countdown-value"
+                            className={`font-mono text-5xl font-black leading-none tracking-tight tabular-nums ${numTone}`}
+                          >
+                            {isGo ? 'GO!' : sec}
+                          </div>
+
+                          <div className="text-[10.5px] font-mono font-semibold tracking-wide text-slate-300 whitespace-nowrap">
+                            {detailText}
+                          </div>
                         </div>
                       );
                     })()}

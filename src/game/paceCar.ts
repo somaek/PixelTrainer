@@ -46,17 +46,21 @@ export function calculatePaceCarPowerWatts(
  */
 export function createNeutralPaceCar(
   riders: Pick<RiderState, 'distance' | 'speed'>[],
-  totalDistanceKm: number
+  totalDistanceKm: number,
+  options?: { standingStart?: boolean }
 ): NeutralPaceCarState {
   const neutralEndMeters = getNeutralZoneDistanceMeters(totalDistanceKm);
+  const standingStart = Boolean(options?.standingStart);
 
   let maxRiderDist = 0;
-  let leadSpeed = 8.5;
+  let leadSpeed = standingStart ? 0 : 8.5;
   for (let i = 0; i < riders.length; i++) {
     const r = riders[i];
     if (i === 0 || r.distance > maxRiderDist) {
       maxRiderDist = r.distance;
-      leadSpeed = Number.isFinite(r.speed) && r.speed > 1.4 ? r.speed : 8.5;
+      if (!standingStart) {
+        leadSpeed = Number.isFinite(r.speed) && r.speed > 1.4 ? r.speed : 8.5;
+      }
     }
   }
 
@@ -65,7 +69,7 @@ export function createNeutralPaceCar(
       active: false,
       distance: maxRiderDist + PACE_CAR_LEAD_START_OFFSET_METERS,
       speed: leadSpeed,
-      powerWatts: PACE_CAR_END_WATTS,
+      powerWatts: standingStart ? 0 : PACE_CAR_END_WATTS,
       massKg: PACE_CAR_MASS_KG,
       cdaBase: PACE_CAR_CDA,
       neutralEndMeters,
@@ -84,8 +88,10 @@ export function createNeutralPaceCar(
   return {
     active: true,
     distance: clampedStartDistance,
-    speed: leadSpeed,
-    powerWatts: calculatePaceCarPowerWatts(clampedStartDistance, neutralEndMeters),
+    speed: standingStart ? 0 : leadSpeed,
+    powerWatts: standingStart
+      ? 0
+      : calculatePaceCarPowerWatts(clampedStartDistance, neutralEndMeters),
     massKg: PACE_CAR_MASS_KG,
     cdaBase: PACE_CAR_CDA,
     neutralEndMeters,

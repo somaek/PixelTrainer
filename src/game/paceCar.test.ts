@@ -176,3 +176,23 @@ test('updateAiRiderDecisions suppresses attacks and paces behind active pace car
     );
   }
 });
+
+test('createNeutralPaceCar with standingStart stages at 0 km/h and 0W then accelerates smoothly on GO', () => {
+  const flatRoute = makeTestRoute(100, 0);
+  const car = createNeutralPaceCar([{ distance: 10, speed: 0 }], 100, { standingStart: true });
+  assert.equal(car.active, true);
+  assert.equal(car.visible, true);
+  assert.equal(car.speed, 0);
+  assert.equal(car.powerWatts, 0);
+
+  // First tick on GO ramps smoothly upward from 0 m/s instead of snapping to 5+ km/h
+  stepNeutralPaceCar(car, 1 / 60, flatRoute);
+  assert.ok(car.powerWatts >= PACE_CAR_START_WATTS);
+  assert.ok(car.speed > 0 && car.speed < 0.5, `Expected smooth launch from 0 m/s, got ${car.speed}`);
+
+  // After 3 seconds of driving at 250W / 65kg, pace car accelerates smoothly to ~4.5 m/s (~16 km/h)
+  for (let i = 0; i < 180; i++) {
+    stepNeutralPaceCar(car, 1 / 60, flatRoute);
+  }
+  assert.ok(car.speed > 4.0 && car.speed < 6.0, `Pace car should reach rollout speed after 3s (got ${car.speed.toFixed(2)} m/s)`);
+});

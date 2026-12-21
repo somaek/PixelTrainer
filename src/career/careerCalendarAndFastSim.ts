@@ -43,6 +43,7 @@ import {
 } from '../game/season.ts';
 import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
 import {
+  isExhibitionCategory,
   resolveUciRaceCategory,
   uciCategoryToTier,
 } from '../game/uciCategories.ts';
@@ -348,12 +349,24 @@ export function buildCareerParallelCalendarBlocks(
   savedRoutes: ReadonlyArray<CourseRoute> = [],
   savedCustomTours: ReadonlyArray<StageRaceDefinition> = []
 ): CareerParallelCalendarBlock[] {
-  const customRoutes = savedRoutes.filter((r) => r && r.id);
-  const shippedClassics = SHIPPED_COURSE_ROUTES.filter(
-    (r) => r.raceClassification === 'classic' || r.id.toLowerCase().startsWith('classic-')
+  const customRoutes = savedRoutes.filter(
+    (r) => r && r.id && !isExhibitionCategory(r.uciCategory)
   );
-  const customTours = savedCustomTours.filter((t) => t && t.id && t.stages?.length > 0);
-  const shippedTours = SHIPPED_STAGE_RACE_PRESETS.map((p) => p.preset);
+  const shippedClassics = SHIPPED_COURSE_ROUTES.filter(
+    (r) =>
+      !isExhibitionCategory(r.uciCategory) &&
+      (r.raceClassification === 'classic' || r.id.toLowerCase().startsWith('classic-'))
+  );
+  const customTours = savedCustomTours.filter(
+    (t) =>
+      t &&
+      t.id &&
+      t.stages?.length > 0 &&
+      !isExhibitionCategory(t.uciCategory)
+  );
+  const shippedTours = SHIPPED_STAGE_RACE_PRESETS.map((p) => p.preset).filter(
+    (t) => !isExhibitionCategory(t.uciCategory)
+  );
 
   const usedRouteIds = new Set<string>();
   const usedTourIds = new Set<string>();
@@ -372,7 +385,11 @@ export function buildCareerParallelCalendarBlocks(
 
       if (isGrandTour) {
         // Prefer the division Grand Tour from baseCalendar (TdF / TdF Femmes)
-        if (calEvt?.tour && !usedTourIds.has(calEvt.tour.id)) {
+        if (
+          calEvt?.tour &&
+          !isExhibitionCategory(calEvt.tour.uciCategory) &&
+          !usedTourIds.has(calEvt.tour.id)
+        ) {
           chosenTour = calEvt.tour;
           usedTourIds.add(calEvt.tour.id);
           chosenSource = calEvt.tour.isCustom ? 'custom' : 'calendar';
@@ -419,7 +436,7 @@ export function buildCareerParallelCalendarBlocks(
         }
       }
 
-      if (!chosenTour && calEvt?.tour) {
+      if (!chosenTour && calEvt?.tour && !isExhibitionCategory(calEvt.tour.uciCategory)) {
         chosenTour = calEvt.tour;
       }
 
@@ -455,6 +472,7 @@ export function buildCareerParallelCalendarBlocks(
         chosenSource = exact.source;
       } else if (
         calEvt?.route &&
+        !isExhibitionCategory(calEvt.route.uciCategory) &&
         !usedRouteIds.has(calEvt.route.id) &&
         getRouteUciCategory(calEvt.route, isMonument) !== 'class1'
       ) {
@@ -483,14 +501,18 @@ export function buildCareerParallelCalendarBlocks(
           if (proFallback) {
             chosenRoute = proFallback.route;
             chosenSource = proFallback.source;
-          } else if (calEvt?.route && !usedRouteIds.has(calEvt.route.id)) {
+          } else if (
+            calEvt?.route &&
+            !isExhibitionCategory(calEvt.route.uciCategory) &&
+            !usedRouteIds.has(calEvt.route.id)
+          ) {
             chosenRoute = calEvt.route;
             usedRouteIds.add(calEvt.route.id);
           }
         }
       }
 
-      if (!chosenRoute && calEvt?.route) {
+      if (!chosenRoute && calEvt?.route && !isExhibitionCategory(calEvt.route.uciCategory)) {
         chosenRoute = calEvt.route;
       }
 

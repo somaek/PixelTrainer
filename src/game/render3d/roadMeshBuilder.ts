@@ -23,6 +23,7 @@ import {
   type JunctionVisibilityEntry,
 } from './roadIntersections3d.ts';
 import { mergePartGeometries } from './cyclistGeometry3d.ts';
+import { isAustraliaRegion } from './treeGeometry3d.ts';
 
 export const ROAD_WIDTH_METERS = 7.5;
 export const ROAD_HALF_WIDTH_METERS = ROAD_WIDTH_METERS * 0.5; // 3.75m
@@ -392,44 +393,83 @@ function finalizeTileTexture(canvas: HTMLCanvasElement): THREE.CanvasTexture {
 }
 
 /**
- * Generates crisp 128x128 asphalt surface texture with subtle aggregate grain,
- * tire-track wear, and edge border darkening (white edge lines & center dashes are
- * extruded smoothly as dedicated arc-length UV ribbons in buildRoadMarkingsChunkGeometry).
+ * Generates crisp 256x256 weathered chip-seal asphalt surface texture with multi-scale
+ * mineral aggregate grain, sunlit wheel-track polish, subtle resurfacing patches, and
+ * soft dusty edge blending (white edge lines & center dashes are extruded smoothly as
+ * dedicated arc-length UV ribbons in buildRoadMarkingsChunkGeometry).
  */
-function createTarmacTexture(): THREE.CanvasTexture {
-  const size = 128;
+function createTarmacTexture(isSunlitBiome = false): THREE.CanvasTexture {
+  const size = 256;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
 
   const img = ctx.createImageData(size, size);
   const data = img.data;
 
+  // Sun-bleached rural chip-seal in sunlit/arid/Mediterranean/Australian biomes vs classic cool grey elsewhere
+  const baseMid = isSunlitBiome ? 124 : 106;
+  const dustR = isSunlitBiome ? 194 : 162;
+  const dustG = isSunlitBiome ? 174 : 154;
+  const dustB = isSunlitBiome ? 140 : 136;
+
   for (let y = 0; y < size; y++) {
+    const v = y / size;
     for (let x = 0; x < size; x++) {
-      // Subtle 2x2 texel grain for crisp retro 3D readability
-      const gx = x >> 1;
-      const gy = y >> 1;
-      const n = deterministicNoise(gx, gy, 11) - 0.5;
-      // Subtle wheel-track wear darkening around 1/4 and 3/4 road width
       const u = x / size;
-      const trackL = Math.exp(-Math.pow((u - 0.28) / 0.11, 2));
-      const trackR = Math.exp(-Math.pow((u - 0.72) / 0.11, 2));
-      const wear = (trackL + trackR) * 8;
-      const base = 84 - wear + n * 16;
+
+      // Multi-scale mineral aggregate grain (fine 1px grit + 2px chip-seal + broad resurfacing mottle)
+      const fineChip = deterministicNoise(x, y, 17) - 0.5;
+      const medChip = deterministicNoise(x >> 1, y >> 1, 11) - 0.5;
+      const broadPatch = valueNoise2DPeriodic(u * 5, v * 5, 5, 5, 37) - 0.5;
+      const longStreak = valueNoise2DPeriodic(u * 24, v * 4, 24, 4, 53) - 0.5;
+
+      // Subtle tire-polished wheel tracks around u=0.27 and u=0.73: slightly smoother & brighter in sun
+      const trackL = Math.exp(-Math.pow((u - 0.27) / 0.105, 2));
+      const trackR = Math.exp(-Math.pow((u - 0.73) / 0.105, 2));
+      const wheelTrack = Math.min(1, trackL + trackR);
+      const centerDark = Math.exp(-Math.pow((u - 0.50) / 0.085, 2)) * 5.0;
+
+      // Occasional pale quartz / dark basalt aggregate flecks in chip-seal
+      const mineralRoll = deterministicNoise(x, y, 71);
+      const mineralFlecks =
+        mineralRoll > 0.91 ? 15 : mineralRoll < 0.08 ? -14 : 0;
+
+      // Subtle centerline tar-joint hairline
+      const tarSeam = Math.abs(u - 0.50) < 0.008 ? -9 : 0;
+
+      const grainAmp = 1.0 - wheelTrack * 0.25;
+      const lum =
+        baseMid +
+        wheelTrack * (isSunlitBiome ? 9 : 6) -
+        centerDark +
+        broadPatch * 12 +
+        longStreak * 7 +
+        (medChip * 14 + fineChip * 12 + mineralFlecks) * grainAmp +
+        tarSeam;
+
+      // Slight cool blue-grey cast in temperate biomes, warmer sun-baked mineral grey in sunlit biomes
+      let r = lum + (isSunlitBiome ? 3 : -1);
+      let g = lum + (isSunlitBiome ? 3 : 1);
+      let b = lum + (isSunlitBiome ? 4 : 6);
+
+      // Soft organic dusty shoulder encroachment along outer 5% road edges (replaces harsh black gutter bars)
+      const edgeNoise = (valueNoise2DPeriodic(u * 10, v * 14, 10, 14, 83) - 0.5) * 0.022;
+      const edgeDist = Math.min(u, 1 - u) + edgeNoise;
+      if (edgeDist < 0.055) {
+        const dustMix = smoothstep01(1 - edgeDist / 0.055) * (isSunlitBiome ? 0.58 : 0.36);
+        r = r * (1 - dustMix) + (dustR + medChip * 14) * dustMix;
+        g = g * (1 - dustMix) + (dustG + medChip * 13) * dustMix;
+        b = b * (1 - dustMix) + (dustB + medChip * 10) * dustMix;
+      }
 
       const idx = (y * size + x) * 4;
-      data[idx] = clampByte(base);
-      data[idx + 1] = clampByte(base + 2);
-      data[idx + 2] = clampByte(base + 6);
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
       data[idx + 3] = 255;
     }
   }
   ctx.putImageData(img, 0, 0);
-
-  // Subtle asphalt edge curb darkening
-  ctx.fillStyle = 'rgba(26, 30, 36, 0.55)';
-  ctx.fillRect(0, 0, 4, size);
-  ctx.fillRect(size - 4, 0, 4, size);
 
   return finalizeTileTexture(canvas);
 }
@@ -778,48 +818,105 @@ function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
 }
 
 /**
- * Generates crisp retro 64x64 biome-colored verge shoulder texture (narrow gravel lip near tarmac
- * blending smoothly into natural earthy grass/meadow across the 10m sloped apron).
+ * Generates high-detail 256x256 biome-colored verge shoulder texture:
+ * dusty crushed-gravel lip hugging the tarmac edge (u ~ 0..0.11) with an organic
+ * noise-broken grass-root transition into rich mottled grassland/bushland (u ~ 0.12..1.0)
+ * that harmonizes seamlessly with the adjacent Tier 1 terrain mesh.
  */
-function createVergeTexture(landColorHex: string, isAridShoulder = false): THREE.CanvasTexture {
-  const size = 64;
+function createVergeTexture(
+  landColorHex: string,
+  isAridShoulder = false,
+  isAustralia = false
+): THREE.CanvasTexture {
+  const size = 256;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
   const [rawR, rawG, rawB] = parseHexColor(landColorHex);
 
-  // Soften toward natural earthy roadside foliage/grass (never harsh neon green or bright blue)
-  const earthR = isAridShoulder ? 152 : 114;
-  const earthG = isAridShoulder ? 132 : 118;
-  const earthB = isAridShoulder ? 96 : 82;
-  const lr = rawR * 0.78 + earthR * 0.22;
-  const lg = Math.min(168, rawG * 0.78 + earthG * 0.22);
-  const lb = Math.min(rawG * 0.85, rawB * 0.78 + earthB * 0.22);
+  // Harmonize outer grass band with biome hillside ground (sun-baked golden straw in Australia/arid)
+  const grassTargetR = isAustralia ? 196 : isAridShoulder ? 186 : 114;
+  const grassTargetG = isAustralia ? 174 : isAridShoulder ? 160 : 134;
+  const grassTargetB = isAustralia ? 112 : isAridShoulder ? 104 : 82;
+
+  const lr = isAustralia
+    ? grassTargetR
+    : isAridShoulder
+      ? rawR * 0.45 + grassTargetR * 0.55
+      : rawR * 0.68 + grassTargetR * 0.32;
+  const lg = isAustralia
+    ? grassTargetG
+    : isAridShoulder
+      ? rawG * 0.45 + grassTargetG * 0.55
+      : Math.min(176, rawG * 0.68 + grassTargetG * 0.32);
+  const lb = isAustralia
+    ? grassTargetB
+    : isAridShoulder
+      ? rawB * 0.45 + grassTargetB * 0.55
+      : Math.min(lg * 0.85, rawB * 0.68 + grassTargetB * 0.32);
+
+  // Secondary organic patch tone (warm dry-earth / olive-sage tuft pockets breaking up flat bands)
+  const patchR = isAustralia ? 156 : isAridShoulder ? 158 : 88;
+  const patchG = isAustralia ? 142 : isAridShoulder ? 132 : 108;
+  const patchB = isAustralia ? 92 : isAridShoulder ? 88 : 66;
+
+  // Compacted dusty limestone / warm ochre gravel shoulder right outside white edge line
+  const gravelBaseR = isAustralia ? 198 : isAridShoulder ? 192 : 166;
+  const gravelBaseG = isAustralia ? 182 : isAridShoulder ? 166 : 155;
+  const gravelBaseB = isAustralia ? 150 : isAridShoulder ? 132 : 134;
 
   const img = ctx.createImageData(size, size);
   const data = img.data;
 
-  // Arid / semi-arid routes (aridityIndex < 16) get warm sandy ochre/tan shoulder (#b89b78 = rgb(184, 155, 120))
-  const gravelBaseR = isAridShoulder ? 184 : 157;
-  const gravelBaseG = isAridShoulder ? 155 : 146;
-  const gravelBaseB = isAridShoulder ? 120 : 126;
-
   for (let y = 0; y < size; y++) {
+    const v = y / size;
     for (let x = 0; x < size; x++) {
-      const u = x / (size - 1); // 0 = inner edge near tarmac, 1 = outer 10m verge edge
-      const coarse = deterministicNoise(x >> 2, y >> 2, 199) - 0.5;
-      const n = deterministicNoise(x >> 1, y >> 1, 211) - 0.5;
-      const speck = deterministicNoise(x, y, 251) > 0.86 ? 10 : 0;
+      const u = x / (size - 1); // 0 = inner edge near tarmac, 1 = outer 16m verge edge
 
-      // ~1.35m compacted dusty gravel/sand shoulder right outside white edge line (u <= 0.19)
-      const gravelBlend = u <= 0.09 ? 1.0 : Math.max(0, 1 - (u - 0.09) / 0.10);
-      const gr = gravelBaseR + n * 16 + coarse * 8;
-      const gg = gravelBaseG + n * 15 + coarse * 8;
-      const gb = gravelBaseB + n * 13 + coarse * 6;
+      const broadPatch = valueNoise2DPeriodic(u * 5, v * 6, 5, 6, 199) - 0.5;
+      const medClump = valueNoise2DPeriodic(u * 14, v * 16, 14, 16, 211) - 0.5;
+      const bladeStreak = valueNoise2DPeriodic(u * 42, v * 14, 42, 14, 229) - 0.5;
+      const fineGrit = deterministicNoise(x, y, 241) - 0.5;
+      const pebbleRoll = deterministicNoise(x, y, 251);
 
-      // Subtle natural earth-grass mottling across the outer 5.1m..16m apron
-      const br = lr + coarse * 18 + n * 14 + speck;
-      const bg = lg + coarse * 20 + n * 16 + speck;
-      const bb = lb + coarse * 12 + n * 10 + speck * 0.5;
+      // Organic wavy boundary between dusty gravel shoulder (u ~ 0..0.11) and encroaching grass
+      const edgeWave =
+        (valueNoise2DPeriodic(0.3, v * 7, 4, 7, 263) - 0.5) * 0.048 +
+        (valueNoise2DPeriodic(0.7, v * 19, 4, 19, 277) - 0.5) * 0.026;
+      const gravelEnd = 0.095 + edgeWave;
+      const gravelFade = 0.095;
+      const gravelBlend =
+        u <= gravelEnd
+          ? 1.0
+          : u < gravelEnd + gravelFade
+            ? 1.0 - smoothstep01((u - gravelEnd) / gravelFade)
+            : 0.0;
+
+      // Gravel pebble texture with scattered pale limestone / darker grit specks
+      let pebbleShade = 0;
+      if (pebbleRoll > 0.89) pebbleShade = 16;
+      else if (pebbleRoll < 0.11) pebbleShade = -16;
+      const gr = gravelBaseR + medClump * 16 + fineGrit * 16 + pebbleShade;
+      const gg = gravelBaseG + medClump * 14 + fineGrit * 15 + pebbleShade * 0.94;
+      const gb = gravelBaseB + medClump * 12 + fineGrit * 12 + pebbleShade * 0.84;
+
+      // Outer grass & bushland mottling (warm straw vs sage/earth pockets + directional blade grain)
+      const patchMix = smoothstep01((broadPatch + medClump * 0.55 + 0.18) * 1.45);
+      const strawHighlight =
+        (isAustralia || isAridShoulder) && u > 0.12 && u < 0.55
+          ? smoothstep01(1 - Math.abs(u - 0.28) / 0.26) * 12
+          : 0;
+      const tuftDelta =
+        broadPatch * 18 + medClump * 18 + bladeStreak * 18 + fineGrit * 12 + (pebbleRoll > 0.90 ? 11 : 0);
+
+      let br = lr * (1 - patchMix * 0.42) + patchR * (patchMix * 0.42) + tuftDelta + strawHighlight;
+      let bg = lg * (1 - patchMix * 0.42) + patchG * (patchMix * 0.42) + tuftDelta * 0.96 + strawHighlight * 0.88;
+      let bb = lb * (1 - patchMix * 0.42) + patchB * (patchMix * 0.42) + tuftDelta * 0.74 + strawHighlight * 0.42;
+
+      // Subtle warm dirt/root transition band right along the grass-gravel seam
+      const seamBand = Math.exp(-Math.pow((u - (gravelEnd + 0.04)) / 0.045, 2));
+      br = br * (1 - seamBand * 0.18) + (gravelBaseR - 18) * (seamBand * 0.18);
+      bg = bg * (1 - seamBand * 0.18) + (gravelBaseG - 22) * (seamBand * 0.18);
+      bb = bb * (1 - seamBand * 0.18) + (gravelBaseB - 24) * (seamBand * 0.18);
 
       const idx = (y * size + x) * 4;
       data[idx] = clampByte(br * (1 - gravelBlend) + gr * gravelBlend);
@@ -4443,8 +4540,18 @@ export function buildCourseRoadMeshes(
   const roadChunks: RoadChunkCullEntry[] = [];
   const extraCullEntries: DistanceCullEntry[] = [];
 
-  // 1. Road Surface Textures & Materials (Tarmac, Cobbles, Biome-Adapted Sterrato)
-  const tarmacTex = createTarmacTexture();
+  // 1. Road Surface Textures & Materials (Sun-Faded Tarmac, Cobbles, Biome-Adapted Sterrato)
+  const climateEst = getImmediateRouteClimateProfile(course, themeOverride ?? course.theme);
+  const isAustralia = isAustraliaRegion(
+    spline.meanLat,
+    spline.originLon,
+    `${course.id} ${course.name} ${course.description ?? ''}`
+  );
+  const isAridShoulder =
+    climateEst.meanAridityIndex < 16 || biomeId === 'arid' || biomeId === 'desert' || isAustralia;
+  const isSunlitRoadBiome =
+    isAridShoulder || biomeId === 'mediterranean' || biomeId === 'tuscany';
+  const tarmacTex = createTarmacTexture(isSunlitRoadBiome);
   const cobblesTex = createCobblesTexture();
   const sterratoTex = createSterratoTexture(biomeId);
   const markingsTex = createRoadMarkingsTexture();
@@ -4485,9 +4592,7 @@ export function buildCourseRoadMeshes(
   const roadSurfaceMaterials = [tarmacMat, cobblesMat, sterratoMat];
 
   // 2. Dynamic-Edge Grassy/Muddy/Dusty Verge Apron Material
-  const climateEst = getImmediateRouteClimateProfile(course, themeOverride ?? course.theme);
-  const isAridShoulder = climateEst.meanAridityIndex < 16 || biomeId === 'arid' || biomeId === 'desert';
-  const vergeTex = createVergeTexture(landColorHex, isAridShoulder);
+  const vergeTex = createVergeTexture(landColorHex, isAridShoulder, isAustralia);
   textures.push(vergeTex);
   const vergeMat = new THREE.MeshLambertMaterial({
     map: vergeTex,

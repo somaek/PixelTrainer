@@ -3,13 +3,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type UciRaceCategory = 'worldtour' | 'proseries' | 'class1';
-export type SeasonCampaignLevel = 'mixed' | 'worldtour' | 'proseries' | 'class1';
+export type OfficialUciRaceCategory = 'worldtour' | 'proseries' | 'class1';
+export type UciRaceCategory = OfficialUciRaceCategory | 'exhibition';
+export type SeasonCampaignLevel = 'mixed' | OfficialUciRaceCategory;
 
 export const UCI_RACE_CATEGORY_OPTIONS: readonly UciRaceCategory[] = [
   'worldtour',
   'proseries',
   'class1',
+  'exhibition',
 ] as const;
 
 export const SEASON_CAMPAIGN_LEVEL_OPTIONS: readonly SeasonCampaignLevel[] = [
@@ -29,8 +31,16 @@ export interface UciCategoryMeta {
   accentColor: string;
 }
 
-export function isUciRaceCategory(value: unknown): value is UciRaceCategory {
+export function isExhibitionCategory(value: unknown): value is 'exhibition' {
+  return value === 'exhibition';
+}
+
+export function isOfficialUciRaceCategory(value: unknown): value is OfficialUciRaceCategory {
   return value === 'worldtour' || value === 'proseries' || value === 'class1';
+}
+
+export function isUciRaceCategory(value: unknown): value is UciRaceCategory {
+  return isOfficialUciRaceCategory(value) || isExhibitionCategory(value);
 }
 
 export function isSeasonCampaignLevel(value: unknown): value is SeasonCampaignLevel {
@@ -193,10 +203,20 @@ export function getUciCategoryMeta(
         badgeClass: 'bg-emerald-500/20 border-emerald-400 text-emerald-200',
         accentColor: '#34D399',
       };
+    case 'exhibition':
+      return {
+        category: 'exhibition',
+        label: 'Exhibition',
+        shortLabel: 'EXH',
+        uciCode: 'EXH',
+        tier: 3,
+        badgeClass: 'bg-slate-600/25 border-slate-400/70 text-slate-200',
+        accentColor: '#94A3B8',
+      };
   }
 }
 
-export function getAdjacentUciCategories(target: UciRaceCategory): UciRaceCategory[] {
+export function getAdjacentUciCategories(target: UciRaceCategory): OfficialUciRaceCategory[] {
   if (target === 'class1') return ['class1', 'proseries', 'worldtour'];
   if (target === 'proseries') return ['proseries', 'class1', 'worldtour'];
   return ['worldtour', 'proseries', 'class1'];

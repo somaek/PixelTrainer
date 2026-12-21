@@ -192,6 +192,63 @@ class SoundController {
       t += note.d * 1.05;
     });
   }
+
+  public playStartCountdownBeep(secondsLeft: number) {
+    if (this.isMuted) return;
+    this.initCtx();
+    if (!this.ctx) return;
+
+    const now = this.ctx.currentTime;
+    const isFinalTicks = secondsLeft <= 2;
+    const freq = isFinalTicks ? 784.0 : 659.25; // G5 on 2-1, E5 on 5-4-3
+    const duration = 0.11;
+
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(freq, now);
+
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(isFinalTicks ? 0.13 : 0.10, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    osc.connect(gain);
+    gain.connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + duration + 0.01);
+  }
+
+  public playStartGoHorn() {
+    if (this.isMuted) return;
+    this.initCtx();
+    if (!this.ctx) return;
+
+    const now = this.ctx.currentTime;
+    const duration = 0.42;
+    // Crisp motorsport/cycling start horn triad (C5 + G5 + C6)
+    const tones: Array<{ freq: number; type: OscillatorType; peak: number }> = [
+      { freq: 523.25, type: 'sawtooth', peak: 0.075 },
+      { freq: 783.99, type: 'triangle', peak: 0.09 },
+      { freq: 1046.5, type: 'triangle', peak: 0.07 },
+    ];
+
+    tones.forEach((tone) => {
+      const osc = this.ctx!.createOscillator();
+      const gain = this.ctx!.createGain();
+      osc.type = tone.type;
+      osc.frequency.setValueAtTime(tone.freq, now);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(tone.peak, now + 0.018);
+      gain.gain.setValueAtTime(tone.peak * 0.85, now + 0.22);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+      osc.connect(gain);
+      gain.connect(this.ctx!.destination);
+      osc.start(now);
+      osc.stop(now + duration + 0.02);
+    });
+  }
 }
 
 export const soundManager = new SoundController();

@@ -5,8 +5,16 @@
 
 import * as THREE from 'three';
 import type { SceneryBiomeId } from '../types.ts';
+import type { FoliageTextureFamily } from './foliageTextures3d.ts';
 
-export type TreeArchetypeId = 'broadleaf' | 'cypress' | 'umbrellaPine' | 'conifer' | 'aspen' | 'juniper';
+export type TreeArchetypeId =
+  | 'broadleaf'
+  | 'cypress'
+  | 'umbrellaPine'
+  | 'conifer'
+  | 'aspen'
+  | 'juniper'
+  | 'eucalyptus';
 
 export type LegacyTreeVariantId =
   | 'pine'
@@ -15,7 +23,10 @@ export type LegacyTreeVariantId =
   | 'cypress'
   | 'umbrella'
   | 'aridTree'
-  | 'aspen';
+  | 'aspen'
+  | 'eucalyptus';
+
+export type MidgroundTreeSilhouetteStyle = 'conifer' | 'eucalyptus' | 'broadleaf';
 
 export interface PairedTreeGeometry {
   trunkGeo: THREE.BufferGeometry;
@@ -122,6 +133,32 @@ export const IRRIGATED_YARD_TREE_PALETTE: readonly number[] = [
 ];
 
 /**
+ * Authentic Australian Eucalyptus / Gum foliage palette: dusty silver-sage green,
+ * sunlit olive-gum, and warm grey-green Adelaide Hills bushland tones.
+ */
+export const AUSTRALIA_EUCALYPTUS_PALETTE: readonly number[] = [
+  0x738c58,
+  0x627c50,
+  0x819662,
+  0x56704b,
+  0x8a9a68,
+];
+
+/**
+ * Brighter fresh olive-green native creekside bush & wattle shrub palette for Australian gullies.
+ */
+export const AUSTRALIA_CREEKSIDE_BUSH_PALETTE: readonly number[] = [
+  0x6f9646,
+  0x5d853d,
+  0x7fa24e,
+  0x889e4e,
+  0x517838,
+];
+
+const AUSTRALIA_TEXT_REGEX =
+  /\b(australia|australian|adelaide|south australia|tour down under|cudlee creek|uraidla|willunga|mount lofty|mt lofty|barossa|lobethal|stirling|victor harbor|mclaren vale|tanunda|gumeracha|fox creek|woodside|hahndorf|corkscrew|norton summit|paracombe|melbourne|sydney|tasmania|canberra|perth|brisbane|geelong|wollongong)\b/i;
+
+/**
  * Returns true when coordinates lie inside Western North America / Rockies / Sierra
  * (`lon >= -126 && lon <= -100 && lat >= 31 && lat <= 50`).
  */
@@ -134,6 +171,37 @@ export function isWesternNorthAmerica(lat: number, lon: number): boolean {
     lat >= 31 &&
     lat <= 50
   );
+}
+
+/**
+ * Returns true when coordinates or course metadata identify an Australian course
+ * (e.g., Adelaide Hills / Tour Down Under / South Australia).
+ */
+export function isAustraliaRegion(
+  lat?: number,
+  lon?: number,
+  courseNameOrId?: string,
+  country?: string
+): boolean {
+  if (country && /^(au|aus|australia)$/i.test(country.trim())) {
+    return true;
+  }
+  if (
+    typeof lat === 'number' &&
+    typeof lon === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lon) &&
+    lat >= -44.5 &&
+    lat <= -10.0 &&
+    lon >= 112.0 &&
+    lon <= 155.0
+  ) {
+    return true;
+  }
+  if (courseNameOrId && AUSTRALIA_TEXT_REGEX.test(courseNameOrId)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -198,6 +266,8 @@ export function mapVariantToArchetype(
   variant: LegacyTreeVariantId | TreeArchetypeId
 ): TreeArchetypeId {
   switch (variant) {
+    case 'eucalyptus':
+      return 'eucalyptus';
     case 'aspen':
       return 'aspen';
     case 'broadleaf':
@@ -216,6 +286,29 @@ export function mapVariantToArchetype(
     case 'snowPine':
     default:
       return 'conifer';
+  }
+}
+
+/**
+ * Returns the procedural alpha-cutout botanical leaf texture family matching a tree archetype.
+ */
+export function getFoliageTextureFamilyForTree(
+  variantOrArchetype: LegacyTreeVariantId | TreeArchetypeId
+): FoliageTextureFamily {
+  const archetype = mapVariantToArchetype(variantOrArchetype);
+  switch (archetype) {
+    case 'eucalyptus':
+      return 'eucalyptus';
+    case 'conifer':
+      return 'conifer';
+    case 'umbrellaPine':
+    case 'cypress':
+    case 'juniper':
+      return 'mediterranean';
+    case 'broadleaf':
+    case 'aspen':
+    default:
+      return 'broadleaf';
   }
 }
 
@@ -651,93 +744,300 @@ export function applyVolumetricCanopyAO(
   return foliageGeo;
 }
 
+/// ============================================================================
+// Alpha-Textured Crossed Botanical Leaf-Cluster Card Builder
 // ============================================================================
-// 4 Distinct Natural Tree Archetypes
+
+interface LeafClusterCardSpec {
+  x: number;
+  y: number;
+  z: number;
+  radiusXZ: number;
+  radiusY: number;
+  yaw?: number;
+  tiltBias?: number;
+}
+
+/**
+ * Builds a volumetric cloud of crossed, organically tilted alpha-cutout botanical leaf-cluster cards.
+ * Each cluster uses 3 intersecting quads (6 non-indexed triangles) with UVs in [0..1] and smooth
+ * spherical outward-upward normals so crossed cards shade softly like real sunlit leaf sprays
+ * without harsh planar X-seams.
+ */
+function buildAlphaLeafClusterGeo(
+  clusters: readonly LeafClusterCardSpec[],
+  seed: number,
+  snowTipped = false
+): THREE.BufferGeometry {
+  let minX = Infinity,
+    maxX = -Infinity,
+    minY = Infinity,
+    maxY = -Infinity,
+    minZ = Infinity,
+    maxZ = -Infinity;
+  for (let i = 0; i < clusters.length; i++) {
+    const c = clusters[i];
+    if (c.x - c.radiusXZ < minX) minX = c.x - c.radiusXZ;
+    if (c.x + c.radiusXZ > maxX) maxX = c.x + c.radiusXZ;
+    if (c.y - c.radiusY < minY) minY = c.y - c.radiusY;
+    if (c.y + c.radiusY > maxY) maxY = c.y + c.radiusY;
+    if (c.z - c.radiusXZ < minZ) minZ = c.z - c.radiusXZ;
+    if (c.z + c.radiusXZ > maxZ) maxZ = c.z + c.radiusXZ;
+  }
+  const crownCx = (minX + maxX) * 0.5;
+  const crownCy = minY + (maxY - minY) * 0.42;
+  const crownCz = (minZ + maxZ) * 0.5;
+
+  const cardsPerCluster = 3;
+  const totalVerts = clusters.length * cardsPerCluster * 6;
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  const uv = new Float32Array(totalVerts * 2);
+
+  let pOff = 0;
+  let uOff = 0;
+  const pushVert = (vx: number, vy: number, vz: number, uCoord: number, vCoord: number) => {
+    pos[pOff] = vx;
+    pos[pOff + 1] = vy;
+    pos[pOff + 2] = vz;
+
+    // Spherical outward normal biased upward for warm sky-bounce shading across crossed cards
+    let nx = vx - crownCx;
+    let ny = (vy - crownCy) * 0.85 + 0.55;
+    let nz = vz - crownCz;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    nx /= nLen;
+    ny /= nLen;
+    nz /= nLen;
+    norm[pOff] = nx;
+    norm[pOff + 1] = ny;
+    norm[pOff + 2] = nz;
+    pOff += 3;
+
+    uv[uOff] = uCoord;
+    uv[uOff + 1] = vCoord;
+    uOff += 2;
+  };
+
+  for (let i = 0; i < clusters.length; i++) {
+    const c = clusters[i];
+    const baseYaw = c.yaw ?? seededRand(seed, i * 29 + 1) * Math.PI * 2;
+    const tiltBias = c.tiltBias ?? 0.34;
+
+    for (let k = 0; k < cardsPerCluster; k++) {
+      const salt = i * 41 + k * 13;
+      const yaw = baseYaw + (k * Math.PI) / cardsPerCluster + (seededRand(seed, salt + 1) - 0.5) * 0.28;
+      // Third card tilts flatter (umbrella/canopy cap) so overhead and low angles both stay lush
+      const pitch =
+        k === 2
+          ? 0.72 + (seededRand(seed, salt + 2) - 0.5) * 0.32 + tiltBias * 0.35
+          : (seededRand(seed, salt + 2) - 0.5) * 0.45 + tiltBias * (k === 0 ? 0.45 : -0.35);
+
+      const hw = c.radiusXZ * (0.94 + seededRand(seed, salt + 3) * 0.16);
+      const hh = c.radiusY * (0.92 + seededRand(seed, salt + 4) * 0.18);
+
+      // Local right & up basis vectors for this tilted leaf card
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const cosP = Math.cos(pitch);
+      const sinP = Math.sin(pitch);
+
+      const rx = cosY * hw;
+      const ry = 0;
+      const rz = -sinY * hw;
+
+      const ux = sinY * sinP * hh;
+      const uy = cosP * hh;
+      const uz = cosY * sinP * hh;
+
+      const flipU = seededRand(seed, salt + 5) < 0.5;
+      const u0 = flipU ? 1 : 0;
+      const u1 = flipU ? 0 : 1;
+
+      const x00 = c.x - rx - ux;
+      const y00 = c.y - ry - uy;
+      const z00 = c.z - rz - uz;
+
+      const x10 = c.x + rx - ux;
+      const y10 = c.y + ry - uy;
+      const z10 = c.z + rz - uz;
+
+      const x11 = c.x + rx + ux;
+      const y11 = c.y + ry + uy;
+      const z11 = c.z + rz + uz;
+
+      const x01 = c.x - rx + ux;
+      const y01 = c.y - ry + uy;
+      const z01 = c.z - rz + uz;
+
+      pushVert(x00, y00, z00, u0, 0);
+      pushVert(x10, y10, z10, u1, 0);
+      pushVert(x11, y11, z11, u1, 1);
+
+      pushVert(x00, y00, z00, u0, 0);
+      pushVert(x11, y11, z11, u1, 1);
+      pushVert(x01, y01, z01, u0, 1);
+    }
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  geom.computeBoundingBox();
+  geom.computeBoundingSphere();
+  return applyVolumetricCanopyAO(geom, seed, snowTipped);
+}
+
+// ============================================================================
+// Natural Alpha-Textured Tree Archetypes
 // ============================================================================
 
 /**
  * 1. Broadleaf (Oak / Beech / Countryside Deciduous):
- * Gently crooked forked trunk with 3 visible limbs supporting 6 overlapping,
- * asymmetrically placed faceted canopy lobes of varying radii and heights.
+ * Gently crooked forked trunk with 3 visible limbs supporting layered
+ * alpha-cutout leafy crown clusters.
  */
 export function buildBroadleafTreeGeometry(seed = 101): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
-    3.55,
+    3.65,
     0.34,
-    0.19,
+    0.18,
     0.22,
     -0.14,
     [
       {
-        startFrac: 0.62,
-        length: 1.55,
+        startFrac: 0.60,
+        length: 1.75,
         radiusBottom: 0.17,
         radiusTop: 0.08,
         yawRad: 0.35,
-        tiltRad: 0.64,
+        tiltRad: 0.66,
       },
       {
-        startFrac: 0.72,
-        length: 1.45,
+        startFrac: 0.70,
+        length: 1.65,
         radiusBottom: 0.15,
         radiusTop: 0.07,
         yawRad: 2.45,
-        tiltRad: 0.58,
+        tiltRad: 0.60,
       },
       {
-        startFrac: 0.80,
-        length: 1.35,
+        startFrac: 0.78,
+        length: 1.55,
         radiusBottom: 0.14,
         radiusTop: 0.07,
         yawRad: 4.52,
-        tiltRad: 0.54,
+        tiltRad: 0.56,
       },
     ],
     0x523b29,
     0x6e523a
   );
 
-  const lobeSpecs: Array<{
-    rx: number;
-    ry: number;
-    rz: number;
-    x: number;
-    y: number;
-    z: number;
-    rotY: number;
-    rotZ: number;
-  }> = [
-    // Central main dome
-    { rx: 1.88, ry: 1.52, rz: 1.82, x: 0.12, y: 4.95, z: -0.08, rotY: 0.3, rotZ: 0.06 },
-    // Lower spreading bough lobes (asymmetric)
-    { rx: 1.52, ry: 1.18, rz: 1.44, x: 1.18, y: 3.92, z: 0.42, rotY: 1.2, rotZ: -0.08 },
-    { rx: 1.46, ry: 1.15, rz: 1.50, x: -1.12, y: 3.78, z: 0.55, rotY: 2.3, rotZ: 0.09 },
-    { rx: 1.42, ry: 1.14, rz: 1.38, x: -0.28, y: 4.05, z: -1.16, rotY: 3.7, rotZ: -0.05 },
-    // Mid-upper shoulder lobe
-    { rx: 1.36, ry: 1.16, rz: 1.32, x: 0.74, y: 4.72, z: -0.78, rotY: 4.8, rotZ: 0.07 },
-    // Sunlit crown crest lobe
-    { rx: 1.28, ry: 1.12, rz: 1.24, x: -0.35, y: 5.78, z: 0.18, rotY: 5.5, rotZ: -0.04 },
+  const clusters: LeafClusterCardSpec[] = [
+    // Inner core & crown dome
+    { x: 0.10, y: 5.05, z: -0.06, radiusXZ: 1.85, radiusY: 1.48 },
+    { x: -0.28, y: 5.95, z: 0.16, radiusXZ: 1.55, radiusY: 1.28 },
+    { x: 0.42, y: 5.62, z: -0.46, radiusXZ: 1.48, radiusY: 1.22 },
+    // Lower spreading bough clusters
+    { x: 1.38, y: 4.02, z: 0.52, radiusXZ: 1.58, radiusY: 1.24 },
+    { x: -1.32, y: 3.88, z: 0.64, radiusXZ: 1.54, radiusY: 1.22 },
+    { x: -0.34, y: 4.14, z: -1.38, radiusXZ: 1.52, radiusY: 1.20 },
+    { x: 0.92, y: 4.22, z: -1.04, radiusXZ: 1.44, radiusY: 1.18 },
+    { x: 0.45, y: 3.78, z: 1.26, radiusXZ: 1.42, radiusY: 1.14 },
+    { x: -1.14, y: 4.46, z: -0.68, radiusXZ: 1.46, radiusY: 1.18 },
+    // Mid-upper shoulder sprays
+    { x: 1.06, y: 5.08, z: 0.24, radiusXZ: 1.38, radiusY: 1.16 },
+    { x: -0.92, y: 5.18, z: 0.36, radiusXZ: 1.34, radiusY: 1.14 },
+    { x: -0.12, y: 5.26, z: -0.96, radiusXZ: 1.32, radiusY: 1.12 },
+    { x: 0.22, y: 6.38, z: -0.10, radiusXZ: 1.18, radiusY: 1.04 },
   ];
 
-  const lobes: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < lobeSpecs.length; i++) {
-    const s = lobeSpecs[i];
-    const lobe = buildPerturbedLobe(s.rx, s.ry, s.rz, seed + i * 37, 0.17);
-    lobe.rotateZ(s.rotZ);
-    lobe.rotateY(s.rotY);
-    lobe.translate(s.x, s.y, s.z);
-    lobes.push(lobe);
-  }
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
+  return { trunkGeo, foliageGeo };
+}
 
-  const foliageGeo = applyVolumetricCanopyAO(mergeNonIndexedGeometries(lobes), seed);
+/**
+ * 1b. Australian Eucalyptus / Gum Tree (`buildEucalyptusTreeGeometry()`):
+ * Tall, graceful open-crowned South Australian / Adelaide Hills gum tree with pale
+ * creamy-silver peeling bark, high-forking wide limbs, and feathery pendulous leaf clusters
+ * that let sunlit summer sky shine through the branches.
+ */
+export function buildEucalyptusTreeGeometry(seed = 657): PairedTreeGeometry {
+  const trunkGeo = buildOrganicTrunk(
+    6.4,
+    0.34,
+    0.15,
+    0.36,
+    -0.24,
+    [
+      {
+        startFrac: 0.56,
+        length: 2.85,
+        radiusBottom: 0.16,
+        radiusTop: 0.06,
+        yawRad: 0.42,
+        tiltRad: 0.62,
+      },
+      {
+        startFrac: 0.66,
+        length: 2.65,
+        radiusBottom: 0.15,
+        radiusTop: 0.06,
+        yawRad: 2.28,
+        tiltRad: 0.58,
+      },
+      {
+        startFrac: 0.74,
+        length: 2.45,
+        radiusBottom: 0.13,
+        radiusTop: 0.05,
+        yawRad: 4.18,
+        tiltRad: 0.54,
+      },
+      {
+        startFrac: 0.84,
+        length: 2.05,
+        radiusBottom: 0.11,
+        radiusTop: 0.04,
+        yawRad: 5.55,
+        tiltRad: 0.44,
+      },
+    ],
+    0x8b7e6d, // Weathered rough grey-tan lower bark
+    0xdfd9cb  // Iconic pale creamy-silver Australian gum upper bark
+  );
+
+  // Open, asymmetric, multi-tiered airy gum foliage clusters perched on high limbs (y = 4.6m..9.8m)
+  const clusters: LeafClusterCardSpec[] = [
+    // Limb 1 outer & mid feathery droop
+    { x: 1.85, y: 5.85, z: 0.82, radiusXZ: 1.85, radiusY: 1.42, tiltBias: 0.24 },
+    { x: 1.15, y: 6.55, z: 0.46, radiusXZ: 1.62, radiusY: 1.32, tiltBias: 0.28 },
+    // Limb 2 sweeping opposite spray
+    { x: -1.52, y: 6.32, z: 1.48, radiusXZ: 1.82, radiusY: 1.40, tiltBias: 0.22 },
+    { x: -0.95, y: 6.95, z: 0.85, radiusXZ: 1.56, radiusY: 1.28, tiltBias: 0.26 },
+    // Limb 3 back-side open tier
+    { x: -1.18, y: 6.82, z: -1.56, radiusXZ: 1.76, radiusY: 1.36, tiltBias: 0.25 },
+    { x: -0.58, y: 7.42, z: -0.88, radiusXZ: 1.48, radiusY: 1.24, tiltBias: 0.28 },
+    // Limb 4 & sunlit upper gum crest
+    { x: 1.12, y: 7.56, z: -1.18, radiusXZ: 1.68, radiusY: 1.34, tiltBias: 0.26 },
+    { x: 0.28, y: 7.95, z: 0.18, radiusXZ: 1.92, radiusY: 1.46, tiltBias: 0.30 },
+    { x: -0.55, y: 8.38, z: 0.45, radiusXZ: 1.54, radiusY: 1.26, tiltBias: 0.28 },
+    { x: 0.72, y: 8.58, z: -0.32, radiusXZ: 1.48, radiusY: 1.22, tiltBias: 0.30 },
+    { x: 0.12, y: 9.15, z: -0.05, radiusXZ: 1.38, radiusY: 1.16, tiltBias: 0.32 },
+    // Lower wispy hanging sub-bough
+    { x: 0.88, y: 5.12, z: -0.62, radiusXZ: 1.35, radiusY: 1.15, tiltBias: 0.20 },
+  ];
+
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
   return { trunkGeo, foliageGeo };
 }
 
 /**
  * 2. Cypress (Mediterranean / Tuscan Cypress):
- * Short sturdy base trunk supporting 6 stacked, overlapping, perturbed narrow
- * teardrop/oval puffs that bulge gently in the lower-middle third and taper to
- * a soft, slightly rounded asymmetrical tip (never a sharp needle pyramid).
+ * Short sturdy base trunk supporting stacked feathery columnar foliage clusters
+ * that bulge gently in the lower-middle third and taper to a soft tip.
  */
 export function buildCypressTreeGeometry(seed = 202): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
@@ -768,41 +1068,24 @@ export function buildCypressTreeGeometry(seed = 202): PairedTreeGeometry {
     0x6e543e
   );
 
-  // 6 stacked overlapping teardrop puffs with organic lower-middle swell & soft tip
-  const puffSpecs: Array<{
-    rx: number;
-    ry: number;
-    rz: number;
-    x: number;
-    y: number;
-    z: number;
-    rotY: number;
-  }> = [
-    { rx: 0.82, ry: 1.15, rz: 0.80, x: 0.02, y: 2.25, z: -0.02, rotY: 0.2 },
-    { rx: 0.98, ry: 1.32, rz: 0.95, x: 0.06, y: 3.35, z: 0.03, rotY: 1.3 },
-    { rx: 0.94, ry: 1.35, rz: 0.91, x: -0.04, y: 4.55, z: 0.05, rotY: 2.5 },
-    { rx: 0.80, ry: 1.26, rz: 0.78, x: 0.05, y: 5.72, z: -0.04, rotY: 3.8 },
-    { rx: 0.62, ry: 1.12, rz: 0.60, x: 0.08, y: 6.78, z: 0.02, rotY: 4.9 },
-    { rx: 0.42, ry: 0.88, rz: 0.40, x: 0.12, y: 7.62, z: -0.03, rotY: 5.7 },
+  const clusters: LeafClusterCardSpec[] = [
+    { x: 0.02, y: 2.25, z: -0.02, radiusXZ: 1.02, radiusY: 1.18, tiltBias: 0.12 },
+    { x: 0.06, y: 3.25, z: 0.04, radiusXZ: 1.18, radiusY: 1.30, tiltBias: 0.12 },
+    { x: -0.05, y: 4.35, z: 0.05, radiusXZ: 1.14, radiusY: 1.32, tiltBias: 0.12 },
+    { x: 0.05, y: 5.45, z: -0.04, radiusXZ: 0.98, radiusY: 1.22, tiltBias: 0.10 },
+    { x: 0.08, y: 6.48, z: 0.02, radiusXZ: 0.78, radiusY: 1.08, tiltBias: 0.10 },
+    { x: 0.11, y: 7.36, z: -0.03, radiusXZ: 0.56, radiusY: 0.92, tiltBias: 0.08 },
+    { x: 0.12, y: 8.02, z: -0.02, radiusXZ: 0.36, radiusY: 0.68, tiltBias: 0.06 },
   ];
 
-  const puffs: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < puffSpecs.length; i++) {
-    const s = puffSpecs[i];
-    const puff = buildPerturbedLobe(s.rx, s.ry, s.rz, seed + i * 41, 0.15);
-    puff.rotateY(s.rotY);
-    puff.translate(s.x, s.y, s.z);
-    puffs.push(puff);
-  }
-
-  const foliageGeo = applyVolumetricCanopyAO(mergeNonIndexedGeometries(puffs), seed);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
   return { trunkGeo, foliageGeo };
 }
 
 /**
  * 3. Umbrella Pine (Mediterranean / Coastal Stone Pine):
  * Slightly leaning bare lower trunk splitting into 3 spreading upper limbs supporting
- * a multi-tiered, uneven flat-topped crown made of 7 wide overlapping irregular foliage pads.
+ * a wide flat-topped parasol crown of feathery alpha-textured Mediterranean pine clusters.
  */
 export function buildUmbrellaPineTreeGeometry(seed = 303): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
@@ -841,134 +1124,26 @@ export function buildUmbrellaPineTreeGeometry(seed = 303): PairedTreeGeometry {
     0x7d583f
   );
 
-  // 7 wide overlapping irregular foliage pads forming a layered parasol canopy
-  const padSpecs: Array<{
-    rx: number;
-    ry: number;
-    rz: number;
-    x: number;
-    y: number;
-    z: number;
-    rotY: number;
-  }> = [
-    // Lower perimeter pads resting on the 3 spreading limbs
-    { rx: 1.68, ry: 0.68, rz: 1.52, x: 1.42, y: 4.95, z: 0.35, rotY: 0.4 },
-    { rx: 1.62, ry: 0.66, rz: 1.55, x: -1.05, y: 4.88, z: 1.12, rotY: 1.7 },
-    { rx: 1.58, ry: 0.65, rz: 1.48, x: -0.92, y: 5.02, z: -1.18, rotY: 3.1 },
-    { rx: 1.52, ry: 0.64, rz: 1.44, x: 0.95, y: 5.08, z: -1.05, rotY: 4.3 },
-    // Mid-crown bridging pads
-    { rx: 1.85, ry: 0.74, rz: 1.76, x: 0.28, y: 5.45, z: -0.14, rotY: 2.2 },
-    { rx: 1.55, ry: 0.68, rz: 1.48, x: -0.52, y: 5.42, z: 0.36, rotY: 5.1 },
-    // Sunlit upper parasol cap
-    { rx: 1.65, ry: 0.66, rz: 1.58, x: 0.18, y: 5.88, z: 0.08, rotY: 0.9 },
+  const clusters: LeafClusterCardSpec[] = [
+    { x: 1.55, y: 5.05, z: 0.38, radiusXZ: 1.72, radiusY: 0.88, tiltBias: 0.55 },
+    { x: -1.16, y: 4.98, z: 1.18, radiusXZ: 1.66, radiusY: 0.86, tiltBias: 0.55 },
+    { x: -0.98, y: 5.10, z: -1.24, radiusXZ: 1.62, radiusY: 0.85, tiltBias: 0.55 },
+    { x: 1.02, y: 5.16, z: -1.10, radiusXZ: 1.58, radiusY: 0.84, tiltBias: 0.55 },
+    { x: 0.22, y: 5.02, z: 1.48, radiusXZ: 1.52, radiusY: 0.82, tiltBias: 0.55 },
+    { x: -1.58, y: 5.14, z: -0.14, radiusXZ: 1.52, radiusY: 0.84, tiltBias: 0.55 },
+    { x: 0.28, y: 5.58, z: -0.14, radiusXZ: 1.88, radiusY: 0.92, tiltBias: 0.58 },
+    { x: -0.58, y: 5.52, z: 0.38, radiusXZ: 1.62, radiusY: 0.88, tiltBias: 0.58 },
+    { x: 0.18, y: 6.02, z: 0.08, radiusXZ: 1.68, radiusY: 0.86, tiltBias: 0.60 },
   ];
 
-  const pads: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < padSpecs.length; i++) {
-    const s = padSpecs[i];
-    const pad = buildPerturbedLobe(s.rx, s.ry, s.rz, seed + i * 47, 0.16);
-    pad.rotateY(s.rotY);
-    pad.translate(s.x, s.y, s.z);
-    pads.push(pad);
-  }
-
-  const foliageGeo = applyVolumetricCanopyAO(mergeNonIndexedGeometries(pads), seed);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
   return { trunkGeo, foliageGeo };
 }
 
 /**
- * Helper that builds a single irregular, slightly drooping conifer bough whorl tier
- * with a star-modulated jagged outer rim (6-8 uneven branch tips per tier).
- */
-function buildConiferBoughWhorl(
-  outerRadius: number,
-  tierHeight: number,
-  droopM: number,
-  branchTips: number,
-  yawOffsetRad: number,
-  apexOffsetX: number,
-  apexOffsetZ: number,
-  seed: number
-): THREE.BufferGeometry {
-  const rimSteps = branchTips * 2; // Alternating branch tips and recessed inner notches
-  const rimPts: Array<{ x: number; y: number; z: number }> = [];
-  const innerSkirtPts: Array<{ x: number; y: number; z: number }> = [];
-
-  for (let i = 0; i < rimSteps; i++) {
-    const isTip = i % 2 === 0;
-    const baseAng = (i / rimSteps) * Math.PI * 2 + yawOffsetRad;
-    const angJitter = (seededRand(seed, i * 11 + 1) - 0.5) * (Math.PI / rimSteps) * 0.42;
-    const ang = baseAng + angJitter;
-
-    const rFactor = isTip
-      ? 0.90 + seededRand(seed, i * 11 + 2) * 0.22
-      : 0.54 + seededRand(seed, i * 11 + 3) * 0.16;
-    const r = outerRadius * rFactor;
-
-    // Tips droop lower than recessed notches for natural weighted spruce boughs
-    const yRim = isTip
-      ? -droopM * (0.75 + seededRand(seed, i * 11 + 4) * 0.45)
-      : -droopM * 0.25 + (seededRand(seed, i * 11 + 5) - 0.5) * 0.14;
-
-    rimPts.push({
-      x: Math.cos(ang) * r,
-      y: yRim,
-      z: Math.sin(ang) * r,
-    });
-
-    const rInner = r * 0.42;
-    innerSkirtPts.push({
-      x: Math.cos(ang) * rInner,
-      y: yRim - 0.18,
-      z: Math.sin(ang) * rInner,
-    });
-  }
-
-  // Mid-slope shoulder ring gives the bough whorl a rounded, layered volume instead of a flat cone
-  const shoulderPts: Array<{ x: number; y: number; z: number }> = [];
-  for (let i = 0; i < rimSteps; i++) {
-    const rim = rimPts[i];
-    const shScale = 0.54 + (i % 2 === 0 ? 0.06 : -0.04);
-    shoulderPts.push({
-      x: apexOffsetX * 0.45 + rim.x * shScale,
-      y: tierHeight * 0.52 + rim.y * 0.35,
-      z: apexOffsetZ * 0.45 + rim.z * shScale,
-    });
-  }
-
-  const apex = { x: apexOffsetX, y: tierHeight, z: apexOffsetZ };
-  const tris: number[] = [];
-  const pushTri = (
-    a: { x: number; y: number; z: number },
-    b: { x: number; y: number; z: number },
-    c: { x: number; y: number; z: number }
-  ) => {
-    tris.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
-  };
-
-  for (let i = 0; i < rimSteps; i++) {
-    const next = (i + 1) % rimSteps;
-    // Upper crown cone from shoulder ring to apex
-    pushTri(shoulderPts[i], shoulderPts[next], apex);
-    // Lower bough slope from jagged outer rim to shoulder ring
-    pushTri(rimPts[i], rimPts[next], shoulderPts[next]);
-    pushTri(rimPts[i], shoulderPts[next], shoulderPts[i]);
-    // Underside shadowed bough skirt so low camera angles see thick foliage volume
-    pushTri(innerSkirtPts[i], rimPts[next], rimPts[i]);
-    pushTri(innerSkirtPts[i], innerSkirtPts[next], rimPts[next]);
-  }
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
-  geom.computeVertexNormals();
-  return geom;
-}
-
-/**
  * 4. Conifer (Alpine / Nordic Spruce & Pine):
- * Tapered trunk supporting 6 irregular, slightly drooping bough whorls built with
- * star-modulated jagged outer rims (6-8 uneven branch tips per tier, rotated offset
- * from tier to tier, with a fuller lower skirt and gently tapered irregular crown).
+ * Tapered trunk supporting layered horizontal/drooping feathered pine-bough clusters
+ * tapering organically to a soft spruce apex.
  */
 export function buildConiferTreeGeometry(
   seed = 404,
@@ -1010,107 +1185,35 @@ export function buildConiferTreeGeometry(
     0x694b35
   );
 
-  const whorlSpecs: Array<{
-    baseY: number;
-    outerRadius: number;
-    height: number;
-    droopM: number;
-    tips: number;
-    yawOffset: number;
-    offsetX: number;
-    offsetZ: number;
-  }> = [
-    {
-      baseY: 1.85,
-      outerRadius: 2.32,
-      height: 1.95,
-      droopM: 0.42,
-      tips: 8,
-      yawOffset: 0.0,
-      offsetX: 0.04,
-      offsetZ: -0.03,
-    },
-    {
-      baseY: 2.95,
-      outerRadius: 2.05,
-      height: 1.85,
-      droopM: 0.38,
-      tips: 8,
-      yawOffset: 0.42,
-      offsetX: -0.05,
-      offsetZ: 0.04,
-    },
-    {
-      baseY: 4.05,
-      outerRadius: 1.72,
-      height: 1.72,
-      droopM: 0.33,
-      tips: 7,
-      yawOffset: 0.91,
-      offsetX: 0.06,
-      offsetZ: 0.02,
-    },
-    {
-      baseY: 5.10,
-      outerRadius: 1.38,
-      height: 1.58,
-      droopM: 0.27,
-      tips: 7,
-      yawOffset: 1.44,
-      offsetX: -0.04,
-      offsetZ: -0.05,
-    },
-    {
-      baseY: 6.08,
-      outerRadius: 1.02,
-      height: 1.42,
-      droopM: 0.21,
-      tips: 6,
-      yawOffset: 2.02,
-      offsetX: 0.05,
-      offsetZ: -0.02,
-    },
-    {
-      baseY: 6.95,
-      outerRadius: 0.66,
-      height: 1.35,
-      droopM: 0.15,
-      tips: 6,
-      yawOffset: 2.65,
-      offsetX: 0.08,
-      offsetZ: 0.04,
-    },
+  const clusters: LeafClusterCardSpec[] = [
+    // Lower broad bough skirt (y = 2.0..2.8m)
+    { x: 1.18, y: 2.25, z: 0.35, radiusXZ: 1.52, radiusY: 0.98, tiltBias: 0.42 },
+    { x: -0.96, y: 2.18, z: 0.82, radiusXZ: 1.50, radiusY: 0.96, tiltBias: 0.42 },
+    { x: -0.32, y: 2.30, z: -1.18, radiusXZ: 1.48, radiusY: 0.96, tiltBias: 0.42 },
+    { x: 0.56, y: 2.48, z: -0.92, radiusXZ: 1.42, radiusY: 0.94, tiltBias: 0.42 },
+    // Mid-lower boughs (y = 3.3..4.0m)
+    { x: -1.04, y: 3.45, z: -0.35, radiusXZ: 1.38, radiusY: 0.95, tiltBias: 0.40 },
+    { x: 0.94, y: 3.55, z: 0.56, radiusXZ: 1.34, radiusY: 0.94, tiltBias: 0.40 },
+    { x: 0.12, y: 3.62, z: -0.98, radiusXZ: 1.32, radiusY: 0.92, tiltBias: 0.40 },
+    { x: -0.22, y: 3.50, z: 0.96, radiusXZ: 1.34, radiusY: 0.92, tiltBias: 0.40 },
+    // Mid-upper whorls (y = 4.6..5.8m)
+    { x: 0.68, y: 4.82, z: -0.46, radiusXZ: 1.24, radiusY: 0.92, tiltBias: 0.36 },
+    { x: -0.66, y: 4.92, z: 0.48, radiusXZ: 1.22, radiusY: 0.90, tiltBias: 0.36 },
+    { x: 0.04, y: 5.55, z: 0.04, radiusXZ: 1.32, radiusY: 0.98, tiltBias: 0.34 },
+    // Upper tapered leader & spire (y = 6.3..8.1m)
+    { x: -0.22, y: 6.42, z: -0.18, radiusXZ: 1.05, radiusY: 0.94, tiltBias: 0.28 },
+    { x: 0.16, y: 7.22, z: 0.12, radiusXZ: 0.82, radiusY: 0.88, tiltBias: 0.22 },
+    { x: 0.04, y: 7.92, z: 0.02, radiusXZ: 0.56, radiusY: 0.78, tiltBias: 0.16 },
   ];
 
-  const whorls: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < whorlSpecs.length; i++) {
-    const s = whorlSpecs[i];
-    const whorl = buildConiferBoughWhorl(
-      s.outerRadius,
-      s.height,
-      s.droopM,
-      s.tips,
-      s.yawOffset,
-      s.offsetX,
-      s.offsetZ,
-      seed + i * 53
-    );
-    whorl.translate(s.offsetX * 0.5, s.baseY, s.offsetZ * 0.5);
-    whorls.push(whorl);
-  }
-
-  const foliageGeo = applyVolumetricCanopyAO(
-    mergeNonIndexedGeometries(whorls),
-    seed,
-    snowTipped
-  );
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, snowTipped);
   return { trunkGeo, foliageGeo };
 }
 
 /**
  * 5. Quaking Aspen (Populus tremuloides - Western North American Montane):
  * Tall, slender pale silver-white barked trunk with dark base scar shading,
- * supporting an airy high-set crown of sunlit yellow-green/olive foliage lobes.
+ * supporting an airy high-set crown of fluttering sunlit leaf-cluster cards.
  */
 export function buildAspenTreeGeometry(seed = 505): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
@@ -1149,35 +1252,19 @@ export function buildAspenTreeGeometry(seed = 505): PairedTreeGeometry {
     0xe6e2d8
   );
 
-  const lobeSpecs: Array<{
-    rx: number;
-    ry: number;
-    rz: number;
-    x: number;
-    y: number;
-    z: number;
-    rotY: number;
-    rotZ: number;
-  }> = [
-    { rx: 1.36, ry: 1.38, rz: 1.30, x: 0.08, y: 5.35, z: -0.05, rotY: 0.4, rotZ: 0.05 },
-    { rx: 1.15, ry: 1.12, rz: 1.10, x: 0.82, y: 4.35, z: 0.34, rotY: 1.5, rotZ: -0.07 },
-    { rx: 1.12, ry: 1.08, rz: 1.14, x: -0.78, y: 4.22, z: 0.40, rotY: 2.6, rotZ: 0.08 },
-    { rx: 1.08, ry: 1.10, rz: 1.05, x: -0.18, y: 4.55, z: -0.84, rotY: 3.9, rotZ: -0.05 },
-    { rx: 1.04, ry: 1.14, rz: 1.00, x: 0.48, y: 5.88, z: -0.42, rotY: 4.9, rotZ: 0.06 },
-    { rx: 0.96, ry: 1.12, rz: 0.92, x: -0.22, y: 6.55, z: 0.14, rotY: 5.8, rotZ: -0.04 },
+  const clusters: LeafClusterCardSpec[] = [
+    { x: 0.08, y: 5.35, z: -0.05, radiusXZ: 1.48, radiusY: 1.36 },
+    { x: 0.92, y: 4.35, z: 0.36, radiusXZ: 1.24, radiusY: 1.15 },
+    { x: -0.84, y: 4.24, z: 0.44, radiusXZ: 1.22, radiusY: 1.12 },
+    { x: -0.20, y: 4.58, z: -0.92, radiusXZ: 1.18, radiusY: 1.14 },
+    { x: 0.62, y: 5.20, z: -0.62, radiusXZ: 1.16, radiusY: 1.12 },
+    { x: -0.68, y: 5.45, z: -0.26, radiusXZ: 1.14, radiusY: 1.14 },
+    { x: 0.52, y: 5.95, z: -0.38, radiusXZ: 1.12, radiusY: 1.16 },
+    { x: -0.22, y: 6.62, z: 0.14, radiusXZ: 1.04, radiusY: 1.12 },
+    { x: 0.10, y: 7.12, z: -0.04, radiusXZ: 0.86, radiusY: 0.96 },
   ];
 
-  const lobes: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < lobeSpecs.length; i++) {
-    const s = lobeSpecs[i];
-    const lobe = buildPerturbedLobe(s.rx, s.ry, s.rz, seed + i * 43, 0.16);
-    lobe.rotateZ(s.rotZ);
-    lobe.rotateY(s.rotY);
-    lobe.translate(s.x, s.y, s.z);
-    lobes.push(lobe);
-  }
-
-  const foliageGeo = applyVolumetricCanopyAO(mergeNonIndexedGeometries(lobes), seed);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
   return { trunkGeo, foliageGeo };
 }
 
@@ -1193,18 +1280,18 @@ export function buildAridJuniperTreeGeometry(seed = 606): PairedTreeGeometry {
     0.24,
     0.11,
     0.28,
-    -0.16,
+    -0.19,
     [
       {
-        startFrac: 0.28,
+        startFrac: 0.42,
         length: 1.25,
         radiusBottom: 0.12,
         radiusTop: 0.05,
-        yawRad: 0.35,
-        tiltRad: 0.92,
+        yawRad: 0.45,
+        tiltRad: 0.88,
       },
       {
-        startFrac: 0.38,
+        startFrac: 0.46,
         length: 1.18,
         radiusBottom: 0.11,
         radiusTop: 0.05,
@@ -1232,200 +1319,234 @@ export function buildAridJuniperTreeGeometry(seed = 606): PairedTreeGeometry {
     0x7d6e5f
   );
 
-  // 7 compact, asymmetrical juniper foliage tufts clustered low between y = 1.2m and ~3.3m
-  const tuftSpecs: Array<{
-    rx: number;
-    ry: number;
-    rz: number;
-    x: number;
-    y: number;
-    z: number;
-    rotY: number;
-  }> = [
-    { rx: 1.02, ry: 0.58, rz: 0.94, x: 0.78, y: 1.48, z: 0.28, rotY: 0.3 },
-    { rx: 0.96, ry: 0.54, rz: 0.88, x: -0.58, y: 1.38, z: 0.64, rotY: 1.6 },
-    { rx: 0.92, ry: 0.52, rz: 0.86, x: -0.62, y: 1.62, z: -0.52, rotY: 2.8 },
-    { rx: 0.84, ry: 0.48, rz: 0.80, x: 0.46, y: 1.85, z: -0.66, rotY: 4.1 },
-    { rx: 0.98, ry: 0.64, rz: 0.92, x: 0.08, y: 2.18, z: 0.06, rotY: 0.9 },
-    { rx: 0.72, ry: 0.46, rz: 0.68, x: -0.34, y: 2.48, z: 0.22, rotY: 3.4 },
-    { rx: 0.66, ry: 0.52, rz: 0.62, x: 0.22, y: 2.68, z: -0.14, rotY: 5.0 },
+  // Compact asymmetrical alpha-textured juniper foliage tufts (max.y ~ 3.25m)
+  const clusters: LeafClusterCardSpec[] = [
+    { x: 0.82, y: 1.52, z: 0.30, radiusXZ: 1.06, radiusY: 0.62, tiltBias: 0.40 },
+    { x: -0.62, y: 1.44, z: 0.68, radiusXZ: 1.00, radiusY: 0.58, tiltBias: 0.40 },
+    { x: -0.66, y: 1.66, z: -0.54, radiusXZ: 0.96, radiusY: 0.56, tiltBias: 0.40 },
+    { x: 0.48, y: 1.88, z: -0.68, radiusXZ: 0.88, radiusY: 0.54, tiltBias: 0.40 },
+    { x: 0.08, y: 2.22, z: 0.06, radiusXZ: 1.04, radiusY: 0.68, tiltBias: 0.42 },
+    { x: -0.36, y: 2.52, z: 0.24, radiusXZ: 0.78, radiusY: 0.52, tiltBias: 0.42 },
+    { x: 0.22, y: 2.72, z: -0.14, radiusXZ: 0.72, radiusY: 0.52, tiltBias: 0.42 },
   ];
 
-  const tufts: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < tuftSpecs.length; i++) {
-    const s = tuftSpecs[i];
-    const tuft = buildPerturbedLobe(s.rx, s.ry, s.rz, seed + i * 37, 0.24);
-    tuft.rotateY(s.rotY);
-    tuft.translate(s.x, s.y, s.z);
-    tufts.push(tuft);
-  }
-
-  const foliageGeo = applyVolumetricCanopyAO(mergeNonIndexedGeometries(tufts), seed);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
   return { trunkGeo, foliageGeo };
 }
 
 /**
- * Ultra-lightweight single-draw-call Midground Forest Silhouette geometry (`<= 20` triangles total):
- * - 6 triangles: 3-sided tapered dark trunk stump anchored down to `y = -1.2m` so steep slopes never float
- * - 6 triangles: 6-sided lower conifer/montane bough skirt (`y = 1.45m..4.65m`) with baked underside AO
- * - 6 triangles: 6-sided upper faceted crown (`y = 3.55m..7.35m`) with sunlit apex highlight
- * Total = 18 triangles.
+ * Ultra-lightweight single-draw-call Biome-Aware Midground Forest Silhouette geometry (18 triangles total):
+ * - 6 triangles: 3-sided tapered trunk anchored down to `y = -1.2m` with `uv = (-1, -1)` so the
+ *   foliage shader renders solid bark color without alpha-cutout clipping.
+ * - 12 triangles: 3 crossed alpha-textured botanical crown cards (`uv in [0..1]`) shaped per biome
+ *   style (`'conifer'`, `'eucalyptus'`, `'broadleaf'`) so Australian/Mediterranean/Countryside hills
+ *   show authentic open gum or deciduous crowns instead of alpine pine cones.
  */
-export function buildMidgroundTreeSilhouetteGeo(seed = 707): THREE.BufferGeometry {
+export function buildMidgroundTreeSilhouetteGeo(
+  seed = 707,
+  style: MidgroundTreeSilhouetteStyle = 'conifer'
+): THREE.BufferGeometry {
   const tris: number[] = [];
+  const norms: number[] = [];
+  const uvs: number[] = [];
   const cols: number[] = [];
 
-  const pushColoredTri = (
+  const pushTri = (
     ax: number,
     ay: number,
     az: number,
+    anx: number,
+    any: number,
+    anz: number,
+    au: number,
+    av: number,
     ar: number,
     ag: number,
     ab: number,
     bx: number,
     by: number,
     bz: number,
+    bnx: number,
+    bny: number,
+    bnz: number,
+    bu: number,
+    bv: number,
     br: number,
     bg: number,
     bb: number,
     cx: number,
     cy: number,
     cz: number,
+    cnx: number,
+    cny: number,
+    cnz: number,
+    cu: number,
+    cv: number,
     cr: number,
     cg: number,
     cb: number
   ) => {
     tris.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+    norms.push(anx, any, anz, bnx, bny, bnz, cnx, cny, cnz);
+    uvs.push(au, av, bu, bv, cu, cv);
     cols.push(ar, ag, ab, br, bg, bb, cr, cg, cb);
   };
 
-  // 1. 3-sided tapered trunk stump (6 triangles, y = -1.2m .. 2.7m)
+  // 1. 3-sided tapered trunk (6 triangles, rooted at y = -1.2m, uv = (-1, -1) solid bark bypass)
+  const isEuc = style === 'eucalyptus';
+  const isBroad = style === 'broadleaf';
   const trunkSides = 3;
-  const rBase = 0.28;
-  const rTop = 0.14;
+  const rBase = isEuc ? 0.30 : 0.28;
+  const rTop = isEuc ? 0.14 : 0.14;
   const yBase = -1.2;
-  const yTop = 2.7;
-  const basePts: Array<{ x: number; z: number }> = [];
-  const topPts: Array<{ x: number; z: number }> = [];
+  const yTop = isEuc ? 5.2 : isBroad ? 3.5 : 2.7;
+
+  const basePts: Array<{ x: number; z: number; nx: number; nz: number }> = [];
+  const topPts: Array<{ x: number; z: number; nx: number; nz: number }> = [];
   for (let s = 0; s < trunkSides; s++) {
     const a = (s / trunkSides) * Math.PI * 2;
-    basePts.push({ x: Math.cos(a) * rBase, z: Math.sin(a) * rBase });
-    topPts.push({ x: Math.cos(a) * rTop, z: Math.sin(a) * rTop });
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    basePts.push({ x: ca * rBase, z: sa * rBase, nx: ca, nz: sa });
+    topPts.push({ x: ca * rTop, z: sa * rTop, nx: ca, nz: sa });
   }
-  const trkLoR = 0.28,
-    trkLoG = 0.21,
-    trkLoB = 0.16;
-  const trkHiR = 0.42,
-    trkHiG = 0.32,
-    trkHiB = 0.24;
+
+  // Pale creamy-silver gum bark for eucalyptus vs weathered brown bark for conifer/broadleaf
+  const trkLoR = isEuc ? 0.68 : 0.32;
+  const trkLoG = isEuc ? 0.64 : 0.24;
+  const trkLoB = isEuc ? 0.56 : 0.18;
+  const trkHiR = isEuc ? 0.94 : 0.46;
+  const trkHiG = isEuc ? 0.91 : 0.36;
+  const trkHiB = isEuc ? 0.84 : 0.27;
+
   for (let s = 0; s < trunkSides; s++) {
     const n = (s + 1) % trunkSides;
-    pushColoredTri(
-      basePts[s].x,
-      yBase,
-      basePts[s].z,
-      trkLoR,
-      trkLoG,
-      trkLoB,
-      basePts[n].x,
-      yBase,
-      basePts[n].z,
-      trkLoR,
-      trkLoG,
-      trkLoB,
-      topPts[n].x,
-      yTop,
-      topPts[n].z,
-      trkHiR,
-      trkHiG,
-      trkHiB
+    pushTri(
+      basePts[s].x, yBase, basePts[s].z, basePts[s].nx, 0.1, basePts[s].nz, -1, -1, trkLoR, trkLoG, trkLoB,
+      basePts[n].x, yBase, basePts[n].z, basePts[n].nx, 0.1, basePts[n].nz, -1, -1, trkLoR, trkLoG, trkLoB,
+      topPts[n].x, yTop, topPts[n].z, topPts[n].nx, 0.1, topPts[n].nz, -1, -1, trkHiR, trkHiG, trkHiB
     );
-    pushColoredTri(
-      basePts[s].x,
-      yBase,
-      basePts[s].z,
-      trkLoR,
-      trkLoG,
-      trkLoB,
-      topPts[n].x,
-      yTop,
-      topPts[n].z,
-      trkHiR,
-      trkHiG,
-      trkHiB,
-      topPts[s].x,
-      yTop,
-      topPts[s].z,
-      trkHiR,
-      trkHiG,
-      trkHiB
+    pushTri(
+      basePts[s].x, yBase, basePts[s].z, basePts[s].nx, 0.1, basePts[s].nz, -1, -1, trkLoR, trkLoG, trkLoB,
+      topPts[n].x, yTop, topPts[n].z, topPts[n].nx, 0.1, topPts[n].nz, -1, -1, trkHiR, trkHiG, trkHiB,
+      topPts[s].x, yTop, topPts[s].z, topPts[s].nx, 0.1, topPts[s].nz, -1, -1, trkHiR, trkHiG, trkHiB
     );
   }
 
-  // 2. Two-tier 6-sided faceted crown (6 triangles lower tier + 6 triangles upper tier = 12 triangles)
-  const crownSides = 6;
-  const tiers: Array<{
-    yRim: number;
-    yApex: number;
-    radius: number;
-    yaw: number;
-    rimLum: number;
-    apexLum: number;
-  }> = [
-    { yRim: 1.55, yApex: 4.85, radius: 2.15, yaw: 0.0, rimLum: 0.58, apexLum: 0.88 },
-    { yRim: 3.65, yApex: 7.45, radius: 1.55, yaw: 0.52, rimLum: 0.72, apexLum: 1.08 },
-  ];
+  // 2. 6 crossed & tiered alpha-cutout botanical crown cards (6 quads = 12 triangles, total = 18 triangles)
+  const crownBottomY = isEuc ? 3.8 : isBroad ? 2.15 : 1.35;
+  const crownTopY = isEuc ? 9.8 : isBroad ? 7.65 : 7.85;
+  const crownMidY = (crownBottomY + crownTopY) * 0.5;
+  const halfWidthBot = isEuc ? 3.15 : isBroad ? 2.55 : 2.35;
+  const halfWidthTop = isEuc ? 3.25 : isBroad ? 2.35 : 0.78; // Tapered for conifer, full airy canopy for eucalyptus/broadleaf
 
-  for (let t = 0; t < tiers.length; t++) {
-    const spec = tiers[t];
-    const rim: Array<{ x: number; y: number; z: number; lum: number }> = [];
-    for (let s = 0; s < crownSides; s++) {
-      const ang = (s / crownSides) * Math.PI * 2 + spec.yaw;
-      const rJit = 0.88 + seededRand(seed, t * 19 + s * 3 + 1) * 0.24;
-      const yJit = (seededRand(seed, t * 19 + s * 3 + 2) - 0.5) * 0.28;
-      const lumJit = 0.95 + seededRand(seed, t * 19 + s * 3 + 3) * 0.10;
-      rim.push({
-        x: Math.cos(ang) * spec.radius * rJit,
-        y: spec.yRim + yJit,
-        z: Math.sin(ang) * spec.radius * rJit,
-        lum: spec.rimLum * lumJit,
-      });
-    }
-    const apexX = (seededRand(seed, t * 31 + 7) - 0.5) * 0.16;
-    const apexZ = (seededRand(seed, t * 31 + 11) - 0.5) * 0.16;
-    const aLum = spec.apexLum;
+  const makeNorm = (vx: number, vy: number, vz: number): [number, number, number] => {
+    const nx = vx;
+    const ny = (vy - crownMidY) * 0.6 + 1.25;
+    const nz = vz;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    return [nx / l, ny / l, nz / l];
+  };
 
-    for (let s = 0; s < crownSides; s++) {
-      const n = (s + 1) % crownSides;
-      const p0 = rim[s];
-      const p1 = rim[n];
-      pushColoredTri(
-        p0.x,
-        p0.y,
-        p0.z,
-        p0.lum * 0.96,
-        p0.lum,
-        p0.lum * 0.94,
-        p1.x,
-        p1.y,
-        p1.z,
-        p1.lum * 0.96,
-        p1.lum,
-        p1.lum * 0.94,
-        apexX,
-        spec.yApex,
-        apexZ,
-        aLum * 1.03,
-        aLum * 1.01,
-        aLum * 0.93
-      );
-    }
+  // 4 radial vertical cards (8 triangles) for 360-degree silhouette fullness
+  for (let k = 0; k < 4; k++) {
+    const yaw = (k * Math.PI) / 4 + (seededRand(seed, k * 17 + 3) - 0.5) * 0.14;
+    const ca = Math.cos(yaw);
+    const sa = Math.sin(yaw);
+    const tiltOff = isEuc && (k & 1) === 1 ? 0.32 : 0.0;
+    const widthScale = k === 3 ? 0.88 : 1.0;
+
+    const xBL = -ca * halfWidthBot * widthScale;
+    const zBL = -sa * halfWidthBot * widthScale;
+    const xBR = ca * halfWidthBot * widthScale;
+    const zBR = sa * halfWidthBot * widthScale;
+    const xTL = -ca * halfWidthTop * widthScale + sa * tiltOff;
+    const zTL = -sa * halfWidthTop * widthScale - ca * tiltOff;
+    const xTR = ca * halfWidthTop * widthScale + sa * tiltOff;
+    const zTR = sa * halfWidthTop * widthScale - ca * tiltOff;
+
+    const botLum = 0.68 + seededRand(seed, k * 19 + 5) * 0.06;
+    const topLum = 1.05 + seededRand(seed, k * 19 + 7) * 0.07;
+
+    const [nBLx, nBLy, nBLz] = makeNorm(xBL, crownBottomY, zBL);
+    const [nBRx, nBRy, nBRz] = makeNorm(xBR, crownBottomY, zBR);
+    const [nTLx, nTLy, nTLz] = makeNorm(xTL, crownTopY, zTL);
+    const [nTRx, nTRy, nTRz] = makeNorm(xTR, crownTopY, zTR);
+
+    pushTri(
+      xBL, crownBottomY, zBL, nBLx, nBLy, nBLz, 0, 0, botLum * 0.96, botLum, botLum * 0.94,
+      xBR, crownBottomY, zBR, nBRx, nBRy, nBRz, 1, 0, botLum * 0.96, botLum, botLum * 0.94,
+      xTR, crownTopY, zTR, nTRx, nTRy, nTRz, 1, 1, topLum * 1.03, topLum * 1.01, topLum * 0.94
+    );
+    pushTri(
+      xBL, crownBottomY, zBL, nBLx, nBLy, nBLz, 0, 0, botLum * 0.96, botLum, botLum * 0.94,
+      xTR, crownTopY, zTR, nTRx, nTRy, nTRz, 1, 1, topLum * 1.03, topLum * 1.01, topLum * 0.94,
+      xTL, crownTopY, zTL, nTLx, nTLy, nTLz, 0, 1, topLum * 1.03, topLum * 1.01, topLum * 0.94
+    );
+  }
+
+  // 2 gently tilted horizontal canopy rosette cards (4 triangles) for rich helicopter / downhill volume
+  const capSpecs = isEuc
+    ? [
+        { y: 6.1, r: 2.85, tilt: 0.24, yaw: 0.4, lum: 0.88 },
+        { y: 8.2, r: 2.45, tilt: -0.22, yaw: 1.9, lum: 1.08 },
+      ]
+    : isBroad
+      ? [
+          { y: 4.2, r: 2.35, tilt: 0.20, yaw: 0.3, lum: 0.86 },
+          { y: 6.2, r: 1.95, tilt: -0.18, yaw: 1.8, lum: 1.06 },
+        ]
+      : [
+          { y: 3.1, r: 2.05, tilt: 0.22, yaw: 0.5, lum: 0.84 },
+          { y: 5.4, r: 1.35, tilt: -0.18, yaw: 2.0, lum: 1.04 },
+        ];
+
+  for (let c = 0; c < capSpecs.length; c++) {
+    const sp = capSpecs[c];
+    const cy = Math.cos(sp.yaw);
+    const sy = Math.sin(sp.yaw);
+    const ux = cy * sp.r;
+    const uz = sy * sp.r;
+    const vx = -sy * sp.r;
+    const vz = cy * sp.r;
+    const dy = sp.r * sp.tilt;
+
+    const p0x = -ux - vx;
+    const p0y = sp.y - dy;
+    const p0z = -uz - vz;
+    const p1x = ux - vx;
+    const p1y = sp.y + dy;
+    const p1z = uz - vz;
+    const p2x = ux + vx;
+    const p2y = sp.y + dy;
+    const p2z = uz + vz;
+    const p3x = -ux + vx;
+    const p3y = sp.y - dy;
+    const p3z = -uz + vz;
+
+    const [n0x, n0y, n0z] = makeNorm(p0x, p0y, p0z);
+    const [n1x, n1y, n1z] = makeNorm(p1x, p1y, p1z);
+    const [n2x, n2y, n2z] = makeNorm(p2x, p2y, p2z);
+    const [n3x, n3y, n3z] = makeNorm(p3x, p3y, p3z);
+
+    pushTri(
+      p0x, p0y, p0z, n0x, n0y, n0z, 0, 0, sp.lum * 0.99, sp.lum, sp.lum * 0.94,
+      p1x, p1y, p1z, n1x, n1y, n1z, 1, 0, sp.lum * 0.99, sp.lum, sp.lum * 0.94,
+      p2x, p2y, p2z, n2x, n2y, n2z, 1, 1, sp.lum * 1.02, sp.lum * 1.01, sp.lum * 0.95
+    );
+    pushTri(
+      p0x, p0y, p0z, n0x, n0y, n0z, 0, 0, sp.lum * 0.99, sp.lum, sp.lum * 0.94,
+      p2x, p2y, p2z, n2x, n2y, n2z, 1, 1, sp.lum * 1.02, sp.lum * 1.01, sp.lum * 0.95,
+      p3x, p3y, p3z, n3x, n3y, n3z, 0, 1, sp.lum * 1.02, sp.lum * 1.01, sp.lum * 0.95
+    );
   }
 
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
+  geom.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(norms), 3));
+  geom.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(uvs), 2));
   geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols), 3));
-  geom.computeVertexNormals();
+  geom.computeBoundingBox();
   geom.computeBoundingSphere();
   return geom;
 }
@@ -1803,6 +1924,8 @@ export function buildPairedTreeGeometry(
   }
   const archetype = mapVariantToArchetype(variantOrArchetype);
   switch (archetype) {
+    case 'eucalyptus':
+      return buildEucalyptusTreeGeometry(657);
     case 'aspen':
       return buildAspenTreeGeometry(505);
     case 'broadleaf':
@@ -1824,9 +1947,9 @@ export function buildPairedTreeGeometry(
 // ============================================================================
 
 /**
- * Selects a base color from the biome's satellite-harmonized palette (or Western North
- * American conifer/aspen or irrigated yard palettes) and applies deterministic per-instance
- * hue/luminance jitter into `outColor` with zero heap allocations.
+ * Selects a base color from the biome's satellite-harmonized palette (or Australian Eucalyptus,
+ * Western North American conifer/aspen, or irrigated yard palettes) and applies deterministic
+ * per-instance hue/luminance jitter into `outColor` with zero heap allocations.
  */
 export function sampleTreeFoliageColor(
   biomeId: SceneryBiomeId,
@@ -1835,16 +1958,19 @@ export function sampleTreeFoliageColor(
   outColor: THREE.Color,
   isAspen = false,
   isWesternMontane = false,
-  isIrrigatedYard = false
+  isIrrigatedYard = false,
+  isAustralia = false
 ): THREE.Color {
   const palette = isAspen
     ? WESTERN_NA_ASPEN_PALETTE
     : isIrrigatedYard
       ? IRRIGATED_YARD_TREE_PALETTE
-      : isWesternMontane
-        ? WESTERN_NA_CONIFER_PALETTE
-        : (BIOME_SATELLITE_TREE_PALETTES[biomeId] ??
-          BIOME_SATELLITE_TREE_PALETTES['french-countryside']);
+      : isAustralia
+        ? AUSTRALIA_EUCALYPTUS_PALETTE
+        : isWesternMontane
+          ? WESTERN_NA_CONIFER_PALETTE
+          : (BIOME_SATELLITE_TREE_PALETTES[biomeId] ??
+            BIOME_SATELLITE_TREE_PALETTES['french-countryside']);
   const idx = Math.floor(seededRand(seed, salt * 13 + 1) * palette.length) % palette.length;
   outColor.setHex(palette[idx]);
 
@@ -1907,8 +2033,17 @@ export function composeNaturalTreeMatrix(
 export function attachFoliageWindShader(
   material: THREE.MeshLambertMaterial,
   timeUniform: { value: number },
-  cacheKey = 'tree-foliage-wind-v1'
+  cacheKey = 'tree-foliage-wind-v2',
+  options?: {
+    swayStartY?: number;
+    swayStrength?: number;
+    trunkUvBypass?: boolean;
+  }
 ): void {
+  const swayStartY = options?.swayStartY ?? 1.8;
+  const swayStrength = options?.swayStrength ?? 1.0;
+  const trunkUvBypass = Boolean(options?.trunkUvBypass);
+
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = timeUniform;
     shader.vertexShader =
@@ -1916,7 +2051,7 @@ export function attachFoliageWindShader(
       shader.vertexShader.replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-        float crownFlex = clamp((position.y - 2.0) * 0.24, 0.0, 1.0);
+        float crownFlex = clamp((position.y - ${swayStartY.toFixed(2)}) * ${(0.24 * swayStrength).toFixed(3)}, 0.0, 1.0);
         if (crownFlex > 0.0) {
           vec2 worldAnchor = vec2(0.0);
           #ifdef USE_INSTANCING
@@ -1928,6 +2063,20 @@ export function attachFoliageWindShader(
           transformed.z += sin(phase * 0.82 + position.z * 0.7) * 0.075 * crownFlex;
         }`
       );
+    if (trunkUvBypass) {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          if (vMapUv.x >= 0.0) {
+            vec4 sampledDiffuseColor = texture2D( map, vMapUv );
+            #ifdef DECODE_VIDEO_TEXTURE
+              sampledDiffuseColor = sRGBTransferEOTF( sampledDiffuseColor );
+            #endif
+            diffuseColor *= sampledDiffuseColor;
+          }
+        #endif`
+      );
+    }
   };
-  material.customProgramCacheKey = () => cacheKey;
+  material.customProgramCacheKey = () => `${cacheKey}-${trunkUvBypass ? 'trk' : 'leaf'}`;
 }

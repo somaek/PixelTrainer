@@ -20,9 +20,12 @@ import {
   createNewSeasonSaveData,
   evaluateNextDayFatigueMap,
   evaluateSeasonLookaheadFatigueGate,
+  getAvailableSeasonClassicRoutes,
+  getAvailableSeasonStageRaces,
   getSeasonEventTier,
   getSortedSeasonRiderStandings,
   getSortedSeasonTeamStandings,
+  resolveGrandTourFinaleForDivision,
   resolveSeasonMidRaceResume,
   SEASON_CALENDAR_SEQUENCE,
   SEASON_POINTS_TOP_10,
@@ -55,8 +58,16 @@ import {
   createCustomTeamPeloton,
   getRosterForDivision,
 } from './roster.ts';
+import { SHIPPED_COURSE_ROUTES } from './shippedCourses.ts';
 import type { ProRiderDefinition } from './rosterData.ts';
-import type { RaceFinisher, RiderState, SeasonRiderFatigueState, StageRaceSaveData } from './types.ts';
+import type {
+  CourseRoute,
+  RaceFinisher,
+  RiderState,
+  SeasonRiderFatigueState,
+  StageRaceDefinition,
+  StageRaceSaveData,
+} from './types.ts';
 
 test('defines a 9-event calendar in the exact order with correct opponent modes and Tour de France finale', () => {
   assert.deepEqual(
@@ -1332,6 +1343,44 @@ test('buildDefaultSeasonCalendar honors campaignLevel and selectSeasonAiTeamSqua
     excludeRiderIds: new Set([excludedId]),
   });
   assert.ok(!disjointSquad.selectedRiders.some((s) => s.pro.id === excludedId));
+});
+
+test('Season Mode excludes Exhibition routes and custom stage races from official pools and calendars', () => {
+  const baseRoute = SHIPPED_COURSE_ROUTES[0];
+  const exhRoute: CourseRoute = {
+    ...baseRoute,
+    id: 'custom-exh-route-1',
+    name: 'Weekend Exhibition Loop',
+    isCustom: true,
+    raceClassification: 'classic',
+    uciCategory: 'exhibition',
+  };
+  const exhTour: StageRaceDefinition = {
+    id: 'custom-exh-tour-tdf',
+    name: 'Tour de France',
+    description: 'Exhibition copy that must never be picked as the official Grand Tour',
+    isCustom: true,
+    uciCategory: 'exhibition',
+    stages: [{ id: 's1', stageNumber: 1, name: 'Stage 1', route: baseRoute }],
+  };
+
+  const classicPool = getAvailableSeasonClassicRoutes([exhRoute]);
+  assert.ok(!classicPool.some((r) => r.id === exhRoute.id));
+
+  const tourPool = getAvailableSeasonStageRaces('mens', [exhTour], [exhRoute]);
+  assert.ok(!tourPool.some((t) => t.id === exhTour.id));
+
+  const finale = resolveGrandTourFinaleForDivision('mens', [exhTour], [exhRoute]);
+  assert.notEqual(finale.id, exhTour.id);
+
+  for (const level of ['mixed', 'worldtour', 'proseries', 'class1'] as const) {
+    const cal = buildDefaultSeasonCalendar('mens', [exhRoute], [exhTour], level);
+    for (const evt of cal) {
+      assert.notEqual(evt.route?.id, exhRoute.id);
+      assert.notEqual(evt.tour?.id, exhTour.id);
+      assert.notEqual(evt.uciCategory, 'exhibition');
+    }
+  }
 });
 
 
