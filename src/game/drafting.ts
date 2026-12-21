@@ -66,6 +66,13 @@ import {
   PELOTON_POSITIONING_CONFIG,
   getPhaseTrainerAssistScale,
 } from './pelotonPositioningConfig.ts';
+import {
+  createInitialRaceFormationState,
+  stepRaceFormation,
+  type RaceFormationRiderInput,
+  type RaceFormationState,
+  type RaceFormationUrgency,
+} from './pacelineCoordinator.ts';
 
 /**
  * Base distance (in meters) behind lead bike's rear tire to benefit from slipstream aerodynamic draft
@@ -2955,6 +2962,7 @@ function createGroupFromRiders(
   let carriedChaseState: PelotonChaseState | undefined = undefined;
   let carriedLastChaseEvalTimeSec: number | undefined = undefined;
   let carriedChaseCoalition: PelotonGroup['chaseCoalition'] = undefined;
+  let carriedRaceFormation: RaceFormationState | undefined = undefined;
   if (previousGroups && previousGroups.length > 0) {
     let bestOverlap = 0;
     let bestPrevGroup: PelotonGroup | undefined;
@@ -3009,6 +3017,31 @@ function createGroupFromRiders(
         carriedPullerRatio = 1.0;
       }
     }
+
+    // Small/medium race group carryover: preserve raceFormation across bridges/drops
+    // whenever >= 2 previous working riders (or >= 2 total if workingIds < 2) remain.
+    if (riders.length <= 18) {
+      const currentRiderIdSet = new Set(currentRiderIds);
+      let bestRfOverlap = 0;
+      let bestRfPrev: RaceFormationState | undefined;
+      for (const prev of previousGroups) {
+        const prevRf = prev.raceFormation;
+        if (!prevRf) continue;
+        const sourceIds =
+          prevRf.workingIds.length >= 2 ? prevRf.workingIds : prev.riderIds;
+        let overlap = 0;
+        for (let i = 0; i < sourceIds.length; i++) {
+          if (currentRiderIdSet.has(sourceIds[i])) overlap++;
+        }
+        if (overlap > bestRfOverlap) {
+          bestRfOverlap = overlap;
+          bestRfPrev = prevRf;
+        }
+      }
+      if (bestRfPrev && bestRfOverlap >= 2) {
+        carriedRaceFormation = bestRfPrev;
+      }
+    }
   }
 
   return {
@@ -3027,6 +3060,7 @@ function createGroupFromRiders(
     chaseState: carriedChaseState,
     lastChaseEvalTimeSec: carriedLastChaseEvalTimeSec,
     chaseCoalition: carriedChaseCoalition,
+    raceFormation: carriedRaceFormation,
   };
 }
 
@@ -5253,6 +5287,31 @@ export function updateGroupPacelines(
   }
   const lookup = getPelotonGroupLookup(allRiders, groups);
   const focusedPlayer = allRiders.find((r) => r.isPlayer && !r.hasFinished);
+  const aheadTeamsByGroupIdx: Set<string>[] = [];
+  const runningAheadTeams = new Set<string>();
+  for (let i = 0; i < groups.length; i++) {
+    aheadTeamsByGroupIdx.push(new Set(runningAheadTeams));
+    const gRiders = lookup.groupRidersByIdx[i];
+    for (let j = 0; j < gRiders.length; j++) {
+      const gr = gRiders[j];
+      if (!gr.hasFinished && gr.raceMode === 'team' && gr.team) {
+        runningAheadTeams.add(gr.team);
+      }
+    }
+  }
+  const clearRiderFormationMirror = (r: RiderState): void => {
+    r.raceFormationMode = undefined;
+    r.raceFormationBucket = undefined;
+    r.raceFormationPhase = undefined;
+    r.raceFormationLaneOffsetM = undefined;
+    r.raceFormationFollowRiderId = undefined;
+    r.raceFormationSpeedDeltaMps = undefined;
+  };
+  const totalDistMetersForFormation = Math.max(
+    1000,
+    (getActiveRoute()?.totalDistanceKm || 48.5) * 1000
+  );
+
   for (let gIdx = 0; gIdx < groups.length; gIdx++) {
     const group = groups[gIdx];
     if (group.chatterCooldown && group.chatterCooldown > 0) {
@@ -5262,6 +5321,7 @@ export function updateGroupPacelines(
     if (groupRiders.length < 2) {
       // Solo rider or empty group: reset paceline state and clear any active rotate-off timer
       for (const r of groupRiders) {
+        clearRiderFormationMirror(r);
         if (r.isPlayer && ((r.playerRotateOffTimer ?? 0) > 0 || r.pacelinePhase === 'rotating-off')) {
           clearPlayerRotateOffState(r, 'solo');
         }
@@ -5271,14 +5331,24 @@ export function updateGroupPacelines(
         r.harmony = 100;
       }
       group.pacelineState = undefined;
+      group.raceFormation = undefined;
+      group.raceFormationDirectives = undefined;
+      group.raceFormationHud = undefined;
       group.harmony = 100;
       group.pullerRatio = 1.0;
       continue;
     }
 
     const isGroupRide = groupRiders.some((r) => r.raceMode === 'group-ride');
-    if (isGroupRide && groupRiders.some((r) => r.chaingangPhase !== undefined)) {
+    const hasChaingangRider = groupRiders.some((r) => r.chaingangPhase !== undefined);
+    if (isGroupRide && hasChaingangRider) {
       // Chaingang conveyor belt manages its own position-driven rotation & lane targets
+      for (const r of groupRiders) {
+        clearRiderFormationMirror(r);
+      }
+      group.raceFormation = undefined;
+      group.raceFormationDirectives = undefined;
+      group.raceFormationHud = undefined;
       continue;
     }
     const isLargeTeamPeloton = !isGroupRide && isTeamPelotonGroup(groupRiders);
@@ -5287,6 +5357,181 @@ export function updateGroupPacelines(
       !isLargeTeamPeloton &&
       groupRiders.length >= 2 &&
       groupRiders.length <= 6;
+
+    // Step dynamic RaceFormation engine for multi-rider race groups (zero lane3dM side effects).
+    let activeRaceFormationState: RaceFormationState | undefined = undefined;
+    if (isGroupRide || hasChaingangRider) {
+      for (const r of groupRiders) {
+        clearRiderFormationMirror(r);
+      }
+      group.raceFormation = undefined;
+      group.raceFormationDirectives = undefined;
+      group.raceFormationHud = undefined;
+    } else {
+      const distToGoMeters = Math.max(0, totalDistMetersForFormation - group.leadDistance);
+      const hasGroupAhead = gIdx > 0 && group.gapToNextAheadMeters > 18;
+      const urgency: RaceFormationUrgency =
+        group.chaseState === 'FULL_GAS' ||
+        (distToGoMeters <= 10000 && hasGroupAhead && group.chaseState === 'URGENT')
+          ? 'full_gas'
+          : group.chaseState === 'URGENT' ||
+            Boolean(group.chaseCoalition?.active) ||
+            (hasGroupAhead && (playerTeamOrder === 'chase' || group.gapToNextAheadMeters < 1800))
+          ? 'hard_chase'
+          : 'cruise';
+
+      let sumGrad = 0;
+      let sumPower = 0;
+      let anyActiveSprintTrain = false;
+      const pullTeamCounts = new Map<string, number>();
+      let singleTeamPullCount = 0;
+      for (let i = 0; i < groupRiders.length; i++) {
+        const gr = groupRiders[i];
+        sumGrad += gr.currentGradient || 0;
+        sumPower += gr.power || 0;
+        if (gr.sprintTrainStatus && gr.sprintTrainStatus !== 'IDLE') {
+          anyActiveSprintTrain = true;
+        }
+        if (gr.targetRole === 'pull' && gr.team) {
+          const nextCnt = (pullTeamCounts.get(gr.team) ?? 0) + 1;
+          pullTeamCounts.set(gr.team, nextCnt);
+          if (nextCnt > singleTeamPullCount) singleTeamPullCount = nextCnt;
+        }
+      }
+      const avgGradient = sumGrad / groupRiders.length;
+      const groupAvgPower = sumPower / groupRiders.length;
+      const focusedTeamInGroup = Boolean(
+        focusedPlayer?.team && group.riderIds.includes(focusedPlayer.id)
+      );
+      const hasSingleTeamDominantTrain =
+        anyActiveSprintTrain ||
+        Boolean(group.chaseCoalition?.active) ||
+        (focusedTeamInGroup &&
+          (playerTeamOrder === 'control' || playerTeamOrder === 'break') &&
+          singleTeamPullCount >= 2) ||
+        (pullTeamCounts.size === 1 &&
+          singleTeamPullCount >= Math.max(2, Math.ceil(groupRiders.length * 0.5)) &&
+          groupRiders.length >= 6);
+
+      const aheadTeamSet = aheadTeamsByGroupIdx[gIdx];
+      const formationInputs: RaceFormationRiderInput[] = groupRiders.map((r) => {
+        const hasPullingTeammateDom = getActiveTeamPullingDomsInGroup(r, groupRiders).length > 0;
+        const isPlayerPullCoop = Boolean(
+          r.isPlayer && isSmallBreakawayGroup && r.breakawayCoopChoice === 'pull'
+        );
+        const isPlayerSitInCoop = Boolean(
+          r.isPlayer && isSmallBreakawayGroup && r.breakawayCoopChoice === 'sit-in'
+        );
+        const isProtectedLeaderBehindDom = Boolean(
+          r.targetRole === 'draft' &&
+            !(r.isPlayer && (playerTeamOrder === 'work' || isPlayerPullCoop)) &&
+            hasPullingTeammateDom
+        );
+        const isPlayerSitInTeamDom = Boolean(
+          playerTeamOrder === 'sit-in' &&
+            focusedTeamInGroup &&
+            r.raceMode === 'team' &&
+            r.team === focusedPlayer?.team &&
+            r.teamRole === 'domestique' &&
+            !r.isPlayer &&
+            !(r.stageJob === 'breakaway' && groupRiders.length <= 6)
+        );
+        const isNonPullingProtector = Boolean(
+          r.raceMode === 'team' &&
+            r.teamRole === 'domestique' &&
+            !r.isPlayer &&
+            r.stageJob?.startsWith('protect-') &&
+            r.targetRole !== 'pull'
+        );
+        const willingness: 'pull' | 'slacker' | 'sit-in' =
+          isPlayerSitInCoop ||
+          isPlayerSitInTeamDom ||
+          isNonPullingProtector ||
+          (!isPlayerPullCoop && (r.targetRole === 'draft' || r.targetRole === 'recover'))
+            ? 'sit-in'
+            : 'pull';
+        const manualLaneSide = r.isPlayer ? getEffectivePlayerLaneSide(r) : null;
+        const playerLaneSideDir =
+          manualLaneSide === 'left' ? -1 : manualLaneSide === 'right' ? 1 : 0;
+        const playerPowerSurging =
+          r.isPlayer &&
+          ((r.power || 0) >= Math.max(Math.max(120, r.criticalPower || 300) * 1.22, groupAvgPower + 120) ||
+            (r.speed || 0) >= (group.avgSpeed || 0) + 1.2);
+        const playerHasSurgeIntent = r.isPlayer
+          ? Boolean(
+              playerPowerSurging ||
+                (r.surgeSlipTimerSec ?? 0) > 0 ||
+                r.isMovingUp ||
+                (r.attackCommitTimer ?? 0) > 0 ||
+                (r.sprintElapsedSeconds ?? 0) > 0
+            )
+          : false;
+
+        return {
+          id: r.id,
+          distanceMeters: r.distance,
+          speedMps: r.speed,
+          wPrimeRatio: r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0,
+          isBonked: Boolean(r.isBonked),
+          isRecoveringWPrime: Boolean(r.isRecoveringWPrime || r.isPullOrderRecovering),
+          role: r.targetRole,
+          willingness,
+          isProtectedLeaderBehindDom,
+          hasTeammateAhead: Boolean(
+            r.raceMode === 'team' && r.team && gIdx > 0 && aheadTeamSet.has(r.team)
+          ),
+          sprintTrainStatus: r.sprintTrainStatus,
+          chaseStatus: r.chaseStatus,
+          manualHold: Boolean(
+            r.controlMode === 'manual' ||
+              (!r.isPlayer && (r.manualOrderTimer ?? 0) > 0) ||
+              r.isHoldingLeaderNose
+          ),
+          isPlayer: r.isPlayer,
+          playerLaneSideDir,
+          playerHasSurgeIntent,
+        };
+      });
+
+      const rfStep = stepRaceFormation(
+        group.raceFormation ?? createInitialRaceFormationState(),
+        formationInputs,
+        {
+          urgency,
+          avgGradient,
+          distToGoMeters,
+          isNeutralized,
+          hasSingleTeamDominantTrain,
+        },
+        dtSeconds
+      );
+      group.raceFormation = rfStep.state;
+      group.raceFormationDirectives = rfStep.directivesByRiderId;
+      group.raceFormationHud = rfStep.hudSummary;
+
+      if (rfStep.state.mode === 'RACE_PACELINE' || rfStep.state.mode === 'RACE_CHAINGANG') {
+        activeRaceFormationState = rfStep.state;
+        const workingSet = new Set(rfStep.state.workingIds);
+        const tailSet = new Set(rfStep.state.tailPocketIds);
+        for (const r of groupRiders) {
+          const dir = rfStep.directivesByRiderId[r.id];
+          r.raceFormationMode = rfStep.state.mode;
+          r.raceFormationBucket = workingSet.has(r.id)
+            ? 'working'
+            : tailSet.has(r.id)
+            ? 'tail_pocket'
+            : 'detached';
+          r.raceFormationPhase = dir?.phase;
+          r.raceFormationLaneOffsetM = dir?.targetLaneOffsetM ?? null;
+          r.raceFormationFollowRiderId = dir?.followRiderId ?? null;
+          r.raceFormationSpeedDeltaMps = dir?.speedDeltaMps ?? 0;
+        }
+      } else {
+        for (const r of groupRiders) {
+          clearRiderFormationMirror(r);
+        }
+      }
+    }
 
     // Group Cooperation & Harmony Metric:
     // Pullers are those with targetRole === 'pull', honoring explicit player Breakaway Cooperation stance
@@ -5304,7 +5549,16 @@ export function updateGroupPacelines(
       }
       return r.targetRole === 'pull';
     });
-    const pullerRatio = groupRiders.length > 0 ? pullers.length / groupRiders.length : 1.0;
+    const pullerRatio = activeRaceFormationState
+      ? activeRaceFormationState.workingIds.length /
+        Math.max(
+          1,
+          activeRaceFormationState.workingIds.length +
+            activeRaceFormationState.tailPocketIds.length
+        )
+      : groupRiders.length > 0
+      ? pullers.length / groupRiders.length
+      : 1.0;
     group.pullerRatio = pullerRatio;
 
     if (group.harmony === undefined) {

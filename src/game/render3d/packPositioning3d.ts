@@ -4,6 +4,7 @@
  */
 
 import type { ChaingangPhase, CourseRoute, PacelineRotationState, RiderState } from '../types.ts';
+import type { RaceFormationMode, RaceFormationRiderDirective } from '../pacelineCoordinator.ts';
 import { BIKE_LENGTH } from '../physics.ts';
 import {
   CROSSWIND_ECHELON_MIN_SKEW,
@@ -243,6 +244,12 @@ export interface PackRiderSpatialState {
   chaingangPhase: ChaingangPhase | null;
   chaingangLaneTargetM: number;
   escortLaneTargetM: number | null;
+  raceFormationMode: RaceFormationMode | null;
+  raceFormationBucket: 'working' | 'tail_pocket' | 'detached' | null;
+  raceFormationPhase: RaceFormationRiderDirective['phase'] | null;
+  raceFormationLaneOffsetM: number | null;
+  raceFormationFollowRiderId: string | null;
+  isManualHold: boolean;
 
   archetype: PackFormationArchetype3D;
   groupIndex: number;
@@ -307,6 +314,33 @@ function archetypeFromCode(code: number): PackFormationArchetype3D {
   if (code === ARCHETYPE_CODE_PACELINE) return 'paceline';
   if (code === ARCHETYPE_CODE_EASY_BUNCH) return 'easy-bunch';
   return 'peloton';
+}
+
+function isRaceFormationLaneControlled(st: PackRiderSpatialState): boolean {
+  if (st.isGroupRide || st.isChaingang || st.isBotErgRacePack || st.escortLaneTargetM !== null) {
+    return false;
+  }
+  if (
+    st.raceFormationMode !== 'RACE_PACELINE' &&
+    st.raceFormationMode !== 'RACE_CHAINGANG'
+  ) {
+    return false;
+  }
+  if (st.raceFormationBucket !== 'working') {
+    return false;
+  }
+  if (
+    st.sprintTrainStatus !== 'IDLE' ||
+    st.chaseStatus !== 'IDLE' ||
+    st.isAttacking ||
+    st.isChasing ||
+    st.isSprinting ||
+    st.isManualHold ||
+    (st.isPlayer && st.playerLaneSideDir !== 0)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -767,6 +801,19 @@ export class PackPositioning3D {
         Number.isFinite(rider.escortLaneTargetM)
           ? rider.escortLaneTargetM
           : null;
+      st.raceFormationMode = rider.raceFormationMode ?? null;
+      st.raceFormationBucket = rider.raceFormationBucket ?? null;
+      st.raceFormationPhase = rider.raceFormationPhase ?? null;
+      st.raceFormationLaneOffsetM =
+        typeof rider.raceFormationLaneOffsetM === 'number' &&
+        Number.isFinite(rider.raceFormationLaneOffsetM)
+          ? rider.raceFormationLaneOffsetM
+          : null;
+      st.raceFormationFollowRiderId = rider.raceFormationFollowRiderId ?? null;
+      st.isManualHold = Boolean(
+        (!st.isPlayer && ((rider.manualOrderTimer ?? 0) > 0 || rider.controlMode === 'manual')) ||
+          st.isHoldingLeaderNose
+      );
 
       const isSprintTrainPeeling = st.sprintTrainStatus === 'PEELING_OFF';
       const isChasePeeling = st.chaseStatus === 'PEELING_OFF';
@@ -1389,7 +1436,9 @@ export class PackPositioning3D {
         }
         st.envelopeHalfWidthM = envW;
 
+        const isRfControlled = isRaceFormationLaneControlled(st);
         const implicitRotateOff =
+          !isRfControlled &&
           !st.hasExplicitRotState &&
           archCode === ARCHETYPE_CODE_PACELINE &&
           size >= 3 &&
@@ -1400,7 +1449,9 @@ export class PackPositioning3D {
           st.wasPullingRecentlySec > 0 &&
           rankFromFront <= 2 &&
           frontSt.speedMps - st.speedMps > 0.6;
-        st.effectiveRotatingOff = st.isRotatingOff || implicitRotateOff;
+        st.effectiveRotatingOff = isRfControlled
+          ? st.raceFormationPhase === 'swinging_off'
+          : st.isRotatingOff || implicitRotateOff;
         if (st.effectiveRotatingOff) {
           if (st.preferredRotateOffSide !== 0) {
             st.dropBackSide = st.preferredRotateOffSide;
@@ -1538,7 +1589,13 @@ export class PackPositioning3D {
         for (let r = end - 1; r >= start; r--) {
           const idx = this.sortedIndices[r];
           const st = this.activeStates[idx]!;
-          if (st.effectiveRotatingOff || st.isAttacking || st.isChasing || st.isSprinting) {
+          if (
+            st.effectiveRotatingOff ||
+            st.isAttacking ||
+            st.isChasing ||
+            st.isSprinting ||
+            isRaceFormationLaneControlled(st)
+          ) {
             st.pacelineCol = 0;
             st.workingAheadIdx = -1;
             st.targetVisualDistOffsetM = 0;
@@ -1550,7 +1607,15 @@ export class PackPositioning3D {
             let hasBunchedFollower = false;
             for (let nr = r - 1; nr >= start; nr--) {
               const nSt = this.activeStates[this.sortedIndices[nr]]!;
-              if (nSt.effectiveRotatingOff || nSt.isAttacking || nSt.isChasing || nSt.isSprinting) continue;
+              if (
+                nSt.effectiveRotatingOff ||
+                nSt.isAttacking ||
+                nSt.isChasing ||
+                nSt.isSprinting ||
+                isRaceFormationLaneControlled(nSt)
+              ) {
+                continue;
+              }
               if (st.smoothBaseDistM - nSt.smoothBaseDistM < 2.15) {
                 hasBunchedFollower = true;
               }
@@ -2026,6 +2091,7 @@ export class PackPositioning3D {
         st.isChaingang ||
         st.chaseStatus === 'PEELING_OFF' ||
         st.isActivelyChasing ||
+        isRaceFormationLaneControlled(st) ||
         st.activeDutyFilterActive ||
         st.surgeSlipTimerSec > 0 ||
         (st.isPlayer && st.isBoxedIn && st.hasPlayerSurgeIntent) ||
@@ -2045,6 +2111,29 @@ export class PackPositioning3D {
           )
         ) {
           continue;
+        }
+      }
+
+      if (
+        !st.isGroupRide &&
+        !st.isChaingang &&
+        !st.isBotErgRacePack &&
+        st.escortLaneTargetM === null &&
+        (st.raceFormationMode === 'RACE_PACELINE' || st.raceFormationMode === 'RACE_CHAINGANG') &&
+        st.raceFormationBucket === 'tail_pocket' &&
+        st.raceFormationFollowRiderId !== null &&
+        st.sprintTrainStatus === 'IDLE' &&
+        st.chaseStatus === 'IDLE' &&
+        !st.isAttacking &&
+        !st.isChasing &&
+        !st.isSprinting &&
+        !st.isManualHold &&
+        !(st.isPlayer && st.playerLaneSideDir !== 0)
+      ) {
+        const followSt = this.stateMap.get(st.raceFormationFollowRiderId);
+        if (followSt && followSt.lastSeenFrame === this.frameCounter) {
+          st.draftLeaderId = followSt.riderKey;
+          st.draftLeaderIdx = followSt.activeIdx;
         }
       }
 
@@ -2729,6 +2818,64 @@ export class PackPositioning3D {
         } else {
           desiredLane = clamp(chaseLaneM, minLane, maxLane);
         }
+        st.targetLaneM = desiredLane;
+        return true;
+      }
+
+      // Dynamic Race Formation (RACE_PACELINE / RACE_CHAINGANG) single lane authority for working riders
+      if (isRaceFormationLaneControlled(st)) {
+        st.passTargetId = null;
+        st.passSide = 0;
+
+        const followSt = st.raceFormationFollowRiderId
+          ? this.stateMap.get(st.raceFormationFollowRiderId)
+          : undefined;
+        const hasLiveFollow = Boolean(
+          followSt && followSt.lastSeenFrame === this.frameCounter
+        );
+
+        if (st.raceFormationMode === 'RACE_CHAINGANG') {
+          const offsetM = st.raceFormationLaneOffsetM ?? 0;
+          desiredLane = clamp(
+            clamp(st.corridorCenterM + offsetM, edgeSafeMin, edgeSafeMax),
+            minLane,
+            maxLane
+          );
+          if (hasLiveFollow && followSt) {
+            st.draftLeaderId = followSt.riderKey;
+            st.draftLeaderIdx = followSt.activeIdx;
+          } else {
+            st.draftLeaderId = null;
+            st.draftLeaderIdx = -1;
+            st.draftStickTimerSec = 0;
+          }
+        } else if (st.raceFormationPhase === 'swinging_off') {
+          const dropOffsetM = st.raceFormationLaneOffsetM ?? -1.15;
+          desiredLane = clamp(
+            clamp(st.corridorCenterM + dropOffsetM, edgeSafeMin, edgeSafeMax),
+            minLane,
+            maxLane
+          );
+          st.draftLeaderId = null;
+          st.draftLeaderIdx = -1;
+          st.draftStickTimerSec = 0;
+        } else {
+          // RACE_PACELINE 'pulling' & 'drafting': strict still-air advancing line
+          desiredLane = clamp(
+            clamp(st.corridorCenterM, edgeSafeMin, edgeSafeMax),
+            minLane,
+            maxLane
+          );
+          if (hasLiveFollow && followSt) {
+            st.draftLeaderId = followSt.riderKey;
+            st.draftLeaderIdx = followSt.activeIdx;
+          } else {
+            st.draftLeaderId = null;
+            st.draftLeaderIdx = -1;
+            st.draftStickTimerSec = 0;
+          }
+        }
+
         st.targetLaneM = desiredLane;
         return true;
       }
@@ -6641,6 +6788,12 @@ export class PackPositioning3D {
         chaingangPhase: null,
         chaingangLaneTargetM: 0,
         escortLaneTargetM: null,
+        raceFormationMode: null,
+        raceFormationBucket: null,
+        raceFormationPhase: null,
+        raceFormationLaneOffsetM: null,
+        raceFormationFollowRiderId: null,
+        isManualHold: false,
 
         archetype: 'peloton',
         groupIndex: 0,

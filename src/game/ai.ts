@@ -1609,7 +1609,393 @@ export function evaluateGroupAttackPasses(
   return events;
 }
 
+export interface RaceFormationWattsInput {
+  rider: Pick<
+    RiderState,
+    | 'raceMode'
+    | 'chaingangPhase'
+    | 'botErgRacePackMode'
+    | 'raceFormationMode'
+    | 'raceFormationBucket'
+    | 'raceFormationPhase'
+    | 'raceFormationSpeedDeltaMps'
+    | 'raceFormationFollowRiderId'
+    | 'sprintTrainStatus'
+    | 'chaseStatus'
+    | 'targetRole'
+    | 'isPlayer'
+    | 'manualOrderTimer'
+    | 'controlMode'
+    | 'isBonked'
+    | 'sprintElapsedSeconds'
+    | 'criticalPower'
+    | 'maxSprintPower'
+    | 'wPrimeBal'
+    | 'wPrimeMax'
+    | 'weightKg'
+    | 'bikeWeightKg'
+    | 'currentGradient'
+    | 'cdaBase'
+    | 'draftBenefit'
+    | 'speed'
+  >;
+  baseWatts: number;
+  baseRole: TacticalRole;
+  groupBaseSpeedMps: number;
+  isControlOrFullGasOverride?: boolean;
+}
+
+export interface RaceFormationWattsResult {
+  applied: boolean;
+  targetPower: number;
+  role: TacticalRole;
+  targetSpeedMps?: number;
+  reason?: string;
+}
+
+export function computeRaceFormationTargetWatts(
+  input: RaceFormationWattsInput
+): RaceFormationWattsResult {
+  const { rider, baseWatts, baseRole, groupBaseSpeedMps, isControlOrFullGasOverride = false } = input;
+
+  // Strict override precedence: never fight training modes, team orders, trains, chases, attacks, bonk, or manual holds
+  if (rider.raceMode === 'group-ride') {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'group-ride' };
+  }
+  if (rider.chaingangPhase !== undefined) {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'training-chaingang' };
+  }
+  if (rider.botErgRacePackMode) {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'bot-erg' };
+  }
+  if (rider.raceFormationMode !== 'RACE_PACELINE' && rider.raceFormationMode !== 'RACE_CHAINGANG') {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'inactive-mode' };
+  }
+  if (!rider.raceFormationBucket || rider.raceFormationBucket === 'detached') {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'detached' };
+  }
+  if (rider.isBonked) {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'bonked' };
+  }
+  if (isControlOrFullGasOverride) {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'control-or-full-gas' };
+  }
+  if ((rider.sprintElapsedSeconds ?? 0) > 0) {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'sprinting' };
+  }
+  if (rider.sprintTrainStatus && rider.sprintTrainStatus !== 'IDLE') {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'sprint-train' };
+  }
+  if (rider.chaseStatus && rider.chaseStatus !== 'IDLE' && rider.chaseStatus !== 'SPENT') {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'chase-coalition' };
+  }
+  if (!rider.isPlayer && ((rider.manualOrderTimer ?? 0) > 0 || rider.controlMode === 'manual')) {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'manual-hold' };
+  }
+  if (
+    rider.targetRole === 'attack' ||
+    rider.targetRole === 'bridge' ||
+    rider.targetRole === 'follow-attack'
+  ) {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'active-target-role' };
+  }
+  if (
+    baseRole === 'attack' ||
+    baseRole === 'bridge' ||
+    baseRole === 'follow-attack' ||
+    baseRole === 'recover'
+  ) {
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'active-base-role' };
+  }
+
+  const cp = Math.max(120, rider.criticalPower || 300);
+  const wPrimeRatio =
+    rider.wPrimeMax > 0 ? Math.max(0, Math.min(1, rider.wPrimeBal / rider.wPrimeMax)) : 1.0;
+  const advancingCeilingRatio =
+    wPrimeRatio >= 0.65 ? 1.24 : wPrimeRatio >= 0.35 ? 1.12 : wPrimeRatio >= 0.20 ? 1.02 : 0.90;
+  const maxSprintCap =
+    rider.maxSprintPower && rider.maxSprintPower > 0 ? rider.maxSprintPower : Infinity;
+  const advancingMaxWatts = Math.min(maxSprintCap, Math.round(cp * advancingCeilingRatio));
+  const softPedalFloorWatts = Math.max(50, Math.round(cp * 0.40));
+  const safeBaseSpeed = Math.max(
+    1.4,
+    Number.isFinite(groupBaseSpeedMps) && groupBaseSpeedMps > 1.4
+      ? groupBaseSpeedMps
+      : rider.speed || 8.0
+  );
+  const totalMassKg = (rider.weightKg || 70) + (rider.bikeWeightKg || 8);
+  const gradient = rider.currentGradient || 0;
+  const cdaBase = rider.cdaBase || 0.31;
+  const draftReduction = rider.draftBenefit || 0;
+  const phase = rider.raceFormationPhase;
+
+  // Tail-pocket riders sit smoothly behind the conveyor without surging into the rotation
+  if (rider.raceFormationBucket === 'tail_pocket' || phase === 'tail_draft') {
+    const tailCap = Math.round(cp * (baseRole === 'pull' ? 0.95 : 0.98));
+    return {
+      applied: true,
+      targetPower: Math.max(0, Math.min(tailCap, Math.round(baseWatts))),
+      role: 'draft',
+      targetSpeedMps: safeBaseSpeed,
+      reason: 'tail-draft',
+    };
+  }
+
+  if (rider.raceFormationMode === 'RACE_PACELINE') {
+    if (phase === 'pulling') {
+      return {
+        applied: true,
+        targetPower: Math.round(baseWatts),
+        role: baseRole,
+        targetSpeedMps: safeBaseSpeed,
+        reason: 'paceline-pulling',
+      };
+    }
+    if (phase === 'drafting') {
+      const targetSpeedMps = safeBaseSpeed;
+      const rawWatts = calculateRequiredPowerForSpeed({
+        currentSpeedMps: rider.speed || safeBaseSpeed,
+        targetSpeedMps,
+        totalMassKg,
+        gradient,
+        cdaBase,
+        draftReduction,
+        posture: 'hoods',
+        accelTimeConstantSec: 1.4,
+      });
+      const ceilingWatts = Math.min(advancingMaxWatts, Math.round(cp * 1.05));
+      return {
+        applied: true,
+        targetPower: Math.min(ceilingWatts, Math.max(softPedalFloorWatts, Math.round(rawWatts))),
+        role: 'draft',
+        targetSpeedMps,
+        reason: 'paceline-drafting',
+      };
+    }
+    if (phase === 'swinging_off') {
+      const delta = Math.min(0, rider.raceFormationSpeedDeltaMps ?? -0.55);
+      const targetSpeedMps = Math.max(1.4, safeBaseSpeed + delta);
+      const rawWatts = calculateRequiredPowerForSpeed({
+        currentSpeedMps: rider.speed || safeBaseSpeed,
+        targetSpeedMps,
+        totalMassKg,
+        gradient,
+        cdaBase,
+        draftReduction,
+        posture: 'hoods',
+        accelTimeConstantSec: 1.8,
+      });
+      const ceilingWatts = Math.round(cp * 0.85);
+      return {
+        applied: true,
+        targetPower: Math.min(ceilingWatts, Math.max(softPedalFloorWatts, Math.round(rawWatts))),
+        role: 'draft',
+        targetSpeedMps,
+        reason: 'paceline-swinging-off',
+      };
+    }
+    return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'unhandled-phase' };
+  }
+
+  // RACE_CHAINGANG (working conveyor)
+  if (phase === 'chaingang_advancing') {
+    const delta = Math.max(0, rider.raceFormationSpeedDeltaMps ?? 0.40);
+    const targetSpeedMps = Math.max(1.4, safeBaseSpeed + delta);
+    const posture: AeroPosture = safeBaseSpeed > 10.5 && gradient < 0.045 ? 'drops' : 'hoods';
+    const rawWatts = calculateRequiredPowerForSpeed({
+      currentSpeedMps: rider.speed || safeBaseSpeed,
+      targetSpeedMps,
+      totalMassKg,
+      gradient,
+      cdaBase,
+      draftReduction,
+      posture,
+      accelTimeConstantSec: 1.35,
+    });
+    return {
+      applied: true,
+      targetPower: Math.min(advancingMaxWatts, Math.max(softPedalFloorWatts, Math.round(rawWatts))),
+      role: 'pull',
+      targetSpeedMps,
+      reason: 'chaingang-advancing',
+    };
+  }
+  if (phase === 'chaingang_recovering') {
+    const delta = Math.min(0, rider.raceFormationSpeedDeltaMps ?? -0.40);
+    const targetSpeedMps = Math.max(1.4, safeBaseSpeed + delta);
+    const rawWatts = calculateRequiredPowerForSpeed({
+      currentSpeedMps: rider.speed || safeBaseSpeed,
+      targetSpeedMps,
+      totalMassKg,
+      gradient,
+      cdaBase,
+      draftReduction,
+      posture: 'hoods',
+      accelTimeConstantSec: 1.8,
+    });
+    const ceilingWatts = Math.round(cp * 0.92);
+    return {
+      applied: true,
+      targetPower: Math.min(ceilingWatts, Math.max(softPedalFloorWatts, Math.round(rawWatts))),
+      role: 'draft',
+      targetSpeedMps,
+      reason: 'chaingang-recovering',
+    };
+  }
+  if (phase === 'pulling') {
+    return {
+      applied: true,
+      targetPower: Math.round(baseWatts),
+      role: baseRole,
+      targetSpeedMps: safeBaseSpeed,
+      reason: 'chaingang-pulling',
+    };
+  }
+  if (phase === 'drafting') {
+    const targetSpeedMps = safeBaseSpeed;
+    const rawWatts = calculateRequiredPowerForSpeed({
+      currentSpeedMps: rider.speed || safeBaseSpeed,
+      targetSpeedMps,
+      totalMassKg,
+      gradient,
+      cdaBase,
+      draftReduction,
+      posture: 'hoods',
+      accelTimeConstantSec: 1.4,
+    });
+    const ceilingWatts = Math.min(advancingMaxWatts, Math.round(cp * 1.05));
+    return {
+      applied: true,
+      targetPower: Math.min(ceilingWatts, Math.max(softPedalFloorWatts, Math.round(rawWatts))),
+      role: 'draft',
+      targetSpeedMps,
+      reason: 'chaingang-drafting',
+    };
+  }
+
+  return { applied: false, targetPower: baseWatts, role: baseRole, reason: 'unhandled-phase' };
+}
+
+function computeRaceFormationGroupBaseSpeedMps(
+  myGroup: PelotonGroup | undefined,
+  allRiders: RiderState[],
+  fallbackSpeed: number
+): number {
+  const rf = myGroup?.raceFormation;
+  if (myGroup && rf) {
+    if (rf.activePullerId) {
+      const puller = allRiders.find((r) => r.id === rf.activePullerId);
+      if (puller && Number.isFinite(puller.speed) && puller.speed > 1.5) {
+        return puller.speed;
+      }
+    }
+    const workingIdSet = new Set(rf.workingIds);
+    const workingSpeeds: number[] = [];
+    for (const r of allRiders) {
+      if (workingIdSet.has(r.id) && Number.isFinite(r.speed) && r.speed > 1.5) {
+        workingSpeeds.push(r.speed);
+      }
+    }
+    if (workingSpeeds.length > 0) {
+      workingSpeeds.sort((a, b) => a - b);
+      const mid = Math.floor(workingSpeeds.length / 2);
+      return workingSpeeds.length % 2 === 1
+        ? workingSpeeds[mid]
+        : (workingSpeeds[mid - 1] + workingSpeeds[mid]) * 0.5;
+    }
+  }
+  if (myGroup && Number.isFinite(myGroup.avgSpeed) && myGroup.avgSpeed > 1.5) {
+    return myGroup.avgSpeed;
+  }
+  return Math.max(1.4, Number.isFinite(fallbackSpeed) ? fallbackSpeed : 8.0);
+}
+
 export function updateAiRiderDecisions(
+  rider: RiderState,
+  allRiders: RiderState[],
+  groups: PelotonGroup[],
+  dtSeconds: number,
+  playerTeamOrder?: TeamOrder,
+  upcomingBanners?: CourseBanner[],
+  neutralPaceCar?: NeutralPaceCarState,
+  aiDrainMultiplier = 1.0,
+  hasExplicitPlayerTeamOrder?: boolean,
+  sprintTrainState?: SprintTrainCoordinatorState,
+  teamTacticsContext?: TeamTacticsContextState
+): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
+  const baseDecision = evaluateBaseAiRiderDecision(
+    rider,
+    allRiders,
+    groups,
+    dtSeconds,
+    playerTeamOrder,
+    upcomingBanners,
+    neutralPaceCar,
+    aiDrainMultiplier,
+    hasExplicitPlayerTeamOrder,
+    sprintTrainState,
+    teamTacticsContext
+  );
+
+  if (
+    neutralPaceCar?.active ||
+    rider.raceMode === 'group-ride' ||
+    rider.chaingangPhase !== undefined ||
+    rider.botErgRacePackMode ||
+    (rider.raceFormationMode !== 'RACE_PACELINE' && rider.raceFormationMode !== 'RACE_CHAINGANG') ||
+    rider.raceFormationBucket === 'detached'
+  ) {
+    return baseDecision;
+  }
+
+  const isControlOrFullGasOverride =
+    Boolean(rider.isUserTeam) &&
+    (playerTeamOrder === 'control' ||
+      playerTeamOrder === 'break' ||
+      (Boolean(hasExplicitPlayerTeamOrder) && playerTeamOrder === 'chase'));
+
+  const lookup = getPelotonGroupLookup(allRiders, groups);
+  const rawGroupIdx = lookup.groupIdxByRiderId.get(rider.id);
+  const myGroup = rawGroupIdx !== undefined ? groups[rawGroupIdx] : undefined;
+  const groupBaseSpeedMps = computeRaceFormationGroupBaseSpeedMps(myGroup, allRiders, rider.speed);
+
+  const modulated = computeRaceFormationTargetWatts({
+    rider,
+    baseWatts: baseDecision.targetPower,
+    baseRole: baseDecision.role,
+    groupBaseSpeedMps,
+    isControlOrFullGasOverride,
+  });
+
+  if (!modulated.applied) {
+    return baseDecision;
+  }
+
+  let posture: AeroPosture = baseDecision.posture;
+  const phase = rider.raceFormationPhase;
+  if (posture !== 'super-tuck') {
+    if (phase === 'chaingang_advancing') {
+      posture =
+        groupBaseSpeedMps > 10.5 && (rider.currentGradient || 0) < 0.045 ? 'drops' : 'hoods';
+    } else if (
+      phase === 'swinging_off' ||
+      phase === 'chaingang_recovering' ||
+      phase === 'tail_draft' ||
+      phase === 'drafting'
+    ) {
+      posture = 'hoods';
+    }
+  }
+
+  return {
+    ...baseDecision,
+    targetPower: modulated.targetPower,
+    role: modulated.role,
+    posture,
+  };
+}
+
+function evaluateBaseAiRiderDecision(
   rider: RiderState,
   allRiders: RiderState[],
   groups: PelotonGroup[],

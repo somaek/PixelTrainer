@@ -5,6 +5,12 @@
 
 import type { SeasonCampaignLevel, UciRaceCategory } from './uciCategories.ts';
 export type { SeasonCampaignLevel, UciRaceCategory };
+import type {
+  RaceFormationHudSummary,
+  RaceFormationMode,
+  RaceFormationRiderDirective,
+  RaceFormationState,
+} from './pacelineCoordinator.ts';
 
 export type RiderArchetype =
   | 'climber'
@@ -573,6 +579,13 @@ export interface RiderState {
   chaingangBottomGraceTimerSec?: number; // 2.0s extended draft-tail grace window at CROSSING_BOTTOM
   chaingangHalfWheelWarned?: boolean;
   chaingangCruiseSpeedMps?: number;
+  // Dynamic race formation read-only mirror (small/medium race groups; zero lane3dM side effects)
+  raceFormationMode?: RaceFormationMode;
+  raceFormationBucket?: 'working' | 'tail_pocket' | 'detached';
+  raceFormationPhase?: RaceFormationRiderDirective['phase'];
+  raceFormationLaneOffsetM?: number | null;
+  raceFormationFollowRiderId?: string | null;
+  raceFormationSpeedDeltaMps?: number;
   playerLaneSide?: PlayerLaneSide | null; // Tactical road-side bias ('left' | 'right' | null = center/normal AI steering)
   playerLaneSideTimer?: number; // Remaining seconds before playerLaneSide defaults back to center (45s max)
   // WorldTour Sprint Train live tactical state (final 5-10km)
@@ -1286,6 +1299,9 @@ export interface PelotonGroup {
   lastChaseEvalTimeSec?: number;  // Race clock timestamp when chaseState was last evaluated
   chaseCoalition?: ChaseCoalitionState; // Shared multi-team ChaseCoalition state machine & paceline
   chaingangState?: GroupChaingangState; // Live Chaingang double-paceline conveyor state
+  raceFormation?: RaceFormationState;
+  raceFormationDirectives?: Record<string, RaceFormationRiderDirective>;
+  raceFormationHud?: RaceFormationHudSummary;
 }
 
 export interface RaceCommentary {

@@ -43,6 +43,7 @@ import {
   TrainerRaceRecord,
   UserPowerProfile,
 } from './game/types.ts';
+import type { RaceFormationHudSummary } from './game/pacelineCoordinator.ts';
 import {
   CHAINGANG_DEFAULT_INTENSITY,
   CHAINGANG_MIN_RIDERS,
@@ -1047,6 +1048,10 @@ export default function App() {
   );
   const chaingangIntensityRef = useRef<ChaingangIntensity>(CHAINGANG_DEFAULT_INTENSITY);
   const [chaingangHudState, setChaingangHudState] = useState<GroupChaingangState | null>(null);
+  const [raceFormationHudState, setRaceFormationHudState] = useState<RaceFormationHudSummary | null>(
+    null
+  );
+  const raceFormationHudTimerRef = useRef<number>(0);
   const handleChangeChaingangIntensity = useCallback((nextIntensity: ChaingangIntensity) => {
     soundManager.playClick();
     setChaingangIntensity(nextIntensity);
@@ -9896,6 +9901,56 @@ export default function App() {
               );
             }
           }
+        }
+        // Throttled Race Formation HUD snapshot (~4.5 Hz / 220 ms) ready for Phase 4 overlay badge
+        raceFormationHudTimerRef.current += rawDt;
+        if (raceFormationHudTimerRef.current >= CAREER_HUD_SYNC_INTERVAL_SEC) {
+          raceFormationHudTimerRef.current = 0;
+          const isGroupRideHud = isGroupRideField(simRef.current.riders);
+          const isEscortHud = Boolean(
+            isGroupRideHud &&
+              activeCareerSessionRef.current?.kind === 'training' &&
+              activeCareerSessionRef.current.useCompanionEscort &&
+              careerEscortStateRef.current
+          );
+          const isBotErgHud = Boolean(
+            isGroupRideHud &&
+              activeCareerSessionRef.current?.kind === 'training' &&
+              activeCareerSessionRef.current.useBotErgRacePack &&
+              careerBotErgStateRef.current
+          );
+          let nextRaceFormationHud: RaceFormationHudSummary | null = null;
+          if (!isGroupRideHud && !isEscortHud && !isBotErgHud) {
+            const focusedHudPlayer = simRef.current.riders.find((r) => r.isPlayer);
+            if (focusedHudPlayer) {
+              const playerGrp = simRef.current.groups.find((g) =>
+                g.riderIds.includes(focusedHudPlayer.id)
+              );
+              const candidateHud = playerGrp?.raceFormationHud;
+              if (
+                candidateHud &&
+                (candidateHud.mode === 'RACE_PACELINE' || candidateHud.mode === 'RACE_CHAINGANG')
+              ) {
+                nextRaceFormationHud = candidateHud;
+              }
+            }
+          }
+          setRaceFormationHudState((prev) => {
+            if (!nextRaceFormationHud) return prev ? null : prev;
+            if (
+              prev &&
+              prev.mode === nextRaceFormationHud.mode &&
+              prev.workingCount === nextRaceFormationHud.workingCount &&
+              prev.tailPocketCount === nextRaceFormationHud.tailPocketCount &&
+              prev.activePullerId === nextRaceFormationHud.activePullerId &&
+              prev.playerCue === nextRaceFormationHud.playerCue &&
+              Math.ceil(prev.pullRemainingSec) === Math.ceil(nextRaceFormationHud.pullRemainingSec) &&
+              Math.round(prev.pullDurationSec) === Math.round(nextRaceFormationHud.pullDurationSec)
+            ) {
+              return prev;
+            }
+            return { ...nextRaceFormationHud };
+          });
         }
       }
 
