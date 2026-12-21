@@ -22,6 +22,9 @@ import {
   resolveRouteBanners,
 } from './stageRace.ts';
 import { isLeaderTeamRole } from './roster.ts';
+import { classifyCourseArchetype } from './courseArchetype.ts';
+import { resolveTeamStagePlan } from './teamStagePlanner.ts';
+import type { TourDivision } from './types.ts';
 
 export interface StageJobOption<T extends StageJob = StageJob> {
   id: T;
@@ -243,9 +246,13 @@ export function analyzeStageProfile(
     }
   }
 
+  const arch = classifyCourseArchetype(route);
   const isMountainStage =
-    hasMajorClimb || (route.totalAscentMeters ?? 0) >= 1150;
-  const isSprintStage = !isMountainStage && !hasMajorClimb;
+    arch.archetype === 'high-mountain-gc' ||
+    arch.archetype === 'medium-mountain' ||
+    hasMajorClimb ||
+    (route.totalAscentMeters ?? 0) >= 1150;
+  const isSprintStage = !isMountainStage && arch.allowsSprintFinish;
 
   const profile: StageTacticalProfile = {
     biggestClimbSectorId,
@@ -259,6 +266,8 @@ export function analyzeStageProfile(
     sprintCount: sprintBanners.length,
     isMountainStage,
     isSprintStage,
+    archetype: arch.archetype,
+    allowsSprintFinish: arch.allowsSprintFinish,
   };
 
   if (!routeMap) {
@@ -438,8 +447,49 @@ export function recommendStageJobForRider(
   return extraCycle[(variantSeed + domIdx) % extraCycle.length];
 }
 
+function inferDivisionFromRiders(riders: RiderState[]): TourDivision {
+  if (riders.length === 0) return 'mens';
+  let sumCp = 0;
+  let count = 0;
+  for (const r of riders) {
+    if (typeof r.criticalPower === 'number' && Number.isFinite(r.criticalPower)) {
+      sumCp += r.criticalPower;
+      count += 1;
+    }
+  }
+  return count > 0 && sumCp / count < 340 ? 'womens' : 'mens';
+}
+
+function resolveCompatibleUserJob(
+  rider: RiderState,
+  plannedJob: StageJob | undefined,
+  squadRiders: RiderState[],
+  profile: StageTacticalProfile,
+  rankMaps: ClassificationRankMaps
+): StageJob {
+  if (isLeaderTeamRole(rider.teamRole)) {
+    const validLeaderJobs = getAvailableLeaderStageJobs(rider.teamTarget);
+    if (plannedJob && validLeaderJobs.some((o) => o.id === plannedJob)) {
+      return plannedJob;
+    }
+    return recommendStageJobForRider(rider, squadRiders, profile, rankMaps, 0);
+  }
+  const validDomJobs = getAvailableDomestiqueStageJobs(squadRiders);
+  if (plannedJob && validDomJobs.some((o) => o.id === plannedJob)) {
+    return plannedJob;
+  }
+  if (
+    plannedJob === 'win-stage' ||
+    plannedJob === 'earn-sprint-points' ||
+    plannedJob === 'protect-sprint'
+  ) {
+    return 'go-for-win';
+  }
+  return recommendStageJobForRider(rider, squadRiders, profile, rankMaps, 0);
+}
+
 /**
- * Generates recommended default StageJobs for all riders in a user's 5-rider squad.
+ * Generates recommended default StageJobs for all riders in a user's squad.
  */
 export function assignDefaultJobsToSquad(
   squadRiders: RiderState[],
@@ -449,10 +499,25 @@ export function assignDefaultJobsToSquad(
 ): Record<string, StageJob> {
   const profile = analyzeStageProfile(route);
   const rankMaps = computeClassificationRankMaps(allPelotonRiders || squadRiders, riderStats);
-  const jobs: Record<string, StageJob> = {};
+  const isStageRace = Boolean(
+    rankMaps.hasTourHistory || (riderStats && Object.keys(riderStats).length > 0)
+  );
+  const division = inferDivisionFromRiders(allPelotonRiders || squadRiders);
+  const plan = resolveTeamStagePlan({
+    squad: squadRiders.map((r) => ({
+      ...r,
+      gcRank: rankMaps.gcRankMap.get(r.id) ?? r.gcRank,
+      komRank: rankMaps.komRankMap.get(r.id) ?? r.komRank,
+      sprintRank: rankMaps.sprintRankMap.get(r.id) ?? r.sprintRank,
+    })),
+    route,
+    division,
+    isStageRace,
+  });
 
+  const jobs: Record<string, StageJob> = {};
   for (const r of squadRiders) {
-    jobs[r.id] = recommendStageJobForRider(r, squadRiders, profile, rankMaps, 0);
+    jobs[r.id] = resolveCompatibleUserJob(r, plan.jobs[r.id], squadRiders, profile, rankMaps);
   }
   return jobs;
 }
@@ -469,6 +534,10 @@ export function assignHiddenAiJobsToPeloton(
 ): void {
   const profile = analyzeStageProfile(route, bannersOverride);
   const rankMaps = computeClassificationRankMaps(riders, riderStats);
+  const isStageRace = Boolean(
+    rankMaps.hasTourHistory || (riderStats && Object.keys(riderStats).length > 0)
+  );
+  const division = inferDivisionFromRiders(riders);
 
   // Stamp current standings ranks and GC time deficit on all riders
   const statsValues = riderStats ? Object.values(riderStats) : [];
@@ -486,7 +555,7 @@ export function assignHiddenAiJobsToPeloton(
     }
   }
 
-  // Group opponent teams and stamp hidden AI jobs per squad
+  // Group opponent teams and apply full per-stage archetype plan
   const aiByTeam = new Map<string, RiderState[]>();
   for (const r of riders) {
     if (r.isUserTeam) continue;
@@ -496,14 +565,29 @@ export function assignHiddenAiJobsToPeloton(
     aiByTeam.set(tKey, list);
   }
 
-  let teamSeed = 0;
   let aiBreakawayCount = 0;
-  const maxAiBreakawayRiders = 2;
+  const maxAiBreakawayRiders = 5;
 
   for (const squad of aiByTeam.values()) {
+    const plan = resolveTeamStagePlan({
+      squad,
+      route,
+      division,
+      isStageRace,
+    });
+
     let squadHasBreakaway = false;
     for (const r of squad) {
-      let recommended = recommendStageJobForRider(r, squad, profile, rankMaps, teamSeed);
+      r.teamRole = plan.roles[r.id] || r.teamRole;
+      if (plan.targets[r.id]) {
+        r.teamTarget = plan.targets[r.id];
+      }
+      r.teamStageGoal = plan.teamStageGoal;
+      r.isProtectedSprinter = Boolean(plan.protectedSprinterId && r.id === plan.protectedSprinterId);
+      const loIdx = plan.leadOutOrderIds.indexOf(r.id);
+      r.leadOutOrder = loIdx >= 0 ? loIdx + 1 : undefined;
+
+      let recommended: StageJob = plan.jobs[r.id] || 'protect-leader';
       if (recommended === 'breakaway') {
         if (aiBreakawayCount >= maxAiBreakawayRiders || squadHasBreakaway) {
           const protectorCount = squad.filter(
@@ -522,46 +606,17 @@ export function assignHiddenAiJobsToPeloton(
       r.stageJob = recommended;
     }
 
-    // Designate Protected Sprinter & ordered Lead-Out specialists for AI squads on non-mountain stages
-    if (!profile.isMountainStage && squad.length >= 2) {
-      const sprinterCandidates = [...squad].sort((a, b) => {
-        const scoreA =
-          (a.maxSprintPower || 0) +
-          (a.teamTarget === 'sprint' ? 180 : 0) +
-          (isLeaderTeamRole(a.teamRole) ? 80 : 0) +
-          ((a.phenotype || '').toLowerCase().includes('sprinter') ? 160 : 0);
-        const scoreB =
-          (b.maxSprintPower || 0) +
-          (b.teamTarget === 'sprint' ? 180 : 0) +
-          (isLeaderTeamRole(b.teamRole) ? 80 : 0) +
-          ((b.phenotype || '').toLowerCase().includes('sprinter') ? 160 : 0);
-        return scoreB - scoreA || a.bib - b.bib;
-      });
-
-      const bestSprinter = sprinterCandidates[0];
-      if (bestSprinter && (bestSprinter.maxSprintPower >= 1150 || bestSprinter.teamTarget === 'sprint')) {
-        for (const m of squad) {
-          m.isProtectedSprinter = m.id === bestSprinter.id;
-          m.leadOutOrder = undefined;
-        }
-        const leadOutPool = squad
-          .filter(
-            (m) =>
-              m.id !== bestSprinter.id &&
-              m.stageJob !== 'breakaway' &&
-              !isLeaderTeamRole(m.teamRole)
-          )
-          .sort((a, b) => (b.maxSprintPower || 0) - (a.maxSprintPower || 0) || (b.criticalPower || 0) - (a.criticalPower || 0));
-
-        const leadOutCount = Math.min(2, leadOutPool.length);
-        for (let i = 0; i < leadOutCount; i++) {
-          const lo = leadOutPool[i];
+    // Ensure non-breakaway lead-out riders stay cleanly ordered if capped
+    if (plan.protectedSprinterId) {
+      let order = 1;
+      for (const loId of plan.leadOutOrderIds) {
+        const lo = squad.find((m) => m.id === loId);
+        if (lo && lo.stageJob !== 'breakaway') {
           lo.stageJob = 'lead-out';
-          lo.leadOutOrder = i + 1; // 1 = final pilot fish directly ahead of Protected Sprinter
+          lo.leadOutOrder = order++;
         }
       }
     }
-    teamSeed += 1;
   }
 }
 
@@ -577,15 +632,39 @@ export function applyStageJobsToPeloton(
 ): RiderState[] {
   const profile = analyzeStageProfile(route, bannersOverride);
   const rankMaps = computeClassificationRankMaps(riders, riderStats);
+  const isStageRace = Boolean(
+    rankMaps.hasTourHistory || (riderStats && Object.keys(riderStats).length > 0)
+  );
+  const division = inferDivisionFromRiders(riders);
   const userSquad = riders.filter((r) => r.isUserTeam);
   const hasSecondary = userSquad.some((r) => r.teamRole === 'secondary-leader');
   const hasThird = userSquad.some((r) => r.teamRole === 'third-leader');
 
-  for (const r of userSquad) {
-    let chosen = userJobs[r.id] || recommendStageJobForRider(r, userSquad, profile, rankMaps, 0);
-    if (chosen === 'protect-secondary' && !hasSecondary) chosen = 'protect-leader';
-    if (chosen === 'protect-third' && !hasThird) chosen = 'protect-leader';
-    r.stageJob = chosen;
+  if (userSquad.length > 0) {
+    const userPlan = resolveTeamStagePlan({
+      squad: userSquad,
+      route,
+      division,
+      isStageRace,
+    });
+    const userAlreadyHasProtectedSprinter = userSquad.some((r) => Boolean(r.isProtectedSprinter));
+
+    for (const r of userSquad) {
+      let chosen =
+        userJobs[r.id] ||
+        resolveCompatibleUserJob(r, userPlan.jobs[r.id], userSquad, profile, rankMaps);
+      if (chosen === 'protect-secondary' && !hasSecondary) chosen = 'protect-leader';
+      if (chosen === 'protect-third' && !hasThird) chosen = 'protect-leader';
+      r.stageJob = chosen;
+      r.teamStageGoal = userPlan.teamStageGoal;
+      if (!userAlreadyHasProtectedSprinter && userPlan.protectedSprinterId) {
+        r.isProtectedSprinter = r.id === userPlan.protectedSprinterId;
+        const loIdx = userPlan.leadOutOrderIds.indexOf(r.id);
+        if (loIdx >= 0 && r.stageJob !== 'breakaway') {
+          r.leadOutOrder = loIdx + 1;
+        }
+      }
+    }
   }
 
   assignHiddenAiJobsToPeloton(riders, route, riderStats, bannersOverride);

@@ -430,6 +430,7 @@ import {
   buildDefaultSeasonEventSquadSelection,
   clearSeasonSlot,
   computeSeasonCompetitionMultiplier,
+  computeSeasonCourseFitRating,
   buildSeasonSelectionContext,
   countActiveSeasonSlots,
   getRiderSeasonFatigueState,
@@ -441,6 +442,11 @@ import {
   settleSeasonClassicResult,
   settleSeasonStageRaceStageResult,
 } from './game/season.ts';
+import { classifyCourseArchetype } from './game/courseArchetype.ts';
+import {
+  computeStageLeadershipScore,
+  resolveTeamStagePlan,
+} from './game/teamStagePlanner.ts';
 import {
   getSingleRaceNextStepAfterConditions,
   PendingRideLaunch,
@@ -736,7 +742,11 @@ function resolveProtectedLeaderRider(
   protectedLeaderRole: DsExecutionTrackerState['protectedLeaderRole']
 ): RiderState | undefined {
   if (protectedLeaderId) {
-    const exact = riders.find((r) => r.id === protectedLeaderId && !r.isPlayer);
+    const exact = riders.find(
+      (r) =>
+        (r.id === protectedLeaderId || r.id.endsWith(`-${protectedLeaderId}`)) &&
+        !r.isPlayer
+    );
     if (exact) return exact;
   }
   if (!teamName) return undefined;
@@ -760,7 +770,11 @@ function resolveProtectedLeaderFinishRank(
   protectedLeaderRole: DsExecutionTrackerState['protectedLeaderRole']
 ): number | undefined {
   if (protectedLeaderId) {
-    const exact = finishers.find((f) => f.riderId === protectedLeaderId && !f.isPlayer);
+    const exact = finishers.find(
+      (f) =>
+        (f.riderId === protectedLeaderId || f.riderId.endsWith(`-${protectedLeaderId}`)) &&
+        !f.isPlayer
+    );
     if (exact) return exact.rank;
   }
   if (!teamName) return undefined;
@@ -2768,7 +2782,7 @@ export default function App() {
         let resolvedTeamSel =
           customSel ||
           singleTeamSelectionRef.current ||
-          buildDefaultStageRaceTeamSelection(riderId, raceDivision);
+          buildDefaultStageRaceTeamSelection(riderId, raceDivision, undefined, route);
         if (
           activeSeasonSlotIndexRef.current !== null &&
           !resolvedTeamSel.seasonContext
@@ -3321,7 +3335,7 @@ export default function App() {
         initialRiders,
         userJobsToApply,
         route,
-        isFollowUpStage ? saveData.riderStats : undefined,
+        saveData.riderStats,
         banners
       );
       applyPreRaceSprintTrainSelectionToSquad(
@@ -3379,17 +3393,72 @@ export default function App() {
           pInit.accentColor = hasWorld ? '#FFD700' : '#FFFFFF';
         }
         const cRole = cSlot?.activeCareerStageRace?.assignedRole ?? cSess.scheduleItem.assignedRole;
+        const userSquadLive = initialRiders.filter((r) => r.isUserTeam);
+        const gcCaptainHintId =
+          userSquadLive.find((r) => r.activeJersey === 'gc')?.id ||
+          userSquadLive.find((r) => r.gcRank === 1)?.id ||
+          userSquadLive.find(
+            (r) =>
+              saveData.teamSelection?.riderIds[0] &&
+              (r.id === saveData.teamSelection.riderIds[0] ||
+                r.id.endsWith(`-${saveData.teamSelection.riderIds[0]}`))
+          )?.id;
+        const perStagePlan =
+          pInit && userSquadLive.length > 1
+            ? resolveTeamStagePlan({
+                squad: userSquadLive,
+                route,
+                division: saveDivision,
+                isStageRace: true,
+                gcCaptainId: gcCaptainHintId,
+                lockedPlayerId: pInit.id,
+                lockedPlayerRole: cRole,
+              })
+            : null;
+        if (perStagePlan && pInit) {
+          const explicitSprinter = saveData.teamSelection?.protectedSprinterId;
+          for (const tm of userSquadLive) {
+            tm.teamStageGoal = perStagePlan.teamStageGoal;
+            if (tm.id === pInit.id) continue;
+            if (perStagePlan.roles[tm.id]) {
+              tm.teamRole = perStagePlan.roles[tm.id];
+            }
+            if (perStagePlan.targets[tm.id]) {
+              tm.teamTarget = perStagePlan.targets[tm.id];
+            }
+            if (explicitSprinter === undefined && perStagePlan.protectedSprinterId) {
+              tm.isProtectedSprinter = tm.id === perStagePlan.protectedSprinterId;
+              const loIdx = perStagePlan.leadOutOrderIds.indexOf(tm.id);
+              tm.leadOutOrder = loIdx >= 0 ? loIdx + 1 : undefined;
+            }
+            if (!userJobsToApply[tm.id] && perStagePlan.jobs[tm.id]) {
+              tm.stageJob = perStagePlan.jobs[tm.id];
+            }
+          }
+          if (explicitSprinter === undefined && perStagePlan.protectedSprinterId) {
+            pInit.isProtectedSprinter = pInit.id === perStagePlan.protectedSprinterId;
+          }
+        }
         const stageJob: StageJob =
           userJobsToApply[pInit.id] ??
+          perStagePlan?.jobs[pInit.id] ??
           (cRole === 'domestique' ? 'protect-leader' : 'win-stage');
         const proScaleCp = Math.max(
           100,
           pInit.criticalPower || cSlot?.playerStats.criticalPower || 300
         );
+        const preferredLeaderId =
+          stageJob === 'protect-secondary'
+            ? perStagePlan?.secondaryLeaderId ?? null
+            : stageJob === 'protect-third'
+              ? perStagePlan?.thirdLeaderId ?? null
+              : perStagePlan?.stageLeaderId && perStagePlan.stageLeaderId !== pInit.id
+                ? perStagePlan.stageLeaderId
+                : null;
         const protectedLeader = resolveProtectedLeaderRider(
           initialRiders,
           pInit.team,
-          null,
+          preferredLeaderId,
           stageJob === 'protect-secondary'
             ? 'secondary-leader'
             : stageJob === 'protect-third'
@@ -5364,6 +5433,8 @@ export default function App() {
         .filter((r) => r.team === career.currentTeam && r.id !== career.playerRiderId)
         .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
 
+      const playerPro = liveRoster.find((r) => r.id === career.playerRiderId);
+
       // Multi-stage Career Event: route through TeamBriefingModal -> StartLinePairingModal -> Stage 1..N
       if (item.stageCount > 1 && tourToLaunch) {
         const readyTour: StageRaceDefinition = {
@@ -5374,50 +5445,43 @@ export default function App() {
             route: s.route ? compactRouteForStorage(s.route) : null,
           })),
         };
+        const stage1Route = readyTour.stages[0]?.route ?? null;
         const squadSize = Math.max(
           1,
           Math.min(getDefaultTeamSizeForDivision(tourDiv), 1 + teammates.length)
         );
+        const rankedTourTeammates = [...teammates].sort(
+          (a, b) =>
+            computeSeasonCourseFitRating(b, readyTour, tourDiv) -
+              computeSeasonCourseFitRating(a, readyTour, tourDiv) ||
+            (b.rating ?? 0) - (a.rating ?? 0)
+        );
+        const selectedTeammates = rankedTourTeammates.slice(0, Math.max(0, squadSize - 1));
+        const careerSquad = playerPro ? [playerPro, ...selectedTeammates] : selectedTeammates;
+        const stagePlan = resolveTeamStagePlan({
+          squad: careerSquad,
+          route: stage1Route,
+          division: tourDiv,
+          isStageRace: true,
+          lockedPlayerId: career.playerRiderId,
+          lockedPlayerRole: item.assignedRole,
+        });
         const orderedSquadIds =
-          item.assignedRole === 'leader'
-            ? [career.playerRiderId, ...teammates.slice(0, squadSize - 1).map((r) => r.id)]
-            : item.assignedRole === 'secondary-leader' && teammates.length >= 1
-              ? [
-                  teammates[0].id,
-                  career.playerRiderId,
-                  ...teammates.slice(1, squadSize - 1).map((r) => r.id),
-                ]
-              : item.assignedRole === 'third-leader' && teammates.length >= 2
-                ? [
-                    teammates[0].id,
-                    teammates[1].id,
-                    career.playerRiderId,
-                    ...teammates.slice(2, squadSize - 1).map((r) => r.id),
-                  ]
-                : [...teammates.slice(0, squadSize - 1).map((r) => r.id), career.playerRiderId];
-        const leaderCount = Math.max(
-          1,
-          Math.min(
-            3,
-            item.assignedRole === 'leader'
-              ? Math.min(2, orderedSquadIds.length)
-              : item.assignedRole === 'secondary-leader'
-                ? Math.min(2, orderedSquadIds.length)
-                : item.assignedRole === 'third-leader'
-                  ? Math.min(3, orderedSquadIds.length)
-                  : Math.min(2, Math.max(1, teammates.length))
-          )
-        ) as 1 | 2 | 3;
+          stagePlan.orderedRiderIds.length > 0
+            ? stagePlan.orderedRiderIds
+            : [career.playerRiderId, ...selectedTeammates.map((r) => r.id)];
         const tSel: StageRaceTeamSelection = {
           division: tourDiv,
           teamName: career.currentTeam,
           playerRiderId: career.playerRiderId,
           riderIds: orderedSquadIds,
-          ridersPerTeam: squadSize,
-          leaderCount,
+          ridersPerTeam: Math.max(1, orderedSquadIds.length),
+          leaderCount: stagePlan.leaderCount,
           teamCount: 18,
-          leaderTarget: 'gc',
-          secondaryLeaderTarget: 'sprint',
+          leaderTarget: stagePlan.leaderTarget,
+          secondaryLeaderTarget: stagePlan.secondaryLeaderTarget,
+          thirdLeaderTarget: stagePlan.thirdLeaderTarget,
+          protectedSprinterId: stagePlan.protectedSprinterId,
           opponentMode: item.tier === 1 ? 'grand-tour-top5' : 'rival-match',
         };
         const { lockedRoster, initialStats } = createTourLockedRosterFromTeamSelection(
@@ -5463,13 +5527,18 @@ export default function App() {
           fieldSize,
         });
         const stageJob: StageJob =
-          item.assignedRole === 'domestique' ? 'protect-leader' : 'win-stage';
+          stagePlan.jobs[career.playerRiderId] ??
+          (item.assignedRole === 'domestique' ? 'protect-leader' : 'win-stage');
         const defaultJobs: Record<string, StageJob> = {};
-        if (item.assignedRole === 'domestique') {
-          defaultJobs[career.playerRiderId] = 'protect-leader';
-        } else {
-          defaultJobs[career.playerRiderId] = 'win-stage';
+        for (const rId of orderedSquadIds) {
+          defaultJobs[rId] = stagePlan.jobs[rId] ?? 'protect-leader';
         }
+        const dsProtectedLeaderId =
+          stagePlan.stageLeaderId && stagePlan.stageLeaderId !== career.playerRiderId
+            ? stagePlan.stageLeaderId
+            : stagePlan.secondaryLeaderId && stagePlan.secondaryLeaderId !== career.playerRiderId
+              ? stagePlan.secondaryLeaderId
+              : selectedTeammates[0]?.id;
         const saveData: StageRaceSaveData = {
           version: 1,
           division: tourDiv,
@@ -5520,7 +5589,7 @@ export default function App() {
           stageJob,
           referenceCpWatts: effectiveCareer.playerStats.criticalPower,
           referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
-          protectedLeaderId: teammates[0]?.id,
+          protectedLeaderId: dsProtectedLeaderId,
         });
         activeCareerSessionRef.current = {
           kind: 'race',
@@ -5554,8 +5623,35 @@ export default function App() {
         preRaceRatingRank: Math.min(fieldSize, preRaceRatingRank),
         fieldSize,
       });
+      const routeArch = classifyCourseArchetype(routeToUse).archetype;
+      const rankedDayTeammates = [...teammates].sort(
+        (a, b) =>
+          computeStageLeadershipScore(b, routeArch, tourDiv) -
+            computeStageLeadershipScore(a, routeArch, tourDiv) ||
+          (b.rating ?? 0) - (a.rating ?? 0)
+      );
+      const selectedDayTeammates = rankedDayTeammates.slice(0, Math.min(3, rankedDayTeammates.length));
+      const dayCareerSquad = playerPro ? [playerPro, ...selectedDayTeammates] : selectedDayTeammates;
+      const isTeamDayRace = item.kind !== 'nationals' && item.kind !== 'worlds';
+      const racePlan = isTeamDayRace
+        ? resolveTeamStagePlan({
+            squad: dayCareerSquad,
+            route: routeToUse,
+            division: tourDiv,
+            isStageRace: false,
+            lockedPlayerId: career.playerRiderId,
+            lockedPlayerRole: item.assignedRole,
+          })
+        : null;
       const stageJob: StageJob =
-        item.assignedRole === 'domestique' ? 'protect-leader' : 'win-stage';
+        racePlan?.jobs[career.playerRiderId] ??
+        (item.assignedRole === 'domestique' ? 'protect-leader' : 'win-stage');
+      const dayProtectedLeaderId =
+        racePlan && racePlan.stageLeaderId && racePlan.stageLeaderId !== career.playerRiderId
+          ? racePlan.stageLeaderId
+          : racePlan?.secondaryLeaderId && racePlan.secondaryLeaderId !== career.playerRiderId
+            ? racePlan.secondaryLeaderId
+            : selectedDayTeammates[0]?.id;
 
       careerTrainingTrackerRef.current = null;
       careerEscortStateRef.current = null;
@@ -5568,7 +5664,7 @@ export default function App() {
         stageJob,
         referenceCpWatts: effectiveCareer.playerStats.criticalPower,
         referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
-        protectedLeaderId: teammates[0]?.id,
+        protectedLeaderId: dayProtectedLeaderId,
       });
       activeCareerSessionRef.current = {
         kind: 'race',
@@ -5608,25 +5704,29 @@ export default function App() {
         });
       } else {
         const orderedSquadIds =
-          item.assignedRole === 'leader'
-            ? [career.playerRiderId, ...teammates.slice(0, 3).map((r) => r.id)]
-            : item.assignedRole === 'secondary-leader' && teammates.length > 0
-              ? [teammates[0].id, career.playerRiderId, ...teammates.slice(1, 3).map((r) => r.id)]
-              : [...teammates.slice(0, 3).map((r) => r.id), career.playerRiderId];
+          racePlan && racePlan.orderedRiderIds.length > 0
+            ? racePlan.orderedRiderIds
+            : [career.playerRiderId, ...selectedDayTeammates.map((r) => r.id)];
         const tSel: StageRaceTeamSelection = {
           division: tourDiv,
           teamName: career.currentTeam,
           playerRiderId: career.playerRiderId,
           riderIds: orderedSquadIds,
           ridersPerTeam: Math.max(3, orderedSquadIds.length),
-          leaderCount: item.assignedRole === 'domestique' ? 1 : 2,
+          leaderCount: racePlan?.leaderCount ?? (item.assignedRole === 'domestique' ? 1 : 2),
           teamCount: 18,
-          leaderTarget: 'gc',
-          secondaryLeaderTarget: 'sprint',
+          leaderTarget: racePlan?.leaderTarget ?? 'gc',
+          secondaryLeaderTarget: racePlan?.secondaryLeaderTarget ?? 'sprint',
+          thirdLeaderTarget: racePlan?.thirdLeaderTarget,
+          protectedSprinterId: racePlan?.protectedSprinterId,
           opponentMode: item.tier === 1 ? 'grand-tour-top5' : 'rival-match',
         };
         const jobs: Record<string, StageJob> = {};
-        if (item.assignedRole === 'domestique') {
+        if (racePlan) {
+          for (const rId of orderedSquadIds) {
+            jobs[rId] = racePlan.jobs[rId] ?? 'protect-leader';
+          }
+        } else if (item.assignedRole === 'domestique') {
           jobs[career.playerRiderId] = 'protect-leader';
         } else {
           jobs[career.playerRiderId] = 'win-stage';

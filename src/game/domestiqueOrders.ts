@@ -243,7 +243,24 @@ export function stepAutonomousDomestiqueDsOrder(
   const readyWorkforce = pacerPool.filter((r) => !r.isBonked && wRatioOf(r) >= 0.28);
   const sustainWorkforce = pacerPool.filter((r) => !r.isBonked && wRatioOf(r) >= 0.20);
 
+  const squadLeaderHasSprintAmbition =
+    squadLeader.teamTarget === 'sprint' ||
+    squadLeader.stageJob === 'earn-sprint-points' ||
+    squadLeader.stageJob === 'protect-sprint' ||
+    (squadLeader.sprintRank ?? 99) <= 3;
+
+  const healthyProtectedSprinter = !squadLeaderHasSprintAmbition
+    ? leaderTeamMembersInGroup.find(
+        (r) =>
+          Boolean(r.isProtectedSprinter) &&
+          !r.hasFinished &&
+          !r.isBonked &&
+          (r.currentGradient ?? 0) < 0.055
+      )
+    : undefined;
+
   const leadOutTarget =
+    healthyProtectedSprinter ||
     getLeadOutTargetLeader({
       teamName: player.team,
       groupRiders: leaderGroupRiders,
@@ -258,6 +275,7 @@ export function stepAutonomousDomestiqueDsOrder(
   const squadLeaderLastName = getLastName(squadLeader.name);
 
   const hasSprintAmbition =
+    Boolean(leadOutTarget.isProtectedSprinter) ||
     leadOutTarget.teamTarget === 'sprint' ||
     leadOutTarget.stageJob === 'earn-sprint-points' ||
     leadOutTarget.stageJob === 'protect-sprint' ||

@@ -173,6 +173,21 @@ export interface SprintTrainCoordinatorState {
   pullingTrainGroupId?: string | null;
 }
 
+export type CourseArchetype =
+  | 'pure-sprint'
+  | 'reduced-sprint'
+  | 'cobbles'
+  | 'punchy-classic'
+  | 'medium-mountain'
+  | 'high-mountain-gc';
+
+export type TeamStageGoal =
+  | 'sprint-stage'
+  | 'classics-win'
+  | 'gc-mountain-assault'
+  | 'protect-gc'
+  | 'stage-hunt-breakaway';
+
 export interface StageTacticalProfile {
   biggestClimbSectorId: string | null;
   biggestClimbName: string | null;
@@ -184,6 +199,8 @@ export interface StageTacticalProfile {
   sprintCount: number;
   isMountainStage: boolean;
   isSprintStage: boolean;
+  archetype?: CourseArchetype;
+  allowsSprintFinish?: boolean;
 }
 
 export interface StageRaceTeamSelection {
@@ -422,6 +439,7 @@ export interface RiderState {
   teamRole?: StageRaceTeamRole; // Role in Team Race / Stage Race mode
   teamTarget?: CompetitionTarget; // Competition focus ('gc' | 'kom' | 'sprint') for Leaders
   stageJob?: StageJob; // Assigned stage/race tactical job (hidden on AI teams)
+  teamStageGoal?: TeamStageGoal; // Resolved team-level objective for this race/stage
   preBreakStageJob?: StageJob; // Saved pre-stage job restored when a Command 4 breakaway rider is caught by the leader's group
   playerOrderedBreakaway?: boolean; // True while committed to a player-dispatched Command 4 breakaway
   playerOrderedBreakawayHasSeparated?: boolean; // True once the Command 4 rider has broken into a group ahead of the leader's group

@@ -15,7 +15,7 @@ import {
   TEAM_TACTICS_CONFIG,
   TrainContextMode,
 } from './teamTacticsConfig.ts';
-import { analyzeStageProfile } from './stageTactics.ts';
+import { classifyCourseArchetype } from './courseArchetype.ts';
 import { getGradientAtDistance } from './track.ts';
 
 export type ControlSubStatus = 'tempo' | 'climb-tempo' | 'leash' | 'gatekeeping';
@@ -174,30 +174,7 @@ export function classifyStageThreatProfile(
   route?: CourseRoute | null
 ): StageThreatProfileKind {
   if (!route) return 'flat';
-  const profile = analyzeStageProfile(route);
-  if (profile.isMountainStage) return 'mountain';
-
-  let hasCobblesOrGravel = false;
-  let punchySectorCount = 0;
-  const sectors = route.sectors || [];
-  for (let i = 0; i < sectors.length; i++) {
-    const s = sectors[i];
-    if (s.roadType === 'cobbles' || s.roadType === 'sterrato') {
-      hasCobblesOrGravel = true;
-      break;
-    }
-    if (s.maxGradient >= 0.06 || s.avgGradient >= 0.035) {
-      punchySectorCount++;
-    }
-  }
-  if (
-    hasCobblesOrGravel ||
-    punchySectorCount >= 2 ||
-    (route.totalAscentMeters ?? 0) >= 480
-  ) {
-    return 'classics';
-  }
-  return 'flat';
+  return classifyCourseArchetype(route).threatKind;
 }
 
 /**

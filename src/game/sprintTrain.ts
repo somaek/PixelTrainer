@@ -546,6 +546,10 @@ export function applyPreRaceSprintTrainSelectionToSquad(
     );
   };
 
+  if (protectedSprinterId === undefined) {
+    return;
+  }
+
   for (const r of userSquad) {
     r.isProtectedSprinter = false;
     r.leadOutOrder = undefined;

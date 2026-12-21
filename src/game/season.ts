@@ -50,6 +50,7 @@ import {
   resolveRiderWPrimeJoules,
   selectGrandTourTop5WithSprinter,
 } from './roster.ts';
+import { resolveTeamStagePlan } from './teamStagePlanner.ts';
 import {
   computeOvernightStartingGlycogenPct,
   getSortedGcStandings,
@@ -67,6 +68,7 @@ import {
   type SeasonCampaignLevel,
   type UciRaceCategory,
 } from './uciCategories.ts';
+import { classifyCourseArchetype } from './courseArchetype.ts';
 
 export const SEASON_SLOT_COUNT = 3;
 export const SEASON_SLOTS_STORAGE_KEY = 'velopixel_season_slots_v1';
@@ -1729,77 +1731,12 @@ export function inferSeasonEventProfileWeights(
   const analyzeRoute = (
     route: CourseRoute
   ): { flatWeight: number; hillyWeight: number; mountainWeight: number; profileKind: SeasonCourseProfileKind } => {
-    const totalKm = Math.max(1, route.totalDistanceKm || 40);
-    let climbMeters = typeof route.totalAscentMeters === 'number' && route.totalAscentMeters > 0
-      ? route.totalAscentMeters
-      : 0;
-    let maxGrad = typeof route.maxGradient === 'number' ? route.maxGradient : 0;
-    let hasCobblesOrGravel = false;
-    for (const sec of route.sectors || []) {
-      const lenM = Math.max(0, (sec.endKm - sec.startKm) * 1000);
-      if (climbMeters === 0 && sec.avgGradient > 0) {
-        climbMeters += lenM * sec.avgGradient;
-      }
-      if (sec.maxGradient > maxGrad) maxGrad = sec.maxGradient;
-      if (sec.roadType === 'cobbles' || sec.roadType === 'sterrato') {
-        hasCobblesOrGravel = true;
-      }
-    }
-    const ascentPerKm = climbMeters / totalKm;
-    const text = `${route.id} ${route.name} ${route.description || ''}`.toLowerCase();
-    const isMountainKeyword =
-      Boolean(route.isSummitFinish) ||
-      route.finishKomCategory === 'hc' ||
-      route.finishKomCategory === 'cat1' ||
-      text.includes('mountain') ||
-      text.includes('huez') ||
-      text.includes('summit') ||
-      text.includes('sassotetto');
-    const isFlatKeyword =
-      text.includes('champs') ||
-      text.includes('sprint') ||
-      text.includes('sanremo') ||
-      text.includes('flat');
-
-    if (isMountainKeyword || ascentPerKm >= 16 || maxGrad >= 0.085) {
-      return {
-        flatWeight: 0.08,
-        hillyWeight: 0.22,
-        mountainWeight: 0.7,
-        profileKind: 'mountain',
-      };
-    }
-    if (
-      hasCobblesOrGravel ||
-      ascentPerKm >= 8 ||
-      maxGrad >= 0.055 ||
-      text.includes('strade') ||
-      text.includes('roubaix') ||
-      text.includes('liege') ||
-      text.includes('li-ge') ||
-      text.includes('tro-bro') ||
-      text.includes('basque')
-    ) {
-      return {
-        flatWeight: 0.2,
-        hillyWeight: 0.65,
-        mountainWeight: 0.15,
-        profileKind: 'hilly',
-      };
-    }
-    if (isFlatKeyword || ascentPerKm < 8) {
-      return {
-        flatWeight: 0.72,
-        hillyWeight: 0.22,
-        mountainWeight: 0.06,
-        profileKind: 'flat',
-      };
-    }
+    const arch = classifyCourseArchetype(route);
     return {
-      flatWeight: 0.3,
-      hillyWeight: 0.5,
-      mountainWeight: 0.2,
-      profileKind: 'hilly',
+      flatWeight: arch.weights.flatWeight,
+      hillyWeight: arch.weights.hillyWeight,
+      mountainWeight: arch.weights.mountainWeight,
+      profileKind: arch.seasonProfileKind,
     };
   };
 
@@ -2240,8 +2177,12 @@ export function buildDefaultSeasonEventSquadSelection(
   const roster = getRosterForDivision(division);
   const teamRiders = roster
     .filter((r) => r.team === userTeamName)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
-    .sort((a, b) => b.rating - a.rating);
+    .map((pro) => ({
+      pro,
+      rating: calculateRiderRating(pro, division).rating,
+      fitScore: computeSeasonCourseFitRating(pro, event, division),
+    }))
+    .sort((a, b) => b.fitScore - a.fitScore || b.rating - a.rating);
 
   // Prefer fresh/low-fatigue riders (<35 fatigue) when auto-suggesting the initial squad
   const freshPool = teamRiders.filter(
@@ -2249,11 +2190,80 @@ export function buildDefaultSeasonEventSquadSelection(
       getRiderSeasonFatigueState(item.pro.id, seasonSave.fatiguedRiderIds).fatigue < 35
   );
   const candidatePool = freshPool.length >= squadSize ? freshPool : teamRiders;
-  const chosen = selectGrandTourTop5WithSprinter(
+  const chosenItems = selectGrandTourTop5WithSprinter(
     candidatePool,
     undefined,
     squadSize
-  ).map((item) => item.pro);
+  );
+  const chosen = chosenItems.map((item) => item.pro);
+
+  if (event?.route) {
+    const plan = resolveTeamStagePlan({
+      squad: chosenItems.map((item) => ({
+        ...item.pro,
+        rating: item.rating,
+        fatigue: getRiderSeasonFatigueState(item.pro.id, seasonSave.fatiguedRiderIds).fatigue,
+      })),
+      route: event.route,
+      division,
+      isStageRace: false,
+      maxLeaders: 2,
+    });
+    return {
+      division,
+      ridersPerTeam: squadSize,
+      teamName: userTeamName,
+      riderIds: plan.orderedRiderIds,
+      playerRiderId: plan.orderedRiderIds[0],
+      leaderCount: plan.leaderCount,
+      leaderTarget: plan.leaderTarget,
+      secondaryLeaderTarget: plan.secondaryLeaderTarget,
+      thirdLeaderTarget: plan.thirdLeaderTarget,
+      protectedSprinterId: plan.protectedSprinterId,
+      opponentMode,
+      teamCount: SEASON_TEAM_COUNT,
+      seasonContext,
+    };
+  }
+
+  if (event?.tour) {
+    const stage1Route = event.tour.stages[0]?.route ?? null;
+    const plan = resolveTeamStagePlan({
+      squad: chosenItems.map((item) => ({
+        ...item.pro,
+        rating: item.rating,
+        fatigue: getRiderSeasonFatigueState(item.pro.id, seasonSave.fatiguedRiderIds).fatigue,
+      })),
+      route: stage1Route,
+      division,
+      isStageRace: true,
+      maxLeaders: 2,
+    });
+    const gcCaptainId = plan.gcCaptainId;
+    const orderedIds = [...plan.orderedRiderIds];
+    if (gcCaptainId && orderedIds.includes(gcCaptainId) && orderedIds[0] !== gcCaptainId) {
+      const rest = orderedIds.filter((id) => id !== gcCaptainId);
+      orderedIds.splice(0, orderedIds.length, gcCaptainId, ...rest);
+    }
+    const isCaptainPromoted = Boolean(gcCaptainId && gcCaptainId !== plan.stageLeaderId);
+    const leaderTarget = isCaptainPromoted ? 'gc' : plan.leaderTarget;
+    const secondaryLeaderTarget = isCaptainPromoted ? plan.leaderTarget : plan.secondaryLeaderTarget;
+    return {
+      division,
+      ridersPerTeam: squadSize,
+      teamName: userTeamName,
+      riderIds: orderedIds,
+      playerRiderId: orderedIds[0],
+      leaderCount: plan.leaderCount,
+      leaderTarget,
+      secondaryLeaderTarget,
+      thirdLeaderTarget: plan.thirdLeaderTarget,
+      protectedSprinterId: plan.protectedSprinterId,
+      opponentMode,
+      teamCount: SEASON_TEAM_COUNT,
+      seasonContext,
+    };
+  }
 
   const slot0 = chosen[0];
   const slot1 = chosen[1];

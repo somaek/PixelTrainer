@@ -77,6 +77,7 @@ import {
   getAvailableLeaderStageJobs,
   getStageJobDescription,
 } from '../game/stageTactics.ts';
+import { resolveTeamStagePlan } from '../game/teamStagePlanner.ts';
 import {
   KOM_CATEGORY_LABELS,
   formatTimeGap,
@@ -707,17 +708,39 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     [squadSlots]
   );
 
+  const recommendedProtectedSprinterId = useMemo(() => {
+    if (!isFlatOrRollingStage || isGroupRide || previewSquadStates.length === 0) return undefined;
+    const plan = resolveTeamStagePlan({
+      squad: previewSquadStates,
+      route,
+      division: activeDivision,
+      isStageRace: mode === 'stage-race',
+    });
+    if (!plan.protectedSprinterId) return undefined;
+    const matchedSlot = squadSlots.find(
+      (s) => s.id === plan.protectedSprinterId || s.proId === plan.protectedSprinterId
+    );
+    const canonical = resolveCanonicalRiderId(
+      matchedSlot?.proId || matchedSlot?.id || plan.protectedSprinterId
+    );
+    return squadCanonicalIds.includes(canonical) ? canonical : undefined;
+  }, [isFlatOrRollingStage, isGroupRide, previewSquadStates, route, activeDivision, mode, squadSlots, squadCanonicalIds]);
+
   const effectiveProtectedSprinterId = useMemo(() => {
+    if (teamSelection.protectedSprinterId === '') return undefined;
     const raw = teamSelection.protectedSprinterId
       ? resolveCanonicalRiderId(teamSelection.protectedSprinterId)
       : undefined;
     if (raw && squadCanonicalIds.includes(raw)) return raw;
+    if (teamSelection.protectedSprinterId === undefined && isFlatOrRollingStage) {
+      return recommendedProtectedSprinterId;
+    }
     return undefined;
-  }, [teamSelection.protectedSprinterId, squadCanonicalIds]);
+  }, [teamSelection.protectedSprinterId, squadCanonicalIds, isFlatOrRollingStage, recommendedProtectedSprinterId]);
 
   const handleSelectProtectedSprinter = (nextCanonicalId: string) => {
     soundManager.playClick();
-    const nextProtected = nextCanonicalId || undefined;
+    const nextProtected = nextCanonicalId || '';
     if (nextProtected) {
       const matchedSlot = squadSlots.find(
         (s) => resolveCanonicalRiderId(s.proId || s.id) === nextProtected

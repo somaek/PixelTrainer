@@ -404,17 +404,13 @@ export function getLeadOutTargetLeader(params: {
   const { teamName, groupRiders, focusedUserTeammate, upcomingBanners = [], totalDistanceKm = 48.5 } = params;
   if (!teamName) return focusedUserTeammate;
   const squadLeaders = groupRiders.filter(
-    (m) => m.team === teamName && isLeaderTeamRole(m.teamRole) && !m.hasFinished && !m.isBonked
+    (m) =>
+      m.team === teamName &&
+      (isLeaderTeamRole(m.teamRole) || Boolean(m.isProtectedSprinter)) &&
+      !m.hasFinished &&
+      !m.isBonked
   );
   if (squadLeaders.length === 0) return focusedUserTeammate;
-
-  if (
-    focusedUserTeammate &&
-    isLeaderTeamRole(focusedUserTeammate.teamRole) &&
-    squadLeaders.some((l) => l.id === focusedUserTeammate.id)
-  ) {
-    return focusedUserTeammate;
-  }
 
   const refDistance = focusedUserTeammate?.distance ?? squadLeaders[0].distance;
   const nextSprint = findNextUpcomingBanner(upcomingBanners, 'sprint', refDistance - 50, true);
@@ -423,10 +419,20 @@ export function getLeadOutTargetLeader(params: {
   const sprintContext = distToSprintM <= 3500 || distToFinishM <= 4500;
 
   if (sprintContext) {
+    const explicitProtected = squadLeaders.find((l) => Boolean(l.isProtectedSprinter));
+    if (explicitProtected) return explicitProtected;
     const sprintLeader = squadLeaders.find(
       (l) => l.teamTarget === 'sprint' || hasPhenotype(l, 'sprinter') || l.archetype === 'sprinter'
     );
     if (sprintLeader) return sprintLeader;
+  }
+
+  if (
+    focusedUserTeammate &&
+    (isLeaderTeamRole(focusedUserTeammate.teamRole) || Boolean(focusedUserTeammate.isProtectedSprinter)) &&
+    squadLeaders.some((l) => l.id === focusedUserTeammate.id)
+  ) {
+    return focusedUserTeammate;
   }
 
   return (

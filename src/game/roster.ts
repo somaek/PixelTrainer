@@ -7,6 +7,7 @@ import {
   RiderState,
   RiderArchetype,
   CompetitionTarget,
+  CourseRoute,
   CUSTOM_TEAM_SIZE_OPTIONS,
   clampCustomTeamSize,
   getDefaultTeamSizeForDivision,
@@ -41,6 +42,7 @@ import {
 import {
   selectClosestRatingTeammates,
 } from "./groupRide.ts";
+import { resolveTeamStagePlan } from "./teamStagePlanner.ts";
 import {
   getMaxWorldChampionshipsPelotonSize,
   getNationalTeamDisplayName,
@@ -1699,7 +1701,8 @@ export function resizeStageRaceTeamSelection(
 export function buildDefaultStageRaceTeamSelection(
   preferredRiderId?: string,
   divisionArg?: TourDivision,
-  ridersPerTeamArg?: number
+  ridersPerTeamArg?: number,
+  routeArg?: CourseRoute
 ): StageRaceTeamSelection {
   const division: TourDivision =
     divisionArg ?? inferDivisionFromRiderId(preferredRiderId);
@@ -1729,6 +1732,32 @@ export function buildDefaultStageRaceTeamSelection(
     squadSize
   );
   const chosen = chosenWithSprinter.map((item) => item.pro);
+
+  if (routeArg) {
+    const plan = resolveTeamStagePlan({
+      squad: chosen.map((pro, idx) => ({
+        ...pro,
+        rating: chosenWithSprinter[idx]?.rating,
+      })),
+      route: routeArg,
+      division,
+      isStageRace: false,
+      maxLeaders: 2,
+    });
+    return {
+      division,
+      teamName,
+      ridersPerTeam: squadSize,
+      riderIds: plan.orderedRiderIds,
+      leaderCount: plan.leaderCount,
+      leaderTarget: plan.leaderTarget,
+      secondaryLeaderTarget: plan.secondaryLeaderTarget,
+      thirdLeaderTarget: plan.thirdLeaderTarget,
+      protectedSprinterId: plan.protectedSprinterId,
+      opponentMode: "rival-match",
+      teamCount: clampTeamRaceCount(DEFAULT_TEAM_RACE_TEAM_COUNT, division, squadSize),
+    };
+  }
 
   const slot0 = chosen[0];
   const slot1 = chosen[1];
@@ -2059,9 +2088,14 @@ export function assignGrandTourLeadersForTop5(
         (item.rating >= 60 && hasDistinctSpecialty) ||
         (hasDistinctSpecialty && inferred === "sprint" && item.rating >= 48)
       ) {
+        const sprPower = getProRiderSprintPower(item.pro);
+        const strongSprintPuncheur =
+          hasPhenotype(item.pro, "puncheur") &&
+          !usedTargets.has("sprint") &&
+          sprPower >= 1350;
         const chosenTarget = hasDistinctSpecialty
           ? inferred
-          : hasPhenotype(item.pro, "sprinter") || hasPhenotype(item.pro, "rouleur")
+          : hasPhenotype(item.pro, "sprinter") || hasPhenotype(item.pro, "rouleur") || strongSprintPuncheur
           ? "sprint"
           : hasPhenotype(item.pro, "climber") || hasPhenotype(item.pro, "puncheur")
           ? "kom"

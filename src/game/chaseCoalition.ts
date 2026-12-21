@@ -23,6 +23,7 @@ import {
 import { getActiveRoute, getSectorAtDistance } from './track.ts';
 import { evaluateOutsideFilterSteering } from './sprintTrain.ts';
 import { TEAM_TACTICS_CONFIG } from './teamTacticsConfig.ts';
+import { classifyCourseArchetype } from './courseArchetype.ts';
 
 export const CHASE_LEASH_DISTANCE_M = 25000; // > 25km to go: Phase 1 — Leash
 export const CHASE_PANIC_DISTANCE_M = 8000; // < 8km to go: Phase 3 — Panic / All-In
@@ -131,14 +132,7 @@ export function isRiderActivelyChasing(rider: Pick<RiderState, 'chaseStatus'>): 
 function getStageTerrainKindSimple(): 'flat' | 'rolling' | 'hilly' | 'mountain' {
   const route = getActiveRoute();
   if (!route) return 'rolling';
-  if (route.isSummitFinish) return 'mountain';
-  const distKm = Math.max(1, route.totalDistanceKm || 40);
-  const mPerKm = (route.totalAscentMeters || 0) / distKm;
-  const maxGrad = route.maxGradient || 0;
-  if (mPerKm >= 22 || maxGrad >= 0.11) return 'mountain';
-  if (mPerKm >= 13 || maxGrad >= 0.075) return 'hilly';
-  if (mPerKm >= 6 || maxGrad >= 0.045) return 'rolling';
-  return 'flat';
+  return classifyCourseArchetype(route).simpleTerrainKind;
 }
 
 export function getLeashLimitSecondsForTerrain(
