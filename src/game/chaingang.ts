@@ -1162,8 +1162,18 @@ export function stepChaingangGroup(params: {
 
     return {
       state: {
+        ...baseState,
+        style: baseState.style ?? resolvedStyle,
         mode: 'regroup',
         intensity,
+        pacelineOrder: baseState.pacelineOrder,
+        pullTimerSec: baseState.pullTimerSec,
+        pullDurationSec: baseState.pullDurationSec,
+        pullLeaderId: baseState.pullLeaderId,
+        targetPctCpOverride:
+          typeof targetPctCpOverride === 'number' && Number.isFinite(targetPctCpOverride)
+            ? targetPctCpOverride
+            : baseState.targetPctCpOverride,
         cruiseSpeedMps,
         halfWheelTimerSec: 0,
         halfWheelActive: false,

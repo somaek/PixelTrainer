@@ -18,6 +18,7 @@ import {
   TrainingStyle,
   UserPowerProfile,
 } from '../game/types.ts';
+import type { RaceFormationHudSummary } from '../game/pacelineCoordinator.ts';
 import {
   CHAINGANG_INTENSITY_PRESETS,
   CHAINGANG_MIN_RIDERS,
@@ -117,6 +118,9 @@ export interface HudGroupGapsPanelProps {
   chaingangState?: GroupChaingangState | null;
   onSwitchTrainingStyle?: (nextStyle: TrainingStyle) => void;
   onSelectRiderCamera: (riderId: string) => void;
+  raceFormationHud?: RaceFormationHudSummary | null;
+  isCareerEscortActive?: boolean;
+  isBotErgRacePackActive?: boolean;
 }
 
 const RACE_BASE_ORDER_OPTIONS: Array<{
@@ -160,6 +164,9 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
   chaingangState = null,
   onSwitchTrainingStyle,
   onSelectRiderCamera,
+  raceFormationHud = null,
+  isCareerEscortActive = false,
+  isBotErgRacePackActive = false,
 }) => {
   const ladder = React.useMemo(
     () => buildGroupGapLadder(groups, player.id, 5),
@@ -193,7 +200,38 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
         )
       : null;
 
+  const showRaceFormationPill = Boolean(
+    !isGroupRide &&
+      !isCareerEscortActive &&
+      !isBotErgRacePackActive &&
+      raceFormationHud &&
+      (raceFormationHud.mode === 'RACE_PACELINE' || raceFormationHud.mode === 'RACE_CHAINGANG')
+  );
+  const cueMeta =
+    raceFormationHud?.playerCue === 'PULL'
+      ? {
+          label: 'PULL',
+          className: 'bg-[#00E5FF]/20 border-[#00E5FF]/70 text-[#00E5FF]',
+        }
+      : raceFormationHud?.playerCue === 'ROTATE'
+      ? {
+          label: 'ROTATE OFF',
+          className: 'bg-amber-500/20 border-amber-400/75 text-amber-300',
+        }
+      : raceFormationHud?.playerCue === 'HOLD_WHEEL'
+      ? {
+          label: 'HOLD WHEEL',
+          className: 'bg-slate-800/80 border-white/20 text-slate-200',
+        }
+      : raceFormationHud?.playerCue === 'SIT_ON'
+      ? {
+          label: 'SITTING ON',
+          className: 'bg-slate-900/75 border-slate-600/60 text-slate-400',
+        }
+      : null;
+
   return (
+    <>
     <div
       data-testid="hud-group-gaps"
       className="pointer-events-auto w-full max-h-[236px] min-h-[76px] shrink flex flex-col overflow-hidden bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 font-mono shadow-lg select-none"
@@ -368,6 +406,41 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
         )}
       </div>
     </div>
+    {showRaceFormationPill && raceFormationHud && (
+      <div
+        data-testid="hud-race-formation-pill"
+        className="pointer-events-none shrink-0 w-full bg-slate-950/78 backdrop-blur-sm border border-white/15 rounded-md px-2 py-1 font-mono shadow-md select-none flex items-center justify-between gap-2 text-[10.5px] tabular-nums"
+      >
+        <div className="min-w-0 flex items-center gap-1.5 truncate">
+          <span className="font-bold uppercase tracking-wider text-slate-100 whitespace-nowrap">
+            {raceFormationHud.mode === 'RACE_PACELINE'
+              ? `PACELINE · ${raceFormationHud.workingCount}W`
+              : `CHAINGANG · ${raceFormationHud.workingCount}W`}
+          </span>
+          {raceFormationHud.mode === 'RACE_PACELINE' &&
+            raceFormationHud.playerCue === 'PULL' && (
+              <span className="text-[#00E5FF] font-semibold whitespace-nowrap">
+                {Math.max(0, Math.ceil(raceFormationHud.pullRemainingSec))}s
+              </span>
+            )}
+          {raceFormationHud.mode === 'RACE_CHAINGANG' &&
+            raceFormationHud.tailPocketCount > 0 && (
+              <span className="text-slate-400 whitespace-nowrap">
+                +{raceFormationHud.tailPocketCount} tail
+              </span>
+            )}
+        </div>
+        {cueMeta && (
+          <span
+            data-testid="hud-race-formation-cue"
+            className={`shrink-0 px-1.5 py-0.5 border rounded text-[9.5px] font-bold uppercase tracking-wide leading-none whitespace-nowrap ${cueMeta.className}`}
+          >
+            {cueMeta.label}
+          </span>
+        )}
+      </div>
+    )}
+    </>
   );
 };
 

@@ -49,7 +49,7 @@ import { createInactiveNeutralPaceCar } from './paceCar.ts';
 import { stepPhysics } from './physics.ts';
 import { CourseSpline3D } from './render3d/courseSpline3d.ts';
 import { PackPositioning3D } from './render3d/packPositioning3d.ts';
-import type { CourseRoute, PelotonGroup, RiderState } from './types.ts';
+import type { CourseRoute, GroupChaingangState, PelotonGroup, RiderState } from './types.ts';
 
 function buildChaingangTestSquad(count = 6, playerCp = 380): RiderState[] {
   const mensRoster = getRosterForDivision('mens');
@@ -1011,6 +1011,65 @@ test('Training Paceline closed-loop holds tight wheel spacing and completes time
   assert.ok(minTireGap >= 0.0, `Expected zero right-lane overlap, got minTireGap=${minTireGap.toFixed(2)}m`);
   assert.ok(p50 <= 0.85, `Expected median right-lane tire gap <= 0.85m, got ${p50.toFixed(2)}m`);
   assert.ok(p95 <= 1.35, `Expected 95th-percentile right-lane tire gap <= 1.35m, got ${p95.toFixed(2)}m`);
+});
+
+test('stepChaingangGroup preserves paceline style, pullDurationSec, pacelineOrder, pullTimerSec, pullLeaderId, and targetPctCpOverride across regroup', () => {
+  const riders = buildChaingangTestSquad(6);
+  const groups = partitionPelotonGroups(riders);
+  const initPaceline = initTrainingPacelineState(riders, 45, 'sit-in');
+  const frontAdvRider = [...riders]
+    .filter((r) => r.chaingangPhase === 'ADVANCING')
+    .sort((a, b) => b.distance - a.distance)[0] ?? riders[0];
+  const seeded: GroupChaingangState = {
+    ...initPaceline,
+    mode: 'regroup',
+    pullTimerSec: 12.5,
+    pullLeaderId: frontAdvRider.id,
+    targetPctCpOverride: 0.72,
+    regroupOrderIds: riders.map((r) => r.id),
+  };
+
+  // Step multiple ticks inside regroup mode without re-passing paceline options
+  let regroupState = seeded;
+  for (let i = 0; i < 5; i++) {
+    const step = stepChaingangGroup({
+      riders,
+      groups,
+      prevState: regroupState,
+      intensity: 'endurance',
+      dtSeconds: 0.2,
+    });
+    regroupState = step.state;
+  }
+
+  assert.equal(regroupState.mode, 'regroup');
+  assert.equal(regroupState.style, 'paceline');
+  assert.equal(regroupState.pacelineOrder, 'sit-in');
+  assert.equal(regroupState.pullTimerSec, 12.5);
+  assert.equal(regroupState.pullDurationSec, 45);
+  assert.equal(regroupState.pullLeaderId, frontAdvRider.id);
+  assert.equal(regroupState.targetPctCpOverride, 0.72);
+
+  // Transition back to rolling and confirm all fields survive intact
+  const rollingRes = stepChaingangGroup({
+    riders,
+    groups,
+    prevState: { ...regroupState, mode: 'rolling' },
+    intensity: 'endurance',
+    dtSeconds: 0.2,
+    targetPctCpOverride: regroupState.targetPctCpOverride,
+  });
+
+  assert.equal(rollingRes.state.mode, 'rolling');
+  assert.equal(rollingRes.state.style, 'paceline');
+  assert.equal(rollingRes.state.pacelineOrder, 'sit-in');
+  assert.equal(rollingRes.state.pullDurationSec, 45);
+  assert.equal(rollingRes.state.pullLeaderId, frontAdvRider.id);
+  assert.equal(rollingRes.state.targetPctCpOverride, 0.72);
+  assert.ok(
+    (rollingRes.state.pullTimerSec ?? 0) >= 12.5,
+    `Expected pullTimerSec to resume from 12.5s, got ${rollingRes.state.pullTimerSec}`
+  );
 });
 
 

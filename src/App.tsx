@@ -10484,6 +10484,9 @@ export default function App() {
                         chaingangState={chaingangHudState}
                         onSwitchTrainingStyle={handleSwitchTrainingStyle}
                         onSelectRiderCamera={handleFocusRiderCamera}
+                        raceFormationHud={raceFormationHudState}
+                        isCareerEscortActive={isCareerCompanionEscortHud}
+                        isBotErgRacePackActive={isCareerBotErgPackHud}
                       />
                     )}
 
