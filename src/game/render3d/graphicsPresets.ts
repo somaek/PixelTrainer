@@ -99,7 +99,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     sceneryDensityScale: 0.22,
     clutterDensityScale: 0.22,
     cloudQuality: 'flat',
-    terrainSatMaxResNear: 256,
+    terrainSatMaxResNear: 0,
     terrainSatMaxResFar: 256,
     terrainNearDetailEnabled: false,
     terrainMaxAnisotropy: 1,

@@ -22,7 +22,272 @@ import {
   ROAD_SURFACE_STRIP_STYLE,
   clipNonTarmacSurfaceSegments,
   extractNonTarmacSurfaceSegments,
+  type ClippedNonTarmacSurfaceSegment,
 } from '../game/courseProfileGeometry.ts';
+
+interface StaticProfileStop {
+  offsetPercent: string | number;
+  color: string;
+}
+
+const StaticElevationDefs = React.memo(function StaticElevationDefs({
+  gradientStops,
+  paddingX,
+  svgWidth,
+}: {
+  gradientStops: StaticProfileStop[];
+  paddingX: number;
+  svgWidth: number;
+}) {
+  return (
+    <defs>
+      <linearGradient
+        id="profileFillSpectrum"
+        gradientUnits="userSpaceOnUse"
+        x1={paddingX}
+        y1="0"
+        x2={svgWidth - paddingX}
+        y2="0"
+      >
+        {gradientStops.map((stop, idx) => (
+          <stop
+            key={`f-${idx}`}
+            offset={`${stop.offsetPercent}%`}
+            stopColor={stop.color}
+            stopOpacity="0.48"
+          />
+        ))}
+      </linearGradient>
+
+      <linearGradient id="profileVerticalFade" x1="0%" y1="0%" x2="0%" y2="100%">
+        <stop offset="0%" stopColor="#020617" stopOpacity="0" />
+        <stop offset="85%" stopColor="#020617" stopOpacity="0.18" />
+        <stop offset="100%" stopColor="#020617" stopOpacity="0.38" />
+      </linearGradient>
+
+      <linearGradient
+        id="profileStrokeSpectrum"
+        gradientUnits="userSpaceOnUse"
+        x1={paddingX}
+        y1="0"
+        x2={svgWidth - paddingX}
+        y2="0"
+      >
+        {gradientStops.map((stop, idx) => (
+          <stop
+            key={`s-${idx}`}
+            offset={`${stop.offsetPercent}%`}
+            stopColor={stop.color}
+          />
+        ))}
+      </linearGradient>
+    </defs>
+  );
+});
+
+const StaticElevationBackdrop = React.memo(function StaticElevationBackdrop({
+  gridElevations,
+  paddingX,
+  svgWidth,
+  svgHeight,
+  paddingTop,
+  paddingBottom,
+  minEle,
+  maxEle,
+}: {
+  gridElevations: number[];
+  paddingX: number;
+  svgWidth: number;
+  svgHeight: number;
+  paddingTop: number;
+  paddingBottom: number;
+  minEle: number;
+  maxEle: number;
+}) {
+  const range = Math.max(20, maxEle - minEle);
+  const plotH = Math.max(8, svgHeight - paddingTop - paddingBottom);
+  return (
+    <>
+      {gridElevations.map((ele) => {
+        const y = svgHeight - paddingBottom - ((ele - minEle) / range) * plotH;
+        return (
+          <g key={`grid-${ele}`}>
+            <line
+              x1={paddingX}
+              y1={y}
+              x2={svgWidth - paddingX}
+              y2={y}
+              stroke="rgba(148, 163, 184, 0.28)"
+              strokeDasharray="3 3"
+            />
+            <text
+              x={paddingX - 5}
+              y={y + 3.5}
+              fill="#cbd5e1"
+              paintOrder="stroke"
+              stroke="rgba(2, 6, 23, 0.85)"
+              strokeWidth="2.5"
+              fontSize="10"
+              textAnchor="end"
+              fontFamily="monospace"
+            >
+              {ele}m
+            </text>
+          </g>
+        );
+      })}
+    </>
+  );
+});
+
+const StaticElevationPathsAndSurface = React.memo(function StaticElevationPathsAndSurface({
+  fillPath,
+  linePath,
+  visibleSurfaceSegments,
+  paddingX,
+  svgWidth,
+  svgHeight,
+  paddingBottom,
+  viewStartKm,
+  viewSpanKm,
+}: {
+  fillPath: string;
+  linePath: string;
+  visibleSurfaceSegments: ClippedNonTarmacSurfaceSegment[];
+  paddingX: number;
+  svgWidth: number;
+  svgHeight: number;
+  paddingBottom: number;
+  viewStartKm: number;
+  viewSpanKm: number;
+}) {
+  const plotW = svgWidth - paddingX * 2;
+  const toSvgX = (km: number) => paddingX + ((km - viewStartKm) / viewSpanKm) * plotW;
+  return (
+    <>
+      {/* Gradient-Colored Elevation Area and Stroke with contrast dark halo */}
+      <path d={fillPath} fill="url(#profileFillSpectrum)" />
+      <path d={fillPath} fill="url(#profileVerticalFade)" />
+      <path
+        d={linePath}
+        fill="none"
+        stroke="rgba(2, 6, 23, 0.72)"
+        strokeWidth="4.4"
+        strokeLinejoin="round"
+      />
+      <path d={linePath} fill="none" stroke="url(#profileStrokeSpectrum)" strokeWidth="2.6" strokeLinejoin="round" />
+
+      {/* Profile Baseline & Bottom Road Surface Strip (Pavé Cobbles & Sterrato Gravel) */}
+      <line
+        x1={paddingX}
+        y1={svgHeight - paddingBottom}
+        x2={svgWidth - paddingX}
+        y2={svgHeight - paddingBottom}
+        stroke="rgba(148, 163, 184, 0.45)"
+        strokeWidth="1"
+      />
+      {visibleSurfaceSegments.map((seg, idx) => {
+        const rawX1 = toSvgX(seg.startKm);
+        const rawX2 = toSvgX(seg.endKm);
+        const width = Math.max(3, rawX2 - rawX1);
+        const x = Math.max(paddingX, Math.min(svgWidth - paddingX - width, rawX1));
+        const surfaceStyle = ROAD_SURFACE_STRIP_STYLE[seg.roadType];
+        return (
+          <rect
+            key={`surface-strip-${seg.roadType}-${idx}`}
+            data-testid={`elevation-surface-${seg.roadType}`}
+            x={x}
+            y={svgHeight - paddingBottom + 1.5}
+            width={width}
+            height={5}
+            fill={surfaceStyle.stripColor}
+            stroke="#070B14"
+            strokeWidth="0.6"
+          >
+            <title>
+              {`${surfaceStyle.label}: ${seg.originalStartKm.toFixed(1)}–${seg.originalEndKm.toFixed(1)} km`}
+            </title>
+          </rect>
+        );
+      })}
+    </>
+  );
+});
+
+const StaticElevationAxisLabels = React.memo(function StaticElevationAxisLabels({
+  paddingX,
+  svgWidth,
+  svgHeight,
+  viewStartKm,
+  viewEndKm,
+  viewSpanKm,
+}: {
+  paddingX: number;
+  svgWidth: number;
+  svgHeight: number;
+  viewStartKm: number;
+  viewEndKm: number;
+  viewSpanKm: number;
+}) {
+  const plotW = svgWidth - paddingX * 2;
+  const toSvgX = (km: number) => paddingX + ((km - viewStartKm) / viewSpanKm) * plotW;
+  const formatAxisKm = (km: number) => (km <= 0.01 ? '0 km' : `${km.toFixed(1)} km`);
+  return (
+    <>
+      <text
+        x={paddingX}
+        y={svgHeight - 4}
+        fill="#cbd5e1"
+        paintOrder="stroke"
+        stroke="rgba(2, 6, 23, 0.85)"
+        strokeWidth="2.5"
+        fontSize="10"
+        fontFamily="monospace"
+      >
+        {formatAxisKm(viewStartKm)}
+      </text>
+      <text
+        x={toSvgX(viewStartKm + viewSpanKm * 0.33)}
+        y={svgHeight - 4}
+        fill="#cbd5e1"
+        paintOrder="stroke"
+        stroke="rgba(2, 6, 23, 0.85)"
+        strokeWidth="2.5"
+        fontSize="10"
+        textAnchor="middle"
+        fontFamily="monospace"
+      >
+        {(viewStartKm + viewSpanKm * 0.33).toFixed(1)} km
+      </text>
+      <text
+        x={toSvgX(viewStartKm + viewSpanKm * 0.67)}
+        y={svgHeight - 4}
+        fill="#cbd5e1"
+        paintOrder="stroke"
+        stroke="rgba(2, 6, 23, 0.85)"
+        strokeWidth="2.5"
+        fontSize="10"
+        textAnchor="middle"
+        fontFamily="monospace"
+      >
+        {(viewStartKm + viewSpanKm * 0.67).toFixed(1)} km
+      </text>
+      <text
+        x={svgWidth - paddingX}
+        y={svgHeight - 4}
+        fill="#fde047"
+        paintOrder="stroke"
+        stroke="rgba(2, 6, 23, 0.85)"
+        strokeWidth="2.5"
+        fontSize="10"
+        textAnchor="end"
+        fontFamily="monospace"
+      >
+        {viewEndKm.toFixed(1)} km
+      </text>
+    </>
+  );
+});
 
 interface ElevationMapProps {
   playerRider: RiderState;
@@ -242,8 +507,6 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
     };
   }, [hoveredKm, currentRoute]);
 
-  const formatAxisKm = (km: number) => (km <= 0.01 ? '0 km' : `${km.toFixed(1)} km`);
-
   return (
     <div
       data-testid="elevation-profile-container"
@@ -272,78 +535,23 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
           onMouseLeave={() => setHoveredKm(null)}
           onClick={() => setIsZoomed((prev) => !prev)}
         >
-          <defs>
-            <linearGradient
-              id="profileFillSpectrum"
-              gradientUnits="userSpaceOnUse"
-              x1={paddingX}
-              y1="0"
-              x2={svgWidth - paddingX}
-              y2="0"
-            >
-              {gradientStops.map((stop, idx) => (
-                <stop
-                  key={`f-${idx}`}
-                  offset={`${stop.offsetPercent}%`}
-                  stopColor={stop.color}
-                  stopOpacity="0.48"
-                />
-              ))}
-            </linearGradient>
-
-            <linearGradient id="profileVerticalFade" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#020617" stopOpacity="0" />
-              <stop offset="85%" stopColor="#020617" stopOpacity="0.18" />
-              <stop offset="100%" stopColor="#020617" stopOpacity="0.38" />
-            </linearGradient>
-
-            <linearGradient
-              id="profileStrokeSpectrum"
-              gradientUnits="userSpaceOnUse"
-              x1={paddingX}
-              y1="0"
-              x2={svgWidth - paddingX}
-              y2="0"
-            >
-              {gradientStops.map((stop, idx) => (
-                <stop
-                  key={`s-${idx}`}
-                  offset={`${stop.offsetPercent}%`}
-                  stopColor={stop.color}
-                />
-              ))}
-            </linearGradient>
-          </defs>
+          <StaticElevationDefs
+            gradientStops={gradientStops}
+            paddingX={paddingX}
+            svgWidth={svgWidth}
+          />
 
           {/* Dynamic elevation grid lines */}
-          {gridElevations.map((ele) => {
-            const y = getSvgY(ele);
-            return (
-              <g key={`grid-${ele}`}>
-                <line
-                  x1={paddingX}
-                  y1={y}
-                  x2={svgWidth - paddingX}
-                  y2={y}
-                  stroke="rgba(148, 163, 184, 0.28)"
-                  strokeDasharray="3 3"
-                />
-                <text
-                  x={paddingX - 5}
-                  y={y + 3.5}
-                  fill="#cbd5e1"
-                  paintOrder="stroke"
-                  stroke="rgba(2, 6, 23, 0.85)"
-                  strokeWidth="2.5"
-                  fontSize="10"
-                  textAnchor="end"
-                  fontFamily="monospace"
-                >
-                  {ele}m
-                </text>
-              </g>
-            );
-          })}
+          <StaticElevationBackdrop
+            gridElevations={gridElevations}
+            paddingX={paddingX}
+            svgWidth={svgWidth}
+            svgHeight={svgHeight}
+            paddingTop={paddingTop}
+            paddingBottom={paddingBottom}
+            minEle={minEle}
+            maxEle={maxEle}
+          />
 
           {/* Visible sector dividers & active sector highlight */}
           {visibleSectors.map((sec) => {
@@ -383,51 +591,17 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             );
           })}
 
-          {/* Gradient-Colored Elevation Area and Stroke with contrast dark halo */}
-          <path d={fillPath} fill="url(#profileFillSpectrum)" />
-          <path d={fillPath} fill="url(#profileVerticalFade)" />
-          <path
-            d={linePath}
-            fill="none"
-            stroke="rgba(2, 6, 23, 0.72)"
-            strokeWidth="4.4"
-            strokeLinejoin="round"
+          <StaticElevationPathsAndSurface
+            fillPath={fillPath}
+            linePath={linePath}
+            visibleSurfaceSegments={visibleSurfaceSegments}
+            paddingX={paddingX}
+            svgWidth={svgWidth}
+            svgHeight={svgHeight}
+            paddingBottom={paddingBottom}
+            viewStartKm={viewStartKm}
+            viewSpanKm={viewSpanKm}
           />
-          <path d={linePath} fill="none" stroke="url(#profileStrokeSpectrum)" strokeWidth="2.6" strokeLinejoin="round" />
-
-          {/* Profile Baseline & Bottom Road Surface Strip (Pavé Cobbles & Sterrato Gravel) */}
-          <line
-            x1={paddingX}
-            y1={svgHeight - paddingBottom}
-            x2={svgWidth - paddingX}
-            y2={svgHeight - paddingBottom}
-            stroke="rgba(148, 163, 184, 0.45)"
-            strokeWidth="1"
-          />
-          {visibleSurfaceSegments.map((seg, idx) => {
-            const rawX1 = getSvgX(seg.startKm);
-            const rawX2 = getSvgX(seg.endKm);
-            const width = Math.max(3, rawX2 - rawX1);
-            const x = Math.max(paddingX, Math.min(svgWidth - paddingX - width, rawX1));
-            const surfaceStyle = ROAD_SURFACE_STRIP_STYLE[seg.roadType];
-            return (
-              <rect
-                key={`surface-strip-${seg.roadType}-${idx}`}
-                data-testid={`elevation-surface-${seg.roadType}`}
-                x={x}
-                y={svgHeight - paddingBottom + 1.5}
-                width={width}
-                height={5}
-                fill={surfaceStyle.stripColor}
-                stroke="#070B14"
-                strokeWidth="0.6"
-              >
-                <title>
-                  {`${surfaceStyle.label}: ${seg.originalStartKm.toFixed(1)}–${seg.originalEndKm.toFixed(1)} km`}
-                </title>
-              </rect>
-            );
-          })}
 
           {/* Finish Line (only when finish falls in visible range) */}
           {totalKm >= viewStartKm - 0.01 && totalKm <= viewEndKm + 0.01 && (() => {
@@ -651,57 +825,14 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             })}
 
           {/* Dynamic Axis Labels */}
-          <text
-            x={paddingX}
-            y={svgHeight - 4}
-            fill="#cbd5e1"
-            paintOrder="stroke"
-            stroke="rgba(2, 6, 23, 0.85)"
-            strokeWidth="2.5"
-            fontSize="10"
-            fontFamily="monospace"
-          >
-            {formatAxisKm(viewStartKm)}
-          </text>
-          <text
-            x={getSvgX(viewStartKm + viewSpanKm * 0.33)}
-            y={svgHeight - 4}
-            fill="#cbd5e1"
-            paintOrder="stroke"
-            stroke="rgba(2, 6, 23, 0.85)"
-            strokeWidth="2.5"
-            fontSize="10"
-            textAnchor="middle"
-            fontFamily="monospace"
-          >
-            {(viewStartKm + viewSpanKm * 0.33).toFixed(1)} km
-          </text>
-          <text
-            x={getSvgX(viewStartKm + viewSpanKm * 0.67)}
-            y={svgHeight - 4}
-            fill="#cbd5e1"
-            paintOrder="stroke"
-            stroke="rgba(2, 6, 23, 0.85)"
-            strokeWidth="2.5"
-            fontSize="10"
-            textAnchor="middle"
-            fontFamily="monospace"
-          >
-            {(viewStartKm + viewSpanKm * 0.67).toFixed(1)} km
-          </text>
-          <text
-            x={svgWidth - paddingX}
-            y={svgHeight - 4}
-            fill="#fde047"
-            paintOrder="stroke"
-            stroke="rgba(2, 6, 23, 0.85)"
-            strokeWidth="2.5"
-            fontSize="10"
-            textAnchor="end"
-            fontFamily="monospace"
-          >
-            {viewEndKm.toFixed(1)} km
-          </text>
+          <StaticElevationAxisLabels
+            paddingX={paddingX}
+            svgWidth={svgWidth}
+            svgHeight={svgHeight}
+            viewStartKm={viewStartKm}
+            viewEndKm={viewEndKm}
+            viewSpanKm={viewSpanKm}
+          />
         </svg>
 
         {/* Compact Zoom / Gradient & Surface Key Corner Overlay (hidden by default, fades in on hover) */}

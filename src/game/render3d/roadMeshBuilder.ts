@@ -4548,7 +4548,7 @@ export function buildCourseRoadMeshes(
     `${course.id} ${course.name} ${course.description ?? ''}`
   );
   const isAridShoulder =
-    climateEst.meanAridityIndex < 16 || biomeId === 'arid' || biomeId === 'desert' || isAustralia;
+    climateEst.meanAridityIndex < 22 || biomeId === 'arid' || biomeId === 'desert' || isAustralia;
   const isSunlitRoadBiome =
     isAridShoulder || biomeId === 'mediterranean' || biomeId === 'tuscany';
   const tarmacTex = createTarmacTexture(isSunlitRoadBiome);

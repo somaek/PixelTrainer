@@ -176,6 +176,11 @@ export interface Scene3DProfilerSnapshot {
   cameraMode: CameraMode3D;
   graphicsPreset: GraphicsPresetTier;
   pixelRatio: number;
+  pass3Overlaps: number;
+  pass4bCorrections: number;
+  pass4bCapHits: number;
+  maxLatJumpM: number;
+  maxLongJumpM: number;
 }
 
 const HELICOPTER_FOG_SCALE = 1.15;
@@ -454,6 +459,11 @@ export class ThreeSceneRenderer {
   private profTriangles = 0;
   private profGeometries = 0;
   private profTextures = 0;
+  private profPass3Overlaps = 0;
+  private profPass4bCorrections = 0;
+  private profPass4bCapHits = 0;
+  private profMaxLatJumpM = 0;
+  private profMaxLongJumpM = 0;
 
   constructor() {
     installAtmosphericBeerLambertFogChunk();
@@ -726,6 +736,11 @@ export class ThreeSceneRenderer {
     this.profTriangles = 0;
     this.profGeometries = 0;
     this.profTextures = 0;
+    this.profPass3Overlaps = 0;
+    this.profPass4bCorrections = 0;
+    this.profPass4bCapHits = 0;
+    this.profMaxLatJumpM = 0;
+    this.profMaxLongJumpM = 0;
   }
 
   public getProfilerSnapshot(): Scene3DProfilerSnapshot | null {
@@ -778,6 +793,11 @@ export class ThreeSceneRenderer {
       cameraMode: this.cameraRig.getEffectiveMode(),
       graphicsPreset: this.graphicsPreset,
       pixelRatio,
+      pass3Overlaps: this.profPass3Overlaps,
+      pass4bCorrections: this.profPass4bCorrections,
+      pass4bCapHits: this.profPass4bCapHits,
+      maxLatJumpM: this.profMaxLatJumpM,
+      maxLongJumpM: this.profMaxLongJumpM,
     };
   }
 
@@ -1583,6 +1603,11 @@ export class ThreeSceneRenderer {
       this.profTriangles = info.render.triangles;
       this.profGeometries = info.memory.geometries;
       this.profTextures = info.memory.textures;
+      this.profPass3Overlaps = this.pelotonTimings.pass3Overlaps ?? 0;
+      this.profPass4bCorrections = this.pelotonTimings.pass4bCorrections ?? 0;
+      this.profPass4bCapHits = this.pelotonTimings.pass4bCapHits ?? 0;
+      this.profMaxLatJumpM = this.pelotonTimings.maxLatJumpM ?? 0;
+      this.profMaxLongJumpM = this.pelotonTimings.maxLongJumpM ?? 0;
     } else {
       this.updateRoadChunkVisibility(false);
       if (this.terrain && this.terrainReady) {

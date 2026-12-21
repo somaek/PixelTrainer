@@ -899,6 +899,7 @@ export default function App() {
   const weather3DModeRef = useRef<WeatherMode3D>('live');
   const show3DNameTagsRef = useRef<boolean>(true);
   const camera3DModeRef = useRef<CameraMode3D>('chase');
+  const finishLineLookBackActiveRef = useRef<boolean>(false);
   const show3DDraftConeRef = useRef<boolean>(false);
   const [pacelineDebugEnabled, setPacelineDebugEnabled] = useState<boolean>(false);
   const pacelineDebugEnabledRef = useRef<boolean>(false);
@@ -2688,6 +2689,8 @@ export default function App() {
       postFinishAutoSpeedRef.current = createInitialPostFinishAutoSpeedState();
       postFinishAutoFastForwardActiveRef.current = false;
       setPostFinishAutoFastForwardActive(false);
+      finishLineLookBackActiveRef.current = false;
+      threeRendererRef.current?.setLookBack(false);
       player.isTrainerControlled = isTrainerConnected;
       player.controlMode = 'tactical';
       player.realTrainerWatts = isTrainerConnected
@@ -3760,6 +3763,11 @@ export default function App() {
 
   const handleFocusRiderCamera = useCallback((riderId: string) => {
     soundManager.playClick();
+    const targetRider = simRef.current.riders.find((r) => r.id === riderId);
+    if (finishLineLookBackActiveRef.current && targetRider && !targetRider.hasFinished) {
+      finishLineLookBackActiveRef.current = false;
+      threeRendererRef.current?.setLookBack(false);
+    }
     setSelectedRiderId(riderId);
   }, []);
 
@@ -7860,6 +7868,10 @@ export default function App() {
         e.preventDefault();
         const renderer3D = threeRendererRef.current;
         if (renderer3D) {
+          if (finishLineLookBackActiveRef.current) {
+            finishLineLookBackActiveRef.current = false;
+            renderer3D.setLookBack(false);
+          }
           const result = renderer3D.cycleCameraMode(e.shiftKey ? -1 : 1);
           camera3DModeRef.current = result.mode;
           showCornerToast(result.toastLabel, 2200);
@@ -7939,7 +7951,7 @@ export default function App() {
 
     const handleKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'ArrowDown' || e.code === 'ArrowDown') {
-        threeRendererRef.current?.setLookBack(false);
+        threeRendererRef.current?.setLookBack(finishLineLookBackActiveRef.current);
       }
       if (e.code === 'KeyB' || e.key === 'b' || e.key === 'B') {
         resetManualBrakeState(manualBrakeStateRef.current);
@@ -7947,7 +7959,7 @@ export default function App() {
     };
 
     const clearHeldInputs = () => {
-      threeRendererRef.current?.setLookBack(false);
+      threeRendererRef.current?.setLookBack(finishLineLookBackActiveRef.current);
       resetManualBrakeState(manualBrakeStateRef.current);
     };
 
@@ -10081,6 +10093,11 @@ export default function App() {
             }
           }
 
+          if (newlyFinishedInTick.some((r) => r.isPlayer)) {
+            finishLineLookBackActiveRef.current = true;
+            threeRendererRef.current?.setLookBack(true);
+          }
+
           if (!isGroupRideNow && newlyFinishedInTick.length > 0) {
             const stageFinishMeta = resolveStageFinishPoints(liveRoute);
             const isFlatSprint = isDesignatedFlatSprintStage(
@@ -10366,6 +10383,7 @@ export default function App() {
       renderer3D.setHudVisible(hudVisibleRef.current && gameStateRef.current !== 'title');
       renderer3D.setOverlayTagsVisible(show3DNameTagsRef.current);
       renderer3D.setCameraMode(camera3DModeRef.current);
+      finishLineLookBackActiveRef.current = false;
       renderer3D.setLookBack(false);
       renderer3D.setDraftVisualizerEnabled(show3DDraftConeRef.current);
       renderer3D.setPacelineDebugEnabled(pacelineDebugEnabledRef.current);

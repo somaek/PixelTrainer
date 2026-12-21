@@ -1538,6 +1538,16 @@ test('Geographic treeline, subalpine taper, aspen & 18-tri midground silhouette 
       },
     ],
     gpxTrackPoints: coPts,
+    gpxProfile: {
+      smoothingWindowMeters: 50,
+      sampleStepMeters: 25,
+      points: coPts.map((pt, i) => ({
+        distanceKm: i * 0.025,
+        rawElevationM: pt.ele ?? 2620,
+        smoothedElevationM: pt.ele ?? 2620,
+        gradient: 0.04,
+      })),
+    },
   };
 
   const coSpline = new CourseSpline3D(coCourse);
@@ -2371,22 +2381,40 @@ test('Terrain3D.waitForBakeBudget skips >16ms high-load frames, cancels pending 
       `expected compositeTilesOntoChunkCanvasAsync to yield every <=2 filtered tiles (tiles=${compRes.drawnTiles}, yields=${idleYields})`
     );
 
-    // 4. applyGhostRoadMaskToNearCanvasAsync reads/writes per-16x16 blocks (never 512x512) and yields on expired slice
+    // 4. applyGhostRoadMaskToNearCanvasAsync uses pure 2D path stroking (ZERO getImageData/putImageData) and yields on expired slice
     const roadChunk = internal.nearChunksList.find((c) => c.hasRoadNearby);
     assert.ok(roadChunk !== undefined, 'expected a road-adjacent near chunk');
-    let maxReadBlockW = 0;
-    let maxReadBlockH = 0;
-    let readBlocks = 0;
-    let putBlocks = 0;
+    let getImageDataCalls = 0;
+    let putImageDataCalls = 0;
+    let strokeCalls = 0;
+    let lineToCalls = 0;
     const maskCtx = {
-      getImageData: (_x: number, _y: number, w: number, h: number) => {
-        readBlocks++;
-        if (w > maxReadBlockW) maxReadBlockW = w;
-        if (h > maxReadBlockH) maxReadBlockH = h;
-        return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+      globalCompositeOperation: 'source-over',
+      globalAlpha: 1,
+      lineCap: 'butt',
+      lineJoin: 'miter',
+      lineWidth: 1,
+      strokeStyle: '',
+      fillStyle: '',
+      save: () => {},
+      restore: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {
+        lineToCalls++;
+      },
+      arc: () => {},
+      stroke: () => {
+        strokeCalls++;
+      },
+      fill: () => {},
+      getImageData: () => {
+        getImageDataCalls++;
+        throw new Error('getImageData must not be called in applyGhostRoadMaskToNearCanvasAsync');
       },
       putImageData: () => {
-        putBlocks++;
+        putImageDataCalls++;
+        throw new Error('putImageData must not be called in applyGhostRoadMaskToNearCanvasAsync');
       },
     };
     idleYields = 0;
@@ -2404,12 +2432,40 @@ test('Terrain3D.waitForBakeBudget skips >16ms high-load frames, cancels pending 
       )
     );
     assert.ok(maskRes !== null);
-    assert.ok(readBlocks > 0 && putBlocks > 0, 'expected road-adjacent blocks to be masked');
-    assert.ok(
-      maxReadBlockW <= 16 && maxReadBlockH <= 16,
-      `expected per-block <=16x16 getImageData instead of full 512x512, got ${maxReadBlockW}x${maxReadBlockH}`
-    );
+    assert.equal(getImageDataCalls, 0, 'expected zero getImageData calls in ghost-road mask');
+    assert.equal(putImageDataCalls, 0, 'expected zero putImageData calls in ghost-road mask');
+    assert.ok(strokeCalls > 0 && lineToCalls > 0, 'expected road-adjacent segments to be vector-stroked');
     assert.ok(idleYields >= 1, 'expected ghost-road mask to yield when slice is expired');
+
+    // 5. Timed-out zero-idle callback during active rendering must yield instead of forcing a bake slice
+    terrain.updateVisibility(cam);
+    terrain.recordFrameDurationMs(8.0);
+    let timeoutResolvedSlice: { startMs: number; deadlineMs: number; budgetMs: number } | null | undefined;
+    const timeoutWaitPromise = internal
+      .waitForBakeBudget(internal.bakeSessionToken, false)
+      .then((s) => {
+        timeoutResolvedSlice = s;
+        return s;
+      });
+    assert.equal(pendingIdle.size, 1);
+    const [tIdleId, tIdleCb] = [...pendingIdle.entries()][0];
+    pendingIdle.delete(tIdleId);
+    tIdleCb({ didTimeout: true, timeRemaining: () => 0 });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(timeoutResolvedSlice, undefined, 'expected timed-out zero-idle callback to yield');
+    assert.equal(pendingRaf.size, 1, 'expected timed-out zero-idle callback to defer to next frame');
+
+    const [tRafId, tRafCb] = [...pendingRaf.entries()][0];
+    pendingRaf.delete(tRafId);
+    tRafCb();
+    await Promise.resolve();
+    await Promise.resolve();
+    const [tIdle2Id, tIdle2Cb] = [...pendingIdle.entries()][0];
+    pendingIdle.delete(tIdle2Id);
+    tIdle2Cb({ didTimeout: false, timeRemaining: () => 10 });
+    const afterYieldSlice = await timeoutWaitPromise;
+    assert.ok(afterYieldSlice !== null && afterYieldSlice.budgetMs <= BAKE_SLICE_MAX_MS);
 
     terrain.dispose();
     assert.equal(pendingIdle.size, 0);

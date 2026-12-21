@@ -67,12 +67,12 @@ const NEAR_DEFAULT = 0.9;
 const NEAR_FIRST_PERSON = 0.45;
 const FAR_DEFAULT = 220000;
 
-// Mode framing constants
-const CHASE_DIST_M = 7.4;
-const CHASE_DESCENT_PULLIN_M = 0.2;
-const CHASE_BASE_HEIGHT_M = 3.45;
-const CHASE_MIN_HEIGHT_M = 3.1;
-const CHASE_SAFE_ROAD_CLEARANCE_M = 1.25;
+// Mode framing constants (100% calibrated to previous 140% Chase cam framing)
+const CHASE_DIST_M = 5.29;                    // 7.4 / 1.4
+const CHASE_DESCENT_PULLIN_M = 0.14;          // 0.2 / 1.4
+const CHASE_BASE_HEIGHT_M = 2.64;             // 3.45 / 1.4^0.8
+const CHASE_MIN_HEIGHT_M = 2.37;              // 3.1 / 1.4^0.8
+const CHASE_SAFE_ROAD_CLEARANCE_M = 1.06;     // 1.25 / sqrt(1.4)
 const CHASE_LOOKAHEAD_M = 28.0;
 const CHASE_BASE_PITCH_DOWN_RAD = 0.145;      // ~8.3 deg down on flat -> racing-game horizon (~64% up screen)
 const CHASE_CLIMB_MAX_PITCH_DOWN_RAD = 0.235; // ~13.5 deg down at +20% -> climbing road VP near top (~87%)

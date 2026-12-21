@@ -92,6 +92,24 @@ const MAX_DRAFT_CANDIDATES = 15;
 const BOT_ERG_PACK_HALF_WIDTH_M = 1.18;
 const BOT_ERG_PACK_AXIS_BIAS_M = 0.15;
 
+// Stabilization & deterministic tie-breaking constants
+const DIST_TIE_EPS_M = 0.05;
+const PASS3_EARLY_EXIT_M = 0.001;
+const PASS4B_HARD_MAX_LAT_VEL_MPS = 3.2;
+const PASS4B_HARD_MAX_LAT_STEP_M = 0.08;
+const BUMPER_ATTACK_RATE_MPS = 1.10;
+const BUMPER_RELEASE_RATE_MPS = 0.55;
+const BUMPER_HOLD_SEC = 0.12;
+const CONTACT_HYSTERESIS_HOLD_SEC = 0.12;
+
+export interface PackPositioningDebugStats3D {
+  pass3Overlaps: number;
+  pass4bCorrections: number;
+  pass4bCapHits: number;
+  maxLatJumpM: number;
+  maxLongJumpM: number;
+}
+
 const ARCHETYPE_CODE_PACELINE = 0;
 const ARCHETYPE_CODE_PELOTON = 1;
 const ARCHETYPE_CODE_EASY_BUNCH = 2;
@@ -136,6 +154,11 @@ export interface PackRiderSpatialState {
   smoothBaseDistM: number;
   visualDistOffsetM: number;
   visualDistM: number;
+  bumperTargetDeltaM: number;
+  bumperHoldTimerSec: number;
+  hardCoreHoldTimerSec: number;
+  sepPushHoldTimerSec: number;
+  prevVisualDistMOut: number;
 
   passTargetId: string | null;
   passSide: -1 | 0 | 1;
@@ -422,6 +445,17 @@ export class PackPositioning3D {
 
   private clockSec = 0;
   private frameCounter = 0;
+  private readonly debugStats: PackPositioningDebugStats3D = {
+    pass3Overlaps: 0,
+    pass4bCorrections: 0,
+    pass4bCapHits: 0,
+    maxLatJumpM: 0,
+    maxLongJumpM: 0,
+  };
+
+  public getDebugStats(): Readonly<PackPositioningDebugStats3D> {
+    return this.debugStats;
+  }
 
   public reset(): void {
     this.stateMap.clear();
@@ -436,6 +470,11 @@ export class PackPositioning3D {
     this.groupCount = 0;
     this.clockSec = 0;
     this.frameCounter = 0;
+    this.debugStats.pass3Overlaps = 0;
+    this.debugStats.pass4bCorrections = 0;
+    this.debugStats.pass4bCapHits = 0;
+    this.debugStats.maxLatJumpM = 0;
+    this.debugStats.maxLongJumpM = 0;
   }
 
   public getPlacement(riderId: string): Readonly<PackRiderPlacement3D> | undefined {
@@ -5502,14 +5541,20 @@ export class PackPositioning3D {
       st.heldLeaderKey = heldKey;
       st.heldWheelOpenGapM = openGap;
       st.hadHardCoreContact = false;
+      st.bumperTargetDeltaM = 0;
+      if (st.bumperHoldTimerSec > 0) st.bumperHoldTimerSec = Math.max(0, st.bumperHoldTimerSec - dt);
+      if (st.hardCoreHoldTimerSec > 0) st.hardCoreHoldTimerSec = Math.max(0, st.hardCoreHoldTimerSec - dt);
+      if (st.sepPushHoldTimerSec > 0) st.sepPushHoldTimerSec = Math.max(0, st.sepPushHoldTimerSec - dt);
     }
 
     // -------------------------------------------------------------------------
     // Pass 3: 3-Iteration Velocity-Capped Solid Elliptical Separation Solver
     // -------------------------------------------------------------------------
+    let pass3ActiveOverlaps = 0;
+    this.sortIndicesByVisualDist(count);
     for (let iter = 0; iter < SEPARATION_PASSES; iter++) {
-      this.sortIndicesByVisualDist(count);
       const isLastIter = iter === SEPARATION_PASSES - 1;
+      let maxIterCorr = 0;
 
       for (let aRank = 0; aRank < count; aRank++) {
         const a = this.activeStates[this.sortedIndices[aRank]]!;
@@ -5517,7 +5562,8 @@ export class PackPositioning3D {
         for (let bRank = aRank + 1; bRank < count; bRank++) {
           const b = this.activeStates[this.sortedIndices[bRank]]!;
           const dDist = b.visualDistM - a.visualDistM;
-          if (dDist >= MIN_LONG_M) break;
+          if (dDist >= MIN_LONG_M + DIST_TIE_EPS_M) break;
+          if (dDist >= MIN_LONG_M) continue;
 
           const isFpPair = a.isFirstPersonFocus || b.isFirstPersonFocus;
           const isNarrowSector =
@@ -5572,8 +5618,10 @@ export class PackPositioning3D {
           const penSoft = Math.max(0, softBufferLat - effectiveSignedSep);
 
           if (penSoft > 0.0005) {
+            if (iter === 0) pass3ActiveOverlaps++;
             // If `a` is a single-file paceline follower actively tucking directly behind `b`
-            // (and not overlapping hubs side-by-side), space them longitudinally instead of shoving `a` sideways!
+            // (and not overlapping hubs side-by-side), accumulate longitudinal relief instead of
+            // mutating `visualDistM` mid-loop (which destabilizes pair ordering).
             const isSingleFileFollowerBehindLeader =
               dDist >= 1.58 &&
               a.archetype === 'paceline' &&
@@ -5588,15 +5636,14 @@ export class PackPositioning3D {
                 a.wheelLockLeaderId === b.riderKey);
             if (isSingleFileFollowerBehindLeader && a.maxNegOffsetM > 0) {
               const neededBack = Math.min(0.32, MIN_LONG_M - dDist + 0.04);
-              a.visualDistOffsetM = clamp(
-                a.visualDistOffsetM - neededBack,
-                -a.maxNegOffsetM,
-                a.maxPosOffsetM
-              );
-              a.visualDistM = a.smoothBaseDistM + a.visualDistOffsetM;
+              if (-neededBack < a.bumperTargetDeltaM) {
+                a.bumperTargetDeltaM = -neededBack;
+              }
+              a.bumperHoldTimerSec = BUMPER_HOLD_SEC;
               continue;
             }
 
+            const isPairNearTied = Math.abs(dDist) < DIST_TIE_EPS_M;
             const aOpenGap =
               a.heldWheelOpenGapM >= 0 && a.heldLeaderKey !== b.riderKey
                 ? a.heldWheelOpenGapM
@@ -5616,7 +5663,9 @@ export class PackPositioning3D {
             const aGluedLeader = a.isProtectedLeaderGlued && !a.effectiveRotatingOff;
             const bGluedLeader = b.isProtectedLeaderGlued && !b.effectiveRotatingOff;
             const bCanStealAWheel =
+              !isPairNearTied &&
               aHoldingWheel &&
+              !bHoldingWheel &&
               !(aTethered && a.teamKey !== b.teamKey) &&
               !(aGluedLeader && a.teamKey !== b.teamKey) &&
               dDist > 0.08 &&
@@ -5801,10 +5850,12 @@ export class PackPositioning3D {
               dir = b.passSide;
             } else if (bHoldingWheel && !aHoldingWheel) {
               dir = b.laneM >= b.corridorCenterM ? 1 : -1;
-            } else if (Math.abs(a.laneM - a.corridorCenterM) > a.corridorHalfSpanM * 0.65) {
+            } else if (aHoldingWheel && !bHoldingWheel) {
+              dir = a.laneM >= a.corridorCenterM ? -1 : 1;
+            } else if (!isPairNearTied && Math.abs(a.laneM - a.corridorCenterM) > a.corridorHalfSpanM * 0.65) {
               dir = a.laneM >= a.corridorCenterM ? -1 : 1;
             } else {
-              dir = (a.seed ^ b.seed) & 1 ? 1 : -1;
+              dir = ((a.seed ^ b.seed) & 1) !== 0 ? (a.seed < b.seed ? 1 : -1) : (a.seed < b.seed ? -1 : 1);
             }
 
             const dutyCfg = PELOTON_POSITIONING_CONFIG.activeDuty;
@@ -5997,12 +6048,17 @@ export class PackPositioning3D {
             const unappliedB = adjDeltaB - (nextB - prevB);
 
             b.laneM = nextB;
-            a.laneM = clamp(nextA - unappliedB, minBoundA, maxBoundA);
+            const finalA = clamp(nextA - unappliedB, minBoundA, maxBoundA);
+            a.laneM = finalA;
+            const corrA = Math.abs(finalA - prevA);
+            const corrB = Math.abs(nextB - prevB);
+            if (corrA > maxIterCorr) maxIterCorr = corrA;
+            if (corrB > maxIterCorr) maxIterCorr = corrB;
           }
 
-          // Final pass emergency longitudinal bumper ONLY on Hard-Core frame/wheel overlap (never in Soft Buffer),
-          // never shoving an actively filtering rider forward, and never shoving an active sprint train,
-          // wheel-surfing sprinter, chase paceline rider, or glued protected leader backwards off their mate's wheel.
+          // Final pass emergency longitudinal bumper ONLY on Hard-Core frame/wheel overlap (never in Soft Buffer).
+          // Accumulate into `bumperTargetDeltaM` so pair order never flips mid-sweep, and apply with
+          // rate-limited attack/release envelopes after the solver loop completes.
           if (isLastIter) {
             const absLatAfter = Math.abs(b.laneM - a.laneM);
             const aProtTrain =
@@ -6017,16 +6073,20 @@ export class PackPositioning3D {
                 b.isActivelyChasing ||
                 b.isProtectedLeaderGlued) &&
               !b.effectiveRotatingOff;
+            const latWindow =
+              a.bumperHoldTimerSec > 0 || b.bumperHoldTimerSec > 0
+                ? hardCoreLat
+                : hardCoreLat - 0.02;
             if (
-              absLatAfter < hardCoreLat - 0.02 &&
+              absLatAfter < latWindow &&
               (a.maxNegOffsetM > 0 || (b.maxPosOffsetM > 0 && b.playerLaneSideDir === 0))
             ) {
               const neededPush = Math.min(0.18, (MIN_LONG_M - dDist) * 0.5);
               if (a.maxNegOffsetM > 0 && !(aProtTrain && !bProtTrain)) {
-                const aMin = Math.min(-a.maxNegOffsetM, a.visualDistOffsetM);
-                const aMax = Math.max(a.maxPosOffsetM, a.visualDistOffsetM);
-                a.visualDistOffsetM = clamp(a.visualDistOffsetM - neededPush, aMin, aMax);
-                a.visualDistM = a.smoothBaseDistM + a.visualDistOffsetM;
+                if (-neededPush < a.bumperTargetDeltaM) {
+                  a.bumperTargetDeltaM = -neededPush;
+                }
+                a.bumperHoldTimerSec = BUMPER_HOLD_SEC;
               }
               if (
                 dDist < 1.5 &&
@@ -6034,16 +6094,48 @@ export class PackPositioning3D {
                 b.playerLaneSideDir === 0 &&
                 !(bProtTrain && !aProtTrain)
               ) {
-                const bMin = Math.min(-b.maxNegOffsetM, b.visualDistOffsetM);
-                const bMax = Math.max(b.maxPosOffsetM, b.visualDistOffsetM);
                 const bPush = aProtTrain && !bProtTrain
                   ? Math.min(0.14, (1.6 - dDist) * 0.35)
                   : Math.min(0.08, (1.5 - dDist) * 0.25);
-                b.visualDistOffsetM = clamp(b.visualDistOffsetM + bPush, bMin, bMax);
-                b.visualDistM = b.smoothBaseDistM + b.visualDistOffsetM;
+                if (bPush > b.bumperTargetDeltaM) {
+                  b.bumperTargetDeltaM = bPush;
+                }
+                b.bumperHoldTimerSec = BUMPER_HOLD_SEC;
               }
             }
           }
+        }
+      }
+      if (!isLastIter && maxIterCorr < PASS3_EARLY_EXIT_M) {
+        break;
+      }
+    }
+
+    // Apply accumulated Pass 3 longitudinal bumper deltas once per frame with rate-limited
+    // attack/release envelopes (zero mid-loop rank flips or hard on/off snapping).
+    const maxBumperAttackStep = Math.min(SEP_MAX_LONG_VEL_MPS, BUMPER_ATTACK_RATE_MPS) * dt;
+    const maxBumperReleaseStep = BUMPER_RELEASE_RATE_MPS * dt;
+    for (let i = 0; i < count; i++) {
+      const st = this.activeStates[i]!;
+      const bDelta = st.bumperTargetDeltaM;
+      if (bDelta !== 0) {
+        const clampedStep = clamp(bDelta, -maxBumperAttackStep, maxBumperAttackStep);
+        const minLongB = Math.min(-st.maxNegOffsetM, st.visualDistOffsetM);
+        const maxLongB = Math.max(st.maxPosOffsetM, st.visualDistOffsetM);
+        st.visualDistOffsetM = clamp(st.visualDistOffsetM + clampedStep, minLongB, maxLongB);
+        st.visualDistM = st.smoothBaseDistM + st.visualDistOffsetM;
+      } else if (st.bumperHoldTimerSec <= 0) {
+        const distDiff = st.targetVisualDistOffsetM - st.visualDistOffsetM;
+        if (Math.abs(distDiff) > 1e-4 && Math.abs(distDiff) > maxBumperReleaseStep * 4) {
+          // Gently bleed residual bumper displacement toward target offset
+          const relStep = clamp(distDiff, -maxBumperReleaseStep, maxBumperReleaseStep);
+          const nextOff = clamp(
+            st.visualDistOffsetM + relStep,
+            Math.min(-st.maxNegOffsetM, st.visualDistOffsetM),
+            Math.max(st.maxPosOffsetM, st.visualDistOffsetM)
+          );
+          st.visualDistOffsetM = nextOff;
+          st.visualDistM = st.smoothBaseDistM + st.visualDistOffsetM;
         }
       }
     }
@@ -6077,8 +6169,9 @@ export class PackPositioning3D {
           maxB
         );
       }
-      if (
-        !st.hadHardCoreContact &&
+      if (st.hadHardCoreContact) {
+        st.hardCoreHoldTimerSec = CONTACT_HYSTERESIS_HOLD_SEC;
+      } else if (
         st.isDraftingOrCruising &&
         Math.abs(st.laneM - st.preSepLaneM) > 1e-4
       ) {
@@ -6216,9 +6309,14 @@ export class PackPositioning3D {
         }
       }
       const calmCfgRender = PELOTON_POSITIONING_CONFIG.calmStability;
-      const wasPushedBySep =
+      const rawWasPushed =
         st.hadHardCoreContact ||
         Math.abs(st.laneM - st.preSepLaneM) > calmCfgRender.softSepWasPushedThresholdM;
+      if (rawWasPushed) {
+        st.sepPushHoldTimerSec = CONTACT_HYSTERESIS_HOLD_SEC;
+      }
+      const wasPushedBySep =
+        rawWasPushed || st.hardCoreHoldTimerSec > 0 || st.sepPushHoldTimerSec > 0;
       const hasRenderLag = Math.abs(st.laneM - st.renderLaneM) > 0.12;
       const isOutsideRenderEnv =
         st.isDraftingOrCruising &&
@@ -6314,6 +6412,7 @@ export class PackPositioning3D {
         let nextRenderLane = st.renderLaneM + st.renderLaneVelMps * dt;
         if ((laneErr > 0 && nextRenderLane > st.laneM) || (laneErr < 0 && nextRenderLane < st.laneM)) {
           nextRenderLane = st.laneM;
+          st.renderLaneVelMps = 0;
         }
         const renderMinB = isNarrowingRender
           ? Math.min(st.minLaneM, st.renderLaneM)
@@ -6342,9 +6441,20 @@ export class PackPositioning3D {
     // swap lanes in opposite directions while overlapping longitudinally, without single-frame snapping.
     for (let k = 1; k < count; k++) {
       const keyIdx = this.sortedIndices[k];
-      const keyDist = this.activeStates[keyIdx]!.placement.visualDistM;
+      const keySt = this.activeStates[keyIdx]!;
+      const keyDist = keySt.placement.visualDistM;
+      const keySeed = keySt.seed;
+      const keyId = keySt.riderKey;
       let j = k - 1;
-      while (j >= 0 && this.activeStates[this.sortedIndices[j]]!.placement.visualDistM > keyDist) {
+      while (j >= 0) {
+        const prevSt = this.activeStates[this.sortedIndices[j]]!;
+        const diff = prevSt.placement.visualDistM - keyDist;
+        if (
+          diff < -DIST_TIE_EPS_M ||
+          (diff <= DIST_TIE_EPS_M && (prevSt.seed !== keySeed ? prevSt.seed < keySeed : prevSt.riderKey <= keyId))
+        ) {
+          break;
+        }
         this.sortedIndices[j + 1] = this.sortedIndices[j];
         j--;
       }
@@ -6352,7 +6462,10 @@ export class PackPositioning3D {
     }
 
     const maxPass4bLatStep = Math.min(0.12, 2.2 * dt);
+    const maxPass4bSevereLatStep = Math.min(PASS4B_HARD_MAX_LAT_STEP_M, PASS4B_HARD_MAX_LAT_VEL_MPS * dt);
     let pass4bRemainingOverlap = false;
+    let pass4bCorrections = 0;
+    let pass4bCapHits = 0;
     for (let iter = 0; iter < 6; iter++) {
       let anyPass4bCorrection = false;
       const relaxAsymmetry = iter >= 2;
@@ -6361,7 +6474,8 @@ export class PackPositioning3D {
         for (let bRank = aRank + 1; bRank < count; bRank++) {
           const b = this.activeStates[this.sortedIndices[bRank]]!;
           const dRenderDist = b.placement.visualDistM - a.placement.visualDistM;
-          if (dRenderDist >= 1.36) break;
+          if (dRenderDist >= 1.36 + DIST_TIE_EPS_M) break;
+          if (dRenderDist >= 1.36) continue;
 
           const reqHardLat = HARD_CORE_LAT_M;
           const dRLane = b.renderLaneM - a.renderLaneM;
@@ -6452,7 +6566,7 @@ export class PackPositioning3D {
             dRenderDist < 1.25 &&
             (Math.abs(b.prePass4bLaneM - a.prePass4bLaneM) < 0.30 || signedSep < 0.30);
           const pairMaxLatStep = isSevereOverlap
-            ? Math.max(maxPass4bLatStep, 0.22)
+            ? Math.max(maxPass4bLatStep, maxPass4bSevereLatStep)
             : maxPass4bLatStep;
 
           const minA = Math.max(
@@ -6483,6 +6597,10 @@ export class PackPositioning3D {
 
           b.renderLaneM = nextB;
           a.renderLaneM = clamp(nextA - unB, minA, maxA);
+          pass4bCorrections++;
+          if (Math.abs(unA) > 1e-4 || Math.abs(unB) > 1e-4) {
+            pass4bCapHits++;
+          }
         }
       }
       pass4bRemainingOverlap = anyPass4bCorrection;
@@ -6497,10 +6615,18 @@ export class PackPositioning3D {
         const keyIdx = this.sortedIndices[k];
         const keySt = this.activeStates[keyIdx]!;
         const keyBase = keySt.smoothBaseDistM + keySt.renderDistOffsetM;
+        const keySeed = keySt.seed;
+        const keyId = keySt.riderKey;
         let j = k - 1;
         while (j >= 0) {
           const prevSt = this.activeStates[this.sortedIndices[j]]!;
-          if (prevSt.smoothBaseDistM + prevSt.renderDistOffsetM <= keyBase) break;
+          const diff = prevSt.smoothBaseDistM + prevSt.renderDistOffsetM - keyBase;
+          if (
+            diff < -DIST_TIE_EPS_M ||
+            (diff <= DIST_TIE_EPS_M && (prevSt.seed !== keySeed ? prevSt.seed < keySeed : prevSt.riderKey <= keyId))
+          ) {
+            break;
+          }
           this.sortedIndices[j + 1] = this.sortedIndices[j];
           j--;
         }
@@ -6513,7 +6639,8 @@ export class PackPositioning3D {
           const b = this.activeStates[this.sortedIndices[bRank]]!;
           const bBase = b.smoothBaseDistM + b.renderDistOffsetM;
           const dBaseDist = bBase - aBase;
-          if (dBaseDist >= 1.32) break;
+          if (dBaseDist >= 1.32 + DIST_TIE_EPS_M) break;
+          if (dBaseDist >= 1.32) continue;
           if (Math.abs(b.renderLaneM - a.renderLaneM) >= HARD_CORE_LAT_M - 0.04) continue;
 
           const curPairGap = (bBase + b.targetDistReliefM) - (aBase + a.targetDistReliefM);
@@ -6558,9 +6685,19 @@ export class PackPositioning3D {
       st.placement.visualDistM = st.smoothBaseDistM + st.renderDistOffsetM + st.renderDistReliefM;
     }
 
+    let maxLatJumpM = 0;
+    let maxLongJumpM = 0;
     for (let i = 0; i < count; i++) {
       const st = this.activeStates[i]!;
       const renderVisualDistM = st.placement.visualDistM;
+      const latJump = Math.abs(st.renderLaneM - st.prevRenderLaneM);
+      if (latJump > maxLatJumpM) maxLatJumpM = latJump;
+      if (this.frameCounter > 1 && Number.isFinite(st.prevVisualDistMOut)) {
+        const expectedMove = Math.max(0, st.speedMps) * dt;
+        const longJump = Math.abs(renderVisualDistM - st.prevVisualDistMOut - expectedMove);
+        if (longJump > maxLongJumpM) maxLongJumpM = longJump;
+      }
+      st.prevVisualDistMOut = renderVisualDistM;
       const speedBlend = clamp(st.speedMps / 2.0, 0, 1);
       const deadbandedLaneVel = applySteerVelocityDeadband(st.renderLaneVelMps);
       const targetSteerYaw = clamp(
@@ -6593,6 +6730,11 @@ export class PackPositioning3D {
         st.tetherReleasedMateId = null;
       }
     }
+    this.debugStats.pass3Overlaps = pass3ActiveOverlaps;
+    this.debugStats.pass4bCorrections = pass4bCorrections;
+    this.debugStats.pass4bCapHits = pass4bCapHits;
+    this.debugStats.maxLatJumpM = maxLatJumpM;
+    this.debugStats.maxLongJumpM = maxLongJumpM;
   }
 
   /**
@@ -6896,6 +7038,11 @@ export class PackPositioning3D {
         smoothBaseDistM: initialDistM,
         visualDistOffsetM: 0,
         visualDistM: initialDistM,
+        bumperTargetDeltaM: 0,
+        bumperHoldTimerSec: 0,
+        hardCoreHoldTimerSec: 0,
+        sepPushHoldTimerSec: 0,
+        prevVisualDistMOut: initialDistM,
 
         passTargetId: null,
         passSide: 0,
@@ -7113,8 +7260,8 @@ export class PackPositioning3D {
 
   private baseDistPrecedes(a: PackRiderSpatialState, b: PackRiderSpatialState): boolean {
     const dDiff = a.smoothBaseDistM - b.smoothBaseDistM;
-    if (Math.abs(dDiff) > 1e-6) return dDiff > 0; // true if a should be AFTER b (larger dist comes later)
-    // Exact distance tie-breaker: put pullers / lower groupPosition at higher rank (after non-pullers)
+    if (Math.abs(dDiff) > DIST_TIE_EPS_M) return dDiff > 0; // true if a should be AFTER b (larger dist comes later)
+    // Deterministic tie-breaker within 5 cm to stop frame-to-frame pair flipping
     if (a.isPulling !== b.isPulling) return a.isPulling;
     if (a.groupPosition !== b.groupPosition && (a.groupPosition > 0 || b.groupPosition > 0)) {
       if (a.groupPosition > 0 && b.groupPosition > 0) {
@@ -7122,7 +7269,8 @@ export class PackPositioning3D {
       }
       return a.groupPosition > 0;
     }
-    return a.seed > b.seed;
+    if (a.seed !== b.seed) return a.seed > b.seed;
+    return a.riderKey > b.riderKey;
   }
 
   private sortIndicesByBaseDist(count: number): void {
@@ -7145,9 +7293,20 @@ export class PackPositioning3D {
     const states = this.activeStates;
     for (let i = 1; i < count; i++) {
       const keyIdx = indices[i];
-      const keyDist = states[keyIdx]!.visualDistM;
+      const keySt = states[keyIdx]!;
+      const keyDist = keySt.visualDistM;
+      const keySeed = keySt.seed;
+      const keyId = keySt.riderKey;
       let j = i - 1;
-      while (j >= 0 && states[indices[j]]!.visualDistM > keyDist) {
+      while (j >= 0) {
+        const prevSt = states[indices[j]]!;
+        const diff = prevSt.visualDistM - keyDist;
+        if (
+          diff < -DIST_TIE_EPS_M ||
+          (diff <= DIST_TIE_EPS_M && (prevSt.seed !== keySeed ? prevSt.seed < keySeed : prevSt.riderKey <= keyId))
+        ) {
+          break;
+        }
         indices[j + 1] = indices[j];
         j--;
       }

@@ -135,6 +135,11 @@ export interface PelotonUpdateTimings3D {
   tier0Count?: number;
   tier1Count?: number;
   tier2Count?: number;
+  pass3Overlaps?: number;
+  pass4bCorrections?: number;
+  pass4bCapHits?: number;
+  maxLatJumpM?: number;
+  maxLongJumpM?: number;
 }
 
 /**
@@ -1817,6 +1822,12 @@ export class PelotonRenderer3D {
     const tPelotonStart = timingsOut ? performance.now() : 0;
     if (timingsOut) {
       timingsOut.packMs = tPelotonStart - tPackStart;
+      const pStats = this.packPositioning.getDebugStats();
+      timingsOut.pass3Overlaps = pStats.pass3Overlaps;
+      timingsOut.pass4bCorrections = pStats.pass4bCorrections;
+      timingsOut.pass4bCapHits = pStats.pass4bCapHits;
+      timingsOut.maxLatJumpM = pStats.maxLatJumpM;
+      timingsOut.maxLongJumpM = pStats.maxLongJumpM;
     }
 
     const count = Math.min(riders.length, this.bikeFrameMesh.instanceMatrix.count);

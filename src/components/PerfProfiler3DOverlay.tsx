@@ -130,6 +130,35 @@ export const PerfProfiler3DOverlay: React.FC<PerfProfiler3DOverlayProps> = ({
               <span>{formatMs(snap.hud2dMs)}ms</span>
             </div>
           </div>
+
+          <div className="border-t border-white/10 pt-1 mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9.5px]">
+            <div className="flex justify-between">
+              <span className="text-slate-400">p3 ovlp</span>
+              <span>{snap.pass3Overlaps}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">p4b / cap</span>
+              <span>
+                {snap.pass4bCorrections}
+                <span className="text-slate-500">/</span>
+                <span className={snap.pass4bCapHits > 0 ? 'text-amber-300' : ''}>
+                  {snap.pass4bCapHits}
+                </span>
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Δlat max</span>
+              <span className={snap.maxLatJumpM > 0.08 ? 'text-rose-300' : ''}>
+                {snap.maxLatJumpM.toFixed(3)}m
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Δlon max</span>
+              <span className={snap.maxLongJumpM > 0.12 ? 'text-rose-300' : ''}>
+                {snap.maxLongJumpM.toFixed(3)}m
+              </span>
+            </div>
+          </div>
         </div>
       )}
     </div>

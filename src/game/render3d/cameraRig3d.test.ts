@@ -398,7 +398,7 @@ test('Chase camera centers horizontally on the selected rider across lane change
   );
 });
 
-test('Default chase camera sits moderately closer (~7.0m behind rider) on flat terrain', () => {
+test('Default chase camera sits at calibrated 100% framing (~5.29m behind rider) on flat terrain', () => {
   const spline = new CourseSpline3D(makeConstantGradeCourse(0));
   const rig = new CameraRig3D();
   const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.5, 16000);
@@ -414,8 +414,8 @@ test('Default chase camera sits moderately closer (~7.0m behind rider) on flat t
     camera.position.z - frame.position.z
   );
   assert.ok(
-    horizDist >= 6.5 && horizDist <= 7.5,
-    `Default chase camera horizontal distance should be ~7.0m (got ${horizDist.toFixed(2)}m)`
+    horizDist >= 5.0 && horizDist <= 5.6,
+    `Default chase camera horizontal distance should be ~5.29m (got ${horizDist.toFixed(2)}m)`
   );
 });
 
@@ -435,7 +435,7 @@ test('Chase and First-Person dynamic FOV and Chase height drop scale smoothly wi
   const spline = new CourseSpline3D(makeConstantGradeCourse(0));
   const frame = createRoadFrame3D();
 
-  // Chase mode: base FOV 56 -> 72, elevated height 3.45m -> 3.10m
+  // Chase mode: base FOV 56 -> 72, elevated height 2.64m -> 2.37m
   const chaseRig = new CameraRig3D();
   const chaseCam = new THREE.PerspectiveCamera(56, 16 / 9, 0.5, 16000);
   chaseRig.setMode('chase');
@@ -445,16 +445,16 @@ test('Chase and First-Person dynamic FOV and Chase height drop scale smoothly wi
   spline.sampleRoadFrame(distM, 0, frame);
   const slowHeight = chaseCam.position.y - (frame.position.y + 0.12);
   assert.equal(chaseCam.fov, 56);
-  assert.ok(Math.abs(slowHeight - 3.45) < 0.02, `slow chase height should be 3.45m (got ${slowHeight.toFixed(3)})`);
+  assert.ok(Math.abs(slowHeight - 2.64) < 0.02, `slow chase height should be 2.64m (got ${slowHeight.toFixed(3)})`);
 
   // Steady flat speed -> position Y should have zero micro-vibration across frames
   chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 25 });
   assert.ok(
-    Math.abs(chaseCam.position.y - (frame.position.y + 0.12 + 3.45)) < 0.01,
+    Math.abs(chaseCam.position.y - (frame.position.y + 0.12 + 2.64)) < 0.01,
     'road micro-vibration must remain disabled'
   );
 
-  // Accelerate to 80 km/h over 2.5 seconds -> FOV approaches 72, height drops to 3.10m
+  // Accelerate to 80 km/h over 2.5 seconds -> FOV approaches 72, height drops to 2.37m
   for (let f = 0; f < 150; f++) {
     distM += 0.25;
     chaseRig.update(chaseCam, { ...makeParams(spline, distM), speedKmh: 80 });
@@ -462,7 +462,7 @@ test('Chase and First-Person dynamic FOV and Chase height drop scale smoothly wi
   spline.sampleRoadFrame(distM, 0, frame);
   const fastHeight = chaseCam.position.y - (frame.position.y + 0.12);
   assert.ok(Math.abs(chaseCam.fov - 72) < 0.05, `high-speed chase FOV should converge to 72 (got ${chaseCam.fov.toFixed(2)})`);
-  assert.ok(Math.abs(fastHeight - 3.10) < 0.02, `high-speed chase height should drop to 3.10m (got ${fastHeight.toFixed(3)})`);
+  assert.ok(Math.abs(fastHeight - 2.37) < 0.02, `high-speed chase height should drop to 2.37m (got ${fastHeight.toFixed(3)})`);
 
   // First-Person mode: base FOV 68 -> 86
   const fpRig = new CameraRig3D();

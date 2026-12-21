@@ -8698,7 +8698,13 @@ export function pickClearLaneOffset(
 
   const currentTarget = rider.pacelineLaneTargetM;
   if (currentTarget !== undefined) {
-    const matchedCurrent = candidateLanesM.find((c) => Math.abs(c - currentTarget) <= 0.12);
+    let matchedCurrent: number | undefined;
+    for (let i = 0; i < candidateLanesM.length; i++) {
+      if (Math.abs(candidateLanesM[i] - currentTarget) <= 0.12) {
+        matchedCurrent = candidateLanesM[i];
+        break;
+      }
+    }
     if (
       matchedCurrent !== undefined &&
       !isLaneOccupied(rider, matchedCurrent, nearbyRiders, behindClearance, aheadClearance, laneHalfWidthM)
@@ -8809,6 +8815,10 @@ export function pickPlayerSideLaneOffset(
   return pickClearLaneOffset(rider, candidates, collisionPeers, 1.45, 1.95, 0.44);
 }
 
+const _tacticalActiveSorted: RiderState[] = [];
+const _tacticalLocalPeers: RiderState[] = [];
+const _tacticalCandidates: number[] = [];
+
 export function updateTacticalLanes(
   allRiders: RiderState[],
   groups: PelotonGroup[]
@@ -8824,31 +8834,36 @@ export function updateTacticalLanes(
     groupPaceByIdx[gIdx] = getActiveGroupPaceMps(g, gRiders, g.avgSpeed || 10.0);
   }
 
-  // Pre-filter active riders sorted by distance ascending so ±6m localPeers queries are O(window)
-  const activeSorted: RiderState[] = [];
+  // Pre-filter active riders sorted by distance ascending with deterministic tie-breaking
+  _tacticalActiveSorted.length = 0;
   for (let i = 0; i < n; i++) {
     const r = allRiders[i];
-    if (!r.hasFinished) activeSorted.push(r);
+    if (!r.hasFinished) _tacticalActiveSorted.push(r);
   }
-  activeSorted.sort((a, b) => a.distance - b.distance);
+  _tacticalActiveSorted.sort((a, b) => {
+    const dDiff = a.distance - b.distance;
+    if (Math.abs(dDiff) > 0.05) return dDiff;
+    if (a.bib !== b.bib) return a.bib - b.bib;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  });
 
   const getLocalPeersWithin6m = (rider: RiderState): RiderState[] => {
     const minD = rider.distance - 6.0;
     const maxD = rider.distance + 6.0;
     let lo = 0;
-    let hi = activeSorted.length;
+    let hi = _tacticalActiveSorted.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      if (activeSorted[mid].distance < minD) lo = mid + 1;
+      if (_tacticalActiveSorted[mid].distance < minD) lo = mid + 1;
       else hi = mid;
     }
-    const peers: RiderState[] = [];
-    for (let k = lo; k < activeSorted.length; k++) {
-      const cand = activeSorted[k];
+    _tacticalLocalPeers.length = 0;
+    for (let k = lo; k < _tacticalActiveSorted.length; k++) {
+      const cand = _tacticalActiveSorted[k];
       if (cand.distance > maxD) break;
-      if (cand.id !== rider.id) peers.push(cand);
+      if (cand.id !== rider.id) _tacticalLocalPeers.push(cand);
     }
-    return peers;
+    return _tacticalLocalPeers;
   };
 
   for (const rider of allRiders) {
@@ -9202,13 +9217,18 @@ export function updateTacticalLanes(
               minAheadMeters: 0.25,
             })
           : undefined;
-      const leaderPullingDomsAhead =
-        !targetProtectDom && rider.targetRole === 'draft'
-          ? getActiveTeamPullingDomsInGroup(rider, myGroupRiders)
-              .filter((m) => m.distance > rider.distance + 0.25)
-              .sort((a, b) => a.distance - b.distance)
-          : [];
-      const targetPullingDom = targetProtectDom ?? leaderPullingDomsAhead[0];
+      let targetPullingDom = targetProtectDom;
+      if (!targetPullingDom && rider.targetRole === 'draft') {
+        const pullingDoms = getActiveTeamPullingDomsInGroup(rider, myGroupRiders);
+        let bestDist = Infinity;
+        for (let k = 0; k < pullingDoms.length; k++) {
+          const m = pullingDoms[k];
+          if (m.distance > rider.distance + 0.25 && m.distance < bestDist) {
+            bestDist = m.distance;
+            targetPullingDom = m;
+          }
+        }
+      }
 
       if (rider.targetRole === 'recover' || rider.isPullOrderRecovering) {
         if (desiredLane >= 0.78 && isLaneOccupied(rider, desiredLane, localPeers, 1.8, 2.0, 0.46)) {
@@ -9294,15 +9314,20 @@ export function updateTacticalLanes(
         const formationRails =
           myGroupRiders.length >= 12 ? PELOTON_THREE_ABREAST_LANES : PELOTON_TWO_ABREAST_LANES;
 
-        const closingAhead = localPeers
-          .filter(
-            (o) =>
-              !isRiderRotatingOff(o) &&
-              o.distance > rider.distance + 0.25 &&
-              o.distance - rider.distance <= 4.60 &&
-              Math.abs((o.lane3dM ?? 0) - (rider.lane3dM ?? 0)) < 0.50
-          )
-          .sort((a, b) => a.distance - b.distance)[0];
+        let closingAhead: RiderState | undefined;
+        let closingAheadDist = Infinity;
+        const myLane3d = rider.lane3dM ?? 0;
+        for (let k = 0; k < localPeers.length; k++) {
+          const o = localPeers[k];
+          if (isRiderRotatingOff(o)) continue;
+          const d = o.distance - rider.distance;
+          if (d <= 0.25 || d > 4.60) continue;
+          if (Math.abs((o.lane3dM ?? 0) - myLane3d) >= 0.50) continue;
+          if (o.distance < closingAheadDist) {
+            closingAheadDist = o.distance;
+            closingAhead = o;
+          }
+        }
 
         if (closingAhead) {
           const closingGap = closingAhead.distance - rider.distance;
@@ -9315,27 +9340,34 @@ export function updateTacticalLanes(
           if (isSlowObstacleAhead) {
             // Smoothly steer around a noticeably slower/recovering rider into open pack draft rather than braking behind them
             const aheadLane = closingAhead.lane3dM ?? 0;
-            const sideBias = (rider.lane3dM ?? 0) <= aheadLane ? -1 : 1;
-            const bypassCandidates = usePelotonFormation
-              ? [
-                  ...formationRails.filter((l) => Math.abs(l - aheadLane) >= 0.54),
-                  aheadLane + sideBias * 0.98,
-                  aheadLane - sideBias * 0.98,
-                ]
-                  .map((c) => Math.max(-1.38, Math.min(1.38, Math.round(c * 100) / 100)))
-                  .filter((c) => Math.abs(c - aheadLane) >= 0.54)
-              : [
-                  aheadLane + sideBias * 0.88,
-                  aheadLane - sideBias * 0.88,
-                  aheadLane + sideBias * 1.24,
-                  aheadLane - sideBias * 1.24,
-                ]
-                  .map((c) => Math.max(-1.38, Math.min(1.38, Math.round(c * 100) / 100)))
-                  .filter((c) => Math.abs(c - aheadLane) >= 0.58);
-            if (bypassCandidates.length > 0) {
+            const sideBias = myLane3d <= aheadLane ? -1 : 1;
+            _tacticalCandidates.length = 0;
+            if (usePelotonFormation) {
+              for (let k = 0; k < formationRails.length; k++) {
+                const l = formationRails[k];
+                if (Math.abs(l - aheadLane) >= 0.54) {
+                  const c = Math.max(-1.38, Math.min(1.38, Math.round(l * 100) / 100));
+                  if (Math.abs(c - aheadLane) >= 0.54) _tacticalCandidates.push(c);
+                }
+              }
+              const c1 = Math.max(-1.38, Math.min(1.38, Math.round((aheadLane + sideBias * 0.98) * 100) / 100));
+              if (Math.abs(c1 - aheadLane) >= 0.54) _tacticalCandidates.push(c1);
+              const c2 = Math.max(-1.38, Math.min(1.38, Math.round((aheadLane - sideBias * 0.98) * 100) / 100));
+              if (Math.abs(c2 - aheadLane) >= 0.54) _tacticalCandidates.push(c2);
+            } else {
+              const r0 = Math.max(-1.38, Math.min(1.38, Math.round((aheadLane + sideBias * 0.88) * 100) / 100));
+              if (Math.abs(r0 - aheadLane) >= 0.58) _tacticalCandidates.push(r0);
+              const r1 = Math.max(-1.38, Math.min(1.38, Math.round((aheadLane - sideBias * 0.88) * 100) / 100));
+              if (Math.abs(r1 - aheadLane) >= 0.58) _tacticalCandidates.push(r1);
+              const r2 = Math.max(-1.38, Math.min(1.38, Math.round((aheadLane + sideBias * 1.24) * 100) / 100));
+              if (Math.abs(r2 - aheadLane) >= 0.58) _tacticalCandidates.push(r2);
+              const r3 = Math.max(-1.38, Math.min(1.38, Math.round((aheadLane - sideBias * 1.24) * 100) / 100));
+              if (Math.abs(r3 - aheadLane) >= 0.58) _tacticalCandidates.push(r3);
+            }
+            if (_tacticalCandidates.length > 0) {
               rider.pacelineLaneTargetM = pickClearLaneOffset(
                 rider,
-                bypassCandidates,
+                _tacticalCandidates,
                 localPeers,
                 1.5,
                 2.1,
@@ -9347,14 +9379,26 @@ export function updateTacticalLanes(
               closingGap <= 2.30 || (rider.speed - closingAhead.speed > 0.12 && closingGap <= 3.15);
             if (isCompressing) {
               const aheadLane = closingAhead.lane3dM ?? 0;
+              _tacticalCandidates.length = 0;
               if (usePelotonFormation) {
-                const altRails = formationRails
-                  .filter((l) => Math.abs(l - aheadLane) >= 0.54)
-                  .sort((a, b) => Math.abs(a - (rider.lane3dM ?? 0)) - Math.abs(b - (rider.lane3dM ?? 0)));
-                if (altRails.length > 0) {
+                for (let k = 0; k < formationRails.length; k++) {
+                  const l = formationRails[k];
+                  if (Math.abs(l - aheadLane) >= 0.54) _tacticalCandidates.push(l);
+                }
+                for (let k = 1; k < _tacticalCandidates.length; k++) {
+                  const key = _tacticalCandidates[k];
+                  const keyDist = Math.abs(key - myLane3d);
+                  let j = k - 1;
+                  while (j >= 0 && Math.abs(_tacticalCandidates[j] - myLane3d) > keyDist) {
+                    _tacticalCandidates[j + 1] = _tacticalCandidates[j];
+                    j--;
+                  }
+                  _tacticalCandidates[j + 1] = key;
+                }
+                if (_tacticalCandidates.length > 0) {
                   rider.pacelineLaneTargetM = pickClearLaneOffset(
                     rider,
-                    altRails,
+                    _tacticalCandidates,
                     localPeers,
                     1.5,
                     2.0,
@@ -9362,19 +9406,19 @@ export function updateTacticalLanes(
                   );
                 }
               } else {
-                const sideBias = (rider.lane3dM ?? 0) <= aheadLane ? -1 : 1;
-                const rawCandidates = [
-                  aheadLane + sideBias * 0.58,
-                  aheadLane - sideBias * 0.58,
-                  aheadLane + sideBias * 0.76,
-                  aheadLane - sideBias * 0.76,
-                ]
-                  .map((c) => Math.max(-0.90, Math.min(0.90, Math.round(c * 100) / 100)))
-                  .filter((c) => Math.abs(c - aheadLane) >= 0.45);
-                if (rawCandidates.length > 0) {
+                const sideBias = myLane3d <= aheadLane ? -1 : 1;
+                const c0 = Math.max(-0.90, Math.min(0.90, Math.round((aheadLane + sideBias * 0.58) * 100) / 100));
+                if (Math.abs(c0 - aheadLane) >= 0.45) _tacticalCandidates.push(c0);
+                const c1 = Math.max(-0.90, Math.min(0.90, Math.round((aheadLane - sideBias * 0.58) * 100) / 100));
+                if (Math.abs(c1 - aheadLane) >= 0.45) _tacticalCandidates.push(c1);
+                const c2 = Math.max(-0.90, Math.min(0.90, Math.round((aheadLane + sideBias * 0.76) * 100) / 100));
+                if (Math.abs(c2 - aheadLane) >= 0.45) _tacticalCandidates.push(c2);
+                const c3 = Math.max(-0.90, Math.min(0.90, Math.round((aheadLane - sideBias * 0.76) * 100) / 100));
+                if (Math.abs(c3 - aheadLane) >= 0.45) _tacticalCandidates.push(c3);
+                if (_tacticalCandidates.length > 0) {
                   rider.pacelineLaneTargetM = pickClearLaneOffset(
                     rider,
-                    rawCandidates,
+                    _tacticalCandidates,
                     localPeers,
                     1.45,
                     1.85,
@@ -9405,11 +9449,13 @@ export function updateTacticalLanes(
             if (!prefBlocked) {
               rider.pacelineLaneTargetM = preferredFormationLane;
             } else if (isLaneOccupied(rider, desiredLane, localPeers, 1.4, 1.9, 0.44)) {
-              const openRails = [
-                preferredFormationLane,
-                ...formationRails.filter((l) => l !== preferredFormationLane),
-              ];
-              rider.pacelineLaneTargetM = pickClearLaneOffset(rider, openRails, localPeers, 1.5, 2.0, 0.44);
+              _tacticalCandidates.length = 0;
+              _tacticalCandidates.push(preferredFormationLane);
+              for (let k = 0; k < formationRails.length; k++) {
+                const l = formationRails[k];
+                if (l !== preferredFormationLane) _tacticalCandidates.push(l);
+              }
+              rider.pacelineLaneTargetM = pickClearLaneOffset(rider, _tacticalCandidates, localPeers, 1.5, 2.0, 0.44);
             }
           } else {
             // Small groups / front-train / player: hold half-wheel cushion gently until clear, then return to 0.0m

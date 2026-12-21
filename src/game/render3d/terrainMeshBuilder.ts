@@ -159,7 +159,9 @@ const NEAR_SAT_STREAM_RADIUS_M = 9200;
 const NEAR_SAT_STREAM_RADIUS_SQ = NEAR_SAT_STREAM_RADIUS_M * NEAR_SAT_STREAM_RADIUS_M;
 const NEAR_SAT_PREVIEW_RADIUS_M = 10500;
 const NEAR_SAT_PREVIEW_RADIUS_SQ = NEAR_SAT_PREVIEW_RADIUS_M * NEAR_SAT_PREVIEW_RADIUS_M;
-const NEAR_SAT_LRU_CAPACITY = 160;
+const NEAR_SAT_LRU_CAPACITY_HIGH = 96;
+const NEAR_SAT_LRU_CAPACITY_MEDIUM = 48;
+const NEAR_SAT_LRU_CAPACITY_LOW = 0;
 const NEAR_SAT_BATCH_SIZE = 1;
 
 const FAR_SAT_LOCAL_ZOOM = 13;
@@ -174,8 +176,9 @@ const FAR_SAT_STREAM_RADIUS_SQ = FAR_SAT_STREAM_RADIUS_M * FAR_SAT_STREAM_RADIUS
 const FAR_SAT_LRU_CAPACITY = 128;
 const FAR_SAT_BATCH_SIZE = 1;
 
-// Strict frame pacing: bake/upload at most 1 chunk every 4 rendered frames so 150km stages never hitch
-const SAT_UPLOAD_FRAME_STRIDE = 4;
+// Strict frame pacing: bake/upload at most 1 chunk every 6 rendered frames so slow GPUs never hitch
+const SAT_UPLOAD_FRAME_STRIDE = 6;
+const BAKE_MIN_ACTIVE_IDLE_MS = 2.0;
 
 const SAT_CANVAS_FILTER = 'contrast(1.12) saturate(1.20) brightness(1.06)';
 const SAT_BIOME_TINT_ALPHA = 0.07;
@@ -563,14 +566,14 @@ function resolveBiomeId(
 ): SceneryBiomeId {
   const preset = normalizeSceneryPresetId(theme);
   if (preset === 'alpine-foothills') return 'alpine';
-  if (preset === 'front-range') return 'alpine';
+  if (preset === 'front-range') return (baseElevM ?? 0) >= 2050 ? 'alpine' : 'arid';
   if (preset === 'ardennes') return 'northern-classics';
   if (
     (preset === 'arid' || preset === 'desert') &&
     typeof lat === 'number' &&
     typeof lon === 'number' &&
     isWesternNorthAmerica(lat, lon) &&
-    (baseElevM ?? 0) >= 1650
+    (baseElevM ?? 0) >= 2050
   ) {
     return 'alpine';
   }
@@ -1096,7 +1099,7 @@ interface CancellableWaitHandle {
   cancel: () => void;
 }
 
-function scheduleIdleOrAnimationFrame(timeoutMs = 48): CancellableWaitHandle {
+function scheduleIdleOrAnimationFrame(timeoutMs?: number): CancellableWaitHandle {
   let settled = false;
   let cancelNative: (() => void) | null = null;
   let resolveFn!: (res: IdleSliceWaitResult) => void;
@@ -1112,23 +1115,24 @@ function scheduleIdleOrAnimationFrame(timeoutMs = 48): CancellableWaitHandle {
         cancelIdleCallback?: (handle: number) => void;
       };
       if (typeof win.requestIdleCallback === 'function') {
-        const handle = win.requestIdleCallback(
-          (deadline) => {
-            if (settled) return;
-            settled = true;
-            cancelNative = null;
-            const remaining =
-              deadline && typeof deadline.timeRemaining === 'function'
-                ? deadline.timeRemaining()
-                : null;
-            resolve({
-              cancelled: false,
-              timeRemainingMs: remaining,
-              didTimeout: Boolean(deadline?.didTimeout),
-            });
-          },
-          { timeout: timeoutMs }
-        );
+        const idleCallback = (deadline: IdleDeadlineLike) => {
+          if (settled) return;
+          settled = true;
+          cancelNative = null;
+          const remaining =
+            deadline && typeof deadline.timeRemaining === 'function'
+              ? deadline.timeRemaining()
+              : null;
+          resolve({
+            cancelled: false,
+            timeRemainingMs: remaining,
+            didTimeout: Boolean(deadline?.didTimeout),
+          });
+        };
+        const handle =
+          typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+            ? win.requestIdleCallback(idleCallback, { timeout: timeoutMs })
+            : win.requestIdleCallback(idleCallback);
         cancelNative = () => {
           if (typeof win.cancelIdleCallback === 'function') {
             win.cancelIdleCallback(handle);
@@ -1861,6 +1865,13 @@ export class Terrain3D {
         applyTerrainTextureFiltering(chunk.satTexture, effAniso);
       }
     }
+    this.evictNearLruIfNeeded(this.getNearSatLruCapacity());
+  }
+
+  private getNearSatLruCapacity(): number {
+    if (this.graphicsPreset === 'low') return NEAR_SAT_LRU_CAPACITY_LOW;
+    if (this.graphicsPreset === 'medium') return NEAR_SAT_LRU_CAPACITY_MEDIUM;
+    return NEAR_SAT_LRU_CAPACITY_HIGH;
   }
 
   public getGraphicsPreset(): GraphicsPresetTier {
@@ -2450,12 +2461,14 @@ export class Terrain3D {
     if (this.terrainColorMode === 'vertex') return false;
     const camX = this.lastCameraX;
     const camZ = this.lastCameraZ;
-    for (let i = 0; i < this.nearChunksList.length; i++) {
-      const chunk = this.nearChunksList[i];
-      if (chunk.satState !== 'idle' && chunk.satState !== 'overview') continue;
-      const dx = chunk.centerX - camX;
-      const dz = chunk.centerZ - camZ;
-      if (dx * dx + dz * dz <= NEAR_SAT_STREAM_RADIUS_SQ) return true;
+    if (getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear > 0) {
+      for (let i = 0; i < this.nearChunksList.length; i++) {
+        const chunk = this.nearChunksList[i];
+        if (chunk.satState !== 'idle' && chunk.satState !== 'overview') continue;
+        const dx = chunk.centerX - camX;
+        const dz = chunk.centerZ - camZ;
+        if (dx * dx + dz * dz <= NEAR_SAT_STREAM_RADIUS_SQ) return true;
+      }
     }
     for (let i = 0; i < this.farChunksList.length; i++) {
       const chunk = this.farChunksList[i];
@@ -2640,6 +2653,9 @@ export class Terrain3D {
     camZ: number,
     maxDistSq: number
   ): Array<{ chunk: NearChunkRuntime; distSq: number }> {
+    if (getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear <= 0) {
+      return [];
+    }
     const out: Array<{ chunk: NearChunkRuntime; distSq: number }> = [];
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
@@ -2870,6 +2886,9 @@ export class Terrain3D {
     spline: CourseSpline3D,
     stylization: BiomeStylizationRgb
   ): Promise<void> {
+    if (getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear <= 0) {
+      return;
+    }
     const batchCount = Math.min(NEAR_SAT_BATCH_SIZE, candidates.length);
     const batch: Array<{ chunk: NearChunkRuntime; distSq: number }> = [];
     const requests: Array<{ key: string; url: string }> = [];
@@ -2945,15 +2964,17 @@ export class Terrain3D {
           chunk.satState = chunk.satTexture ? 'overview' : 'idle';
           continue;
         }
-        // Use crisp 512x512 on Full closest chunks (<= 1.2 km), capped at 256x256 on Medium/Low
+        // Use 512x512 on High closest chunks (<= 1.2 km), 256x256 on Medium/distant, disabled (0) on Low
+        const maxNearRes = getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear;
+        if (maxNearRes <= 0) {
+          chunk.satState = chunk.satTexture ? 'overview' : 'idle';
+          continue;
+        }
         const rawNearTexSize =
           liveDistSq <= NEAR_SAT_HIGH_RES_RADIUS_SQ
             ? NEAR_SAT_TEX_SIZE
             : NEAR_SAT_DISTANT_TEX_SIZE;
-        const texSize = Math.min(
-          rawNearTexSize,
-          getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear
-        );
+        const texSize = Math.min(rawNearTexSize, maxNearRes);
         const baked = await this.bakeNearChunkSatelliteTextureAsync(
           sessionToken,
           slice,
@@ -2970,7 +2991,13 @@ export class Terrain3D {
           return;
         }
         if (baked) {
-          const evictedVisible = this.evictNearLruIfNeeded(NEAR_SAT_LRU_CAPACITY - 1);
+          const lruCap = this.getNearSatLruCapacity();
+          if (lruCap <= 0) {
+            baked.tex.dispose();
+            chunk.satState = chunk.satTexture ? 'overview' : 'idle';
+            continue;
+          }
+          const evictedVisible = this.evictNearLruIfNeeded(lruCap - 1);
           const prevTex = chunk.satTexture;
           chunk.satTexture = baked.tex;
           chunk.satState = 'ready';
@@ -3039,7 +3066,7 @@ export class Terrain3D {
     let highLoadSkips = 0;
 
     while (!this.isSessionStale(sessionToken) && this.satelliteOverlayEnabled) {
-      const res = await this.awaitCancellableWait(scheduleIdleOrAnimationFrame(48));
+      const res = await this.awaitCancellableWait(scheduleIdleOrAnimationFrame());
       if (res.cancelled || this.isSessionStale(sessionToken) || !this.satelliteOverlayEnabled) {
         return null;
       }
@@ -3052,9 +3079,20 @@ export class Terrain3D {
         requireStride &&
         isActivelyRendering &&
         this.visTick < this.nextAllowedBakeTick &&
-        strideWaits < 8
+        strideWaits < 12
       ) {
         strideWaits++;
+        const nextFrameRes = await this.awaitCancellableWait(scheduleNextFrameDelay());
+        if (nextFrameRes.cancelled) return null;
+        continue;
+      }
+
+      // Never ambush active frames when idle callback timed out or reported < 2 ms remaining
+      if (
+        isActivelyRendering &&
+        (res.didTimeout ||
+          (res.timeRemainingMs !== null && res.timeRemainingMs < BAKE_MIN_ACTIVE_IDLE_MS))
+      ) {
         const nextFrameRes = await this.awaitCancellableWait(scheduleNextFrameDelay());
         if (nextFrameRes.cancelled) return null;
         continue;
@@ -3469,9 +3507,10 @@ export class Terrain3D {
   }
 
   /**
-   * Time-sliced block-culled ghost-road eraser run ONLY on Tier 1 near chunks with `hasRoadNearby === true`.
-   * Reads/writes individual 16x16 blocks (1 KB each instead of 1 MB full-canvas readback) and yields
-   * between blocks whenever the <= 4 ms slice budget expires.
+   * Time-sliced pure 2D canvas vector ghost-road eraser run ONLY on Tier 1 near chunks with
+   * `hasRoadNearby === true`. Completely avoids `getImageData` / `putImageData` GPU pipeline
+   * readback stalls by stroking feathered verge-grass and gravel-shoulder bands directly over
+   * the road spline segments overlapping the chunk.
    */
   private async applyGhostRoadMaskToNearCanvasAsync(
     sessionToken: number,
@@ -3483,100 +3522,126 @@ export class Terrain3D {
     stylization: BiomeStylizationRgb,
     seed: number
   ): Promise<BakeSliceBudget | null> {
-    const BLOCK = 16;
     const pixelSizeM = NEAR_CHUNK_SIZE_M / Math.max(1, texSize - 1);
-    const blockRejectDistM = GHOST_ROAD_ERASE_OUTER_M + BLOCK * pixelSizeM * 0.78;
+    const invPixelSizeM = 1 / pixelSizeM;
+    const minX = chunk.originX;
+    const minZ = chunk.originZ;
+    const maxX = minX + NEAR_CHUNK_SIZE_M;
+    const maxZ = minZ + NEAR_CHUNK_SIZE_M;
+    const padM = GHOST_ROAD_ERASE_OUTER_M + 2.0;
+
+    const segs: number[] = [];
+    spline.forEachRoadSegmentInRect(
+      minX - padM,
+      minZ - padM,
+      maxX + padM,
+      maxZ + padM,
+      (ax, az, bx, bz) => {
+        segs.push(
+          (ax - minX) * invPixelSizeM,
+          (az - minZ) * invPixelSizeM,
+          (bx - minX) * invPixelSizeM,
+          (bz - minZ) * invPixelSizeM
+        );
+      }
+    );
+
+    const overlappingBulbs = spline.turnaroundBulbs.filter(
+      (b) =>
+        b.x + b.radiusM + padM >= minX &&
+        b.x - b.radiusM - padM <= maxX &&
+        b.z + b.radiusM + padM >= minZ &&
+        b.z - b.radiusM - padM <= maxZ
+    );
+    const overlappingJuncs = spline.roadJunctions.filter(
+      (j) =>
+        j.x + j.radiusM + padM >= minX &&
+        j.x - j.radiusM - padM <= maxX &&
+        j.z + j.radiusM + padM >= minZ &&
+        j.z - j.radiusM - padM <= maxZ
+    );
+
+    if (segs.length === 0 && overlappingBulbs.length === 0 && overlappingJuncs.length === 0) {
+      return initialSlice;
+    }
+
     let slice: BakeSliceBudget | null = initialSlice;
+    if (isBakeSliceExhausted(slice)) {
+      slice = await this.waitForBakeBudget(sessionToken, false);
+      if (!slice || this.isSessionStale(sessionToken)) return null;
+    }
 
-    for (let by = 0; by < texSize; by += BLOCK) {
-      const byEnd = Math.min(texSize, by + BLOCK);
-      const midZ = chunk.originZ + ((by + byEnd - 1) * 0.5) * pixelSizeM;
+    const noise = 0.96 + hash2D(Math.floor(minX * 0.02), Math.floor(minZ * 0.02), seed + 2113) * 0.08;
+    const grassR = Math.round(clamp(stylization.vergeGrassR * noise, 0, 1) * 255);
+    const grassG = Math.round(clamp(stylization.vergeGrassG * noise, 0, 1) * 255);
+    const grassB = Math.round(clamp(stylization.vergeGrassB * noise, 0, 1) * 255);
+    const gravelR = Math.round(clamp(stylization.vergeGravelR * noise, 0, 1) * 255);
+    const gravelG = Math.round(clamp(stylization.vergeGravelG * noise, 0, 1) * 255);
+    const gravelB = Math.round(clamp(stylization.vergeGravelB * noise, 0, 1) * 255);
 
-      for (let bx = 0; bx < texSize; bx += BLOCK) {
+    const grassColor = `rgb(${grassR}, ${grassG}, ${grassB})`;
+    const gravelColor = `rgb(${gravelR}, ${gravelG}, ${gravelB})`;
+
+    const passes: ReadonlyArray<{ radiusM: number; alpha: number; color: string }> = [
+      { radiusM: GHOST_ROAD_ERASE_OUTER_M, alpha: 0.36, color: grassColor },
+      { radiusM: GHOST_ROAD_ERASE_INNER_M + 2.0, alpha: 0.72, color: grassColor },
+      { radiusM: 4.2, alpha: 1.0, color: gravelColor },
+    ];
+
+    ctx.save();
+    try {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      const CHUNK_STRIDE_FLOATS = 64 * 4;
+      for (let p = 0; p < passes.length; p++) {
         if (isBakeSliceExhausted(slice)) {
           slice = await this.waitForBakeBudget(sessionToken, false);
           if (!slice || this.isSessionStale(sessionToken)) return null;
         }
+        const pass = passes[p];
+        ctx.globalAlpha = pass.alpha;
+        ctx.strokeStyle = pass.color;
+        ctx.fillStyle = pass.color;
+        ctx.lineWidth = Math.max(1, (pass.radiusM * 2) * invPixelSizeM);
 
-        const bxEnd = Math.min(texSize, bx + BLOCK);
-        const midX = chunk.originX + ((bx + bxEnd - 1) * 0.5) * pixelSizeM;
-        const blockHit = spline.queryNearestRoad(midX, midZ, this.scratchRoadHit);
-        if (!blockHit || blockHit.distToCenterM > blockRejectDistM) continue;
-
-        // Ensure enough headroom remains in the slice before reading/writing a 16x16 road block
-        if (getNowMs() >= slice.deadlineMs - 0.5) {
-          slice = await this.waitForBakeBudget(sessionToken, false);
-          if (!slice || this.isSessionStale(sessionToken)) return null;
-        }
-
-        const blockW = bxEnd - bx;
-        const blockH = byEnd - by;
-        let blockImg: ImageData;
-        try {
-          blockImg = ctx.getImageData(bx, by, blockW, blockH);
-        } catch {
-          return slice;
-        }
-        const data = blockImg.data;
-        let blockModified = false;
-
-        for (let py = by; py < byEnd; py++) {
-          const wz = chunk.originZ + py * pixelSizeM;
-          const localY = py - by;
-          for (let px = bx; px < bxEnd; px++) {
-            const wx = chunk.originX + px * pixelSizeM;
-            const roadHit = spline.queryNearestRoad(wx, wz, this.scratchRoadHit);
-            if (!roadHit || roadHit.distToCenterM >= GHOST_ROAD_ERASE_OUTER_M) continue;
-
-            const eraseWeight =
-              1 -
-              smoothstep01(
-                (roadHit.distToCenterM - GHOST_ROAD_ERASE_INNER_M) /
-                  (GHOST_ROAD_ERASE_OUTER_M - GHOST_ROAD_ERASE_INNER_M)
-              );
-            if (eraseWeight <= 0.005) continue;
-
-            const gravelT = 1 - smoothstep01((roadHit.distToCenterM - 4.2) / 2.2);
-            const fineN = hash2D(Math.floor(wx * 0.6), Math.floor(wz * 0.6), seed + 2113);
-            const vergeNoise = 0.94 + fineN * 0.10;
-
-            const vr =
-              clamp(
-                (stylization.vergeGrassR +
-                  (stylization.vergeGravelR - stylization.vergeGrassR) * gravelT) *
-                  vergeNoise,
-                0,
-                1
-              ) * 255;
-            const vg =
-              clamp(
-                (stylization.vergeGrassG +
-                  (stylization.vergeGravelG - stylization.vergeGrassG) * gravelT) *
-                  vergeNoise,
-                0,
-                1
-              ) * 255;
-            const vb =
-              clamp(
-                (stylization.vergeGrassB +
-                  (stylization.vergeGravelB - stylization.vergeGrassB) * gravelT) *
-                  vergeNoise,
-                0,
-                1
-              ) * 255;
-
-            const idx = (localY * blockW + (px - bx)) * 4;
-            data[idx] = Math.round(data[idx] + (vr - data[idx]) * eraseWeight);
-            data[idx + 1] = Math.round(data[idx + 1] + (vg - data[idx + 1]) * eraseWeight);
-            data[idx + 2] = Math.round(data[idx + 2] + (vb - data[idx + 2]) * eraseWeight);
-            blockModified = true;
+        for (let s = 0; s < segs.length; s += CHUNK_STRIDE_FLOATS) {
+          if (s > 0 && isBakeSliceExhausted(slice)) {
+            slice = await this.waitForBakeBudget(sessionToken, false);
+            if (!slice || this.isSessionStale(sessionToken)) return null;
           }
+          const end = Math.min(segs.length, s + CHUNK_STRIDE_FLOATS);
+          ctx.beginPath();
+          for (let k = s; k < end; k += 4) {
+            ctx.moveTo(segs[k], segs[k + 1]);
+            ctx.lineTo(segs[k + 2], segs[k + 3]);
+          }
+          ctx.stroke();
         }
 
-        if (blockModified) {
-          ctx.putImageData(blockImg, bx, by);
+        for (let b = 0; b < overlappingBulbs.length; b++) {
+          const bulb = overlappingBulbs[b];
+          const px = (bulb.x - minX) * invPixelSizeM;
+          const pz = (bulb.z - minZ) * invPixelSizeM;
+          const pr = Math.max(1, (bulb.radiusM * 0.65 + pass.radiusM) * invPixelSizeM);
+          ctx.beginPath();
+          ctx.arc(px, pz, pr, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        for (let j = 0; j < overlappingJuncs.length; j++) {
+          const junc = overlappingJuncs[j];
+          const px = (junc.x - minX) * invPixelSizeM;
+          const pz = (junc.z - minZ) * invPixelSizeM;
+          const pr = Math.max(1, (junc.radiusM * 0.45 + pass.radiusM) * invPixelSizeM);
+          ctx.beginPath();
+          ctx.arc(px, pz, pr, 0, Math.PI * 2);
+          ctx.fill();
         }
       }
+    } finally {
+      ctx.restore();
     }
 
     return slice;
@@ -3713,10 +3778,7 @@ export class Terrain3D {
     const canvas = document.createElement('canvas');
     canvas.width = texSize;
     canvas.height = texSize;
-    const ctx = canvas.getContext(
-      '2d',
-      chunk.hasRoadNearby ? { willReadFrequently: true } : undefined
-    );
+    const ctx = canvas.getContext('2d');
     if (!ctx) return null;
 
     const missingPrimary = this.hasMissingPrimaryTiles(

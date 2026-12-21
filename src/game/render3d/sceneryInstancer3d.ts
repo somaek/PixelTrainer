@@ -248,8 +248,9 @@ const FARM_TRACTOR_PALETTE: readonly number[] = [
   0x3b5c85, // Muted Utility Blue
 ];
 
-function mapPresetToBiomeId(presetId: string): SceneryBiomeId {
-  if (presetId === 'alpine-foothills' || presetId === 'front-range') return 'alpine';
+function mapPresetToBiomeId(presetId: string, baseElevM?: number): SceneryBiomeId {
+  if (presetId === 'alpine-foothills') return 'alpine';
+  if (presetId === 'front-range') return (baseElevM ?? 0) >= 2050 ? 'alpine' : 'arid';
   if (presetId === 'ardennes') return 'northern-classics';
   if (presetId in BIOME_SCENERY_SPECS) return presetId as SceneryBiomeId;
   return 'french-countryside';
@@ -257,7 +258,8 @@ function mapPresetToBiomeId(presetId: string): SceneryBiomeId {
 
 function resolveBiomeId(
   course: CourseRoute,
-  themeOrPreset?: SceneryPresetId | RouteTheme | string | null
+  themeOrPreset?: SceneryPresetId | RouteTheme | string | null,
+  baseElevM?: number
 ): SceneryBiomeId {
   if (typeof themeOrPreset === 'string') {
     if (
@@ -266,14 +268,14 @@ function resolveBiomeId(
       themeOrPreset === 'ardennes' ||
       themeOrPreset in BIOME_SCENERY_SPECS
     ) {
-      return mapPresetToBiomeId(themeOrPreset);
+      return mapPresetToBiomeId(themeOrPreset, baseElevM);
     }
   }
   const presetId = resolveCourseSceneryConfig(
     course,
     (themeOrPreset ?? course.theme) as RouteTheme | undefined
   ).preset.id;
-  return mapPresetToBiomeId(presetId);
+  return mapPresetToBiomeId(presetId, baseElevM);
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -662,14 +664,39 @@ function createStreetLightGeometry(): THREE.BufferGeometry {
 
 function createBushBoulderGeometry(isArid: boolean): THREE.BufferGeometry {
   const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
-  const rock = new THREE.DodecahedronGeometry(0.75, 0);
-  rock.scale(1.25, 0.72, 1.0);
-  rock.translate(-0.35, 0.18, 0.1);
+  const rock = new THREE.IcosahedronGeometry(0.74, 1);
+  const rPos = rock.getAttribute('position') as THREE.BufferAttribute;
+  const rArr = rPos.array as Float32Array;
+  for (let i = 0; i < rArr.length; i += 3) {
+    const ux = rArr[i];
+    const uy = rArr[i + 1];
+    const uz = rArr[i + 2];
+    const disp =
+      1.0 +
+      0.16 * Math.sin(ux * 3.1 + uz * 2.4) +
+      0.10 * Math.cos(uy * 3.8 - ux * 2.2);
+    rArr[i] = ux * 1.24 * disp;
+    rArr[i + 1] = uy < 0 ? uy * 0.42 * disp : uy * 0.68 * disp;
+    rArr[i + 2] = uz * 0.98 * disp;
+  }
+  rock.computeVertexNormals();
+  rock.translate(-0.35, 0.14, 0.1);
   parts.push({ geom: rock, color: isArid ? 0x9c7250 : 0x737b84 });
 
-  const bush = new THREE.IcosahedronGeometry(0.65, 0);
-  bush.scale(1.1, 0.85, 1.1);
-  bush.translate(0.38, 0.28, -0.1);
+  const bush = new THREE.IcosahedronGeometry(0.62, 1);
+  const bPos = bush.getAttribute('position') as THREE.BufferAttribute;
+  const bArr = bPos.array as Float32Array;
+  for (let i = 0; i < bArr.length; i += 3) {
+    const ux = bArr[i];
+    const uy = bArr[i + 1];
+    const uz = bArr[i + 2];
+    const disp = 1.0 + 0.18 * Math.sin(ux * 4.1 - uz * 3.5 + uy * 2.3);
+    bArr[i] = ux * 1.12 * disp;
+    bArr[i + 1] = uy * 0.78 * disp;
+    bArr[i + 2] = uz * 1.08 * disp;
+  }
+  bush.computeVertexNormals();
+  bush.translate(0.38, 0.24, -0.1);
   parts.push({ geom: bush, color: isArid ? 0x808c54 : 0x3b6e38 });
   return mergeColoredGeometries(parts);
 }
@@ -1240,9 +1267,9 @@ export class SceneryInstancer3D {
     this.maxAnisotropy = Math.max(1, maxAnisotropy);
     this.applyTextureAnisotropy();
 
-    let biomeId = resolveBiomeId(course, biome ?? course.theme);
+    let biomeId = resolveBiomeId(course, biome ?? course.theme, spline.baseElevationM);
     const isWesternNA = isWesternNorthAmerica(spline.meanLat, spline.originLon);
-    if (isWesternNA && (biomeId === 'arid' || biomeId === 'desert') && spline.baseElevationM >= 1600) {
+    if (isWesternNA && (biomeId === 'arid' || biomeId === 'desert') && spline.baseElevationM >= 2050) {
       biomeId = 'alpine';
     }
     const spec = BIOME_SCENERY_SPECS[biomeId] ?? BIOME_SCENERY_SPECS['french-countryside'];

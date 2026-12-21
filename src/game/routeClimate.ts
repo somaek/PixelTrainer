@@ -216,8 +216,9 @@ export function estimateFallbackClimateSample(
     basePrecipMm = 560;
     meanTempC = clamp(meanTempC + 2.0, 9, 21);
   } else if (theme === 'front-range') {
-    // Colorado Front Range: semi-arid foothills (~380mm) climbing into subalpine forest (~680mm)
-    basePrecipMm = safeElev >= 2100 ? 640 : 410;
+    // Colorado Front Range: semi-arid high plains/foothills (~350mm, ~11°C) climbing into subalpine forest (~640mm)
+    basePrecipMm = safeElev >= 2100 ? 640 : 350;
+    meanTempC = Math.max(meanTempC, 12.2 - Math.max(0, safeElev - 1500) * 0.0062);
   } else if (theme === 'alpine' || theme === 'alpine-foothills' || theme === 'nordic') {
     basePrecipMm = 1050;
   } else {
@@ -748,8 +749,8 @@ export function solveClimateClutterWeights(
   // 1. Continuous piecewise-linear interpolation across the De Martonne aridity bands:
   //    - Arid (I <= 5):          tree=0.005, shrub=0.475, rock=0.47, grass=0.05
   //    - Arid Cutoff (I = 12):   tree=0.015, shrub=0.565, rock=0.32, grass=0.10
-  //    - Semi-Arid (I = 20):     tree=0.055, shrub=0.545, rock=0.27, grass=0.13
-  //    - Mediterranean (I = 25): tree=0.25,  shrub=0.40,  rock=0.20, grass=0.15
+  //    - Semi-Arid (I = 20):     tree=0.04,  shrub=0.28,  rock=0.14, grass=0.54 (open shortgrass prairie/steppe)
+  //    - Mediterranean (I = 25): tree=0.22,  shrub=0.32,  rock=0.16, grass=0.30
   //    - Humid (I >= 35):        tree=0.55,  shrub=0.20,  rock=0.10, grass=0.15
   let treeW: number;
   let shrubW: number;
@@ -769,22 +770,22 @@ export function solveClimateClutterWeights(
     grassW = 0.05 + (0.10 - 0.05) * t;
   } else if (safeI < SEMI_ARID_SCRUB_CUTOFF_INDEX) {
     const t = (safeI - ARID_SCRUB_CUTOFF_INDEX) / (SEMI_ARID_SCRUB_CUTOFF_INDEX - ARID_SCRUB_CUTOFF_INDEX);
-    treeW = 0.015 + (0.055 - 0.015) * t;
-    shrubW = 0.565 + (0.545 - 0.565) * t;
-    rockW = 0.32 + (0.27 - 0.32) * t;
-    grassW = 0.10 + (0.13 - 0.10) * t;
+    treeW = 0.015 + (0.04 - 0.015) * t;
+    shrubW = 0.565 + (0.28 - 0.565) * t;
+    rockW = 0.32 + (0.14 - 0.32) * t;
+    grassW = 0.10 + (0.54 - 0.10) * t;
   } else if (safeI < 25) {
     const t = (safeI - SEMI_ARID_SCRUB_CUTOFF_INDEX) / (25 - SEMI_ARID_SCRUB_CUTOFF_INDEX);
-    treeW = 0.055 + (0.25 - 0.055) * t;
-    shrubW = 0.545 + (0.40 - 0.545) * t;
-    rockW = 0.27 + (0.20 - 0.27) * t;
-    grassW = 0.13 + (0.15 - 0.13) * t;
+    treeW = 0.04 + (0.22 - 0.04) * t;
+    shrubW = 0.28 + (0.32 - 0.28) * t;
+    rockW = 0.14 + (0.16 - 0.14) * t;
+    grassW = 0.54 + (0.30 - 0.54) * t;
   } else if (safeI < 35) {
     const t = (safeI - 25) / 10;
-    treeW = 0.25 + (0.55 - 0.25) * t;
-    shrubW = 0.40 + (0.20 - 0.40) * t;
-    rockW = 0.20 + (0.10 - 0.20) * t;
-    grassW = 0.15;
+    treeW = 0.22 + (0.55 - 0.22) * t;
+    shrubW = 0.32 + (0.20 - 0.32) * t;
+    rockW = 0.16 + (0.10 - 0.16) * t;
+    grassW = 0.30 + (0.15 - 0.30) * t;
   } else {
     treeW = 0.55;
     shrubW = 0.20;

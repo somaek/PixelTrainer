@@ -3803,6 +3803,49 @@ export class CourseSpline3D {
   }
 
   /**
+   * Iterates every road spline segment overlapping the given world-space XZ rectangle
+   * using the 64m x 64m spatial hash, deduplicating segments that span multiple cells.
+   */
+  public forEachRoadSegmentInRect(
+    minX: number,
+    minZ: number,
+    maxX: number,
+    maxZ: number,
+    visitor: (ax: number, az: number, bx: number, bz: number) => void
+  ): void {
+    const cx0 = Math.floor(minX / this.roadHashCellM);
+    const cx1 = Math.floor(maxX / this.roadHashCellM);
+    const cz0 = Math.floor(minZ / this.roadHashCellM);
+    const cz1 = Math.floor(maxZ / this.roadHashCellM);
+    const seen = new Set<number>();
+
+    for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cz = cz0; cz <= cz1; cz++) {
+        const bucket = this.roadSegmentGrid.get(packCellKey(cx, cz));
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b++) {
+          const i = bucket[b];
+          if (seen.has(i)) continue;
+          seen.add(i);
+          const ax = this.posX[i];
+          const az = this.posZ[i];
+          const bx = this.posX[i + 1];
+          const bz = this.posZ[i + 1];
+          if (
+            Math.max(ax, bx) < minX ||
+            Math.min(ax, bx) > maxX ||
+            Math.max(az, bz) < minZ ||
+            Math.min(az, bz) > maxZ
+          ) {
+            continue;
+          }
+          visitor(ax, az, bx, bz);
+        }
+      }
+    }
+  }
+
+  /**
    * O(1) hairpin-safe lookup of the closest road segment within the 3x3 neighborhood
    * of 64m x 64m spatial hash cells around world-space (x, z), including turnaround pads.
    * Pass `out` to avoid allocating a result object inside hot paths.

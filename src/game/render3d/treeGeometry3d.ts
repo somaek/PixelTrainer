@@ -1528,156 +1528,168 @@ export function buildMidgroundTreeSilhouetteGeo(
 }
 
 /**
- * Multi-Slab Layered Rock Outcrop (`buildLayeredOutcropGeo()`):
- * 3 interlocking angular stone slabs (~36 triangles total) rooted down to `y = -0.26m`
- * with darker base soil AO and sunlit flat upper facets, colored in neutral white/light-grey
+ * Helper: perturbs a non-indexed unit sphere / icosahedron into a natural weathered boulder
+ * with a gently flattened underside rooted below ground and baked soil-AO vertex colors.
+ */
+function buildOrganicBoulderLobe(
+  rx: number,
+  ry: number,
+  rz: number,
+  yOffset: number,
+  seed: number,
+  detail: 0 | 1,
+  roughness = 0.24
+): THREE.BufferGeometry {
+  const raw = new THREE.IcosahedronGeometry(1, detail);
+  const geom = raw.index ? raw.toNonIndexed() : raw;
+  if (raw.index) raw.dispose();
+
+  const pos = geom.getAttribute('position') as THREE.BufferAttribute;
+  const arr = pos.array as Float32Array;
+  const p1 = seededRand(seed, 11) * Math.PI * 2;
+  const p2 = seededRand(seed, 23) * Math.PI * 2;
+  const p3 = seededRand(seed, 37) * Math.PI * 2;
+  const p4 = seededRand(seed, 53) * Math.PI * 2;
+
+  for (let i = 0; i < arr.length; i += 3) {
+    const ux = arr[i];
+    const uy = arr[i + 1];
+    const uz = arr[i + 2];
+
+    // Multi-frequency harmonic displacement for organic granite/sandstone contours (no boxy faces)
+    const nA =
+      Math.sin(ux * 2.7 + p1) * Math.cos(uz * 2.5 + p2) * 0.55 +
+      Math.sin(uy * 3.1 + ux * 1.9 + p3) * 0.45;
+    const nB = Math.cos(uz * 4.3 - uy * 2.8 + p4) * Math.sin(ux * 3.7 + p2);
+    const disp = 1.0 + (nA * 0.68 + nB * 0.32) * roughness;
+
+    let x = ux * rx * disp;
+    let y = uy * ry * disp;
+    let z = uz * rz * disp;
+
+    // Subtle ridge compression & natural grounded underside (never flat-topped like a box/trapezoid)
+    if (y < 0) {
+      y *= 0.58;
+    } else {
+      y *= 0.92 + 0.14 * Math.cos(ux * 1.8 - uz * 1.5 + p1);
+    }
+
+    arr[i] = x;
+    arr[i + 1] = y + yOffset;
+    arr[i + 2] = z;
+  }
+
+  geom.computeVertexNormals();
+  const norm = geom.getAttribute('normal') as THREE.BufferAttribute;
+  const nArr = norm.array as Float32Array;
+  const colors = new Float32Array(pos.count * 3);
+  for (let v = 0; v < pos.count; v++) {
+    const vx = arr[v * 3];
+    const vy = arr[v * 3 + 1];
+    const vz = arr[v * 3 + 2];
+    const ny = nArr[v * 3 + 1];
+    const hT = clamp((vy + 0.28) / Math.max(0.25, ry * 1.45), 0, 1);
+    const slopeShade = clamp(0.84 + ny * 0.18, 0.72, 1.08);
+    const micro = 0.94 + Math.sin(vx * 5.2 + vz * 4.7 + p3) * 0.06;
+    const lum = clamp((0.56 + hT * 0.50) * slopeShade * micro, 0.48, 1.12);
+    colors[v * 3] = lum;
+    colors[v * 3 + 1] = lum * 0.99;
+    colors[v * 3 + 2] = lum * 0.96;
+  }
+  geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  return geom;
+}
+
+/**
+ * Natural Multi-Boulder Rock Outcrop (`buildLayeredOutcropGeo()`):
+ * 3 interlocking organically sculpted boulders (180 tris total, non-indexed, rooted down to <= -0.26m)
+ * with darker base soil AO and sunlit upper facets, colored in neutral white/light-grey
  * so `setColorAt` can tint each outcrop ~55% local Esri satellite pixel color + 45% neutral stone.
  */
 export function buildLayeredOutcropGeo(seed = 809): THREE.BufferGeometry {
-  const slabSpecs: Array<{
-    wTop: number;
-    dTop: number;
-    wBot: number;
-    dBot: number;
-    yBot: number;
-    yTop: number;
+  const specs: Array<{
+    rx: number;
+    ry: number;
+    rz: number;
     cx: number;
+    cy: number;
     cz: number;
     yaw: number;
     tiltX: number;
     tiltZ: number;
+    detail: 0 | 1;
+    roughness: number;
   }> = [
-    // Primary wide stratified lower ledge slab
+    // Primary wide rounded-angular boulder deeply rooted into soil
     {
-      wTop: 1.52,
-      dTop: 1.04,
-      wBot: 1.88,
-      dBot: 1.32,
-      yBot: -0.26,
-      yTop: 0.44,
-      cx: -0.10,
+      rx: 1.02,
+      ry: 0.62,
+      rz: 0.80,
+      cx: -0.06,
+      cy: 0.12,
       cz: 0.04,
-      yaw: 0.24,
+      yaw: 0.34,
       tiltX: 0.06,
-      tiltZ: -0.09,
+      tiltZ: -0.08,
+      detail: 1,
+      roughness: 0.25,
     },
-    // Secondary interlocking upper tilted stone shelf
+    // Secondary shoulder stone nestling against the main boulder
     {
-      wTop: 1.06,
-      dTop: 0.78,
-      wBot: 1.34,
-      dBot: 0.98,
-      yBot: 0.06,
-      yTop: 0.78,
-      cx: 0.24,
-      cz: -0.14,
-      yaw: 0.88,
-      tiltX: -0.11,
-      tiltZ: 0.08,
+      rx: 0.68,
+      ry: 0.48,
+      rz: 0.58,
+      cx: 0.46,
+      cy: 0.18,
+      cz: -0.22,
+      yaw: 1.42,
+      tiltX: -0.10,
+      tiltZ: 0.11,
+      detail: 1,
+      roughness: 0.27,
     },
-    // Third angular flank boulder slab
+    // Third low flank cobble anchoring the cluster edge
     {
-      wTop: 0.78,
-      dTop: 0.64,
-      wBot: 1.04,
-      dBot: 0.86,
-      yBot: -0.20,
-      yTop: 0.36,
+      rx: 0.52,
+      ry: 0.34,
+      rz: 0.44,
       cx: -0.58,
+      cy: -0.02,
       cz: -0.26,
-      yaw: 1.92,
+      yaw: 2.38,
       tiltX: 0.09,
       tiltZ: 0.12,
+      detail: 0,
+      roughness: 0.22,
     },
   ];
 
-  const tris: number[] = [];
-  const cols: number[] = [];
-
-  const pushTri = (
-    a: { x: number; y: number; z: number; lum: number },
-    b: { x: number; y: number; z: number; lum: number },
-    c: { x: number; y: number; z: number; lum: number }
-  ) => {
-    tris.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
-    cols.push(
-      a.lum,
-      a.lum * 0.99,
-      a.lum * 0.97,
-      b.lum,
-      b.lum * 0.99,
-      b.lum * 0.97,
-      c.lum,
-      c.lum * 0.99,
-      c.lum * 0.97
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < specs.length; i++) {
+    const sp = specs[i];
+    const lobe = buildOrganicBoulderLobe(
+      sp.rx,
+      sp.ry,
+      sp.rz,
+      0,
+      seed + i * 41,
+      sp.detail,
+      sp.roughness
     );
-  };
-
-  for (let s = 0; s < slabSpecs.length; s++) {
-    const sp = slabSpecs[s];
-    const ca = Math.cos(sp.yaw);
-    const sa = Math.sin(sp.yaw);
-
-    const makeCorner = (
-      sx: number,
-      sz: number,
-      isTop: boolean,
-      cornerIdx: number
-    ): { x: number; y: number; z: number; lum: number } => {
-      const jit = 0.88 + seededRand(seed, s * 31 + cornerIdx * 7 + (isTop ? 13 : 3)) * 0.24;
-      const hw = (isTop ? sp.wTop : sp.wBot) * 0.5 * jit;
-      const hd = (isTop ? sp.dTop : sp.dBot) * 0.5 * jit;
-      const lx = sx * hw;
-      const lz = sz * hd;
-      const rx = lx * ca - lz * sa;
-      const rz = lx * sa + lz * ca;
-      const yJit = isTop
-        ? (seededRand(seed, s * 31 + cornerIdx * 7 + 19) - 0.5) * 0.08
-        : 0;
-      const y = (isTop ? sp.yTop : sp.yBot) + rx * sp.tiltZ + rz * sp.tiltX + yJit;
-      const lum = isTop
-        ? clamp(0.98 + (y / 0.9) * 0.10, 0.94, 1.10)
-        : clamp(0.56 + ((y + 0.26) / 0.5) * 0.16, 0.52, 0.74);
-      return {
-        x: sp.cx + rx,
-        y,
-        z: sp.cz + rz,
-        lum,
-      };
-    };
-
-    const b0 = makeCorner(-1, -1, false, 0);
-    const b1 = makeCorner(1, -1, false, 1);
-    const b2 = makeCorner(1, 1, false, 2);
-    const b3 = makeCorner(-1, 1, false, 3);
-
-    const t0 = makeCorner(-1, -1, true, 0);
-    const t1 = makeCorner(1, -1, true, 1);
-    const t2 = makeCorner(1, 1, true, 2);
-    const t3 = makeCorner(-1, 1, true, 3);
-
-    // 4 side faces (8 triangles) + sunlit top face (2 triangles) + underside cap (2 triangles) = 12 tris/slab (36 total)
-    pushTri(b0, b1, t1);
-    pushTri(b0, t1, t0);
-    pushTri(b1, b2, t2);
-    pushTri(b1, t2, t1);
-    pushTri(b2, b3, t3);
-    pushTri(b2, t3, t2);
-    pushTri(b3, b0, t0);
-    pushTri(b3, t0, t3);
-    // Sunlit upper facet
-    pushTri(t0, t1, t2);
-    pushTri(t0, t2, t3);
-    // Underside cap
-    pushTri(b0, b2, b1);
-    pushTri(b0, b3, b2);
+    lobe.rotateX(sp.tiltX);
+    lobe.rotateZ(sp.tiltZ);
+    lobe.rotateY(sp.yaw);
+    lobe.translate(sp.cx, sp.cy, sp.cz);
+    parts.push(lobe);
   }
 
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
-  geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols), 3));
-  geom.computeVertexNormals();
+  const geom = mergeNonIndexedGeometries(parts);
   geom.computeBoundingBox();
+  if (geom.boundingBox && geom.boundingBox.min.y > -0.26) {
+    // Ensure skirt root extends reliably to <= -0.26m for terrain slope embedding
+    geom.translate(0, -0.26 - geom.boundingBox.min.y, 0);
+    geom.computeBoundingBox();
+  }
   geom.computeBoundingSphere();
   return geom;
 }
@@ -1764,8 +1776,8 @@ export function buildDesertScrubGeo(
 
 /**
  * Midground Rock-Outcrop + Scrub Silhouette (`buildMidgroundOutcropScrubGeo()`):
- * Ultra-cheap (18 triangles total) merged rock outcrop + low scrub silhouette for the
- * `55m–280m` midground carpet on dry/bare/alpine-tundra slopes.
+ * Ultra-cheap (exactly 18 triangles total) cluster of 3 irregular rounded low mounds
+ * (6-sided faceted domes, zero flat-topped trapezoid frustums) for the `55m–280m` carpet.
  */
 export function buildMidgroundOutcropScrubGeo(seed = 911): THREE.BufferGeometry {
   const tris: number[] = [];
@@ -1799,84 +1811,50 @@ export function buildMidgroundOutcropScrubGeo(seed = 911): THREE.BufferGeometry 
     );
   };
 
-  // 1. Primary 5-sided faceted rock outcrop pyramid + flat shelf (10 triangles, y = -0.35m..1.55m)
-  const rockSides = 5;
-  const rBase = 2.05;
-  const rTop = 0.85;
-  const yBase = -0.35;
-  const yTop = 1.45;
-  const basePts: Array<{ x: number; z: number }> = [];
-  const topPts: Array<{ x: number; y: number; z: number }> = [];
-  for (let s = 0; s < rockSides; s++) {
-    const ang = (s / rockSides) * Math.PI * 2 + 0.18;
-    const rJit = 0.86 + seededRand(seed, s * 7 + 1) * 0.28;
-    basePts.push({
-      x: Math.cos(ang) * rBase * rJit,
-      z: Math.sin(ang) * rBase * rJit,
-    });
-    topPts.push({
-      x: Math.cos(ang) * rTop * rJit + 0.12,
-      y: yTop + (seededRand(seed, s * 7 + 2) - 0.5) * 0.24,
-      z: Math.sin(ang) * rTop * rJit - 0.08,
-    });
-  }
-
-  for (let s = 0; s < rockSides; s++) {
-    const n = (s + 1) % rockSides;
-    pushColoredTri(
-      basePts[s].x,
-      yBase,
-      basePts[s].z,
-      0.62,
-      basePts[n].x,
-      yBase,
-      basePts[n].z,
-      0.62,
-      topPts[n].x,
-      topPts[n].y,
-      topPts[n].z,
-      0.96
-    );
-    pushColoredTri(
-      basePts[s].x,
-      yBase,
-      basePts[s].z,
-      0.62,
-      topPts[n].x,
-      topPts[n].y,
-      topPts[n].z,
-      0.96,
-      topPts[s].x,
-      topPts[s].y,
-      topPts[s].z,
-      1.04
-    );
-  }
-
-  // 2. Two low 4-sided scrub / boulder mounds flanking the outcrop (4 + 4 = 8 triangles, total = 18 tris)
-  const mounds: Array<{ cx: number; cz: number; rad: number; h: number; lum: number }> = [
-    { cx: 1.35, cz: 0.45, rad: 1.25, h: 0.92, lum: 0.84 },
-    { cx: -1.15, cz: -0.55, rad: 1.05, h: 0.78, lum: 0.88 },
+  // 3 irregular rounded dome mounds (3 x 6 tris = 18 triangles total)
+  const mounds: Array<{
+    cx: number;
+    cz: number;
+    rx: number;
+    rz: number;
+    h: number;
+    apexX: number;
+    apexZ: number;
+    lum: number;
+  }> = [
+    { cx: -0.10, cz: 0.04, rx: 1.55, rz: 1.28, h: 0.86, apexX: 0.22, apexZ: -0.14, lum: 0.96 },
+    { cx: 1.18, cz: 0.36, rx: 1.12, rz: 0.96, h: 0.56, apexX: -0.14, apexZ: 0.12, lum: 0.88 },
+    { cx: -1.16, cz: -0.44, rx: 0.98, rz: 0.88, h: 0.48, apexX: 0.16, apexZ: -0.10, lum: 0.90 },
   ];
+
+  const sides = 6;
   for (let m = 0; m < mounds.length; m++) {
     const md = mounds[m];
-    const sides = 4;
+    const pts: Array<{ x: number; z: number; lum: number }> = [];
     for (let s = 0; s < sides; s++) {
-      const a0 = (s / sides) * Math.PI * 2 + m * 0.4;
-      const a1 = ((s + 1) / sides) * Math.PI * 2 + m * 0.4;
+      const ang = (s / sides) * Math.PI * 2 + m * 0.55 + seededRand(seed, m * 19 + s * 5) * 0.22;
+      const rJit = 0.78 + seededRand(seed, m * 19 + s * 7 + 1) * 0.38;
+      pts.push({
+        x: md.cx + Math.cos(ang) * md.rx * rJit,
+        z: md.cz + Math.sin(ang) * md.rz * rJit,
+        lum: md.lum * (0.64 + seededRand(seed, m * 19 + s * 11 + 2) * 0.14),
+      });
+    }
+    for (let s = 0; s < sides; s++) {
+      const n = (s + 1) % sides;
       pushColoredTri(
-        md.cx + Math.cos(a0) * md.rad,
-        -0.22,
-        md.cz + Math.sin(a0) * md.rad,
-        md.lum * 0.72,
-        md.cx + Math.cos(a1) * md.rad,
-        -0.22,
-        md.cz + Math.sin(a1) * md.rad,
-        md.lum * 0.72,
-        md.cx,
+        pts[s].x,
+        -0.28,
+        pts[s].z,
+        pts[s].lum,
+        pts[n].x,
+        -0.28,
+        pts[n].z,
+        pts[n].lum,
+        md.cx + md.apexX,
         md.h,
-        md.cz,
-        md.lum * 1.05
+        md.cz + md.apexZ,
+        Math.min(1.08, md.lum * 1.07)
       );
     }
   }
@@ -1885,6 +1863,7 @@ export function buildMidgroundOutcropScrubGeo(seed = 911): THREE.BufferGeometry 
   geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tris), 3));
   geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cols), 3));
   geom.computeVertexNormals();
+  geom.computeBoundingBox();
   geom.computeBoundingSphere();
   return geom;
 }
