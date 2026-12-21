@@ -232,10 +232,15 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
     if (!file) return;
     try {
       const text = await file.text();
+      const fallbackName =
+        file.name
+          .replace(/\.(stage-race\.|route\.|gpx\.)?json$/i, '')
+          .replace(/[_-]+/g, ' ')
+          .trim() || undefined;
       // Try parsing as a Stage Race JSON first, then as a single Route JSON
       let importedTour: StageRaceDefinition | null = null;
       try {
-        importedTour = parseStageRaceFromJson(text);
+        importedTour = parseStageRaceFromJson(text, { fallbackName });
       } catch {
         importedTour = null;
       }
@@ -265,7 +270,7 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
         return;
       }
 
-      const importedRoute = parseCourseRouteFromJson(text);
+      const importedRoute = parseCourseRouteFromJson(text, { fallbackName });
       if (importedRoute) {
         onImportRouteJson?.(importedRoute);
         setImportFeedback({

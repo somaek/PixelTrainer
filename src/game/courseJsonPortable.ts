@@ -24,6 +24,10 @@ import {
 import { normalizeFeedStationsKm } from './nutrition.ts';
 import { resolveDominantTheme } from './savedRoutes.ts';
 import { resolveUciRaceCategory } from './uciCategories.ts';
+import {
+  convertExternalJsonToCourseRoute,
+  isExternalEditorJson,
+} from './externalRouteImporter.ts';
 
 export const VELOPIXEL_JSON_SCHEMA_VERSION = 1;
 
@@ -488,11 +492,15 @@ function isLikelyCourseRouteObject(obj: any): obj is CourseRoute {
 /**
  * Parses and validates a CourseRoute from a JSON string.
  * Accepts:
- * 1. A `PortableCourseRouteEnvelope` (`{ kind: 'velopixel-course-route', route }`)
- * 2. A raw `CourseRoute` object
- * 3. A single-stage `PortableStageRaceEnvelope` or `StageRaceDefinition` (extracts stage 1's route)
+ * 1. An external route-editor JSON (`{ latMid, lonMid, roads, route }`, e.g. `*.gpx.json`)
+ * 2. A `PortableCourseRouteEnvelope` (`{ kind: 'velopixel-course-route', route }`)
+ * 3. A raw `CourseRoute` object
+ * 4. A single-stage `PortableStageRaceEnvelope` or `StageRaceDefinition` (extracts stage 1's route)
  */
-export function parseCourseRouteFromJson(jsonText: string): CourseRoute {
+export function parseCourseRouteFromJson(
+  jsonText: string,
+  options?: { fallbackName?: string }
+): CourseRoute {
   let parsed: any;
   try {
     parsed = JSON.parse(jsonText);
@@ -505,7 +513,9 @@ export function parseCourseRouteFromJson(jsonText: string): CourseRoute {
   }
 
   let candidate: any = null;
-  if (parsed.kind === 'velopixel-course-route' && parsed.route) {
+  if (isExternalEditorJson(parsed)) {
+    candidate = convertExternalJsonToCourseRoute(parsed, options);
+  } else if (parsed.kind === 'velopixel-course-route' && parsed.route) {
     candidate = parsed.route;
   } else if (isLikelyCourseRouteObject(parsed)) {
     candidate = parsed;
@@ -614,7 +624,10 @@ export function serializeStageRaceToJson(tour: StageRaceDefinition): string {
  * 2. A raw `StageRaceDefinition` (`{ id, name, stages }`)
  * 3. A single `PortableCourseRouteEnvelope` or `CourseRoute` (wraps it into a 1-stage tour so a route JSON can also be imported into the Stage Race Editor!)
  */
-export function parseStageRaceFromJson(jsonText: string): StageRaceDefinition {
+export function parseStageRaceFromJson(
+  jsonText: string,
+  options?: { fallbackName?: string }
+): StageRaceDefinition {
   let parsed: any;
   try {
     parsed = JSON.parse(jsonText);
@@ -634,12 +647,16 @@ export function parseStageRaceFromJson(jsonText: string): StageRaceDefinition {
   } else if (parsed.tour && Array.isArray(parsed.tour.stages)) {
     candidateTour = parsed.tour;
   } else if (
+    isExternalEditorJson(parsed) ||
     (parsed.kind === 'velopixel-course-route' && isLikelyCourseRouteObject(parsed.route)) ||
     isLikelyCourseRouteObject(parsed)
   ) {
-    const singleRoute = prepareFullCourseRouteForExport(
-      parsed.kind === 'velopixel-course-route' ? parsed.route : parsed
-    );
+    const rawSingleRoute = isExternalEditorJson(parsed)
+      ? convertExternalJsonToCourseRoute(parsed, options)
+      : parsed.kind === 'velopixel-course-route'
+      ? parsed.route
+      : parsed;
+    const singleRoute = prepareFullCourseRouteForExport(rawSingleRoute);
     return prepareStageRaceForExport({
       id: `imported-tour-${Date.now()}`,
       name: singleRoute.raceSeriesName || singleRoute.name,

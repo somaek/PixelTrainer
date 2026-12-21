@@ -50,6 +50,7 @@ import { soundManager } from '../game/audio.ts';
 import {
   buildRouteJsonFilename,
   buildStageRaceJsonFilename,
+  parseCourseRouteFromJson,
   parseStageRaceFromJson,
   serializeCourseRouteToJson,
   serializeStageRaceToJson,
@@ -565,12 +566,17 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       try {
-        const xmlText = await file.text();
-        const baseName = file.name.replace(/\.gpx$/i, '').replace(/[_-]+/g, ' ').trim();
-        const route = buildCourseRouteFromGpxXml(
-          xmlText,
-          baseName || `Stage ${baseStageCount + addedStages.length + 1}`
-        );
+        const fileText = await file.text();
+        const isJsonFile = /\.json$/i.test(file.name) || fileText.trim().startsWith('{');
+        const baseName = file.name
+          .replace(/\.(route\.|gpx\.)?(gpx|json)$/i, '')
+          .replace(/[_-]+/g, ' ')
+          .trim();
+        const fallbackStageName =
+          baseName || `Stage ${baseStageCount + addedStages.length + 1}`;
+        const route = isJsonFile
+          ? parseCourseRouteFromJson(fileText, { fallbackName: fallbackStageName })
+          : buildCourseRouteFromGpxXml(fileText, fallbackStageName);
         const stageNum = baseStageCount + addedStages.length + 1;
         const stageId = `stage-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`;
         loadedStageRoutesRef.current[stageId] = route;
@@ -586,7 +592,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
           route,
         });
       } catch (err: any) {
-        failures.push(`${file.name}: ${err?.message || 'invalid GPX'}`);
+        failures.push(`${file.name}: ${err?.message || 'invalid route file'}`);
       }
     }
 
@@ -700,12 +706,18 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
   const handleImportTourJsonFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const fallbackName = file.name
+      .replace(/\.(stage-race\.|route\.|gpx\.)?json$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .trim();
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
       if (!content) return;
       try {
-        const parsedTour = parseStageRaceFromJson(content);
+        const parsedTour = parseStageRaceFromJson(content, {
+          fallbackName: fallbackName || undefined,
+        });
         const importedTour: StageRaceDefinition = {
           ...parsedTour,
           id: isOfficialStageRacePresetId(parsedTour.id)
@@ -808,7 +820,7 @@ export const StageRaceEditorModal: React.FC<StageRaceEditorModalProps> = ({
             type="file"
             ref={gpxStageInputRef}
             onChange={(e) => void handleUploadGpxStageFiles(e)}
-            accept=".gpx,application/gpx+xml,text/xml"
+            accept=".gpx,.json,application/gpx+xml,application/json,text/xml"
             multiple
             className="hidden"
           />

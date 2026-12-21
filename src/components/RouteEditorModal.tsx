@@ -707,11 +707,11 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     }
   };
 
-  const processJsonRouteString = (jsonContent: string) => {
+  const processJsonRouteString = (jsonContent: string, fallbackName?: string) => {
     try {
       setGpxError(null);
       setGhError(null);
-      const imported = parseCourseRouteFromJson(jsonContent);
+      const imported = parseCourseRouteFromJson(jsonContent, { fallbackName });
       handleSelectExistingRoute(imported);
       setSaveNotice({
         type: 'success',
@@ -726,13 +726,16 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
     const isJsonFile = /\.json$/i.test(file.name);
-    const cleanName = file.name.replace(/\.(gpx|json)$/i, '');
+    const cleanName = file.name
+      .replace(/\.(route\.|gpx\.)?(gpx|json)$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .trim();
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
       if (!content) return;
       if (isJsonFile || content.trim().startsWith('{')) {
-        processJsonRouteString(content);
+        processJsonRouteString(content, cleanName || undefined);
       } else {
         processGpxString(content, 'upload', cleanName, { fileName: file.name });
       }
@@ -748,13 +751,16 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     const file = e.dataTransfer.files?.[0];
     if (!file) return;
     const isJsonFile = /\.json$/i.test(file.name);
-    const cleanName = file.name.replace(/\.(gpx|json)$/i, '');
+    const cleanName = file.name
+      .replace(/\.(route\.|gpx\.)?(gpx|json)$/i, '')
+      .replace(/[_-]+/g, ' ')
+      .trim();
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
       if (!content) return;
       if (isJsonFile || content.trim().startsWith('{')) {
-        processJsonRouteString(content);
+        processJsonRouteString(content, cleanName || undefined);
       } else {
         processGpxString(content, 'upload', cleanName, { fileName: file.name });
       }

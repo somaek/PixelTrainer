@@ -157,6 +157,10 @@ export interface TrainAnchor {
   currentPullerHandoffDistM: number;     // Distance-to-target (m) at which current slot 0 hands off / peels off
   packFrontGapM?: number;                // Distance (m) from slot 0 front puller to the head of the train's peloton group
   playerHipSurgeAccumSec?: number;       // Sustained seconds human anchor has surged past immediate wheel ahead (slot N-1)
+  slowPullerAccumSec?: number;           // Sustained seconds AI mountain train slot-0 puller is bottlenecking pace vs climbing rivals
+  rivalGapAccumSec?: number;             // Sustained seconds a climbing rival is beyond the abandon threshold ahead of AI star climber
+  rivalThreatGapM?: number;              // Latest distance gap (m) to nearest dangerous climbing rival ahead of train anchor
+  rivalThreatGapSec?: number;            // Latest time gap (s) to nearest dangerous climbing rival ahead of train anchor
 }
 
 export interface SprintTrainCoordinatorState {
@@ -173,6 +177,7 @@ export interface SprintTrainCoordinatorState {
   lateAttackTargetSpeedMps?: number;
   lateAttackTeam?: string | null;
   pullingTrainTeam?: string | null;
+  aiMountainTrainCooldownUntilSec?: Record<string, number>; // Team name -> elapsedSec until AI can auto-reform mountain train after rival-gap abandon
   pullingTrainFrontZ?: number;
   pullingTrainTailZ?: number;
   pullingTrainSpeedMps?: number;

@@ -114,6 +114,7 @@ export function createSprintTrainCoordinatorState(narrowRoad = false): SprintTra
     pullingTrainTailZ: 0,
     pullingTrainSpeedMps: 0,
     pullingTrainGroupId: null,
+    aiMountainTrainCooldownUntilSec: {},
   };
 }
 
@@ -692,27 +693,170 @@ export function computeRiderClimbScore(
   );
 }
 
+export function getRiderWPerKg(
+  rider: Pick<RiderState, 'criticalPower' | 'weightKg'>
+): number {
+  const cp = Math.max(120, rider.criticalPower || 320);
+  const weightKg = Math.max(42, rider.weightKg || 68);
+  return cp / weightKg;
+}
+
+export function isSprinterProfileForClimb(
+  rider: Pick<RiderState, 'archetype' | 'phenotype' | 'isProtectedSprinter' | 'maxSprintPower' | 'teamTarget'>
+): boolean {
+  if (rider.teamTarget === 'kom') return false;
+  if (rider.archetype === 'sprinter') return true;
+  if (rider.phenotype && rider.phenotype.toLowerCase().includes('sprinter')) return true;
+  if (rider.isProtectedSprinter && (rider.maxSprintPower ?? 0) >= 1350) return true;
+  return false;
+}
+
+export function isClimbingRivalCandidate(
+  rider: Pick<RiderState, 'gcRank' | 'teamTarget' | 'archetype' | 'phenotype' | 'teamRole' | 'rating' | 'targetRole' | 'sprintTrainMode' | 'sprintTrainPhase'>
+): boolean {
+  if ((rider.gcRank ?? 99) <= 5) return true;
+  if (rider.teamTarget === 'gc' || rider.teamTarget === 'kom') return true;
+  if (rider.archetype === 'climber') return true;
+  if (rider.phenotype && rider.phenotype.toLowerCase().includes('climber')) return true;
+  if (rider.teamRole === 'leader' && (rider.rating ?? 0) >= 78) return true;
+  if (rider.sprintTrainMode === 'mountain' && rider.sprintTrainPhase === 'PULLING') return true;
+  if (rider.targetRole === 'attack' || rider.targetRole === 'bridge') return true;
+  return false;
+}
+
+export interface MountainTrainRivalThreat {
+  rivalId: string | null;
+  gapM: number;
+  gapSec: number;
+  rivalSpeedMps: number;
+  closingRateMps: number; // Positive = closing gap; negative = rival pulling away
+  isDangerous: boolean;
+}
+
+/**
+ * Scans ahead of a climbing star leader / train anchor for dangerous climbing rivals
+ * (GC contenders, KOM/climbers, attacking leaders, or faster pulling mountain trains).
+ */
+export function evaluateMountainTrainRivalThreat(
+  anchorLeader: Pick<RiderState, 'id' | 'team' | 'distance' | 'speed' | 'criticalPower' | 'weightKg'>,
+  allRiders: readonly RiderState[],
+  maxScanGapM = TEAM_TACTICS_CONFIG.rivalAiMountainTrain.rivalThreatScanMaxGapM
+): MountainTrainRivalThreat {
+  const leaderWkg = getRiderWPerKg(anchorLeader);
+  const leaderSpeed = Math.max(2.5, anchorLeader.speed || 5.0);
+  let bestThreat: MountainTrainRivalThreat = {
+    rivalId: null,
+    gapM: 0,
+    gapSec: 0,
+    rivalSpeedMps: leaderSpeed,
+    closingRateMps: 0,
+    isDangerous: false,
+  };
+  let bestUrgency = -Infinity;
+
+  for (let i = 0; i < allRiders.length; i++) {
+    const r = allRiders[i];
+    if (r.id === anchorLeader.id || r.hasFinished || r.isBonked) continue;
+    if (anchorLeader.team && r.team === anchorLeader.team) continue;
+
+    const gapM = r.distance - anchorLeader.distance;
+    if (gapM <= 0 || gapM > maxScanGapM) continue;
+
+    const rivalWkg = getRiderWPerKg(r);
+    const isClimbingRival = isClimbingRivalCandidate(r);
+    const isStrongAttacker =
+      (r.targetRole === 'attack' || r.targetRole === 'bridge') && rivalWkg >= leaderWkg * 0.9;
+    if (!isClimbingRival && !isStrongAttacker) continue;
+
+    const rivalSpeedMps = Math.max(2.5, r.speed || leaderSpeed);
+    const closingRateMps = leaderSpeed - rivalSpeedMps;
+    const gapSec = gapM / Math.max(3.0, Math.min(leaderSpeed, rivalSpeedMps));
+    // Prioritize dangerous rivals that are furthest ahead or actively opening the gap
+    const urgency = gapM + Math.max(0, -closingRateMps) * 12;
+
+    if (urgency > bestUrgency) {
+      bestUrgency = urgency;
+      bestThreat = {
+        rivalId: r.id,
+        gapM,
+        gapSec,
+        rivalSpeedMps,
+        closingRateMps,
+        isDangerous: true,
+      };
+    }
+  }
+
+  return bestThreat;
+}
+
+/**
+ * Cleanly abandons an AI Mountain Train so the star climber breaks free to chase rivals,
+ * applies normal recovery cooldowns to spent helpers (never throttling the star climber),
+ * and sets a per-team re-form cooldown so the squad doesn't immediately rebuild the same train.
+ */
+function abandonAiMountainTrain(
+  coordinator: SprintTrainCoordinatorState,
+  teamName: string,
+  train: TrainAnchor,
+  ridersById: Map<string, RiderState>,
+  elapsedSec: number
+): void {
+  const aiMtnCfg = TEAM_TACTICS_CONFIG.rivalAiMountainTrain;
+  for (const id of train.riderIds) {
+    const member = ridersById.get(id);
+    if (!member) continue;
+    const isStarClimberAnchor = id === train.protectedSprinterId;
+    // Keep the star climber completely free of post-disband recovery cooldowns so they can chase immediately
+    clearRiderSprintTrainFields(member, !isStarClimberAnchor);
+  }
+  releaseVirtualLane(coordinator, teamName);
+  if (!coordinator.aiMountainTrainCooldownUntilSec) {
+    coordinator.aiMountainTrainCooldownUntilSec = {};
+  }
+  coordinator.aiMountainTrainCooldownUntilSec[teamName] =
+    elapsedSec + aiMtnCfg.abandonReformCooldownSec;
+}
+
 /**
  * Builds a team's Mountain Train lineup anchored strictly on `anchorLeader` (player / GC leader),
  * ignoring pre-race `isProtectedSprinter`. Selects up to `mountainTrain.maxHelpers` (4 helpers +
  * leader = 5 riders max, including `protect-leader` domestiques while the train is active) and
  * sorts helpers ascending by `ClimbScore` so weakest climber pulls slot 0 and strongest climber
  * launches from slot N-1 directly ahead of the leader.
+ * When `options.enforceClimbPaceFloor` is true (used by rival AI Mountain Trains), filters out
+ * pure sprinters and low-W/kg helpers who would bottleneck the star climber on the climb.
  */
 export function resolveMountainTrainLineup(
   teamName: string,
   eligibleTeamRiders: RiderState[],
   anchorLeader: RiderState,
-  pelotonFrontDistM: number
+  pelotonFrontDistM: number,
+  options?: { enforceClimbPaceFloor?: boolean }
 ): ResolvedTeamTrainLineup | null {
   if (!anchorLeader || anchorLeader.hasFinished || anchorLeader.isBonked) return null;
 
   const minWPrimeRatio = TEAM_TACTICS_CONFIG.drillIt.peelOffWPrimeRatio;
+  const aiMtnCfg = TEAM_TACTICS_CONFIG.rivalAiMountainTrain;
+  const enforceClimbPaceFloor = Boolean(options?.enforceClimbPaceFloor);
+  const leaderWkg = getRiderWPerKg(anchorLeader);
+
   const helpers = eligibleTeamRiders.filter((r) => {
     if (r.id === anchorLeader.id) return false;
     if (r.hasFinished || r.isBonked || r.sprintTrainStatus === 'PEELING_OFF') return false;
     const wRatio = r.wPrimeMax > 0 ? r.wPrimeBal / r.wPrimeMax : 1.0;
-    return wRatio > minWPrimeRatio;
+    if (wRatio <= minWPrimeRatio) return false;
+    if (enforceClimbPaceFloor) {
+      const helperWkg = getRiderWPerKg(r);
+      if (helperWkg < leaderWkg * aiMtnCfg.minHelperWkgRatioToLeader) return false;
+      if (
+        isSprinterProfileForClimb(r) &&
+        helperWkg < leaderWkg * aiMtnCfg.sprinterMaxWkgRatioToLeader
+      ) {
+        return false;
+      }
+    }
+    return true;
   });
 
   if (helpers.length === 0) return null;
@@ -2103,6 +2247,8 @@ export function updateSprintTrains(
       const aiMtnCandidates: Array<{ lineup: ResolvedTeamTrainLineup; priorityScore: number }> = [];
       for (const [teamName, squad] of mtnByTeam.entries()) {
         if (coordinator.activeTrains[teamName] || squad.length < 3) continue;
+        const cooldownUntil = coordinator.aiMountainTrainCooldownUntilSec?.[teamName] ?? 0;
+        if (elapsedSec < cooldownUntil) continue;
         // Identify GC-leading rival leader in this climbing group
         let rivalLeader: RiderState | undefined;
         for (const r of squad) {
@@ -2126,7 +2272,20 @@ export function updateSprintTrains(
           rivalLeader.wPrimeMax > 0 ? rivalLeader.wPrimeBal / rivalLeader.wPrimeMax : 1.0;
         if (leaderWRatio < 0.35) continue;
 
-        const lineup = resolveMountainTrainLineup(teamName, squad, rivalLeader, pelotonFrontDistM);
+        // Avoid reforming a mountain train while the star climber is already heavily gapped by a rival pulling away
+        const preFormThreat = evaluateMountainTrainRivalThreat(rivalLeader, allRiders);
+        if (
+          preFormThreat.isDangerous &&
+          (preFormThreat.gapM >= aiMtnCfg.rivalAbandonGapM ||
+            preFormThreat.gapSec >= aiMtnCfg.rivalAbandonGapSec) &&
+          preFormThreat.closingRateMps <= 0.15
+        ) {
+          continue;
+        }
+
+        const lineup = resolveMountainTrainLineup(teamName, squad, rivalLeader, pelotonFrontDistM, {
+          enforceClimbPaceFloor: true,
+        });
         if (!lineup || lineup.orderedRiders.length < 3) continue;
 
         // Require helpers to carry fresh W' reserves before committing to a climb train
@@ -2601,9 +2760,20 @@ export function updateSprintTrains(
       ? Math.max(0, trainGroupFrontDistM - frontRider.distance)
       : 0;
 
-    // Rival AI Mountain Train lifecycle:
+    // Record read-only climbing-rival threat gap for mountain wheel-surfer guard
+    if (isMountainTrain && sprinterRider) {
+      const mtnThreat = evaluateMountainTrainRivalThreat(sprinterRider, allRiders);
+      train.rivalThreatGapM = mtnThreat.isDangerous ? mtnThreat.gapM : 0;
+      train.rivalThreatGapSec = mtnThreat.isDangerous ? mtnThreat.gapSec : 0;
+    }
+
+    // Rival AI Mountain Train lifecycle (AI teams only — player manual control is untouched):
     // - Cleanly disband after cresting once gradient drops below exitClimbGradient (< 3.0%).
-    // - Escalate ALIGNING -> PULLING (AI DRILL IT) inside aiDrillItDistM (3.5 km) when fresh.
+    // - Escalate ALIGNING -> PULLING (AI DRILL IT) inside aiDrillItDistM (3.5 km) OR when a
+    //   dangerous climbing rival opens a 12m / 2.5s gap ahead.
+    // - Peel off slow / mismatched slot-0 pullers bottlenecking pace under rival pressure.
+    // - Abandon the train with a re-form cooldown if the star climber falls >= 20m / 4.5s behind
+    //   without closing so the leader breaks free to chase immediately.
     if (isMountainTrain && !train.isPlayerTeam) {
       const mtnGrad = frontRider?.currentGradient ?? frontGroupAvgGrad;
       if (mtnGrad < aiMtnCfg.exitClimbGradient) {
@@ -2614,15 +2784,26 @@ export function updateSprintTrains(
         releaseVirtualLane(coordinator, teamName);
         continue;
       }
-      if (
-        train.phase === 'ALIGNING' &&
-        frontRider &&
-        trainDistToTargetM <= aiMtnCfg.aiDrillItDistM &&
-        train.slot1GapM <= 2.2 &&
-        train.sprinterGapM <= 2.5
-      ) {
+
+      const threat = sprinterRider
+        ? evaluateMountainTrainRivalThreat(sprinterRider, allRiders)
+        : null;
+      const rivalUrgent = Boolean(
+        threat?.isDangerous &&
+          (threat.gapM >= aiMtnCfg.rivalDrillGapM || threat.gapSec >= aiMtnCfg.rivalDrillGapSec)
+      );
+
+      // Step 1: Escalate to DRILL IT on distance trigger OR urgent climbing rival gap
+      if (train.phase === 'ALIGNING' && frontRider) {
         const frontW = frontRider.wPrimeMax > 0 ? frontRider.wPrimeBal / frontRider.wPrimeMax : 1.0;
-        if (frontW >= 0.25) {
+        const distDrillReady =
+          trainDistToTargetM <= aiMtnCfg.aiDrillItDistM &&
+          train.slot1GapM <= 2.2 &&
+          train.sprinterGapM <= 2.5 &&
+          frontW >= 0.25;
+        const rivalDrillReady =
+          rivalUrgent && frontW > TEAM_TACTICS_CONFIG.drillIt.peelOffWPrimeRatio;
+        if (distDrillReady || rivalDrillReady) {
           train.phase = 'PULLING';
           train.fullGasActive = true;
           train.fullGasRiderId = frontRider.id;
@@ -2631,6 +2812,55 @@ export function updateSprintTrains(
           train.lookBackThrottleFactor = 0;
           assignPullerDistanceBudget(train, trainDistToTargetM);
         }
+      }
+
+      // Step 2: Peel off slow / sprinter slot-0 puller bottlenecking pace against climbing rivals
+      if (rivalUrgent && threat && sprinterRider && frontRider && train.riderIds.length >= 2) {
+        const leaderWkg = getRiderWPerKg(sprinterRider);
+        const frontWkg = getRiderWPerKg(frontRider);
+        const frontSpeed = Math.max(2.5, frontRider.speed || 5.0);
+        const isSprinterTooSlow =
+          isSprinterProfileForClimb(frontRider) &&
+          frontWkg < leaderWkg * aiMtnCfg.sprinterMaxWkgRatioToLeader;
+        const isWkgFloorBreached = frontWkg < leaderWkg * aiMtnCfg.minHelperWkgRatioToLeader;
+        const isSpeedBottleneck =
+          frontSpeed < threat.rivalSpeedMps - aiMtnCfg.rivalSlowPullerSpeedDeficitMps &&
+          frontWkg < leaderWkg * 0.94;
+        if (isSprinterTooSlow || isWkgFloorBreached || isSpeedBottleneck) {
+          train.slowPullerAccumSec = (train.slowPullerAccumSec ?? 0) + dt;
+          if (train.slowPullerAccumSec >= aiMtnCfg.rivalSlowPullerPeelHoldSec) {
+            train.slowPullerAccumSec = 0;
+            executeSprintTrainPeelOff(train, ridersById, coordinator);
+            if (train.riderIds.length <= 1) {
+              abandonAiMountainTrain(coordinator, teamName, train, ridersById, elapsedSec);
+              continue;
+            }
+            frontRider = ridersById.get(train.riderIds[0]);
+            trainDistToTargetM = frontRider
+              ? Math.max(0, trainTargetDistM - frontRider.distance)
+              : trainDistToTargetM;
+          }
+        } else {
+          train.slowPullerAccumSec = Math.max(0, (train.slowPullerAccumSec ?? 0) - dt * 2.0);
+        }
+      } else {
+        train.slowPullerAccumSec = Math.max(0, (train.slowPullerAccumSec ?? 0) - dt * 2.0);
+      }
+
+      // Step 3: Abandon train if star climber is still falling >= 20m / 4.5s behind and not closing
+      const rivalPastAbandon = Boolean(
+        threat?.isDangerous &&
+          (threat.gapM >= aiMtnCfg.rivalAbandonGapM || threat.gapSec >= aiMtnCfg.rivalAbandonGapSec) &&
+          threat.closingRateMps <= 0.15
+      );
+      if (rivalPastAbandon) {
+        train.rivalGapAccumSec = (train.rivalGapAccumSec ?? 0) + dt;
+        if (train.rivalGapAccumSec >= aiMtnCfg.rivalAbandonSustainedSec) {
+          abandonAiMountainTrain(coordinator, teamName, train, ridersById, elapsedSec);
+          continue;
+        }
+      } else {
+        train.rivalGapAccumSec = Math.max(0, (train.rivalGapAccumSec ?? 0) - dt * 1.5);
       }
     }
 
@@ -3126,6 +3356,17 @@ export function updateSprintTrains(
           if (!tail || tail.hasFinished) return false;
           const head = ridersById.get(targetTrain.riderIds[0]);
           if (!head || head.hasFinished) return false;
+          // Detach unattached climbing rivals from wheel-surfing a lagging mountain train
+          if (isClimbingRivalCandidate(r)) {
+            const laggingM = targetTrain.rivalThreatGapM ?? 0;
+            const laggingSec = targetTrain.rivalThreatGapSec ?? 0;
+            if (
+              laggingM >= aiMtnCfg.surferDetachGapM ||
+              laggingSec >= aiMtnCfg.surferDetachGapSec
+            ) {
+              return false;
+            }
+          }
           return r.distance <= head.distance + 4 && head.distance - r.distance <= 55;
         }
         const isBanner = targetTrain.targetKind === 'banner';
@@ -3285,7 +3526,9 @@ export function updateSprintTrains(
           }
         }
       } else if (pass === 1 && r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE') {
-        if (distToFinishM > SPRINT_TRAIN_HUD_UNLOCK_METERS) {
+        if (r.sprintTrainMode === 'mountain') {
+          clearRiderSprintTrainFields(r);
+        } else if (distToFinishM > SPRINT_TRAIN_HUD_UNLOCK_METERS) {
           applyPostBannerEaseBack(r);
         } else {
           clearRiderSprintTrainFields(r);

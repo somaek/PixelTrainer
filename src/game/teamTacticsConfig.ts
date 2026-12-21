@@ -204,6 +204,32 @@ export const TEAM_TACTICS_CONFIG = {
     minHelperAvgWPrimeRatio: 0.45,
     /** Distance to finish (m) inside which an AI Mountain Train escalates to DRILL IT (PULLING) */
     aiDrillItDistM: 3500,
+    /** Minimum helper W/kg ratio relative to the AI leader to be included in an AI Mountain Train */
+    minHelperWkgRatioToLeader: 0.70,
+    /** Pure sprinters must reach at least this W/kg ratio relative to the AI leader to join an AI Mountain Train */
+    sprinterMaxWkgRatioToLeader: 0.85,
+    /** Forward distance window (m) to scan for dangerous climbing rivals ahead of an AI star climber */
+    rivalThreatScanMaxGapM: 120,
+    /** Gap (m) to a climbing rival that escalates an AI Mountain Train from tempo into DRILL IT */
+    rivalDrillGapM: 12,
+    /** Gap (s) to a climbing rival that escalates an AI Mountain Train from tempo into DRILL IT */
+    rivalDrillGapSec: 2.5,
+    /** Speed deficit (m/s) below rival climbing pace that flags a slower slot-0 puller as bottlenecking */
+    rivalSlowPullerSpeedDeficitMps: 0.30,
+    /** Sustained seconds a slow slot-0 puller must bottleneck before peeling off wide */
+    rivalSlowPullerPeelHoldSec: 1.0,
+    /** Gap (m) to a climbing rival at which an AI Mountain Train abandons if not closing */
+    rivalAbandonGapM: 20,
+    /** Gap (s) to a climbing rival at which an AI Mountain Train abandons if not closing */
+    rivalAbandonGapSec: 4.5,
+    /** Sustained seconds beyond the abandon gap before releasing the AI star climber */
+    rivalAbandonSustainedSec: 1.2,
+    /** Cooldown (s) before the same AI team can auto-form another Mountain Train after abandoning */
+    abandonReformCooldownSec: 25,
+    /** Gap (m) at which unattached AI climbers detach from wheel-surfing a lagging Mountain Train */
+    surferDetachGapM: 12,
+    /** Gap (s) at which unattached AI climbers detach from wheel-surfing a lagging Mountain Train */
+    surferDetachGapSec: 2.5,
   },
 } as const;
 

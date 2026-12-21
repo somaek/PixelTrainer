@@ -10,6 +10,7 @@ import {
   computeRiderClimbScore,
   createSprintTrainCoordinatorState,
   evaluateMountainTrainHipSurge,
+  evaluateMountainTrainRivalThreat,
   evaluateSprintTrainAiDirective,
   evaluateTrainLookBackCheck,
   getPlayerSprintTrainHudStatus,
@@ -641,3 +642,288 @@ test('3D Mountain Train gives human anchor hasTrailingTrainTeammate no-cut-in pr
     `Expected Coupled Lateral Drift Guard to pull seated tethered protector back toward pack line (< 0.78m), got ${h1.pacelineLaneTargetM}`
   );
 });
+
+test('Rival AI Mountain Train filters out sprinters & weak climbers, while leaving manual player trains unfiltered', () => {
+  const starLeader = makeRider({
+    id: 'ai-star',
+    team: 'Team Summit',
+    isUserTeam: false,
+    teamRole: 'leader',
+    gcRank: 1,
+    criticalPower: 420,
+    weightKg: 62, // 6.77 W/kg
+    rating: 93,
+    distance: 15000,
+    speed: 6.2,
+  });
+  const teamSprinter = makeRider({
+    id: 'ai-sprinter',
+    team: 'Team Summit',
+    isUserTeam: false,
+    archetype: 'sprinter',
+    phenotype: 'Sprinter',
+    maxSprintPower: 1520,
+    criticalPower: 380,
+    weightKg: 76, // 5.00 W/kg (~74% of leader -> MUST be filtered out for AI sprinter cap 85%)
+    rating: 86,
+    distance: 15004,
+    speed: 5.7,
+  });
+  const weakHelper = makeRider({
+    id: 'ai-weak',
+    team: 'Team Summit',
+    isUserTeam: false,
+    archetype: 'all-rounder',
+    phenotype: 'All-Rounder',
+    criticalPower: 340,
+    weightKg: 78, // 4.36 W/kg (~64% of leader -> MUST be filtered out below 70%)
+    rating: 75,
+    distance: 15003,
+    speed: 5.4,
+  });
+  const dom1 = makeRider({
+    id: 'ai-dom1',
+    team: 'Team Summit',
+    isUserTeam: false,
+    archetype: 'climber',
+    phenotype: 'Climber',
+    criticalPower: 380,
+    weightKg: 66, // 5.76 W/kg (~85%)
+    rating: 82,
+    distance: 15002.2,
+    speed: 6.2,
+  });
+  const dom2 = makeRider({
+    id: 'ai-dom2',
+    team: 'Team Summit',
+    isUserTeam: false,
+    archetype: 'climber',
+    phenotype: 'Climber',
+    criticalPower: 400,
+    weightKg: 63, // 6.35 W/kg (~94%)
+    rating: 87,
+    distance: 15001.1,
+    speed: 6.2,
+  });
+  const player = makeRider({
+    id: 'p-obs',
+    team: 'Team User',
+    isPlayer: true,
+    isUserTeam: true,
+    distance: 14998,
+    speed: 6.0,
+  });
+
+  const squad = [starLeader, teamSprinter, weakHelper, dom1, dom2];
+  // AI lineup with enforceClimbPaceFloor excludes BOTH the sprinter and weak helper
+  const aiLineup = resolveMountainTrainLineup('Team Summit', squad, starLeader, 15004, {
+    enforceClimbPaceFloor: true,
+  });
+  assert.ok(aiLineup);
+  assert.deepEqual(
+    aiLineup.orderedRiders.map((r) => r.id),
+    [dom1.id, dom2.id, starLeader.id]
+  );
+
+  // Manual (unfiltered) lineup still allows weaker helpers when requested explicitly
+  const manualLineup = resolveMountainTrainLineup('Team Summit', squad, starLeader, 15004);
+  assert.ok(manualLineup);
+  assert.equal(manualLineup.orderedRiders.includes(teamSprinter), true);
+  assert.equal(manualLineup.orderedRiders.includes(weakHelper), true);
+
+  // End-to-end auto-trigger check inside updateSprintTrains
+  const allRiders = [...squad, player];
+  const groups = [makeGroup('g1', allRiders)];
+  const coordinator = createSprintTrainCoordinatorState();
+  updateSprintTrains(coordinator, allRiders, groups, MOUNTAIN_ROUTE, 0.25, 300);
+
+  const aiTrain = coordinator.activeTrains['Team Summit'];
+  assert.ok(aiTrain);
+  assert.deepEqual(aiTrain.riderIds, [dom1.id, dom2.id, starLeader.id]);
+});
+
+test('Rival AI Mountain Train drills on 12-15m rival gap, peels slow puller, abandons on sustained >= 20m gap with cooldown, and detaches lagging surfers', () => {
+  const starLeader = makeRider({
+    id: 'star-ai',
+    team: 'Team Peak',
+    isUserTeam: false,
+    teamRole: 'leader',
+    gcRank: 2,
+    criticalPower: 420,
+    weightKg: 62, // 6.77 W/kg
+    rating: 92,
+    distance: 14000, // 26 km to finish (well outside 3.5 km distance trigger)
+    speed: 6.0,
+    currentGradient: 0.08,
+  });
+  const domMid = makeRider({
+    id: 'dom-mid',
+    team: 'Team Peak',
+    isUserTeam: false,
+    archetype: 'all-rounder',
+    phenotype: 'All-Rounder',
+    criticalPower: 375,
+    weightKg: 67, // 5.60 W/kg (83% of leader -> passes 70% filter, slower than rival!)
+    rating: 82,
+    distance: 14004.3,
+    speed: 5.5, // 0.9 m/s slower than rival!
+    currentGradient: 0.08,
+  });
+  const domStrong = makeRider({
+    id: 'dom-strong',
+    team: 'Team Peak',
+    isUserTeam: false,
+    archetype: 'climber',
+    phenotype: 'Climber',
+    criticalPower: 405,
+    weightKg: 62, // 6.53 W/kg (96.5% of leader)
+    rating: 89,
+    distance: 14002.15,
+    speed: 6.2,
+    currentGradient: 0.08,
+  });
+  const climbingRival = makeRider({
+    id: 'gc-rival',
+    team: 'Team Condor',
+    isUserTeam: false,
+    teamRole: 'leader',
+    archetype: 'climber',
+    phenotype: 'Climber',
+    gcRank: 1,
+    criticalPower: 425,
+    weightKg: 61,
+    rating: 94,
+    distance: 14014, // 14m ahead -> triggers DRILL IT & slow-puller check!
+    speed: 6.4,
+    targetRole: 'attack',
+    currentGradient: 0.08,
+  });
+  const surferClimber = makeRider({
+    id: 'surf-climber',
+    team: 'Team Solo',
+    isUserTeam: false,
+    teamRole: 'leader',
+    archetype: 'climber',
+    phenotype: 'Climber',
+    gcRank: 3,
+    criticalPower: 410,
+    weightKg: 62,
+    rating: 90,
+    distance: 13998.0,
+    speed: 6.0,
+    currentGradient: 0.08,
+  });
+
+  const allRiders = [starLeader, domMid, domStrong, climbingRival, surferClimber];
+  const groups = [makeGroup('g1', allRiders)];
+  const coordinator = createSprintTrainCoordinatorState();
+
+  // Verify threat scanner picks up the 14m dangerous climbing rival
+  const threat = evaluateMountainTrainRivalThreat(starLeader, allRiders);
+  assert.equal(threat.isDangerous, true);
+  assert.equal(threat.rivalId, climbingRival.id);
+  assert.equal(Math.round(threat.gapM), 14);
+
+  // Tick 1: AI mountain train forms and immediately escalates to PULLING (DRILL IT) due to 14m gap
+  updateSprintTrains(coordinator, allRiders, groups, MOUNTAIN_ROUTE, 0.25, 400);
+  const train = coordinator.activeTrains['Team Peak'];
+  assert.ok(train);
+  assert.equal(train.phase, 'PULLING', 'AI Mountain Train should immediately escalate to DRILL IT on a 14m rival gap');
+
+  // Unattached climbing rival must NOT latch onto a mountain train that is already 14m behind a climbing rival
+  assert.equal(
+    surferClimber.sprintTrainStatus === 'WHEEL_SURFING',
+    false,
+    'Climbing rival should not wheel-surf a lagging mountain train'
+  );
+
+  // Hold 1.0s with domMid bottlenecking pace -> domMid peels off wide, promoting domStrong to slot 0
+  for (let i = 0; i < 4; i++) {
+    updateSprintTrains(coordinator, allRiders, groups, MOUNTAIN_ROUTE, 0.3, 400.3 + i * 0.3);
+  }
+  assert.equal(domMid.sprintTrainStatus, 'PEELING_OFF', 'Slow slot-0 puller should peel off under rival pressure');
+  assert.deepEqual(coordinator.activeTrains['Team Peak']?.riderIds, [domStrong.id, starLeader.id]);
+
+  // Now rival pushes 24m ahead while pulling away -> sustained >= 1.2s abandons train with cooldown
+  climbingRival.distance = starLeader.distance + 24;
+  climbingRival.speed = 6.8;
+  starLeader.speed = 6.0;
+  for (let i = 0; i < 5; i++) {
+    updateSprintTrains(coordinator, allRiders, groups, MOUNTAIN_ROUTE, 0.3, 402 + i * 0.3);
+  }
+  assert.equal(
+    coordinator.activeTrains['Team Peak'],
+    undefined,
+    'AI Mountain Train should abandon after sustained >= 20m losing-ground rival gap'
+  );
+  assert.equal(starLeader.sprintTrainStatus, 'IDLE');
+  assert.equal(
+    starLeader.roleCooldown ?? 0,
+    0,
+    'Abandoned AI star climber must have zero recovery cooldown so they can chase immediately'
+  );
+  assert.ok(
+    (coordinator.aiMountainTrainCooldownUntilSec?.['Team Peak'] ?? 0) > 403,
+    'Abandoned AI team must receive a re-form cooldown'
+  );
+
+  // Next tick inside cooldown window: does NOT immediately re-form the train even if rival closes back to 10m
+  climbingRival.distance = starLeader.distance + 10;
+  updateSprintTrains(coordinator, allRiders, groups, MOUNTAIN_ROUTE, 0.25, 405);
+  assert.equal(coordinator.activeTrains['Team Peak'], undefined);
+});
+
+test('Player-controlled Mountain Train ignores AI rival-gap Drill It escalation and abandon triggers', () => {
+  const player = makeRider({
+    id: 'p-manual',
+    bib: 1,
+    isPlayer: true,
+    isUserTeam: true,
+    teamRole: 'leader',
+    criticalPower: 410,
+    weightKg: 62,
+    distance: 15000,
+    speed: 5.8,
+    currentGradient: 0.08,
+  });
+  const helper = makeRider({
+    id: 'p-helper',
+    bib: 2,
+    isUserTeam: true,
+    archetype: 'sprinter',
+    phenotype: 'Sprinter',
+    criticalPower: 350,
+    weightKg: 76,
+    distance: 15002.15,
+    speed: 5.2,
+    currentGradient: 0.08,
+  });
+  const rival = makeRider({
+    id: 'gc-flyer',
+    team: 'Rival',
+    isUserTeam: false,
+    teamRole: 'leader',
+    archetype: 'climber',
+    gcRank: 1,
+    distance: 15028, // 28m ahead and pulling away
+    speed: 6.7,
+    targetRole: 'attack',
+    currentGradient: 0.08,
+  });
+
+  const allRiders = [player, helper, rival];
+  const groups = [makeGroup('g1', allRiders)];
+  const coordinator = createSprintTrainCoordinatorState();
+  const totalDistM = MOUNTAIN_ROUTE.totalDistanceKm * 1000;
+
+  assert.equal(commandPlayerFormSprintTrain(coordinator, allRiders, groups, totalDistM, 'mountain').ok, true);
+  for (let i = 0; i < 8; i++) {
+    updateSprintTrains(coordinator, allRiders, groups, MOUNTAIN_ROUTE, 0.3, 500 + i * 0.3);
+  }
+
+  const playerTrain = coordinator.activeTrains['Team Alpine'];
+  assert.ok(playerTrain, 'Player-commanded mountain train must never auto-abandon due to rival gaps');
+  assert.equal(playerTrain.phase, 'ALIGNING', 'Player-commanded mountain train must stay in ALIGNING until player triggers [6]');
+  assert.equal(helper.sprintTrainStatus, 'IN_TRAIN', 'Player-commanded helper must not auto-peel due to AI slow-puller logic');
+});
+

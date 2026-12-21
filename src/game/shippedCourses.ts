@@ -10,6 +10,7 @@ import {
 } from './courseJsonPortable.ts';
 import { getTourBadgeEmoji } from './tourBadges.ts';
 import { resolveUciRaceCategory } from './uciCategories.ts';
+import { isExternalEditorJson } from './externalRouteImporter.ts';
 
 export interface ShippedStageRacePresetEntry {
   id: string;
@@ -121,6 +122,7 @@ export function parseShippedJsonPayloads(
       (obj.tour && typeof obj.tour === 'object' && Array.isArray(obj.tour.stages));
 
     const isCourseRoute =
+      isExternalEditorJson(obj) ||
       obj.kind === 'velopixel-course-route' ||
       (obj.route && typeof obj.route === 'object' && Array.isArray(obj.route.sectors)) ||
       (typeof obj.totalDistanceKm === 'number' && Array.isArray(obj.sectors));
@@ -159,14 +161,19 @@ export function parseShippedJsonPayloads(
       }
     } else if (isCourseRoute) {
       try {
-        const parsedRoute = parseCourseRouteFromJson(JSON.stringify(obj));
         const baseName = sourcePath
           .split(/[\\/]/)
           .pop()
-          ?.replace(/\.(route\.)?json$/i, '')
+          ?.replace(/\.(route\.|gpx\.)?json$/i, '')
           .replace(/_[0-9a-f]{8}$/i, '');
+        const fallbackName = baseName
+          ? baseName.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).trim()
+          : undefined;
+        const parsedRoute = parseCourseRouteFromJson(JSON.stringify(obj), { fallbackName });
         const cleanId =
-          parsedRoute.id && !parsedRoute.id.startsWith('custom-gpx-')
+          parsedRoute.id &&
+          !parsedRoute.id.startsWith('custom-gpx-') &&
+          !parsedRoute.id.startsWith('ext-route-')
             ? parsedRoute.id
             : baseName
             ? `shipped-${baseName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
