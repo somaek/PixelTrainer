@@ -12,6 +12,7 @@ import {
   COBBLE_CROWN_HEIGHT_METERS,
   COBBLE_ROAD_HALF_WIDTH_METERS,
   COBBLE_USABLE_HALF_WIDTH_M,
+  computeBiomeVergeGrassRGB,
   createRoadProfileSample3D,
   ROAD_HALF_WIDTH_METERS,
   sampleRoadCrownElevationOffset,
@@ -24,6 +25,7 @@ import {
   RIBINOU_USABLE_HALF_WIDTH_M,
   TARMAC_USABLE_HALF_WIDTH_M,
 } from './roadMeshBuilder.ts';
+import { resolveRoadsideFoliageClearances } from './roadsideClutter3d.ts';
 import { PackPositioning3D } from './packPositioning3d.ts';
 import {
   computeSurfaceRattle3D,
@@ -476,3 +478,71 @@ test('Ribinou double-track profile is narrower than sterrato & cobbles with inte
   assert.ok(maxRibinou > maxSterrato, `Expected ribinou lift ${maxRibinou} > sterrato ${maxSterrato}`);
   assert.ok(maxRibinou < maxCobble, `Expected ribinou lift ${maxRibinou} < cobble ${maxCobble}`);
 });
+
+test('resolveRoadsideFoliageClearances hugs ribinou and sterrato edges safely while leaving tarmac unchanged', () => {
+  const course = makeSurfaceTestCourse(true, true);
+  course.sectors.push({
+    id: 'rib-edge-1',
+    name: 'Ribinou Edge Test',
+    startKm: 2.5,
+    endKm: 2.9,
+    description: 'Narrow grassy double-track.',
+    avgGradient: 0,
+    maxGradient: 0,
+    roadType: 'ribinou',
+  });
+  const sample = createRoadProfileSample3D();
+
+  // Tarmac keeps default full-width clearances
+  sampleRoadProfileAtDistance(200, course, sample);
+  const tarmac = resolveRoadsideFoliageClearances(sample);
+  assert.equal(tarmac.grassMinLatM, 4.4);
+  assert.equal(tarmac.flowerMinLatM, 4.95);
+  assert.equal(tarmac.bushMinLatM, 5.6);
+  assert.equal(tarmac.grassClearM, 4.35);
+  assert.equal(tarmac.bushClearM, 5.2);
+
+  // Cobbles remain untouched (same as tarmac)
+  sampleRoadProfileAtDistance(900, course, sample);
+  const cobbles = resolveRoadsideFoliageClearances(sample);
+  assert.deepEqual(cobbles, tarmac);
+
+  // Sterrato tightens low foliage closer to 3.55m edge without entering the road
+  sampleRoadProfileAtDistance(1900, course, sample);
+  const sterrato = resolveRoadsideFoliageClearances(sample);
+  assert.ok(sterrato.grassClearM > STERRATO_ROAD_HALF_WIDTH_METERS);
+  assert.ok(sterrato.grassMinLatM < tarmac.grassMinLatM);
+  assert.ok(sterrato.flowerMinLatM < tarmac.flowerMinLatM);
+  assert.ok(sterrato.bushMinLatM < tarmac.bushMinLatM);
+  assert.ok(sterrato.bushClearM < tarmac.bushClearM);
+
+  // Ribinou hugs the narrow 1.90m track tightly while keeping road surface clear
+  sampleRoadProfileAtDistance(2700, course, sample);
+  const ribinou = resolveRoadsideFoliageClearances(sample);
+  assert.ok(ribinou.grassClearM > RIBINOU_ROAD_HALF_WIDTH_METERS);
+  assert.ok(ribinou.grassMinLatM > RIBINOU_ROAD_HALF_WIDTH_METERS);
+  assert.ok(ribinou.bushMinLatM > RIBINOU_ROAD_HALF_WIDTH_METERS + 0.5);
+  assert.ok(ribinou.grassMinLatM < sterrato.grassMinLatM);
+  assert.ok(ribinou.flowerMinLatM < sterrato.flowerMinLatM);
+  assert.ok(ribinou.bushMinLatM < sterrato.bushMinLatM);
+  assert.ok(ribinou.bushClearM < sterrato.bushClearM);
+
+  // Mid-transition smoothly interpolates between tarmac and ribinou
+  sampleRoadProfileAtDistance(2490, course, sample);
+  const transition = resolveRoadsideFoliageClearances(sample);
+  assert.ok(transition.grassMinLatM > ribinou.grassMinLatM && transition.grassMinLatM < tarmac.grassMinLatM);
+
+  // Shared biome grass RGB produces distinct valid 0..255 tones for lush vs arid vs Australia
+  const lush = computeBiomeVergeGrassRGB('#4d7c4a', false, false);
+  const arid = computeBiomeVergeGrassRGB('#a88b5d', true, false);
+  const aus = computeBiomeVergeGrassRGB('#b59f6a', true, true);
+  assert.ok(lush.lg > lush.lr, 'Expected lush biome verge green channel to dominate red');
+  assert.ok(arid.lr > lush.lr, 'Expected arid biome verge to be warmer/drier than lush');
+  assert.ok(aus.lr >= aus.lg && aus.lg > aus.lb, 'Expected Australian summer verge to be golden straw');
+  for (const tone of [lush, arid, aus]) {
+    for (const v of [tone.lr, tone.lg, tone.lb, tone.patchR, tone.patchG, tone.patchB]) {
+      assert.ok(v >= 0 && v <= 255, `Expected RGB component in [0,255], got ${v}`);
+    }
+  }
+});
+

@@ -40,6 +40,7 @@ import {
   GUARDRAIL_SHOULDER_OFFSET_M,
   isSteepCliffDrop,
   sampleRoadProfileAtDistance,
+  type RoadProfileSample3D,
 } from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
@@ -112,6 +113,60 @@ const MIN_CLEAR_GRASS_M = 4.35;
 const MIN_CLEAR_BUSH_ROCK_M = 5.2;
 const MIN_CLEAR_TREE_M = 7.5;
 const MIN_CHUTE_CLEAR_M = 8.5;
+
+export interface RoadsideFoliageClearances {
+  /** Minimum lateral distance from centerline for soft grass tufts. */
+  grassMinLatM: number;
+  /** Minimum lateral distance from centerline for wildflowers. */
+  flowerMinLatM: number;
+  /** Minimum lateral distance from centerline for bushes & hedgerows. */
+  bushMinLatM: number;
+  /** Minimum nearest-road clearance check for grass & wildflowers. */
+  grassClearM: number;
+  /** Minimum nearest-road clearance check for bushes & hedgerows. */
+  bushClearM: number;
+}
+
+/**
+ * Computes surface-aware minimum lateral offsets and clearances for low roadside
+ * vegetation (grass tufts, wildflowers, bushes, and hedgerows) so foliage hugs
+ * narrow `ribinou` double-tracks and `sterrato` gravel shoulders without entering
+ * the playable riding surface or altering tarmac/tree/obstacle clearances.
+ */
+export function resolveRoadsideFoliageClearances(
+  profile: RoadProfileSample3D
+): RoadsideFoliageClearances {
+  const rw = Math.max(0, Math.min(1, profile.ribinouWeight));
+  const dw = Math.max(0, Math.min(1, profile.dirtWeight));
+  const softWeight = Math.min(1, rw + dw);
+  if (softWeight <= 1e-4) {
+    return {
+      grassMinLatM: 4.40,
+      flowerMinLatM: 4.95,
+      bushMinLatM: 5.60,
+      grassClearM: MIN_CLEAR_GRASS_M,
+      bushClearM: MIN_CLEAR_BUSH_ROCK_M,
+    };
+  }
+
+  const wSum = rw + dw;
+  const rFrac = rw / wSum;
+  const dFrac = dw / wSum;
+
+  const targetGrassMin = profile.halfWidthM + rFrac * 0.14 + dFrac * 0.20;
+  const targetFlowerMin = profile.halfWidthM + rFrac * 0.34 + dFrac * 0.50;
+  const targetBushMin = profile.halfWidthM + rFrac * 0.85 + dFrac * 1.05;
+  const targetGrassClear = profile.halfWidthM + rFrac * 0.10 + dFrac * 0.15;
+  const targetBushClear = profile.halfWidthM + rFrac * 0.72 + dFrac * 0.90;
+
+  return {
+    grassMinLatM: 4.40 * (1 - softWeight) + targetGrassMin * softWeight,
+    flowerMinLatM: 4.95 * (1 - softWeight) + targetFlowerMin * softWeight,
+    bushMinLatM: 5.60 * (1 - softWeight) + targetBushMin * softWeight,
+    grassClearM: MIN_CLEAR_GRASS_M * (1 - softWeight) + targetGrassClear * softWeight,
+    bushClearM: MIN_CLEAR_BUSH_ROCK_M * (1 - softWeight) + targetBushClear * softWeight,
+  };
+}
 
 const GRASS_PER_SLICE = 112; // Dense roadside verge grass within 74m (672 slot cap vs 2,128 previously)
 const FLOWER_PER_SLICE = 10; // Wildflower accents within 74m
@@ -3018,11 +3073,13 @@ export class RoadsideClutter3D {
         if (this.isOnBridgeSpan(distM)) continue;
         const itemInChute = this.isInBarrierChute(distM);
         const side = seededRand(seed, salt + 3) < 0.5 ? -1 : 1;
+        const gProfile = sampleRoadProfileAtDistance(distM, this.course, this.tmpRoadProfile);
+        const gClear = resolveRoadsideFoliageClearances(gProfile);
         // Pack roadside grass thickly across the shoulder seam, extending wider across open dry prairie
         const ditchRibbon = seededRand(seed, salt + 4) < (isSemiAridPrairie ? 0.62 : 0.82);
-        const minLat = itemInChute ? MIN_CHUTE_CLEAR_M : 4.40;
+        const minLat = itemInChute ? MIN_CHUTE_CLEAR_M : gClear.grassMinLatM;
         const latAbs = ditchRibbon
-          ? minLat + Math.pow(seededRand(seed, salt + 5), 1.15) * (15.5 - 4.40)
+          ? minLat + Math.pow(seededRand(seed, salt + 5), 1.15) * Math.max(0.5, 15.5 - minLat)
           : 15.5 + seededRand(seed, salt + 5) * (isSemiAridPrairie ? 24.5 : 16.5);
         if (latAbs <= 28.0 && spline.hasSwitchbackDropZoneAtDistance(distM, side, 22.0)) continue;
 
@@ -3042,8 +3099,17 @@ export class RoadsideClutter3D {
         if (grassInFarm && latAbs > 14.5) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
-        const requiredClear = itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M;
-        if (hit && hit.distToCenterM < requiredClear) continue;
+        if (hit && hit.distToCenterM < (itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M)) {
+          if (itemInChute) continue;
+          const hitProfile = sampleRoadProfileAtDistance(
+            hit.distAlongCourseM,
+            this.course,
+            this.tmpRoadProfile
+          );
+          if (hit.distToCenterM < resolveRoadsideFoliageClearances(hitProfile).grassClearM) {
+            continue;
+          }
+        }
         if (spline.isPointInSwitchbackDropZone(wx, wz, hit, 22.0)) continue;
 
         const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
@@ -3053,7 +3119,7 @@ export class RoadsideClutter3D {
         if (absElev > this.treelineM + 680) continue;
 
         // Lush, taller multi-blade swaying roadside grass tufts (extra golden height on Australian summer verges)
-        const vergeHugBoost = latAbs < 8.5 ? 1.14 : 1.0;
+        const vergeHugBoost = latAbs < gProfile.halfWidthM + 4.75 ? 1.14 : 1.0;
         const wScale = (0.78 + seededRand(seed, salt + 6) * 0.92) * vergeHugBoost;
         const hScale =
           (isAustraliaBushland ? 0.58 + seededRand(seed, salt + 7) * 0.62 : 0.48 + seededRand(seed, salt + 7) * 0.52) *
@@ -3085,7 +3151,9 @@ export class RoadsideClutter3D {
         if (this.isOnBridgeSpan(distM)) continue;
         const itemInChute = this.isInBarrierChute(distM);
         const side = seededRand(seed, salt + 2) < 0.5 ? -1 : 1;
-        const minLat = itemInChute ? MIN_CHUTE_CLEAR_M : 4.95;
+        const fProfile = sampleRoadProfileAtDistance(distM, this.course, this.tmpRoadProfile);
+        const fClear = resolveRoadsideFoliageClearances(fProfile);
+        const minLat = itemInChute ? MIN_CHUTE_CLEAR_M : fClear.flowerMinLatM;
         const latAbs = minLat + seededRand(seed, salt + 3) * 16.0;
         if (latAbs <= 28.0 && spline.hasSwitchbackDropZoneAtDistance(distM, side, 22.0)) continue;
 
@@ -3103,8 +3171,17 @@ export class RoadsideClutter3D {
         if (latAbs > 14.5 && this.osmData?.isFarmlandAt(wx, wz)) continue;
 
         const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
-        const requiredClear = itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M;
-        if (hit && hit.distToCenterM < requiredClear) continue;
+        if (hit && hit.distToCenterM < (itemInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_GRASS_M)) {
+          if (itemInChute) continue;
+          const hitProfile = sampleRoadProfileAtDistance(
+            hit.distAlongCourseM,
+            this.course,
+            this.tmpRoadProfile
+          );
+          if (hit.distToCenterM < resolveRoadsideFoliageClearances(hitProfile).grassClearM) {
+            continue;
+          }
+        }
         if (spline.isPointInSwitchbackDropZone(wx, wz, hit, 22.0)) continue;
 
         const gy = terrain.sampleVisualGroundHeight(wx, wz, hit);
@@ -3177,7 +3254,16 @@ export class RoadsideClutter3D {
           }
 
           const hit = spline.queryNearestRoad(bx, bz, this.tmpRoadHit);
-          if (hit && hit.distToCenterM < MIN_CLEAR_BUSH_ROCK_M) continue;
+          if (hit && hit.distToCenterM < MIN_CLEAR_BUSH_ROCK_M) {
+            const hitProfile = sampleRoadProfileAtDistance(
+              hit.distAlongCourseM,
+              this.course,
+              this.tmpRoadProfile
+            );
+            if (hit.distToCenterM < resolveRoadsideFoliageClearances(hitProfile).bushClearM) {
+              continue;
+            }
+          }
           if (
             this.osmData?.isFarmlandAt(bx, bz) &&
             (!hit || hit.distToCenterM > FARMLAND_ROADSIDE_CORRIDOR_MAX_M)
@@ -3211,15 +3297,21 @@ export class RoadsideClutter3D {
         const clSalt = sliceSaltBase + 4000 + cl * 37;
         const clDist = sliceStartM + seededRand(seed, clSalt + 1) * SLICE_LEN_M;
         const clSide = seededRand(seed, clSalt + 2) < 0.5 ? -1 : 1;
+        const clProfile = sampleRoadProfileAtDistance(clDist, this.course, this.tmpRoadProfile);
+        const clSoftW = Math.min(1, clProfile.ribinouWeight + clProfile.dirtWeight);
+        const clClear = resolveRoadsideFoliageClearances(clProfile);
+        const clBaseDefault = farmlandHedgerowBias
+          ? 5.6
+          : isAridClimate || spec.isArid
+            ? 5.5
+            : 6.0;
         const clMinBase = inChute
           ? MIN_CHUTE_CLEAR_M + 1.0
-          : farmlandHedgerowBias
-            ? 5.6
-            : isAridClimate || spec.isArid
-              ? 5.5
-              : 6.0;
+          : clSoftW > 1e-4
+            ? clBaseDefault * (1 - clSoftW) + clClear.bushMinLatM * clSoftW
+            : clBaseDefault;
         const clBaseLat = farmlandHedgerowBias
-          ? 5.6 + seededRand(seed, clSalt + 3) * (14.8 - 5.6)
+          ? clMinBase + seededRand(seed, clSalt + 3) * Math.max(0.5, 14.8 - clMinBase)
           : clMinBase + seededRand(seed, clSalt + 3) * latBandSpan;
         const clSize = (isAridClimate || spec.isArid ? 4 : 3) + Math.floor(seededRand(seed, clSalt + 4) * 4);
 
@@ -3250,8 +3342,18 @@ export class RoadsideClutter3D {
           }
 
           const hit = spline.queryNearestRoad(wx, wz, this.tmpRoadHit);
-          const requiredClear = inChute && this.isInBarrierChute(bDist) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M;
-          if (hit && hit.distToCenterM < requiredClear) continue;
+          const bushInChute = inChute && this.isInBarrierChute(bDist);
+          if (hit && hit.distToCenterM < (bushInChute ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_BUSH_ROCK_M)) {
+            if (bushInChute) continue;
+            const hitProfile = sampleRoadProfileAtDistance(
+              hit.distAlongCourseM,
+              this.course,
+              this.tmpRoadProfile
+            );
+            if (hit.distToCenterM < resolveRoadsideFoliageClearances(hitProfile).bushClearM) {
+              continue;
+            }
+          }
 
           // Inspect whether this shrub sits inside a between-leg switchback slope
           let inWideSwitchbackSlope = false;

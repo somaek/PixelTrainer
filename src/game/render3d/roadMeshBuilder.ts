@@ -754,7 +754,58 @@ function valueNoise2DPeriodic(
  * - General / Arid / Countryside: warm tan-ochre hardpack gravel with paler compacted tire tracks,
  *   loose sandy-terracotta center/edge aggregate, fine pebble speckles, and soft feathered shoulders.
  */
-function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
+export interface BiomeVergeGrassRGB {
+  lr: number;
+  lg: number;
+  lb: number;
+  patchR: number;
+  patchG: number;
+  patchB: number;
+}
+
+/**
+ * Shared biome grass base + organic patch tones used by unpaved road edges
+ * (`sterrato`, `ribinou`) and the adjacent verge apron so their edge colors match
+ * seamlessly without a stark straight seam.
+ */
+export function computeBiomeVergeGrassRGB(
+  landColorHex: string,
+  isAridShoulder = false,
+  isAustralia = false
+): BiomeVergeGrassRGB {
+  const [rawR, rawG, rawB] = parseHexColor(landColorHex);
+
+  const grassTargetR = isAustralia ? 196 : isAridShoulder ? 186 : 114;
+  const grassTargetG = isAustralia ? 174 : isAridShoulder ? 160 : 134;
+  const grassTargetB = isAustralia ? 112 : isAridShoulder ? 104 : 82;
+
+  const lr = isAustralia
+    ? grassTargetR
+    : isAridShoulder
+      ? rawR * 0.45 + grassTargetR * 0.55
+      : rawR * 0.68 + grassTargetR * 0.32;
+  const lg = isAustralia
+    ? grassTargetG
+    : isAridShoulder
+      ? rawG * 0.45 + grassTargetG * 0.55
+      : Math.min(176, rawG * 0.68 + grassTargetG * 0.32);
+  const lb = isAustralia
+    ? grassTargetB
+    : isAridShoulder
+      ? rawB * 0.45 + grassTargetB * 0.55
+      : Math.min(lg * 0.85, rawB * 0.68 + grassTargetB * 0.32);
+
+  const patchR = isAustralia ? 156 : isAridShoulder ? 158 : 88;
+  const patchG = isAustralia ? 142 : isAridShoulder ? 132 : 108;
+  const patchB = isAustralia ? 92 : isAridShoulder ? 88 : 66;
+
+  return { lr, lg, lb, patchR, patchG, patchB };
+}
+
+function createSterratoTexture(
+  biomeId: string,
+  vergeGrassRGB?: BiomeVergeGrassRGB
+): THREE.CanvasTexture {
   const size = 256;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
@@ -771,6 +822,12 @@ function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
   const looseG = isTuscany ? 189 : 141;
   const looseB = isTuscany ? 158 : 101;
 
+  // Match outer feathered grass edge to the adjacent unpaved verge apron (scaled ~0.96 for verge vertex tint)
+  const edgeTint = 0.96;
+  const edgeGrassR = vergeGrassRGB ? (vergeGrassRGB.lr * 0.82 + vergeGrassRGB.patchR * 0.18) * edgeTint : looseR * 0.72;
+  const edgeGrassG = vergeGrassRGB ? (vergeGrassRGB.lg * 0.82 + vergeGrassRGB.patchG * 0.18) * edgeTint : looseG * 0.78;
+  const edgeGrassB = vergeGrassRGB ? (vergeGrassRGB.lb * 0.82 + vergeGrassRGB.patchB * 0.18) * edgeTint : looseB * 0.65;
+
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
@@ -782,6 +839,7 @@ function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
       const grit = valueNoise2DPeriodic(u * 48, v * 48, 48, 48, 131) - 0.5;
       const pebbleRoll = deterministicNoise(x, y, 163);
       const fineSpeck = deterministicNoise(x >> 1, y >> 1, 181) - 0.5;
+      const bladeNoise = valueNoise2DPeriodic(u * 38, v * 16, 38, 16, 229) - 0.5;
 
       // Organic slightly wandering compacted tire tracks at ~u=0.28 and ~u=0.72
       const wander = (valueNoise2DPeriodic(0.5, v * 3, 4, 3, 193) - 0.5) * 0.03;
@@ -791,9 +849,11 @@ function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
 
       // Loose sandy gravel collects gently along center spine & outer edges
       const centerRidge = Math.exp(-Math.pow((u - (0.50 + wander * 0.6)) / 0.085, 2));
-      const edgeNoise = (valueNoise2DPeriodic(u * 8, v * 12, 8, 12, 211) - 0.5) * 0.04;
+      const edgeNoise =
+        (valueNoise2DPeriodic(u * 8, v * 12, 8, 12, 211) - 0.5) * 0.055 +
+        (grit * 0.025);
       const edgeDist = Math.min(u, 1 - u) + edgeNoise;
-      const outerLoose = edgeDist < 0.15 ? smoothstep01(1 - edgeDist / 0.15) : 0;
+      const outerLoose = edgeDist < 0.17 ? smoothstep01(1 - Math.max(0, edgeDist) / 0.17) : 0;
 
       const looseBlend = Math.min(1, outerLoose * 0.85 + centerRidge * 0.34);
 
@@ -810,15 +870,29 @@ function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
       const trackLift = compactedTrack * (isTuscany ? 13 : 15);
       const mottle = broadPatch * 18 + streak * 11 + grit * 13 + fineSpeck * 10 + pebbleShade;
 
-      // Slight dusty grass-edge darkening right at the outermost ~4% feather edge
-      const outerFeather = edgeDist < 0.045 ? smoothstep01(1 - edgeDist / 0.045) : 0;
+      // Smooth noise-broken sandy-soil-to-grass feather along outermost ~12% margin (replaces dark lip)
+      const grassFeather =
+        edgeDist < 0.12 ? smoothstep01(1 - Math.max(0, edgeDist) / 0.12) : 0;
+      const soilBand = Math.sin(grassFeather * Math.PI) * 0.30;
 
-      const r =
-        baseR * (1 - looseBlend) + looseR * looseBlend + trackLift + mottle - outerFeather * 14;
-      const g =
-        baseG * (1 - looseBlend) + looseG * looseBlend + trackLift * 0.92 + mottle * 0.92 - outerFeather * 10;
-      const b =
-        baseB * (1 - looseBlend) + looseB * looseBlend + trackLift * 0.80 + mottle * 0.78 - outerFeather * 14;
+      let r = baseR * (1 - looseBlend) + looseR * looseBlend + trackLift + mottle;
+      let g = baseG * (1 - looseBlend) + looseG * looseBlend + trackLift * 0.92 + mottle * 0.92;
+      let b = baseB * (1 - looseBlend) + looseB * looseBlend + trackLift * 0.80 + mottle * 0.78;
+
+      if (soilBand > 0.001) {
+        r = r * (1 - soilBand) + (looseR - 22) * soilBand;
+        g = g * (1 - soilBand) + (looseG - 22) * soilBand;
+        b = b * (1 - soilBand) + (looseB - 20) * soilBand;
+      }
+      if (grassFeather > 0.001) {
+        const tuftJitter = bladeNoise * 18 + fineSpeck * 10;
+        const gr = edgeGrassR + tuftJitter * 0.9;
+        const gg = edgeGrassG + tuftJitter * 0.95;
+        const gb = edgeGrassB + tuftJitter * 0.7;
+        r = r * (1 - grassFeather) + gr * grassFeather;
+        g = g * (1 - grassFeather) + gg * grassFeather;
+        b = b * (1 - grassFeather) + gb * grassFeather;
+      }
 
       const idx = (y * size + x) * 4;
       data[idx] = clampByte(r);
@@ -837,7 +911,11 @@ function createSterratoTexture(biomeId: string): THREE.CanvasTexture {
  * two pale sandy-buff worn wheel ruts framed by a ragged grassy/mossy center strip
  * and organic encroaching turf edges blended seamlessly into the surrounding grass banks.
  */
-function createRibinouTexture(biomeId: string, isAridShoulder = false): THREE.CanvasTexture {
+function createRibinouTexture(
+  biomeId: string,
+  isAridShoulder = false,
+  vergeGrassRGB?: BiomeVergeGrassRGB
+): THREE.CanvasTexture {
   const size = 256;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
@@ -855,14 +933,20 @@ function createRibinouTexture(biomeId: string, isAridShoulder = false): THREE.Ca
   const soilG = isWarm ? 132 : 114;
   const soilB = isWarm ? 94 : 84;
 
-  // Olive/moss grass center crown & encroaching banks (dry sage/straw in arid biomes)
-  const grassR = isAridShoulder ? 136 : 92;
-  const grassG = isAridShoulder ? 132 : 116;
-  const grassB = isAridShoulder ? 76 : 56;
+  // Subtle olive/moss grass center crown (unchanged)
+  const centerGrassR = isAridShoulder ? 136 : 92;
+  const centerGrassG = isAridShoulder ? 132 : 116;
+  const centerGrassB = isAridShoulder ? 76 : 56;
 
   const dryStrawR = isAridShoulder ? 168 : 138;
   const dryStrawG = isAridShoulder ? 152 : 136;
   const dryStrawB = isAridShoulder ? 96 : 74;
+
+  // Outer feathered edge matches the adjacent unpaved verge apron color precisely
+  const edgeTint = 0.96;
+  const edgeGrassBaseR = vergeGrassRGB ? (vergeGrassRGB.lr * 0.82 + vergeGrassRGB.patchR * 0.18) * edgeTint : centerGrassR;
+  const edgeGrassBaseG = vergeGrassRGB ? (vergeGrassRGB.lg * 0.82 + vergeGrassRGB.patchG * 0.18) * edgeTint : centerGrassG;
+  const edgeGrassBaseB = vergeGrassRGB ? (vergeGrassRGB.lb * 0.82 + vergeGrassRGB.patchB * 0.18) * edgeTint : centerGrassB;
 
   for (let y = 0; y < size; y++) {
     const v = y / size;
@@ -882,22 +966,27 @@ function createRibinouTexture(biomeId: string, isAridShoulder = false): THREE.Ca
       const nearestRut = Math.min(rutDistL, rutDistR);
       const rutClean = smoothstep01(1 - Math.max(0, (nearestRut - 0.065) / 0.11));
 
-      // Ragged mossy/grassy center ridge running down u ≈ 0.50 (eroded organically by sand patches)
+      // Ragged mossy/grassy center ridge running down u ≈ 0.50 (kept subtle as-is)
       const centerDist = Math.abs(u - (0.50 + wander * 0.85));
       const centerShape =
         centerDist < 0.165 ? smoothstep01(1 - Math.max(0, (centerDist - 0.03) / 0.135)) : 0;
       const centerMaskRaw = centerShape * (0.48 + 0.68 * centerPatch + 0.25 * (fineTuft - 0.5));
       const centerGrass = Math.max(0, Math.min(1, (centerMaskRaw - 0.24) / 0.42));
 
-      // Encroaching grass banks creeping unevenly onto the outermost ~11% on each side
-      const edgeNoise = (centerPatch - 0.5) * 0.06 + (fineTuft - 0.5) * 0.035;
+      // Feathered sandy-soil-to-grass blend across the outermost ~16% on each side
+      const edgeNoise = (centerPatch - 0.5) * 0.075 + (fineTuft - 0.5) * 0.04;
       const edgeDist = Math.min(u, 1 - u) + edgeNoise;
-      const edgeGrass = edgeDist < 0.115 ? smoothstep01(1 - Math.max(0, edgeDist) / 0.115) : 0;
+      const edgeGrass = edgeDist < 0.16 ? smoothstep01(1 - Math.max(0, edgeDist) / 0.16) : 0;
 
       const grassMask = Math.max(centerGrass, edgeGrass);
       const soilRim = Math.max(
         0,
-        Math.min(1, grassMask * (1 - grassMask) * 3.1 + (1 - rutClean) * 0.18 * (1 - grassMask))
+        Math.min(
+          1,
+          centerGrass * (1 - centerGrass) * 3.1 +
+            edgeGrass * (1 - edgeGrass) * 2.2 +
+            (1 - rutClean) * 0.16 * (1 - grassMask)
+        )
       );
 
       // Tiny sandy pebbles & grit along wheel ruts
@@ -909,19 +998,31 @@ function createRibinouTexture(biomeId: string, isAridShoulder = false): THREE.Ca
 
       const rutLift = rutClean * 10;
       const sandMottle = streak * 10 + grit * 14 + pebbleShade;
-      let r = sandR * (1 - soilRim * 0.55) + soilR * (soilRim * 0.55) + rutLift + sandMottle;
-      let g = sandG * (1 - soilRim * 0.55) + soilG * (soilRim * 0.55) + rutLift * 0.92 + sandMottle * 0.93;
-      let b = sandB * (1 - soilRim * 0.55) + soilB * (soilRim * 0.55) + rutLift * 0.80 + sandMottle * 0.84;
+      let r = sandR * (1 - soilRim * 0.52) + soilR * (soilRim * 0.52) + rutLift + sandMottle;
+      let g = sandG * (1 - soilRim * 0.52) + soilG * (soilRim * 0.52) + rutLift * 0.92 + sandMottle * 0.93;
+      let b = sandB * (1 - soilRim * 0.52) + soilB * (soilRim * 0.52) + rutLift * 0.80 + sandMottle * 0.84;
 
-      if (grassMask > 0.001) {
+      // Apply subtle mossy center grass first
+      if (centerGrass > 0.001) {
         const strawMix = Math.max(0, Math.min(1, fineTuft * 1.15 - 0.32));
         const bladeJitter = (deterministicNoise(x, y, 319) - 0.5) * 26;
-        const gr = grassR * (1 - strawMix) + dryStrawR * strawMix + bladeJitter * 0.7;
-        const gg = grassG * (1 - strawMix) + dryStrawG * strawMix + bladeJitter * 0.85;
-        const gb = grassB * (1 - strawMix) + dryStrawB * strawMix + bladeJitter * 0.55;
-        r = r * (1 - grassMask) + gr * grassMask;
-        g = g * (1 - grassMask) + gg * grassMask;
-        b = b * (1 - grassMask) + gb * grassMask;
+        const gr = centerGrassR * (1 - strawMix) + dryStrawR * strawMix + bladeJitter * 0.7;
+        const gg = centerGrassG * (1 - strawMix) + dryStrawG * strawMix + bladeJitter * 0.85;
+        const gb = centerGrassB * (1 - strawMix) + dryStrawB * strawMix + bladeJitter * 0.55;
+        r = r * (1 - centerGrass) + gr * centerGrass;
+        g = g * (1 - centerGrass) + gg * centerGrass;
+        b = b * (1 - centerGrass) + gb * centerGrass;
+      }
+
+      // Apply feathered outer dirt-to-grass edge matching the adjacent unpaved verge
+      if (edgeGrass > 0.001) {
+        const bladeJitter = (deterministicNoise(x, y, 331) - 0.5) * 20;
+        const er = edgeGrassBaseR + (fineTuft - 0.5) * 16 + bladeJitter * 0.65;
+        const eg = edgeGrassBaseG + (fineTuft - 0.5) * 16 + bladeJitter * 0.75;
+        const eb = edgeGrassBaseB + (fineTuft - 0.5) * 12 + bladeJitter * 0.50;
+        r = r * (1 - edgeGrass) + er * edgeGrass;
+        g = g * (1 - edgeGrass) + eg * edgeGrass;
+        b = b * (1 - edgeGrass) + eb * edgeGrass;
       }
 
       const idx = (y * size + x) * 4;
@@ -945,43 +1046,27 @@ function createRibinouTexture(biomeId: string, isAridShoulder = false): THREE.Ca
 function createVergeTexture(
   landColorHex: string,
   isAridShoulder = false,
-  isAustralia = false
+  isAustralia = false,
+  omitGravelLip = false
 ): THREE.CanvasTexture {
   const size = 256;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
-  const [rawR, rawG, rawB] = parseHexColor(landColorHex);
-
-  // Harmonize outer grass band with biome hillside ground (sun-baked golden straw in Australia/arid)
-  const grassTargetR = isAustralia ? 196 : isAridShoulder ? 186 : 114;
-  const grassTargetG = isAustralia ? 174 : isAridShoulder ? 160 : 134;
-  const grassTargetB = isAustralia ? 112 : isAridShoulder ? 104 : 82;
-
-  const lr = isAustralia
-    ? grassTargetR
-    : isAridShoulder
-      ? rawR * 0.45 + grassTargetR * 0.55
-      : rawR * 0.68 + grassTargetR * 0.32;
-  const lg = isAustralia
-    ? grassTargetG
-    : isAridShoulder
-      ? rawG * 0.45 + grassTargetG * 0.55
-      : Math.min(176, rawG * 0.68 + grassTargetG * 0.32);
-  const lb = isAustralia
-    ? grassTargetB
-    : isAridShoulder
-      ? rawB * 0.45 + grassTargetB * 0.55
-      : Math.min(lg * 0.85, rawB * 0.68 + grassTargetB * 0.32);
-
-  // Secondary organic patch tone (warm dry-earth / olive-sage tuft pockets breaking up flat bands)
-  const patchR = isAustralia ? 156 : isAridShoulder ? 158 : 88;
-  const patchG = isAustralia ? 142 : isAridShoulder ? 132 : 108;
-  const patchB = isAustralia ? 92 : isAridShoulder ? 88 : 66;
+  const { lr, lg, lb, patchR, patchG, patchB } = computeBiomeVergeGrassRGB(
+    landColorHex,
+    isAridShoulder,
+    isAustralia
+  );
 
   // Compacted dusty limestone / warm ochre gravel shoulder right outside white edge line
   const gravelBaseR = isAustralia ? 198 : isAridShoulder ? 192 : 166;
   const gravelBaseG = isAustralia ? 182 : isAridShoulder ? 166 : 155;
   const gravelBaseB = isAustralia ? 150 : isAridShoulder ? 132 : 134;
+
+  // Soft warm soil-dust whisper hugging the inner edge of unpaved tracks (ribinou/sterrato)
+  const dustR = isAustralia ? 182 : isAridShoulder ? 174 : 142;
+  const dustG = isAustralia ? 166 : isAridShoulder ? 148 : 130;
+  const dustB = isAustralia ? 124 : isAridShoulder ? 108 : 96;
 
   const img = ctx.createImageData(size, size);
   const data = img.data;
@@ -989,13 +1074,44 @@ function createVergeTexture(
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
-      const u = x / (size - 1); // 0 = inner edge near tarmac, 1 = outer 16m verge edge
+      const u = x / (size - 1); // 0 = inner edge near road, 1 = outer 16m verge edge
 
       const broadPatch = valueNoise2DPeriodic(u * 5, v * 6, 5, 6, 199) - 0.5;
       const medClump = valueNoise2DPeriodic(u * 14, v * 16, 14, 16, 211) - 0.5;
       const bladeStreak = valueNoise2DPeriodic(u * 42, v * 14, 42, 14, 229) - 0.5;
       const fineGrit = deterministicNoise(x, y, 241) - 0.5;
       const pebbleRoll = deterministicNoise(x, y, 251);
+
+      // Outer grass & bushland mottling (warm straw vs sage/earth pockets + directional blade grain)
+      const patchMix = smoothstep01((broadPatch + medClump * 0.55 + 0.18) * 1.45);
+      const strawHighlight =
+        (isAustralia || isAridShoulder) && u > 0.12 && u < 0.55
+          ? smoothstep01(1 - Math.abs(u - 0.28) / 0.26) * 12
+          : 0;
+      const tuftDelta =
+        broadPatch * 18 + medClump * 18 + bladeStreak * 18 + fineGrit * 12 + (pebbleRoll > 0.90 ? 11 : 0);
+
+      let br = lr * (1 - patchMix * 0.42) + patchR * (patchMix * 0.42) + tuftDelta + strawHighlight;
+      let bg = lg * (1 - patchMix * 0.42) + patchG * (patchMix * 0.42) + tuftDelta * 0.96 + strawHighlight * 0.88;
+      let bb = lb * (1 - patchMix * 0.42) + patchB * (patchMix * 0.42) + tuftDelta * 0.74 + strawHighlight * 0.42;
+
+      const idx = (y * size + x) * 4;
+      if (omitGravelLip) {
+        // Continuous organic grass all the way to u=0 with only a faint feathered soil whisper
+        const edgeWave =
+          (valueNoise2DPeriodic(0.3, v * 7, 4, 7, 263) - 0.5) * 0.032 +
+          (valueNoise2DPeriodic(0.7, v * 19, 4, 19, 277) - 0.5) * 0.018;
+        const dustSpan = 0.07 + edgeWave;
+        const dustFade = u < dustSpan ? (1 - smoothstep01(u / Math.max(0.01, dustSpan))) * 0.18 : 0;
+        const dr = dustR + medClump * 12 + fineGrit * 10;
+        const dg = dustG + medClump * 11 + fineGrit * 9;
+        const db = dustB + medClump * 9 + fineGrit * 8;
+        data[idx] = clampByte(br * (1 - dustFade) + dr * dustFade);
+        data[idx + 1] = clampByte(bg * (1 - dustFade) + dg * dustFade);
+        data[idx + 2] = clampByte(bb * (1 - dustFade) + db * dustFade);
+        data[idx + 3] = 255;
+        continue;
+      }
 
       // Organic wavy boundary between dusty gravel shoulder (u ~ 0..0.11) and encroaching grass
       const edgeWave =
@@ -1018,26 +1134,12 @@ function createVergeTexture(
       const gg = gravelBaseG + medClump * 14 + fineGrit * 15 + pebbleShade * 0.94;
       const gb = gravelBaseB + medClump * 12 + fineGrit * 12 + pebbleShade * 0.84;
 
-      // Outer grass & bushland mottling (warm straw vs sage/earth pockets + directional blade grain)
-      const patchMix = smoothstep01((broadPatch + medClump * 0.55 + 0.18) * 1.45);
-      const strawHighlight =
-        (isAustralia || isAridShoulder) && u > 0.12 && u < 0.55
-          ? smoothstep01(1 - Math.abs(u - 0.28) / 0.26) * 12
-          : 0;
-      const tuftDelta =
-        broadPatch * 18 + medClump * 18 + bladeStreak * 18 + fineGrit * 12 + (pebbleRoll > 0.90 ? 11 : 0);
-
-      let br = lr * (1 - patchMix * 0.42) + patchR * (patchMix * 0.42) + tuftDelta + strawHighlight;
-      let bg = lg * (1 - patchMix * 0.42) + patchG * (patchMix * 0.42) + tuftDelta * 0.96 + strawHighlight * 0.88;
-      let bb = lb * (1 - patchMix * 0.42) + patchB * (patchMix * 0.42) + tuftDelta * 0.74 + strawHighlight * 0.42;
-
       // Subtle warm dirt/root transition band right along the grass-gravel seam
       const seamBand = Math.exp(-Math.pow((u - (gravelEnd + 0.04)) / 0.045, 2));
       br = br * (1 - seamBand * 0.18) + (gravelBaseR - 18) * (seamBand * 0.18);
       bg = bg * (1 - seamBand * 0.18) + (gravelBaseG - 22) * (seamBand * 0.18);
       bb = bb * (1 - seamBand * 0.18) + (gravelBaseB - 24) * (seamBand * 0.18);
 
-      const idx = (y * size + x) * 4;
       data[idx] = clampByte(br * (1 - gravelBlend) + gr * gravelBlend);
       data[idx + 1] = clampByte(bg * (1 - gravelBlend) + gg * gravelBlend);
       data[idx + 2] = clampByte(bb * (1 - gravelBlend) + gb * gravelBlend);
@@ -2346,6 +2448,7 @@ function buildVergeAndEmbankmentChunkGeometry(
 
   const hasJunctions = spline.roadJunctions.length > 0;
   const checkFrame = createRoadFrame3D();
+  const segProfile = createRoadProfileSample3D();
 
   let out = 0;
   for (let localSeg = 0; localSeg < segCount; localSeg++) {
@@ -2405,7 +2508,15 @@ function buildVergeAndEmbankmentChunkGeometry(
     const segUrbanU = urbanIntensitySampler
       ? urbanIntensitySampler(midDist)
       : defaultCourseUrbanIntensityAtDistance(course, midDist);
-    const segMatIdx = segUrbanU >= 0.42 ? 1 : 0;
+    let segMatIdx = 0;
+    if (segUrbanU >= 0.42) {
+      segMatIdx = 1;
+    } else {
+      sampleRoadProfileAtDistance(midDist, course, segProfile);
+      if (segProfile.ribinouWeight >= 0.35 || segProfile.dirtWeight >= 0.35) {
+        segMatIdx = 2;
+      }
+    }
     if (runMatIdx === -1) {
       runMatIdx = segMatIdx;
       groupStartOut = out;
@@ -2471,17 +2582,17 @@ function buildVergeAndEmbankmentChunkGeometry(
   const cobbleInnerRGB: readonly [number, number, number] = [0.48, 0.42, 0.34];
   const cobbleMidRGB: readonly [number, number, number] = [0.76, 0.72, 0.64];
 
-  // Dusty feathered shoulder tint beside dirt/sterrato roads
+  // Soft grass-matched shoulder tint beside dirt/sterrato roads (eliminates flat light lip seam)
   const dirtInnerRGB: readonly [number, number, number] = isTuscanyDirt
-    ? [1.15, 1.11, 1.01]
-    : [1.14, 0.98, 0.79];
+    ? [0.99, 0.98, 0.94]
+    : [0.99, 0.97, 0.93];
   const dirtMidRGB: readonly [number, number, number] = isTuscanyDirt
-    ? [1.04, 1.02, 0.97]
-    : [1.04, 0.97, 0.88];
+    ? [0.96, 0.97, 0.93]
+    : [0.96, 0.97, 0.92];
 
-  // Encroaching mossy/olive grass bank tint beside narrow ribinou double-track
-  const ribinouInnerRGB: readonly [number, number, number] = [0.76, 0.84, 0.62];
-  const ribinouMidRGB: readonly [number, number, number] = [0.88, 0.93, 0.78];
+  // Seamless biome-matched grass tint beside narrow ribinou double-track
+  const ribinouInnerRGB: readonly [number, number, number] = [0.96, 0.98, 0.93];
+  const ribinouMidRGB: readonly [number, number, number] = [0.94, 0.96, 0.91];
 
   const profile = createRoadProfileSample3D();
   const hairpinLimits = createHairpinCrossSectionLimits();
@@ -4693,10 +4804,11 @@ export function buildCourseRoadMeshes(
     climateEst.meanAridityIndex < 22 || biomeId === 'arid' || biomeId === 'desert' || isAustralia;
   const isSunlitRoadBiome =
     isAridShoulder || biomeId === 'mediterranean' || biomeId === 'tuscany';
+  const vergeGrassRGB = computeBiomeVergeGrassRGB(landColorHex, isAridShoulder, isAustralia);
   const tarmacTex = createTarmacTexture(isSunlitRoadBiome);
   const cobblesTex = createCobblesTexture();
-  const sterratoTex = createSterratoTexture(biomeId);
-  const ribinouTex = createRibinouTexture(biomeId, isAridShoulder);
+  const sterratoTex = createSterratoTexture(biomeId, vergeGrassRGB);
+  const ribinouTex = createRibinouTexture(biomeId, isAridShoulder, vergeGrassRGB);
   const markingsTex = createRoadMarkingsTexture();
   const guardrailTex = createGuardrailTexture(biomeId === 'nordic');
   textures.push(tarmacTex, cobblesTex, sterratoTex, ribinouTex, markingsTex, guardrailTex);
@@ -4742,14 +4854,20 @@ export function buildCourseRoadMeshes(
   const roadSurfaceMaterials = [tarmacMat, cobblesMat, sterratoMat, ribinouMat];
 
   // 2. Dynamic-Edge Grassy/Muddy/Dusty Verge Apron Material
-  const vergeTex = createVergeTexture(landColorHex, isAridShoulder, isAustralia);
-  textures.push(vergeTex);
+  const vergeTex = createVergeTexture(landColorHex, isAridShoulder, isAustralia, false);
+  const unpavedVergeTex = createVergeTexture(landColorHex, isAridShoulder, isAustralia, true);
+  textures.push(vergeTex, unpavedVergeTex);
   const vergeMat = new THREE.MeshLambertMaterial({
     map: vergeTex,
     vertexColors: true,
     fog: true,
   });
-  materials.push(vergeMat);
+  const unpavedVergeMat = new THREE.MeshLambertMaterial({
+    map: unpavedVergeTex,
+    vertexColors: true,
+    fog: true,
+  });
+  materials.push(vergeMat, unpavedVergeMat);
 
   // 2A-urban. Crisp Concrete/Limestone Sidewalk & Granite Curb Material
   const sidewalkTex = createUrbanSidewalkTexture();
@@ -4760,7 +4878,7 @@ export function buildCourseRoadMeshes(
     fog: true,
   });
   materials.push(sidewalkMat);
-  const vergeMaterials: THREE.Material[] = [vergeMat, sidewalkMat];
+  const vergeMaterials: THREE.Material[] = [vergeMat, sidewalkMat, unpavedVergeMat];
 
   // 2B. Weathered Alpine Stone/Concrete Retaining Wall Material (fog: true, FrontSide)
   const wallTex = createRetainingWallTexture();
