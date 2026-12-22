@@ -191,6 +191,32 @@ export function resolveReferenceCpWatts(params: {
   return Math.max(100, params.riderCriticalPower);
 }
 
+/**
+ * Resolves the live wattage and target pull wattage on the same CP basis as
+ * `resolveReferenceCpWatts`: raw human trainer watts in Smart Trainer Mode,
+ * and simulated pro watts in non-trainer mode.
+ */
+export function resolveTrainingSampleWatts(params: {
+  smartTrainerMode: boolean;
+  realTrainerWatts?: number | null;
+  rawBleWatts?: number | null;
+  simProWatts: number;
+  targetRealWatts?: number | null;
+  targetProWatts?: number | null;
+  workoutTargetWatts?: number | null;
+}): { powerWatts: number; targetPullWatts: number | undefined } {
+  const powerWatts = params.smartTrainerMode
+    ? Math.max(0, params.realTrainerWatts ?? params.rawBleWatts ?? 0)
+    : Math.max(0, params.simProWatts || 0);
+  const targetPullWatts =
+    params.workoutTargetWatts !== undefined && params.workoutTargetWatts !== null
+      ? params.workoutTargetWatts
+      : params.smartTrainerMode
+        ? (params.targetRealWatts ?? undefined)
+        : (params.targetProWatts ?? undefined);
+  return { powerWatts, targetPullWatts };
+}
+
 export function getTrainingZoneBand(
   type: TrainingSessionType,
   activeIntervalTarget?: ActiveIntervalTarget

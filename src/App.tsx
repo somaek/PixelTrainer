@@ -383,6 +383,7 @@ import {
   getTrainingHudSnapshot,
   getTrainingZoneBand,
   resolveReferenceCpWatts,
+  resolveTrainingSampleWatts,
   stepTrainingTracker,
   TRAINING_WARMUP_SECONDS,
   type TrainingHudSnapshot,
@@ -8544,16 +8545,26 @@ export default function App() {
                   }
                 }
               }
+              const { powerWatts: liveRefWatts, targetPullWatts: liveTargetPullWatts } =
+                resolveTrainingSampleWatts({
+                  smartTrainerMode: isTrainerConnectedNow,
+                  realTrainerWatts: simPlayerForPull.realTrainerWatts,
+                  rawBleWatts: bleStateRef.current.rawPowerWatts,
+                  simProWatts: simPlayerForPull.power || 0,
+                  targetRealWatts: simMeter?.targetRealWatts,
+                  targetProWatts: simMeter?.targetProWatts,
+                  workoutTargetWatts: wSample ? wSample.targetWatts : undefined,
+                });
               careerTrainingTrackerRef.current = stepTrainingTracker(
                 careerTrainingTrackerRef.current,
                 {
-                  powerWatts: simPlayerForPull.power || 0,
+                  powerWatts: liveRefWatts,
                   isOnFront: Boolean(isFront),
                   isDrafting: Boolean(draftEff > 0.15),
                   draftEfficiency: draftEff,
                   gapToGroupMeters: pGap,
                   gradePct: activeSector?.avgGradient ?? 0,
-                  targetPullWatts: wSample ? wSample.targetWatts : simMeter?.targetProWatts,
+                  targetPullWatts: liveTargetPullWatts,
                   ...(wSample
                     ? {
                         isWarmup: wSample.isWarmupOrCooldown,
@@ -8583,9 +8594,6 @@ export default function App() {
                 }
                 const gapAheadOfPackMeters = Math.max(0, simPlayerForPull.distance - packFrontDist);
                 const gapBehindPackMeters = Math.max(0, packRearDist - simPlayerForPull.distance);
-                const liveRefWatts = isTrainerConnectedNow
-                  ? (simPlayerForPull.realTrainerWatts ?? bleStateRef.current.rawPowerWatts ?? 0)
-                  : (simPlayerForPull.power || 0);
                 careerBotErgStateRef.current = stepBotErgController(
                   careerBotErgStateRef.current,
                   {

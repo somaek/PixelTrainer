@@ -36,6 +36,11 @@ import {
   type GraphicsPresetTier,
 } from './graphicsPresets.ts';
 import {
+  applyDistanceFade,
+  createDistanceFadeUniforms,
+  getChunkCullDistance,
+} from './distanceFadeShader.ts';
+import {
   createRoadProfileSample3D,
   GUARDRAIL_SHOULDER_OFFSET_M,
   isSteepCliffDrop,
@@ -49,7 +54,6 @@ import {
 } from './terrainMeshBuilder.ts';
 import {
   AUSTRALIA_CREEKSIDE_BUSH_PALETTE,
-  attachDistanceDitherShader,
   attachFoliageWindShader,
   buildDesertScrubGeo,
   buildLayeredOutcropGeo,
@@ -89,21 +93,21 @@ export interface RoadsideClutterStats3D {
 const SLICE_LEN_M = 20;
 // Far landmarks (midground 18-tri tree silhouettes, poles, guardrails, fences, boulders, outcrops)
 const WINDOW_BEHIND_M = 80;
-const WINDOW_AHEAD_M = 460;
-const SLICE_RING_COUNT = 30; // Covers 600m (> 540m active far window) with zero aliasing
+const WINDOW_AHEAD_M = 500; // Covers Ultra tree dither 430 + 35 jitter + 35 margin
+const SLICE_RING_COUNT = 34; // Covers 680m (> 580m active far window) with zero aliasing
 
-// Mid-near foliage & hero roadside trees (-28m..+165m): swaps cleanly to 18-tri midground silhouettes past ~165m
-export const HERO_TREE_WINDOW_AHEAD_M = 165;
+// Mid-near foliage & hero roadside trees: kept active through treeFadeEnd + jitter + 35m
+export const HERO_TREE_WINDOW_AHEAD_M = 500;
 const NEAR_WINDOW_BEHIND_M = 28;
 const NEAR_WINDOW_AHEAD_M = HERO_TREE_WINDOW_AHEAD_M;
-const NEAR_SLICE_RING_COUNT = 12; // Covers 240m (> 193m active near window) with zero aliasing
+const NEAR_SLICE_RING_COUNT = 30; // Covers 600m (> 528m active near window) with zero aliasing
 
-// Ultra-near grass tufts & wildflowers: 57..72m on High (default), 112..140m on Ultra via live uniforms
-export const GRASS_WINDOW_AHEAD_M = 74;
-export const GRASS_FADE_START_M = 57;
-export const GRASS_FADE_END_M = 72;
+// Ultra-near grass tufts & wildflowers: grown smoothly from y=0 via shared live preset uniforms
+export const GRASS_WINDOW_AHEAD_M = 192; // Covers Ultra grass 145 + 12 jitter + 35 margin
+export const GRASS_FADE_START_M = 65;
+export const GRASS_FADE_END_M = 105;
 const GRASS_WINDOW_BEHIND_M = 20;
-const GRASS_SLICE_RING_COUNT = 10; // Covers 200m (supports Ultra 140m ahead + 20-30m behind with zero aliasing)
+const GRASS_SLICE_RING_COUNT = 14; // Covers 280m (> 212m active grass window) with zero aliasing
 
 const INVALID_SLICE_ID = -2147483648;
 const TELEPORT_SLICE_JUMP_THRESHOLD = 10; // >200m jump populates synchronously (init/teleport)
@@ -1077,10 +1081,8 @@ export class RoadsideClutter3D {
   // Course-specific tree, post & scrub meshes (swapped cleanly when biome, region, or snowline changes)
   private readonly foliageTimeUniform = { value: 0 };
   private readonly cameraPosUniform = { value: new THREE.Vector3() };
-  private readonly grassFadeStartUniform = { value: GRASS_FADE_START_M };
-  private readonly grassFadeEndUniform = { value: GRASS_FADE_END_M };
-  private readonly farDitherStartUniform = { value: WINDOW_AHEAD_M - 35 };
-  private readonly farDitherEndUniform = { value: WINDOW_AHEAD_M - 5 };
+  private readonly grassFadeUniforms = createDistanceFadeUniforms(65, 105, 10, 0);
+  private readonly treeDitherUniforms = createDistanceFadeUniforms(210, 295, 28, 0.55);
   private treePrimaryMat: THREE.MeshLambertMaterial | null = null;
   private treeSecondaryMat: THREE.MeshLambertMaterial | null = null;
   private midgroundTreeMat: THREE.MeshLambertMaterial | null = null;
@@ -1212,7 +1214,7 @@ export class RoadsideClutter3D {
       this.textures.push(tex);
     }
 
-    // 1. Alpha-textured multi-blade swaying roadside grass tufts (capped at 72m with smooth 15m fade-out)
+    // 1. Alpha-textured multi-blade swaying roadside grass tufts (grow from y=0 with per-instance jitter)
     const grassMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: grassTex,
@@ -1226,16 +1228,18 @@ export class RoadsideClutter3D {
     attachFoliageWindShader(grassMat, this.foliageTimeUniform, 'clutter-grass-wind', {
       swayStartY: 0.04,
       swayStrength: 0.85,
-      cameraPosUniform: this.cameraPosUniform,
-      fadeStartUniform: this.grassFadeStartUniform,
-      fadeEndUniform: this.grassFadeEndUniform,
+    });
+    applyDistanceFade(grassMat, {
+      mode: 'grow',
+      uniforms: this.grassFadeUniforms,
+      cacheKey: 'clutter-grass',
     });
     const grassGeom = createGrassTuftGeometry();
     this.materials.push(grassMat);
     this.geometries.push(grassGeom);
     makeRingMesh('clutter-grass', LAYER_GRASS, grassGeom, grassMat);
 
-    // 2. Wildflowers (DoubleSide leaves + blossom tint shader on upper tips y > 0.48)
+    // 2. Wildflowers (DoubleSide leaves + blossom tint shader on upper tips y > 0.48 + grow fade)
     const flowerMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       transparent: false,
@@ -1255,12 +1259,17 @@ export class RoadsideClutter3D {
       );
     };
     flowerMat.customProgramCacheKey = () => 'clutter-wildflower';
+    applyDistanceFade(flowerMat, {
+      mode: 'grow',
+      uniforms: this.grassFadeUniforms,
+      cacheKey: 'clutter-flower',
+    });
     const flowerGeom = createWildflowerGeometry();
     this.materials.push(flowerMat);
     this.geometries.push(flowerGeom);
     makeRingMesh('clutter-wildflowers', LAYER_FLOWER, flowerGeom, flowerMat);
 
-    // 3. Alpha-textured botanical bushes & creekside native shrubs (smooth GPU fade 135m..160m)
+    // 3. Alpha-textured botanical bushes & creekside native shrubs (smooth GPU grow fade)
     const bushMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: this.foliageAtlases.get('shrub')!,
@@ -1274,9 +1283,11 @@ export class RoadsideClutter3D {
     attachFoliageWindShader(bushMat, this.foliageTimeUniform, 'clutter-bush-wind', {
       swayStartY: 0.14,
       swayStrength: 0.55,
-      cameraPosUniform: this.cameraPosUniform,
-      fadeStartM: 135,
-      fadeEndM: 160,
+    });
+    applyDistanceFade(bushMat, {
+      mode: 'grow',
+      uniforms: this.grassFadeUniforms,
+      cacheKey: 'clutter-bush',
     });
     const bushGeom = createBushGeometry();
     this.materials.push(bushMat);
@@ -1290,13 +1301,11 @@ export class RoadsideClutter3D {
       flatShading: false,
       fog: true,
     });
-    attachDistanceDitherShader(
-      desertScrubMat,
-      this.cameraPosUniform,
-      this.farDitherStartUniform,
-      this.farDitherEndUniform,
-      'clutter-desert-scrub'
-    );
+    applyDistanceFade(desertScrubMat, {
+      mode: 'dither',
+      uniforms: this.treeDitherUniforms,
+      cacheKey: 'clutter-desert-scrub',
+    });
     this.materials.push(desertScrubMat);
 
     // 4. Rocks & cut-bank boulders
@@ -1306,13 +1315,11 @@ export class RoadsideClutter3D {
       flatShading: false,
       fog: true,
     });
-    attachDistanceDitherShader(
-      rockMat,
-      this.cameraPosUniform,
-      this.farDitherStartUniform,
-      this.farDitherEndUniform,
-      'clutter-rock'
-    );
+    applyDistanceFade(rockMat, {
+      mode: 'dither',
+      uniforms: this.treeDitherUniforms,
+      cacheKey: 'clutter-rock',
+    });
     const rockGeom = createBoulderGeometry();
     this.materials.push(rockMat);
     this.geometries.push(rockGeom);
@@ -1325,13 +1332,11 @@ export class RoadsideClutter3D {
       flatShading: false,
       fog: true,
     });
-    attachDistanceDitherShader(
-      propMat,
-      this.cameraPosUniform,
-      this.farDitherStartUniform,
-      this.farDitherEndUniform,
-      'clutter-prop'
-    );
+    applyDistanceFade(propMat, {
+      mode: 'dither',
+      uniforms: this.treeDitherUniforms,
+      cacheKey: 'clutter-prop',
+    });
     this.materials.push(propMat);
 
     const railGeom = createGuardrailGeometry('metal');
@@ -1348,7 +1353,7 @@ export class RoadsideClutter3D {
     makeRingMesh('clutter-fences', LAYER_FENCE, fenceGeom, propMat);
     makeRingMesh('clutter-poles', LAYER_POLE, poleGeom, propMat);
 
-    // 6. Hero roadside accent trees (-28m..+165m, smooth fade 145m..165m into midground/scenery LOD silhouettes)
+    // 6. Hero roadside accent trees (opaque Bayer 4x4 dither with per-instance jitter & horizon haze)
     const treePrimaryMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: this.foliageAtlases.get('broadleaf')!,
@@ -1359,10 +1364,11 @@ export class RoadsideClutter3D {
       flatShading: false,
       fog: true,
     });
-    attachFoliageWindShader(treePrimaryMat, this.foliageTimeUniform, 'clutter-tree-a-foliage-wind', {
-      cameraPosUniform: this.cameraPosUniform,
-      fadeStartM: 145,
-      fadeEndM: 165,
+    attachFoliageWindShader(treePrimaryMat, this.foliageTimeUniform, 'clutter-tree-a-foliage-wind');
+    applyDistanceFade(treePrimaryMat, {
+      mode: 'dither',
+      uniforms: this.treeDitherUniforms,
+      cacheKey: 'clutter-tree-a',
     });
     this.treePrimaryMat = treePrimaryMat;
     this.materials.push(treePrimaryMat);
@@ -1377,10 +1383,11 @@ export class RoadsideClutter3D {
       flatShading: false,
       fog: true,
     });
-    attachFoliageWindShader(treeSecondaryMat, this.foliageTimeUniform, 'clutter-tree-b-foliage-wind', {
-      cameraPosUniform: this.cameraPosUniform,
-      fadeStartM: 145,
-      fadeEndM: 165,
+    attachFoliageWindShader(treeSecondaryMat, this.foliageTimeUniform, 'clutter-tree-b-foliage-wind');
+    applyDistanceFade(treeSecondaryMat, {
+      mode: 'dither',
+      uniforms: this.treeDitherUniforms,
+      cacheKey: 'clutter-tree-b',
     });
     this.treeSecondaryMat = treeSecondaryMat;
     this.materials.push(treeSecondaryMat);
@@ -1392,23 +1399,11 @@ export class RoadsideClutter3D {
       flatShading: true,
       fog: true,
     });
-    // Match hero foliage distance fade on trunks so trunks never linger after canopies fade at 165m
-    const trunkCamUniform = this.cameraPosUniform;
-    treeTrunkMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uCamPos = trunkCamUniform;
-      shader.vertexShader =
-        `uniform vec3 uCamPos;\n` +
-        shader.vertexShader.replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-          #ifdef USE_INSTANCING
-            float trunkDist = length(instanceMatrix[3].xyz - uCamPos);
-            float trunkFade = 1.0 - smoothstep(145.0, 165.0, trunkDist);
-            transformed *= trunkFade;
-          #endif`
-        );
-    };
-    treeTrunkMat.customProgramCacheKey = () => 'clutter-tree-trunk-fade145_165';
+    applyDistanceFade(treeTrunkMat, {
+      mode: 'dither',
+      uniforms: this.treeDitherUniforms,
+      cacheKey: 'clutter-tree-trunk',
+    });
     this.treeTrunkMat = treeTrunkMat;
     this.materials.push(treeTrunkMat);
 
@@ -1424,7 +1419,7 @@ export class RoadsideClutter3D {
     makeRingMesh('clutter-trees-a-trunk', LAYER_TREE_A_TRUNK, this.treePrimaryTrunkGeom, treeTrunkMat);
     makeRingMesh('clutter-trees-b-trunk', LAYER_TREE_B_TRUNK, this.treeSecondaryTrunkGeom, treeTrunkMat);
 
-    // 6B. Single-draw-call Biome-Aware Midground Forest Silhouette Carpet (55m-280m, 18 triangles per tree)
+    // 6B. Single-draw-call Biome-Aware Midground Forest Silhouette Carpet (dithered smoothly into fog)
     const midgroundTreeMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       map: this.foliageAtlases.get('conifer')!,
@@ -1439,9 +1434,11 @@ export class RoadsideClutter3D {
       swayStartY: 2.2,
       swayStrength: 0.75,
       trunkUvBypass: true,
-      cameraPosUniform: this.cameraPosUniform,
-      ditherStartUniform: this.farDitherStartUniform,
-      ditherEndUniform: this.farDitherEndUniform,
+    });
+    applyDistanceFade(midgroundTreeMat, {
+      mode: 'dither',
+      uniforms: this.treeDitherUniforms,
+      cacheKey: 'clutter-midground-tree',
     });
     this.midgroundTreeMat = midgroundTreeMat;
     this.materials.push(midgroundTreeMat);
@@ -1847,8 +1844,12 @@ export class RoadsideClutter3D {
 
   public setGraphicsPreset(tier: GraphicsPresetTier): void {
     const cfg = getGraphicsPresetConfig(tier);
-    this.grassFadeStartUniform.value = cfg.grassFadeStartM;
-    this.grassFadeEndUniform.value = cfg.grassFadeEndM;
+    this.grassFadeUniforms.uFadeStart.value = cfg.grassFadeStartM;
+    this.grassFadeUniforms.uFadeEnd.value = cfg.grassFadeEndM;
+    this.grassFadeUniforms.uJitterM.value = cfg.grassFadeJitterM;
+    this.treeDitherUniforms.uFadeStart.value = cfg.treeFadeStartM;
+    this.treeDitherUniforms.uFadeEnd.value = cfg.treeFadeEndM;
+    this.treeDitherUniforms.uJitterM.value = cfg.treeFadeJitterM;
     if (this.graphicsPreset === tier) return;
     this.graphicsPreset = tier;
     this.invalidateAllSlices();
@@ -2012,8 +2013,12 @@ export class RoadsideClutter3D {
     if (this.maxValidSlice < this.minValidSlice) return;
 
     const qualityCfg = getGraphicsPresetConfig(this.graphicsPreset);
-    this.grassFadeStartUniform.value = qualityCfg.grassFadeStartM;
-    this.grassFadeEndUniform.value = qualityCfg.grassFadeEndM;
+    this.grassFadeUniforms.uFadeStart.value = qualityCfg.grassFadeStartM;
+    this.grassFadeUniforms.uFadeEnd.value = qualityCfg.grassFadeEndM;
+    this.grassFadeUniforms.uJitterM.value = qualityCfg.grassFadeJitterM;
+    this.treeDitherUniforms.uFadeStart.value = qualityCfg.treeFadeStartM;
+    this.treeDitherUniforms.uFadeEnd.value = qualityCfg.treeFadeEndM;
+    this.treeDitherUniforms.uJitterM.value = qualityCfg.treeFadeJitterM;
     const drawDistFactor =
       typeof sceneryDrawDistanceM === 'number' &&
       Number.isFinite(sceneryDrawDistanceM) &&
@@ -2022,17 +2027,26 @@ export class RoadsideClutter3D {
         : 1.0;
     const drawScale = Math.min(1.0, qualityCfg.drawDistanceScale, drawDistFactor);
     const farBehindBase = Math.min(WINDOW_BEHIND_M, 80) * drawScale;
-    const farAheadBase = WINDOW_AHEAD_M * drawScale;
+    const requiredTreeAhead = Math.min(
+      WINDOW_AHEAD_M,
+      getChunkCullDistance(qualityCfg.treeFadeEndM, qualityCfg.treeFadeJitterM)
+    );
+    const farAheadBase = Math.max(requiredTreeAhead, WINDOW_AHEAD_M * drawScale);
     const farBehind = isRearView ? farAheadBase : farBehindBase;
     const farAhead = isRearView ? farBehindBase : farAheadBase;
-    this.farDitherEndUniform.value = Math.max(60, farAheadBase - 5);
-    this.farDitherStartUniform.value = Math.max(30, this.farDitherEndUniform.value - 30);
 
     const nearBehindBase = NEAR_WINDOW_BEHIND_M * drawScale;
-    const nearAheadBase = NEAR_WINDOW_AHEAD_M * drawScale;
+    const requiredGrassAhead = Math.min(
+      GRASS_WINDOW_AHEAD_M,
+      getChunkCullDistance(qualityCfg.grassFadeEndM, qualityCfg.grassFadeJitterM)
+    );
+    const nearAheadBase = Math.min(
+      NEAR_WINDOW_AHEAD_M,
+      Math.max(requiredTreeAhead, requiredGrassAhead)
+    );
     const nearBehind = isRearView ? nearAheadBase : nearBehindBase;
     const nearAhead = isRearView ? nearBehindBase : nearAheadBase;
-    const grassAheadBase = qualityCfg.grassFadeEndM + 4;
+    const grassAheadBase = requiredGrassAhead;
     const grassBehindBase = Math.min(GRASS_WINDOW_BEHIND_M, Math.max(16, GRASS_WINDOW_BEHIND_M * drawScale));
     const grassBehind = isRearView ? grassAheadBase : grassBehindBase;
     const grassAhead = isRearView ? grassBehindBase : grassAheadBase;

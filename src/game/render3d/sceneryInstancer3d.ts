@@ -34,6 +34,11 @@ import {
   getGraphicsPresetConfig,
   type GraphicsPresetTier,
 } from './graphicsPresets.ts';
+import {
+  applyDistanceFade,
+  createDistanceFadeUniforms,
+  getChunkCullDistance,
+} from './distanceFadeShader.ts';
 import { ROAD_SURFACE_ELEV_M } from './roadMeshBuilder.ts';
 import {
   createSatelliteCoverSample,
@@ -41,7 +46,6 @@ import {
   type Terrain3D,
 } from './terrainMeshBuilder.ts';
 import {
-  attachDistanceDitherShader,
   attachFoliageWindShader,
   buildMidgroundTreeSilhouetteGeo,
   buildPairedTreeGeometry,
@@ -79,8 +83,8 @@ export interface SceneryBuildStats3D {
 const SEGMENT_LENGTH_M = 2000;
 export const BUILDING_CULL_RADIUS_M = 5200;
 export const FOREST_CULL_RADIUS_M = 6400;
-/** Distance threshold where 250m forest chunks switch from hero trees to 18-tri LOD silhouettes. */
-export const TREE_HERO_LOD_DIST_M = 170;
+/** Distance threshold where 250m forest chunks switch from hero trees to 18-tri LOD silhouettes (High preset default: 295 + 28 + 35). */
+export const TREE_HERO_LOD_DIST_M = 358;
 const FOREST_SUBCHUNK_COUNT = 8;
 const MAX_LIVE_SEGMENTS = 10;
 const MAX_LIVE_SEGMENTS_ULTRA = 12;
@@ -908,8 +912,8 @@ export class SceneryInstancer3D {
 
   private readonly spectatorTimeUniform = { value: 0 };
   private readonly cameraPosUniform = { value: new THREE.Vector3() };
-  private readonly ditherStartUniform = { value: 5165 };
-  private readonly ditherEndUniform = { value: 5195 };
+  private readonly heroTreeFadeUniforms = createDistanceFadeUniforms(210, 295, 28, 0.55);
+  private readonly farHorizonFadeUniforms = createDistanceFadeUniforms(5080, 5180, 45, 0.65);
   private readonly sharedGeoms = new Map<string, THREE.BufferGeometry>();
   private readonly sharedMats = new Map<string, THREE.Material>();
 
@@ -1019,6 +1023,10 @@ export class SceneryInstancer3D {
 
   public setGraphicsPreset(tier: GraphicsPresetTier): void {
     this.graphicsPreset = tier;
+    const cfg = getGraphicsPresetConfig(tier);
+    this.heroTreeFadeUniforms.uFadeStart.value = cfg.treeFadeStartM;
+    this.heroTreeFadeUniforms.uFadeEnd.value = cfg.treeFadeEndM;
+    this.heroTreeFadeUniforms.uJitterM.value = cfg.treeFadeJitterM;
     const showFarmHero = tier !== 'low';
     for (let i = 0; i < this.segmentsList.length; i++) {
       const seg = this.segmentsList[i];
@@ -1058,13 +1066,11 @@ export class SceneryInstancer3D {
       flatShading: true,
       fog: true,
     });
-    attachDistanceDitherShader(
-      treeTrunkMat,
-      this.cameraPosUniform,
-      this.ditherStartUniform,
-      this.ditherEndUniform,
-      'scenery-tree-trunk'
-    );
+    applyDistanceFade(treeTrunkMat, {
+      mode: 'dither',
+      uniforms: this.heroTreeFadeUniforms,
+      cacheKey: 'scenery-tree-trunk',
+    });
     this.materials.push(treeTrunkMat);
     this.sharedMats.set('treeTrunk', treeTrunkMat);
 
@@ -1088,10 +1094,11 @@ export class SceneryInstancer3D {
         flatShading: false,
         fog: true,
       });
-      attachFoliageWindShader(famMat, this.spectatorTimeUniform, `scenery-tree-foliage-${fam}`, {
-        cameraPosUniform: this.cameraPosUniform,
-        ditherStartUniform: this.ditherStartUniform,
-        ditherEndUniform: this.ditherEndUniform,
+      attachFoliageWindShader(famMat, this.spectatorTimeUniform, `scenery-tree-foliage-${fam}`);
+      applyDistanceFade(famMat, {
+        mode: 'dither',
+        uniforms: this.heroTreeFadeUniforms,
+        cacheKey: `scenery-tree-foliage-${fam}`,
       });
       this.materials.push(famMat);
       this.lambertMaterials.push(famMat);
@@ -1111,9 +1118,11 @@ export class SceneryInstancer3D {
       attachFoliageWindShader(lodMat, this.spectatorTimeUniform, `scenery-tree-lod-${fam}`, {
         trunkUvBypass: true,
         swayStartY: 2.2,
-        cameraPosUniform: this.cameraPosUniform,
-        ditherStartUniform: this.ditherStartUniform,
-        ditherEndUniform: this.ditherEndUniform,
+      });
+      applyDistanceFade(lodMat, {
+        mode: 'dither',
+        uniforms: this.farHorizonFadeUniforms,
+        cacheKey: `scenery-tree-lod-${fam}`,
       });
       this.materials.push(lodMat);
       this.lambertMaterials.push(lodMat);
@@ -1149,16 +1158,26 @@ export class SceneryInstancer3D {
     if (wallTex) this.textures.push(wallTex);
     if (roofTex) this.textures.push(roofTex);
 
-    makeLambert('buildingWall', {
+    const buildingWallMat = makeLambert('buildingWall', {
       color: 0xffffff,
       map: wallTex,
       vertexColors: true,
       fog: true,
     });
-    makeLambert('buildingRoof', {
+    applyDistanceFade(buildingWallMat, {
+      mode: 'dither',
+      uniforms: this.farHorizonFadeUniforms,
+      cacheKey: 'scenery-building-wall',
+    });
+    const buildingRoofMat = makeLambert('buildingRoof', {
       color: 0xffffff,
       map: roofTex,
       fog: true,
+    });
+    applyDistanceFade(buildingRoofMat, {
+      mode: 'dither',
+      uniforms: this.farHorizonFadeUniforms,
+      cacheKey: 'scenery-building-roof',
     });
 
     for (const kind of ['gable', 'block'] as const) {
@@ -1173,11 +1192,16 @@ export class SceneryInstancer3D {
     for (const urbanKind of ['haussmann', 'townhouse', 'commercial', 'tower', 'towerBroad'] as const) {
       const facadeTex = createUrbanFacadeTexture(urbanKind, this.maxAnisotropy);
       if (facadeTex) this.textures.push(facadeTex);
-      makeLambert(`buildingWall:${urbanKind}`, {
+      const urbanWallMat = makeLambert(`buildingWall:${urbanKind}`, {
         color: 0xffffff,
         map: facadeTex,
         vertexColors: false,
         fog: true,
+      });
+      applyDistanceFade(urbanWallMat, {
+        mode: 'dither',
+        uniforms: this.farHorizonFadeUniforms,
+        cacheKey: `scenery-building-${urbanKind}`,
       });
       const { wall, roof } = buildUrbanArchetypeGeometries(urbanKind);
       this.geometries.push(wall, roof);
@@ -1187,13 +1211,11 @@ export class SceneryInstancer3D {
 
     // 3. Roadside furniture & farmland hero props (streetlights, race barriers, farm silos, tractors)
     const propMat = makeLambert('prop', { color: 0xffffff, vertexColors: true, fog: true });
-    attachDistanceDitherShader(
-      propMat,
-      this.cameraPosUniform,
-      this.ditherStartUniform,
-      this.ditherEndUniform,
-      'scenery-prop'
-    );
+    applyDistanceFade(propMat, {
+      mode: 'dither',
+      uniforms: this.heroTreeFadeUniforms,
+      cacheKey: 'scenery-prop',
+    });
     const lightG = createStreetLightGeometry();
     const barrierG = createRaceBarrierGeometry();
     const farmSiloG = createFarmSiloGeometry();
@@ -1204,7 +1226,7 @@ export class SceneryInstancer3D {
     this.sharedGeoms.set('prop:farmSilo', farmSiloG);
     this.sharedGeoms.set('prop:tractor', tractorG);
 
-    makeLambert(
+    const tractorMat = makeLambert(
       'tractor',
       { color: 0xffffff, vertexColors: true, fog: true },
       (shader) => {
@@ -1217,9 +1239,14 @@ export class SceneryInstancer3D {
         );
       }
     );
+    applyDistanceFade(tractorMat, {
+      mode: 'dither',
+      uniforms: this.heroTreeFadeUniforms,
+      cacheKey: 'scenery-tractor',
+    });
 
     // Barrier shader preserves silver frame legs & top rail while tinting only the banner panel
-    makeLambert(
+    const barrierMat = makeLambert(
       'barrier',
       { color: 0xffffff, vertexColors: true, fog: true },
       (shader) => {
@@ -1233,6 +1260,11 @@ export class SceneryInstancer3D {
         );
       }
     );
+    applyDistanceFade(barrierMat, {
+      mode: 'dither',
+      uniforms: this.heroTreeFadeUniforms,
+      cacheKey: 'scenery-barrier',
+    });
 
     // 4. Spectators with zero-CPU GPU cheer animation & shirt-only team tinting
     const specG = createSpectatorGeometry();
@@ -1523,7 +1555,9 @@ export class SceneryInstancer3D {
 
     const qualityCfg = getGraphicsPresetConfig(this.graphicsPreset);
     const drawScale = qualityCfg.drawDistanceScale;
-    const treeHeroLodDistM = qualityCfg.treeHeroLodDistM;
+    const minHeroCullM = getChunkCullDistance(qualityCfg.treeFadeEndM, qualityCfg.treeFadeJitterM);
+    const treeHeroLodDistM = Math.max(qualityCfg.treeHeroLodDistM, minHeroCullM);
+    const farOverlapStartM = Math.max(0, qualityCfg.treeFadeStartM - qualityCfg.treeFadeJitterM);
     const behindAllowanceM = isRearView ? CULL_BEHIND_ALLOWANCE_REAR_M : CULL_BEHIND_ALLOWANCE_M;
     const camX = cameraPos.x;
     const camZ = cameraPos.z;
@@ -1545,9 +1579,16 @@ export class SceneryInstancer3D {
       ? Math.min(scaledForestBase, Math.max(700, maxFogDistM!))
       : scaledForestBase;
 
-    // Crossfade opaque trees/props via 4x4 Bayer screen-door dither over the outer 30m inside fog
-    this.ditherEndUniform.value = Math.max(120, effForestDist - 5);
-    this.ditherStartUniform.value = Math.max(80, this.ditherEndUniform.value - 30);
+    // Live hero tree/prop Bayer dither band + jitter from active graphics preset
+    this.heroTreeFadeUniforms.uFadeStart.value = qualityCfg.treeFadeStartM;
+    this.heroTreeFadeUniforms.uFadeEnd.value = qualityCfg.treeFadeEndM;
+    this.heroTreeFadeUniforms.uJitterM.value = qualityCfg.treeFadeJitterM;
+
+    // Smooth far-horizon dither for distant 18-tri forest silhouettes and buildings
+    const farEndM = Math.max(treeHeroLodDistM + 60, effForestDist - 45);
+    this.farHorizonFadeUniforms.uFadeEnd.value = farEndM;
+    this.farHorizonFadeUniforms.uFadeStart.value = Math.max(treeHeroLodDistM, farEndM - 120);
+    this.farHorizonFadeUniforms.uJitterM.value = Math.max(25, qualityCfg.treeFadeJitterM * 1.25);
 
     const hasDir =
       typeof camFwdX === 'number' &&
@@ -1567,7 +1608,8 @@ export class SceneryInstancer3D {
         camFwdZ ?? 0,
         cameraFrustum,
         treeHeroLodDistM,
-        behindAllowanceM
+        behindAllowanceM,
+        farOverlapStartM
       );
     }
 
@@ -1599,7 +1641,8 @@ export class SceneryInstancer3D {
               camFwdZ ?? 0,
               cameraFrustum,
               treeHeroLodDistM,
-              behindAllowanceM
+              behindAllowanceM,
+              farOverlapStartM
             )
           : false;
       }
@@ -1708,7 +1751,8 @@ export class SceneryInstancer3D {
     camFwdZ: number,
     cameraFrustum?: THREE.Frustum,
     treeHeroLodDistM = TREE_HERO_LOD_DIST_M,
-    behindAllowanceM = CULL_BEHIND_ALLOWANCE_M
+    behindAllowanceM = CULL_BEHIND_ALLOWANCE_M,
+    farOverlapStartM = Math.max(0, treeHeroLodDistM - 90)
   ): boolean {
     const children = group.children;
     let anyVisible = false;
@@ -1725,7 +1769,7 @@ export class SceneryInstancer3D {
         continue;
       }
 
-      // Per-250m forest sub-chunk Hero <-> 18-tri LOD silhouette handoff
+      // Per-250m forest sub-chunk Hero <-> 18-tri LOD silhouette handoff with overlap across the dither zone
       const lodBand = child.userData?.lodBand as 'hero' | 'far' | undefined;
       if (lodBand === 'hero' || lodBand === 'far') {
         const cx = child.userData.chunkCenterX as number;
@@ -1737,7 +1781,7 @@ export class SceneryInstancer3D {
             child.visible = false;
             continue;
           }
-        } else if (edgeDist <= treeHeroLodDistM || edgeDist > maxDistM) {
+        } else if (edgeDist <= farOverlapStartM || edgeDist > maxDistM) {
           child.visible = false;
           continue;
         }
@@ -1774,7 +1818,8 @@ export class SceneryInstancer3D {
     camFwdZ: number,
     cameraFrustum?: THREE.Frustum,
     treeHeroLodDistM = TREE_HERO_LOD_DIST_M,
-    behindAllowanceM = CULL_BEHIND_ALLOWANCE_M
+    behindAllowanceM = CULL_BEHIND_ALLOWANCE_M,
+    farOverlapStartM = Math.max(0, treeHeroLodDistM - 90)
   ): void {
     let townVis = false;
     if (seg.hasTown) {
@@ -1795,7 +1840,8 @@ export class SceneryInstancer3D {
           camFwdZ,
           cameraFrustum,
           treeHeroLodDistM,
-          behindAllowanceM
+          behindAllowanceM,
+          farOverlapStartM
         );
       }
     }
@@ -1820,7 +1866,8 @@ export class SceneryInstancer3D {
           camFwdZ,
           cameraFrustum,
           treeHeroLodDistM,
-          behindAllowanceM
+          behindAllowanceM,
+          farOverlapStartM
         );
       }
     }
@@ -1845,7 +1892,8 @@ export class SceneryInstancer3D {
           camFwdZ,
           cameraFrustum,
           treeHeroLodDistM,
-          behindAllowanceM
+          behindAllowanceM,
+          farOverlapStartM
         );
       }
     }

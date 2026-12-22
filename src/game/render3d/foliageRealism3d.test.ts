@@ -246,14 +246,23 @@ test('Adelaide Hills course builds sunlit arid terrain detail, weathered road, E
   terrain.dispose();
 });
 
-test('Foliage GPU budgets: tight grass fade cap, <=150 tri hero trees, Lambert non-transparent shadow-free meshes, and 250m chunked tree LOD swap', async () => {
-  assert.ok(GRASS_WINDOW_AHEAD_M <= 75, `grass ahead window (${GRASS_WINDOW_AHEAD_M}m) should be <= 75m`);
+test('Foliage GPU budgets: anti-pop-in margins, <=150 tri hero trees, Lambert non-transparent shadow-free meshes, and chunked tree LOD swap', async () => {
   assert.ok(
-    GRASS_FADE_END_M <= 75 && GRASS_FADE_END_M - GRASS_FADE_START_M >= 12,
-    `grass smooth fade (${GRASS_FADE_START_M}..${GRASS_FADE_END_M}m) should span >= 12m within 75m`
+    GRASS_WINDOW_AHEAD_M >= 145 + 12 + 35,
+    `grass ahead window (${GRASS_WINDOW_AHEAD_M}m) should cover Ultra grass fade + jitter + 35m margin`
   );
-  assert.ok(HERO_TREE_WINDOW_AHEAD_M <= 180, `roadside hero tree window (${HERO_TREE_WINDOW_AHEAD_M}m) <= 180m`);
-  assert.ok(TREE_HERO_LOD_DIST_M <= 180, `scenery hero tree LOD threshold (${TREE_HERO_LOD_DIST_M}m) <= 180m`);
+  assert.ok(
+    GRASS_FADE_END_M > GRASS_FADE_START_M && GRASS_FADE_END_M - GRASS_FADE_START_M >= 25,
+    `grass smooth fade (${GRASS_FADE_START_M}..${GRASS_FADE_END_M}m) should span >= 25m`
+  );
+  assert.ok(
+    HERO_TREE_WINDOW_AHEAD_M >= 430 + 35 + 35,
+    `roadside hero tree window (${HERO_TREE_WINDOW_AHEAD_M}m) should cover Ultra tree fade + jitter + 35m margin`
+  );
+  assert.ok(
+    TREE_HERO_LOD_DIST_M >= 295 + 28 + 35,
+    `scenery hero tree LOD threshold (${TREE_HERO_LOD_DIST_M}m) should cover High tree fade + jitter + 35m margin`
+  );
 
   for (const variant of [
     'pine',

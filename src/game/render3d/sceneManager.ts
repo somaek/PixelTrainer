@@ -2078,7 +2078,18 @@ export class ThreeSceneRenderer {
       presetCfg.sceneryDrawDistanceM - FOG_95_LEAD_M
     );
     const presetMatchedDensity = FOG_EXP2_95_DIST_FACTOR / (fog95TargetM - FOG_ONSET_DIST_M);
-    const effectiveDensity = Math.max(1e-5, weatherDensity, presetMatchedDensity);
+    // Gentle midground silhouette haze so outer trees blend softly into the horizon at treeFadeEndM
+    // without crushing distant mountain visibility on High/Ultra.
+    const midgroundHazeDensity =
+      presetCfg.fogMidgroundStartM < presetCfg.treeFadeEndM
+        ? 0.22 / Math.max(120, presetCfg.treeFadeEndM - presetCfg.fogMidgroundStartM * 0.65)
+        : 0;
+    const effectiveDensity = Math.max(
+      1e-5,
+      weatherDensity,
+      presetMatchedDensity,
+      midgroundHazeDensity * Math.min(1, presetCfg.fogDensityScale) / fogScale
+    );
     this.fog.density = effectiveDensity;
     this.activeFog92M = FOG_ONSET_DIST_M + FOG_EXP2_92_DIST_FACTOR / effectiveDensity;
     this.activeFog95M = FOG_ONSET_DIST_M + FOG_EXP2_95_DIST_FACTOR / effectiveDensity;

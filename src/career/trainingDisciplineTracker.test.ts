@@ -10,6 +10,7 @@ import {
   finalizeTrainingSession,
   getTrainingHudSnapshot,
   resolveReferenceCpWatts,
+  resolveTrainingSampleWatts,
   stepTrainingTracker,
   type TrainingTickSample,
   type TrainingTrackerState,
@@ -47,6 +48,81 @@ test('resolveReferenceCpWatts selects userCpWatts in Smart Trainer Mode and ride
     }),
     380
   );
+});
+
+test('resolveTrainingSampleWatts aligns Z2 tracking power and target pull watts with human CP in Smart Trainer Mode', () => {
+  const userCp = 250;
+  const proCp = 380;
+  const realWatts = 162; // 64.8% human CP (dead center of Z2)
+  const scaledProWatts = Math.round((realWatts / userCp) * proCp); // 246W (98.4% of human CP!)
+  const smartSample = resolveTrainingSampleWatts({
+    smartTrainerMode: true,
+    realTrainerWatts: realWatts,
+    rawBleWatts: 165,
+    simProWatts: scaledProWatts,
+    targetRealWatts: 188,
+    targetProWatts: 285,
+  });
+  assert.deepEqual(smartSample, { powerWatts: 162, targetPullWatts: 188 });
+
+  // Fallback to live BLE watts before rider.realTrainerWatts is populated on tick 0
+  const fallbackSample = resolveTrainingSampleWatts({
+    smartTrainerMode: true,
+    realTrainerWatts: undefined,
+    rawBleWatts: 160,
+    simProWatts: 243,
+    targetRealWatts: 188,
+    targetProWatts: 285,
+  });
+  assert.deepEqual(fallbackSample, { powerWatts: 160, targetPullWatts: 188 });
+
+  // Workout target overrides meter target in both modes
+  const workoutSample = resolveTrainingSampleWatts({
+    smartTrainerMode: true,
+    realTrainerWatts: 162,
+    rawBleWatts: 162,
+    simProWatts: 246,
+    targetRealWatts: 188,
+    targetProWatts: 285,
+    workoutTargetWatts: 175,
+  });
+  assert.deepEqual(workoutSample, { powerWatts: 162, targetPullWatts: 175 });
+
+  // Non-trainer Sim Mode keeps pro watts and pro target pull watts
+  const simSample = resolveTrainingSampleWatts({
+    smartTrainerMode: false,
+    realTrainerWatts: undefined,
+    rawBleWatts: 0,
+    simProWatts: scaledProWatts,
+    targetRealWatts: 188,
+    targetProWatts: 285,
+  });
+  assert.deepEqual(simSample, { powerWatts: scaledProWatts, targetPullWatts: 285 });
+
+  // Regression check: feeding resolved smartSample keeps Z2 ride locked in-zone with zero surge warning
+  const refCp = resolveReferenceCpWatts({
+    smartTrainerMode: true,
+    userPowerProfile: { userCpWatts: userCp },
+    riderCriticalPower: proCp,
+  });
+  let state = createTrainingTrackerState('z2_group', refCp);
+  state = advanceTicks(
+    state,
+    {
+      powerWatts: smartSample.powerWatts,
+      targetPullWatts: smartSample.targetPullWatts,
+      isOnFront: false,
+      isDrafting: true,
+      draftEfficiency: 0.85,
+      gapToGroupMeters: 1.5,
+    },
+    90,
+    1.0
+  );
+  const hud = getTrainingHudSnapshot(state);
+  assert.equal(hud.status, 'in-zone');
+  assert.equal(hud.surgeWarningActive, false);
+  assert.equal(hud.inZoneRatio, 1);
 });
 
 test('60s warmup exclusion and 5s grace buffer prevent false penalties, while 20s surge triggers penalty and warning', () => {

@@ -30,8 +30,18 @@ export interface GraphicsPresetConfig {
   readonly grassFadeStartM: number;
   /** Roadside grass smooth height/size fade end cutoff distance (meters). */
   readonly grassFadeEndM: number;
-  /** Distance threshold where 250m forest chunks switch from hero trees to 18-tri LOD silhouettes. */
+  /** Per-instance radial jitter amplitude (±m) for roadside grass grow fade. */
+  readonly grassFadeJitterM: number;
+  /** Trees & midground props Bayer 4x4 dither start distance (meters). */
+  readonly treeFadeStartM: number;
+  /** Trees & midground props Bayer 4x4 dither end cutoff distance (meters). */
+  readonly treeFadeEndM: number;
+  /** Per-instance radial jitter amplitude (±m) for tree/prop dither fade. */
+  readonly treeFadeJitterM: number;
+  /** Distance threshold where midground forest chunks switch from hero trees to 18-tri LOD silhouettes. */
   readonly treeHeroLodDistM: number;
+  /** Distance (m) where gentle preset-matched atmospheric haze softens midground silhouettes. */
+  readonly fogMidgroundStartM: number;
   /** Extra 480m near-satellite/terrain chunks to pre-bake ahead of the High lookahead window. */
   readonly extraSatLookaheadChunks: number;
   readonly cloudQuality: SkyCloudQuality3D;
@@ -68,9 +78,14 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     fogDensityScale: 1.95,
     sceneryDensityScale: 0.22,
     clutterDensityScale: 0.22,
-    grassFadeStartM: 40,
-    grassFadeEndM: 58,
-    treeHeroLodDistM: 110,
+    grassFadeStartM: 35,
+    grassFadeEndM: 55,
+    grassFadeJitterM: 6,
+    treeFadeStartM: 110,
+    treeFadeEndM: 155,
+    treeFadeJitterM: 15,
+    treeHeroLodDistM: 205,
+    fogMidgroundStartM: 95,
     extraSatLookaheadChunks: 0,
     cloudQuality: 'flat',
     terrainSatMaxResNear: 0,
@@ -100,8 +115,13 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     sceneryDensityScale: 0.55,
     clutterDensityScale: 0.55,
     grassFadeStartM: 50,
-    grassFadeEndM: 70,
-    treeHeroLodDistM: 145,
+    grassFadeEndM: 80,
+    grassFadeJitterM: 8,
+    treeFadeStartM: 155,
+    treeFadeEndM: 220,
+    treeFadeJitterM: 20,
+    treeHeroLodDistM: 275,
+    fogMidgroundStartM: 135,
     extraSatLookaheadChunks: 0,
     cloudQuality: 'simplified',
     terrainSatMaxResNear: 256,
@@ -130,9 +150,14 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     fogDensityScale: 1.0,
     sceneryDensityScale: 1.0,
     clutterDensityScale: 1.0,
-    grassFadeStartM: 57,
-    grassFadeEndM: 72,
-    treeHeroLodDistM: 170,
+    grassFadeStartM: 65,
+    grassFadeEndM: 105,
+    grassFadeJitterM: 10,
+    treeFadeStartM: 210,
+    treeFadeEndM: 295,
+    treeFadeJitterM: 28,
+    treeHeroLodDistM: 358,
+    fogMidgroundStartM: 180,
     extraSatLookaheadChunks: 0,
     cloudQuality: 'full',
     terrainSatMaxResNear: 512,
@@ -154,16 +179,21 @@ export const GRAPHICS_PRESETS: Record<GraphicsPresetTier, GraphicsPresetConfig> 
     tier: 'ultra',
     label: 'Ultra',
     shortLabel: 'Ultra',
-    description: '1.5x DPR cap, 2048px shadows, 9km draw distance, 340m hero trees & 32 name tags',
+    description: '1.5x DPR cap, 2048px shadows, 9km draw distance, 430m hero trees & 32 name tags',
     maxPixelRatio: 1.5,
     sceneryDrawDistanceM: 9000,
     drawDistanceScale: 1.73,
     fogDensityScale: 0.58,
     sceneryDensityScale: 1.0,
     clutterDensityScale: 1.0,
-    grassFadeStartM: 112,
-    grassFadeEndM: 140,
-    treeHeroLodDistM: 340,
+    grassFadeStartM: 100,
+    grassFadeEndM: 145,
+    grassFadeJitterM: 12,
+    treeFadeStartM: 310,
+    treeFadeEndM: 430,
+    treeFadeJitterM: 35,
+    treeHeroLodDistM: 500,
+    fogMidgroundStartM: 265,
     extraSatLookaheadChunks: 3,
     cloudQuality: 'full',
     terrainSatMaxResNear: 512,

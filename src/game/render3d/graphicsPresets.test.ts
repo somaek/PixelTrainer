@@ -11,6 +11,7 @@ import {
   computePresetPixelRatio,
   getGraphicsPresetConfig,
   GRAPHICS_PRESET_STORAGE_KEY,
+  GRAPHICS_PRESET_TIERS_ORDERED,
   GRAPHICS_PRESETS,
   loadGraphicsPresetPreference,
   normalizeGraphicsPresetTier,
@@ -150,12 +151,13 @@ test('graphicsPresets defines high, medium, and low tiers with DPR caps, shadows
     GRAPHICS_PRESETS.ultra.sceneryDrawDistanceM >= GRAPHICS_PRESETS.high.sceneryDrawDistanceM * 1.6 &&
       GRAPHICS_PRESETS.ultra.sceneryDrawDistanceM <= GRAPHICS_PRESETS.high.sceneryDrawDistanceM * 2.0
   );
-  assert.ok(GRAPHICS_PRESETS.ultra.grassFadeEndM >= 120 && GRAPHICS_PRESETS.ultra.grassFadeEndM <= 150);
-  assert.ok(
-    GRAPHICS_PRESETS.ultra.grassFadeEndM - GRAPHICS_PRESETS.ultra.grassFadeStartM >= 25 &&
-      GRAPHICS_PRESETS.ultra.grassFadeEndM - GRAPHICS_PRESETS.ultra.grassFadeStartM <= 30
-  );
-  assert.ok(GRAPHICS_PRESETS.ultra.treeHeroLodDistM >= 300 && GRAPHICS_PRESETS.ultra.treeHeroLodDistM <= 400);
+  assert.equal(GRAPHICS_PRESETS.ultra.grassFadeStartM, 100);
+  assert.equal(GRAPHICS_PRESETS.ultra.grassFadeEndM, 145);
+  assert.equal(GRAPHICS_PRESETS.ultra.grassFadeJitterM, 12);
+  assert.equal(GRAPHICS_PRESETS.ultra.treeFadeStartM, 310);
+  assert.equal(GRAPHICS_PRESETS.ultra.treeFadeEndM, 430);
+  assert.equal(GRAPHICS_PRESETS.ultra.treeFadeJitterM, 35);
+  assert.equal(GRAPHICS_PRESETS.ultra.treeHeroLodDistM, 500);
   assert.ok(GRAPHICS_PRESETS.ultra.extraSatLookaheadChunks >= 2 && GRAPHICS_PRESETS.ultra.extraSatLookaheadChunks <= 3);
   assert.equal(GRAPHICS_PRESETS.ultra.antialias, true);
   assert.equal(GRAPHICS_PRESETS.ultra.cloudQuality, 'full');
@@ -520,3 +522,82 @@ test('Phase 3: Scenery frustum/distance culling, empty clutter hiding, and zero-
   assert.notDeepEqual(atlas.getTileOffset('a'), uv1Before);
   atlas.dispose();
 });
+
+test('distanceFadeShader preserves Early-Z, chains existing hooks, uses portable Bayer4, and enforces +35m cull margin', async () => {
+  const {
+    applyDistanceFade,
+    createDistanceFadeUniforms,
+    getChunkCullDistance,
+    PORTABLE_BAYER4_GLSL,
+  } = await import('./distanceFadeShader.ts');
+
+  assert.ok(!PORTABLE_BAYER4_GLSL.includes('['), 'Bayer 4x4 shader must not use dynamic array indexing');
+  assert.ok(PORTABLE_BAYER4_GLSL.includes('mod(floor(fragXY), 4.0)'));
+
+  for (const tier of GRAPHICS_PRESET_TIERS_ORDERED) {
+    const cfg = GRAPHICS_PRESETS[tier];
+    assert.ok(cfg.grassFadeEndM > cfg.grassFadeStartM);
+    assert.ok(cfg.treeFadeEndM > cfg.treeFadeStartM);
+    assert.ok(
+      cfg.treeHeroLodDistM >= getChunkCullDistance(cfg.treeFadeEndM, cfg.treeFadeJitterM, 35),
+      `${tier} treeHeroLodDistM must cover treeFadeEndM + treeFadeJitterM + 35m`
+    );
+  }
+
+  const growUniforms = createDistanceFadeUniforms(65, 105, 10, 0);
+  const growMat = new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true });
+  let prevHookCalled = false;
+  growMat.onBeforeCompile = (shader) => {
+    prevHookCalled = true;
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\n// prev-hook-marker'
+    );
+  };
+  growMat.customProgramCacheKey = () => 'base-wind';
+  applyDistanceFade(growMat, { mode: 'grow', uniforms: growUniforms, cacheKey: 'test-grow' });
+  assert.equal(growMat.transparent, false, 'applyDistanceFade must keep transparent: false');
+  assert.ok(growMat.customProgramCacheKey().includes('base-wind'));
+  assert.ok(growMat.customProgramCacheKey().includes('df-grow'));
+
+  const fakeGrowShader = {
+    uniforms: {} as Record<string, THREE.IUniform>,
+    vertexShader: '#include <begin_vertex>\n#include <project_vertex>',
+    fragmentShader: '#include <clipping_planes_fragment>\n#include <fog_fragment>',
+  };
+  growMat.onBeforeCompile(fakeGrowShader as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+  assert.equal(prevHookCalled, true, 'existing onBeforeCompile hook must be chained');
+  assert.ok(fakeGrowShader.vertexShader.includes('// prev-hook-marker'));
+  assert.ok(fakeGrowShader.vertexShader.includes('cameraPosition'));
+  assert.ok(fakeGrowShader.vertexShader.includes('transformed.y *= _dfGrow;'));
+  assert.ok(fakeGrowShader.vertexShader.includes('transformed.xz *= mix(0.35, 1.0, _dfGrow);'));
+  assert.equal(fakeGrowShader.uniforms.uFadeStart, growUniforms.uFadeStart);
+  assert.equal(fakeGrowShader.uniforms.uFadeEnd, growUniforms.uFadeEnd);
+  assert.equal(fakeGrowShader.uniforms.uJitterM, growUniforms.uJitterM);
+
+  const ditherUniforms = createDistanceFadeUniforms(210, 295, 28, 0.55);
+  const ditherMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+  applyDistanceFade(ditherMat, { mode: 'dither', uniforms: ditherUniforms, cacheKey: 'test-dither' });
+  const fakeDitherShader = {
+    uniforms: {} as Record<string, THREE.IUniform>,
+    vertexShader: '#include <begin_vertex>\n#include <project_vertex>',
+    fragmentShader: '#include <clipping_planes_fragment>\n#include <alphatest_fragment>\n#include <fog_fragment>',
+  };
+  ditherMat.onBeforeCompile(fakeDitherShader as THREE.WebGLProgramParametersWithUniforms, {} as THREE.WebGLRenderer);
+  assert.equal(ditherMat.transparent, false);
+  assert.ok(fakeDitherShader.vertexShader.includes('vFadeFactor'));
+  assert.ok(fakeDitherShader.fragmentShader.includes('dfBayer4x4(gl_FragCoord.xy)'));
+  assert.ok(fakeDitherShader.fragmentShader.includes('if (vFadeFactor <= 0.001) discard;'));
+  assert.ok(fakeDitherShader.fragmentShader.includes('#include <fog_fragment>'));
+  assert.ok(
+    fakeDitherShader.fragmentShader.indexOf('dfBayer4x4') <
+      fakeDitherShader.fragmentShader.indexOf('#include <alphatest_fragment>'),
+    'Bayer discard must execute at clipping_planes_fragment before lighting/map work'
+  );
+  ditherUniforms.uFadeEnd.value = 430;
+  assert.equal(fakeDitherShader.uniforms.uFadeEnd.value, 430);
+
+  growMat.dispose();
+  ditherMat.dispose();
+});
+
