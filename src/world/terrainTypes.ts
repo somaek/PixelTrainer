@@ -1,0 +1,199 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Shared Worker <-> Main-Thread contracts for World Engine V2 terrain chunks.
+ */
+
+export type ChunkLod = 0 | 1 | 2;
+
+export const SPLAT_TEXTURE_SIZE = 256;
+export const CONTROL_TEXTURE_SIZE = 256;
+export const HEIGHTMAP_F16_SIZE = 64;
+export const CHUNK_SKIRT_DEPTH_METERS = 25.0;
+export const ROAD_SHOULDER_TAPER_METERS = 12.0;
+
+export const DEFAULT_CHUNK_SEGMENTS_BY_LOD: Record<ChunkLod, number> = {
+  0: 64,
+  1: 32,
+  2: 16,
+};
+
+export const DEFAULT_CHUNK_SIZE_METERS_BY_LOD: Record<ChunkLod, number> = {
+  0: 256,
+  1: 512,
+  2: 1024,
+};
+
+export interface RoadSegment2D {
+  x0: number;
+  z0: number;
+  y0: number;
+  x1: number;
+  z1: number;
+  y1: number;
+  halfWidth: number;
+  isBridgeOrTunnel: boolean;
+}
+
+export interface ChunkRequest {
+  requestId: number;
+  chunkKey: string;
+  lod: ChunkLod;
+  /** World-space ENU minimum X coordinate of the chunk (meters East). */
+  minX: number;
+  /** World-space ENU minimum Z coordinate of the chunk (meters South). */
+  minZ: number;
+  /** Edge length of the square chunk in meters (defaults by LOD). */
+  sizeM: number;
+  /** Grid subdivisions per edge (`segments + 1` vertices per edge; defaults by LOD). */
+  segments?: number;
+  /** Geographic origin latitude (GPX start). */
+  originLat: number;
+  /** Geographic origin longitude (GPX start). */
+  originLon: number;
+  /** Optional cosine of course mean latitude so chunk ENU matches `CourseSpline3D` 1:1. */
+  cosRefLat?: number;
+  /** Reference elevation (m ASL) subtracted from DEM elevation so Y=0 matches course base. */
+  baseElevationM: number;
+  /** Fallback local Y elevation (meters relative to `baseElevationM`) when DEM tiles are unavailable. */
+  fallbackLocalY?: number;
+  /** Road spline segments overlapping or near this chunk (with at least ~20m padding). */
+  roadSegments: RoadSegment2D[];
+  /** Regional biome aridity factor (`0` = wet Flanders/Alps, `1` = arid Spain/Colorado). */
+  biomeAridity?: number;
+  /** Graphics preset density scale multiplier for foliage scatter (`~0.35..1.15`). */
+  densityScale?: number;
+  /** Optional flag to force offline/fallback path (useful for deterministic tests). */
+  offlineOnly?: boolean;
+}
+
+export const FOLIAGE_INSTANCE_STRIDE = 6;
+
+export type FoliageArchetypeId =
+  | 'broadleaf_tree'
+  | 'conifer_tree'
+  | 'shrub_bush'
+  | 'rock_boulder'
+  | 'farm_prop';
+
+/**
+ * Packed zero-copy instance buffers emitted per chunk (`6 floats/instance`:
+ * `[x, y, z, scale, rotY, colorTint]` in world ENU coordinates).
+ */
+export interface ChunkFoliageBuffers {
+  broadleaf: Float32Array;
+  conifer: Float32Array;
+  shrub: Float32Array;
+  rock: Float32Array;
+  farmProp: Float32Array;
+}
+
+export function createEmptyChunkFoliageBuffers(): ChunkFoliageBuffers {
+  return {
+    broadleaf: new Float32Array(0),
+    conifer: new Float32Array(0),
+    shrub: new Float32Array(0),
+    rock: new Float32Array(0),
+    farmProp: new Float32Array(0),
+  };
+}
+
+export interface BuildingFootprint {
+  /** Packed chunk-local XZ coordinates `[x0, z0, x1, z1, ...]` relative to `(chunk.minX, chunk.minZ)`. */
+  rings: Float32Array;
+  /** Vertex count of each ring (ring 0 is outer boundary, subsequent rings are holes). */
+  ringLengths: Uint16Array;
+  /** Terrain elevation (local Y meters) sampled at the building centroid. */
+  baseY: number;
+  /** Extrusion height in meters (`render_height` or deterministic `6..9 m` fallback). */
+  height: number;
+}
+
+export interface ChunkBuildStats {
+  buildMs: number;
+  demTilesFetched: number;
+  demTilesCached: number;
+  mvtTilesFetched: number;
+  mvtTilesCached: number;
+  usedFallbackDem: boolean;
+  usedFallbackMvt: boolean;
+}
+
+export interface ChunkPayload {
+  requestId: number;
+  chunkKey: string;
+  lod: ChunkLod;
+  minX: number;
+  minZ: number;
+  sizeM: number;
+  segments: number;
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  indices: Uint32Array;
+  /** `256 * 256 * 4`: R=grass, G=forest, B=farmland, A=urban (normalized so R+G+B+A === 255). */
+  splatRgba: Uint8Array;
+  /** `256 * 256 * 2`: R=roadbed distance mask (255 on roadbed tapering to 0 at +12m), G=water mask (>0 in water). */
+  controlRg: Uint8Array;
+  /** IEEE-754 half-float `64 * 64` chunk height grid for Pass 3 GPU grass snapping. */
+  heightMapF16: Uint16Array;
+  /** Local Y elevation of water surface in this chunk, or `null` if no water is present. */
+  waterLevelY: number | null;
+  /** Extracted building footprints in chunk-local coordinates (populated on LOD 0 and LOD 1 only). */
+  buildings: BuildingFootprint[];
+  /** Deterministic worker-scattered foliage & boulder instance buffers (LOD 0 & LOD 1 only). */
+  foliage: ChunkFoliageBuffers;
+  stats: ChunkBuildStats;
+}
+
+export interface WorkerChunkError {
+  requestId: number;
+  chunkKey: string;
+  error: string;
+}
+
+export type TerrainWorkerMessage =
+  | { type: 'chunk-result'; payload: ChunkPayload }
+  | { type: 'chunk-error'; error: WorkerChunkError };
+
+export type TerrainWorkerCommand = {
+  type: 'build-chunk';
+  request: ChunkRequest;
+};
+
+/**
+ * Collects all unique transferable `ArrayBuffer`s owned by a `ChunkPayload` for zero-copy `postMessage`.
+ */
+export function collectChunkPayloadTransferables(payload: ChunkPayload): Transferable[] {
+  const seen = new Set<ArrayBuffer>();
+  const add = (view: ArrayBufferView | null | undefined) => {
+    if (!view || !(view.buffer instanceof ArrayBuffer)) return;
+    seen.add(view.buffer);
+  };
+
+  add(payload.positions);
+  add(payload.normals);
+  add(payload.uvs);
+  add(payload.indices);
+  add(payload.splatRgba);
+  add(payload.controlRg);
+  add(payload.heightMapF16);
+
+  if (payload.foliage) {
+    add(payload.foliage.broadleaf);
+    add(payload.foliage.conifer);
+    add(payload.foliage.shrub);
+    add(payload.foliage.rock);
+    add(payload.foliage.farmProp);
+  }
+
+  for (let i = 0; i < payload.buildings.length; i++) {
+    add(payload.buildings[i].rings);
+    add(payload.buildings[i].ringLengths);
+  }
+
+  return Array.from(seen);
+}

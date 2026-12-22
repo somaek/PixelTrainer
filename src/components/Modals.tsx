@@ -84,6 +84,9 @@ interface PauseModalProps {
   onConnectStrava?: () => void;
   graphicsPreset?: GraphicsPresetTier;
   onChangeGraphicsPreset?: (next: GraphicsPresetTier) => void;
+  worldEngineV2?: boolean;
+  worldEngineV2QueryOverride?: boolean | null;
+  onChangeWorldEngineV2?: (enabled: boolean) => void;
 }
 
 const DIFFICULTY_OPTIONS: Array<{
@@ -140,6 +143,9 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onConnectStrava,
   graphicsPreset = 'high',
   onChangeGraphicsPreset,
+  worldEngineV2 = false,
+  worldEngineV2QueryOverride = null,
+  onChangeWorldEngineV2,
 }) => {
   const [downloadedFilename, setDownloadedFilename] = React.useState<string | null>(null);
   const hasFitData = (fitSummary?.sampleCount ?? 0) > 0;
@@ -300,6 +306,35 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                       );
                     })}
                   </div>
+                  {onChangeWorldEngineV2 && (
+                    <div className="mt-2 pt-1.5 border-t border-[#2C3B59]/70 flex items-center justify-between gap-2 text-[10px] font-mono">
+                      <span className="text-slate-300 font-bold">
+                        World Engine V2
+                        {worldEngineV2QueryOverride !== null && (
+                          <span className="ml-1 text-emerald-300 font-normal">
+                            (?v2={worldEngineV2QueryOverride ? '1' : '0'})
+                          </span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="pause-world-engine-v2-toggle"
+                        aria-label="World Engine V2"
+                        aria-pressed={worldEngineV2}
+                        onClick={() => {
+                          soundManager.playClick();
+                          onChangeWorldEngineV2(!worldEngineV2);
+                        }}
+                        className={`px-2 py-0.5 border font-bold cursor-pointer transition-colors ${
+                          worldEngineV2
+                            ? 'bg-emerald-400 text-[#121824] border-emerald-200'
+                            : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:bg-[#25314B] hover:text-white'
+                        }`}
+                      >
+                        {worldEngineV2 ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

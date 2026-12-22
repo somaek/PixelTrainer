@@ -1,0 +1,834 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Pure, deterministic terrain chunk builder shared by `terrainWorker.ts` and unit tests.
+ * Handles:
+ *  - Terrarium RGB elevation decoding
+ *  - IEEE-754 float16 heightmap encoding/decoding
+ *  - Splat RGBA weight normalization (R+G+B+A === 255)
+ *  - Analytic roadbed distance mask (`controlRg.R`: 255 on roadbed tapering to 0 at +12m)
+ *  - Padded `(segments + 3) x (segments + 3)` heightfield sampling, water depression, and road carving
+ *  - Analytic central-difference normals + 4 downward `-25m` perimeter skirts
+ *  - OpenMapTiles landcover/landuse classification & building height resolution
+ */
+
+import { scatterChunkFoliage } from './foliageScatterBuilder.ts';
+import {
+  CHUNK_SKIRT_DEPTH_METERS,
+  CONTROL_TEXTURE_SIZE,
+  DEFAULT_CHUNK_SEGMENTS_BY_LOD,
+  HEIGHTMAP_F16_SIZE,
+  ROAD_SHOULDER_TAPER_METERS,
+  SPLAT_TEXTURE_SIZE,
+  type BuildingFootprint,
+  type ChunkBuildStats,
+  type ChunkPayload,
+  type ChunkRequest,
+  type RoadSegment2D,
+} from './terrainTypes.ts';
+
+const FLOAT32_SCRATCH = new Float32Array(1);
+const UINT32_SCRATCH = new Uint32Array(FLOAT32_SCRATCH.buffer);
+
+export function clamp(value: number, min: number, max: number): number {
+  return value < min ? min : value > max ? max : value;
+}
+
+export function smoothstep(t: number): number {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
+/**
+ * Decodes AWS Terrarium RGB pixels into elevation in meters: `(R * 256 + G + B / 256) - 32768`.
+ */
+export function decodeTerrariumRgb(r: number, g: number, b: number): number {
+  return r * 256 + g + b / 256 - 32768;
+}
+
+/**
+ * Encodes a JS number (float32) into IEEE-754 binary16 (half-float) stored in a `uint16`.
+ */
+export function encodeFloat16(value: number): number {
+  if (!Number.isFinite(value)) {
+    if (Number.isNaN(value)) return 0x7e00;
+    return value < 0 ? 0xfc00 : 0x7c00;
+  }
+
+  FLOAT32_SCRATCH[0] = value;
+  const bits = UINT32_SCRATCH[0];
+  const sign = (bits >>> 16) & 0x8000;
+  let exp = ((bits >>> 23) & 0xff) - 127 + 15;
+  let mant = bits & 0x007fffff;
+
+  if (exp <= 0) {
+    if (exp < -10) return sign;
+    mant |= 0x00800000;
+    const shift = 14 - exp;
+    const roundBit = 1 << (shift - 1);
+    return sign | ((mant + roundBit) >>> shift);
+  }
+  if (exp >= 31) {
+    return sign | 0x7bff; // clamp to max finite half-float (65504)
+  }
+
+  // Round to nearest even
+  const rounded = mant + 0x00001000;
+  if (rounded & 0x00800000) {
+    exp += 1;
+    if (exp >= 31) return sign | 0x7bff;
+    return sign | (exp << 10);
+  }
+  return sign | (exp << 10) | (rounded >>> 13);
+}
+
+/**
+ * Decodes an IEEE-754 binary16 `uint16` back into a JS number (useful for verification & tests).
+ */
+export function decodeFloat16(half: number): number {
+  const sign = (half & 0x8000) !== 0 ? -1 : 1;
+  const exp = (half >>> 10) & 0x1f;
+  const mant = half & 0x03ff;
+
+  if (exp === 0) {
+    return sign * Math.pow(2, -14) * (mant / 1024);
+  }
+  if (exp === 31) {
+    return mant === 0 ? sign * Infinity : NaN;
+  }
+  return sign * Math.pow(2, exp - 15) * (1 + mant / 1024);
+}
+
+export type SplatBiomeChannel = 'grass' | 'forest' | 'farmland' | 'urban' | null;
+
+/**
+ * Classifies an OpenMapTiles `landcover` or `landuse` feature class into one of the 4 splat channels.
+ */
+export function classifyOpenMapTilesSplat(
+  layerName: string,
+  featureClass: string | number | boolean | undefined
+): SplatBiomeChannel {
+  if (typeof featureClass !== 'string') return null;
+  const cls = featureClass.toLowerCase();
+
+  if (layerName === 'landcover') {
+    if (cls === 'wood' || cls === 'forest') return 'forest';
+    if (cls === 'farmland' || cls === 'crop') return 'farmland';
+    if (cls === 'grass' || cls === 'wetland' || cls === 'sand' || cls === 'rock') return 'grass';
+    return null;
+  }
+
+  if (layerName === 'landuse') {
+    if (
+      cls === 'residential' ||
+      cls === 'commercial' ||
+      cls === 'industrial' ||
+      cls === 'retail' ||
+      cls === 'suburb' ||
+      cls === 'neighbourhood' ||
+      cls === 'railway' ||
+      cls === 'hospital' ||
+      cls === 'school' ||
+      cls === 'stadium' ||
+      cls === 'cemetery'
+    ) {
+      return 'urban';
+    }
+    if (cls === 'farmland' || cls === 'vineyard' || cls === 'orchard') {
+      return 'farmland';
+    }
+    if (cls === 'forest' || cls === 'wood') {
+      return 'forest';
+    }
+    if (cls === 'grass' || cls === 'meadow' || cls === 'park' || cls === 'village_green') {
+      return 'grass';
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Resolves a building height from OpenMapTiles properties (`render_height` or `height`),
+ * defaulting deterministically to `6..9 m` when absent.
+ */
+export function resolveBuildingHeightMeters(
+  properties: Record<string, number | string | boolean> | undefined,
+  seedX: number,
+  seedZ: number
+): number {
+  const rawRender = properties?.render_height;
+  const rawHeight = properties?.height;
+  const candidate =
+    typeof rawRender === 'number'
+      ? rawRender
+      : typeof rawRender === 'string'
+        ? Number.parseFloat(rawRender)
+        : typeof rawHeight === 'number'
+          ? rawHeight
+          : typeof rawHeight === 'string'
+            ? Number.parseFloat(rawHeight)
+            : NaN;
+
+  if (Number.isFinite(candidate) && candidate >= 2.5) {
+    return clamp(candidate, 2.5, 220);
+  }
+
+  // Deterministic 6..9m fallback hashed from chunk-local centroid
+  const hx = Math.round(seedX * 10) | 0;
+  const hz = Math.round(seedZ * 10) | 0;
+  let h = (Math.imul(hx, 374761393) ^ Math.imul(hz, 668265263)) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 1274126177) >>> 0;
+  h ^= h >>> 16;
+  const unit = (h >>> 0) / 4294967296;
+  return 6.0 + unit * 3.0;
+}
+
+/**
+ * Normalizes 4 raw biome weights into `(R, G, B, A)` bytes guaranteed to sum to `255`.
+ */
+export function normalizeSplatPixel(
+  rawGrass: number,
+  rawForest: number,
+  rawFarmland: number,
+  rawUrban: number,
+  out: Uint8Array,
+  offset: number
+): void {
+  const urban = clamp(Math.round(rawUrban), 0, 255);
+  const rem = 255 - urban;
+  if (rem <= 0) {
+    out[offset] = 0;
+    out[offset + 1] = 0;
+    out[offset + 2] = 0;
+    out[offset + 3] = 255;
+    return;
+  }
+
+  const g0 = Math.max(0, rawGrass);
+  const g1 = Math.max(0, rawForest);
+  const g2 = Math.max(0, rawFarmland);
+  const sum = g0 + g1 + g2;
+
+  if (sum <= 1e-6) {
+    out[offset] = rem;
+    out[offset + 1] = 0;
+    out[offset + 2] = 0;
+    out[offset + 3] = urban;
+    return;
+  }
+
+  const inv = rem / sum;
+  let r = Math.floor(g0 * inv);
+  let g = Math.floor(g1 * inv);
+  let b = Math.floor(g2 * inv);
+  let deficit = rem - (r + g + b);
+
+  // Distribute integer rounding remainder to the largest fractional weights
+  if (deficit > 0) {
+    const f0 = g0 * inv - r;
+    const f1 = g1 * inv - g;
+    const f2 = g2 * inv - b;
+    while (deficit > 0) {
+      if (f0 >= f1 && f0 >= f2) {
+        r++;
+        deficit--;
+        if (deficit > 0) {
+          if (f1 >= f2) {
+            g++;
+          } else {
+            b++;
+          }
+          deficit--;
+        }
+      } else if (f1 >= f0 && f1 >= f2) {
+        g++;
+        deficit--;
+        if (deficit > 0) {
+          if (f0 >= f2) {
+            r++;
+          } else {
+            b++;
+          }
+          deficit--;
+        }
+      } else {
+        b++;
+        deficit--;
+        if (deficit > 0) {
+          if (f0 >= f1) {
+            r++;
+          } else {
+            g++;
+          }
+          deficit--;
+        }
+      }
+    }
+  }
+
+  out[offset] = r;
+  out[offset + 1] = g;
+  out[offset + 2] = b;
+  out[offset + 3] = urban;
+}
+
+/**
+ * Combines Canvas A (`R=grass, G=forest, B=farmland`) and Canvas B (`R=urban, G=water`) RGBA buffers
+ * into normalized `splatRgba` (`256*256*4`, sum=255) and writes water mask into `controlRg.G`.
+ */
+export function packSplatAndWaterMasks(
+  biomeRgbRgba: Uint8ClampedArray | Uint8Array | null,
+  urbanWaterRgba: Uint8ClampedArray | Uint8Array | null,
+  splatRgba: Uint8Array,
+  controlRg: Uint8Array
+): void {
+  const pixelCount = SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE;
+  if (!biomeRgbRgba || !urbanWaterRgba) {
+    // Graceful fallback: 100% grass, zero water
+    for (let i = 0; i < pixelCount; i++) {
+      const o4 = i * 4;
+      splatRgba[o4] = 255;
+      splatRgba[o4 + 1] = 0;
+      splatRgba[o4 + 2] = 0;
+      splatRgba[o4 + 3] = 0;
+      controlRg[i * 2 + 1] = 0;
+    }
+    return;
+  }
+
+  for (let i = 0; i < pixelCount; i++) {
+    const o4 = i * 4;
+    const rawGrass = biomeRgbRgba[o4];
+    const rawForest = biomeRgbRgba[o4 + 1];
+    const rawFarmland = biomeRgbRgba[o4 + 2];
+    const rawUrban = urbanWaterRgba[o4];
+    const rawWater = urbanWaterRgba[o4 + 1];
+
+    normalizeSplatPixel(rawGrass, rawForest, rawFarmland, rawUrban, splatRgba, o4);
+    controlRg[i * 2 + 1] = rawWater;
+  }
+}
+
+/**
+ * Computes closest distance squared and interpolated `roadY` from `(px, pz)` to segment `(x0,z0)-(x1,z1)`.
+ */
+function pointToSegmentDistAndY(
+  px: number,
+  pz: number,
+  seg: RoadSegment2D
+): { dist: number; roadY: number } {
+  const dx = seg.x1 - seg.x0;
+  const dz = seg.z1 - seg.z0;
+  const lenSq = dx * dx + dz * dz;
+  let t = 0;
+  if (lenSq > 1e-8) {
+    t = clamp(((px - seg.x0) * dx + (pz - seg.z0) * dz) / lenSq, 0, 1);
+  }
+  const cx = seg.x0 + dx * t;
+  const cz = seg.z0 + dz * t;
+  return {
+    dist: Math.hypot(px - cx, pz - cz),
+    roadY: seg.y0 + (seg.y1 - seg.y0) * t,
+  };
+}
+
+/**
+ * Rasterizes roadbed distance mask into `controlRg.R` (`256 * 256 * 2`):
+ * `255` on the roadbed (`dist <= halfWidth`) smoothly tapering to `0` at `halfWidth + 12 m`.
+ * Skips bridge/tunnel segments so terrain beneath bridges stays unmasked.
+ */
+export function rasterizeRoadDistanceMask(
+  controlRg: Uint8Array,
+  minX: number,
+  minZ: number,
+  sizeM: number,
+  roadSegments: readonly RoadSegment2D[]
+): void {
+  const res = CONTROL_TEXTURE_SIZE;
+  // Clear R channel first
+  for (let i = 0; i < res * res; i++) {
+    controlRg[i * 2] = 0;
+  }
+
+  if (roadSegments.length === 0 || sizeM <= 0) return;
+
+  const invSize = 1 / sizeM;
+  const pixelStepM = sizeM / res;
+
+  for (let s = 0; s < roadSegments.length; s++) {
+    const seg = roadSegments[s];
+    if (seg.isBridgeOrTunnel) continue;
+
+    const halfW = Math.max(0.5, seg.halfWidth);
+    const maxR = halfW + ROAD_SHOULDER_TAPER_METERS;
+
+    const segMinX = Math.min(seg.x0, seg.x1) - maxR;
+    const segMaxX = Math.max(seg.x0, seg.x1) + maxR;
+    const segMinZ = Math.min(seg.z0, seg.z1) - maxR;
+    const segMaxZ = Math.max(seg.z0, seg.z1) + maxR;
+
+    if (
+      segMaxX < minX ||
+      segMinX > minX + sizeM ||
+      segMaxZ < minZ ||
+      segMinZ > minZ + sizeM
+    ) {
+      continue;
+    }
+
+    const px0 = clamp(Math.floor((segMinX - minX) * invSize * res), 0, res - 1);
+    const px1 = clamp(Math.ceil((segMaxX - minX) * invSize * res), 0, res - 1);
+    const pz0 = clamp(Math.floor((segMinZ - minZ) * invSize * res), 0, res - 1);
+    const pz1 = clamp(Math.ceil((segMaxZ - minZ) * invSize * res), 0, res - 1);
+
+    const dx = seg.x1 - seg.x0;
+    const dz = seg.z1 - seg.z0;
+    const lenSq = dx * dx + dz * dz;
+    const invLenSq = lenSq > 1e-8 ? 1 / lenSq : 0;
+
+    for (let pz = pz0; pz <= pz1; pz++) {
+      const wz = minZ + (pz + 0.5) * pixelStepM;
+      const rowOffset = pz * res;
+      for (let px = px0; px <= px1; px++) {
+        const wx = minX + (px + 0.5) * pixelStepM;
+        const t =
+          invLenSq > 0 ? clamp(((wx - seg.x0) * dx + (wz - seg.z0) * dz) * invLenSq, 0, 1) : 0;
+        const cx = seg.x0 + dx * t;
+        const cz = seg.z0 + dz * t;
+        const dist = Math.hypot(wx - cx, wz - cz);
+        if (dist >= maxR) continue;
+
+        let weight = 255;
+        if (dist > halfW) {
+          const shoulderT = (dist - halfW) / ROAD_SHOULDER_TAPER_METERS;
+          weight = Math.round((1 - smoothstep(shoulderT)) * 255);
+        }
+        const idx = (rowOffset + px) * 2;
+        if (weight > controlRg[idx]) {
+          controlRg[idx] = weight;
+        }
+      }
+    }
+  }
+}
+
+export interface ChunkElevationSampler {
+  /** Returns local Y elevation (already relative to `baseElevationM`), or `null` if unavailable. */
+  sampleLocalY(worldX: number, worldZ: number): number | null;
+}
+
+export interface BuildTerrainChunkMeshParams {
+  request: ChunkRequest;
+  elevationSampler: ChunkElevationSampler;
+  splatRgba: Uint8Array;
+  controlRg: Uint8Array;
+  buildings?: BuildingFootprint[];
+  stats: ChunkBuildStats;
+}
+
+/**
+ * Samples `controlRg.G` (water mask) at normalized chunk UV `(u, v)` using bilinear interpolation.
+ */
+function sampleWaterMaskAtUv(controlRg: Uint8Array, u: number, v: number): number {
+  const res = CONTROL_TEXTURE_SIZE;
+  const fx = clamp(u, 0, 1) * (res - 1);
+  const fz = clamp(v, 0, 1) * (res - 1);
+  const x0 = Math.floor(fx);
+  const z0 = Math.floor(fz);
+  const x1 = Math.min(res - 1, x0 + 1);
+  const z1 = Math.min(res - 1, z0 + 1);
+  const tx = fx - x0;
+  const tz = fz - z0;
+
+  const g00 = controlRg[(z0 * res + x0) * 2 + 1];
+  const g10 = controlRg[(z0 * res + x1) * 2 + 1];
+  const g01 = controlRg[(z1 * res + x0) * 2 + 1];
+  const g11 = controlRg[(z1 * res + x1) * 2 + 1];
+
+  const top = g00 + (g10 - g00) * tx;
+  const bot = g01 + (g11 - g01) * tx;
+  return top + (bot - top) * tz;
+}
+
+/**
+ * Builds the complete carved, water-depressed, skirted terrain mesh + `heightMapF16` + analytic normals
+ * from a padded `(segments + 3) x (segments + 3)` elevation grid.
+ */
+export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): ChunkPayload {
+  const { request, elevationSampler, splatRgba, controlRg, stats } = params;
+  const segments = Math.max(
+    4,
+    Math.floor(request.segments ?? DEFAULT_CHUNK_SEGMENTS_BY_LOD[request.lod])
+  );
+  const sizeM = request.sizeM;
+  const cellM = sizeM / segments;
+  const padDim = segments + 3; // indices 0 .. segments+2, where interior is 1 .. segments+1
+  const padHeights = new Float32Array(padDim * padDim);
+  const waterMasks = new Float32Array(padDim * padDim);
+
+  // Filter non-bridge/tunnel road segments that can possibly affect this padded chunk (+14m margin)
+  const carveSegments: RoadSegment2D[] = [];
+  const padMinX = request.minX - cellM - 24;
+  const padMaxX = request.minX + sizeM + cellM + 24;
+  const padMinZ = request.minZ - cellM - 24;
+  const padMaxZ = request.minZ + sizeM + cellM + 24;
+  for (let i = 0; i < request.roadSegments.length; i++) {
+    const seg = request.roadSegments[i];
+    if (seg.isBridgeOrTunnel) continue;
+    const maxR = Math.max(0.5, seg.halfWidth) + 12.0;
+    if (
+      Math.max(seg.x0, seg.x1) + maxR < padMinX ||
+      Math.min(seg.x0, seg.x1) - maxR > padMaxX ||
+      Math.max(seg.z0, seg.z1) + maxR < padMinZ ||
+      Math.min(seg.z0, seg.z1) - maxR > padMaxZ
+    ) {
+      continue;
+    }
+    carveSegments.push(seg);
+  }
+
+  const fallbackLocalY =
+    typeof request.fallbackLocalY === 'number' && Number.isFinite(request.fallbackLocalY)
+      ? request.fallbackLocalY
+      : 0;
+
+  // Step 1: Sample padded raw DEM elevation + water mask
+  const waterSamplesY: number[] = [];
+  let anyDemFallback = false;
+
+  for (let gz = 0; gz < padDim; gz++) {
+    const wz = request.minZ + (gz - 1) * cellM;
+    const v = (gz - 1) / segments;
+    for (let gx = 0; gx < padDim; gx++) {
+      const wx = request.minX + (gx - 1) * cellM;
+      const u = (gx - 1) / segments;
+      const idx = gz * padDim + gx;
+
+      let y = elevationSampler.sampleLocalY(wx, wz);
+      if (y === null || !Number.isFinite(y)) {
+        anyDemFallback = true;
+        // Fall back smoothly to nearest road segment elevation if present, else chunk fallbackLocalY
+        if (carveSegments.length > 0) {
+          let bestDist = Infinity;
+          let bestY = fallbackLocalY;
+          for (let s = 0; s < carveSegments.length; s++) {
+            const r = pointToSegmentDistAndY(wx, wz, carveSegments[s]);
+            if (r.dist < bestDist) {
+              bestDist = r.dist;
+              bestY = r.roadY;
+            }
+          }
+          y = bestY;
+        } else {
+          y = fallbackLocalY;
+        }
+      }
+
+      padHeights[idx] = y;
+      const wMask = sampleWaterMaskAtUv(controlRg, u, v);
+      waterMasks[idx] = wMask;
+      if (wMask > 12 && gx >= 1 && gx <= segments + 1 && gz >= 1 && gz <= segments + 1) {
+        waterSamplesY.push(y);
+      }
+    }
+  }
+
+  if (anyDemFallback) {
+    stats.usedFallbackDem = true;
+  }
+
+  // Step 2: Determine local waterLevelY and smoothly depress water vertices by 1.2m below waterLevelY
+  let waterLevelY: number | null = null;
+  if (waterSamplesY.length > 0) {
+    waterSamplesY.sort((a, b) => a - b);
+    // Use 25th percentile so shoreline banks don't bias the water surface upward
+    const p25Idx = Math.floor((waterSamplesY.length - 1) * 0.25);
+    waterLevelY = waterSamplesY[p25Idx];
+
+    for (let i = 0; i < padHeights.length; i++) {
+      const wMask = waterMasks[i];
+      if (wMask > 12) {
+        const t = smoothstep((wMask - 12) / (255 - 12));
+        const rawY = padHeights[i];
+        const targetBedY = waterLevelY - 1.2;
+        const blendedY = rawY + (targetBedY - rawY) * t;
+        padHeights[i] = Math.min(rawY, blendedY);
+      }
+    }
+  }
+
+  // Step 3: Carve non-bridge/tunnel roadSegments into the padded heightfield
+  // Within halfWidth + 1.5m: snap to roadY - 0.06m
+  // From halfWidth + 1.5m to halfWidth + 10m: smoothstep back to DEM elevation
+  if (carveSegments.length > 0) {
+    for (let gz = 0; gz < padDim; gz++) {
+      const wz = request.minZ + (gz - 1) * cellM;
+      for (let gx = 0; gx < padDim; gx++) {
+        const wx = request.minX + (gx - 1) * cellM;
+        let bestBlend = 1.0; // 0 = snapped to roadbed, 1 = raw DEM
+        let bestRoadCarveY = 0;
+        let bestDistToEdge = Infinity;
+
+        for (let s = 0; s < carveSegments.length; s++) {
+          const seg = carveSegments[s];
+          const halfW = Math.max(0.5, seg.halfWidth);
+          const outerR = halfW + 10.0;
+          if (
+            wx < Math.min(seg.x0, seg.x1) - outerR ||
+            wx > Math.max(seg.x0, seg.x1) + outerR ||
+            wz < Math.min(seg.z0, seg.z1) - outerR ||
+            wz > Math.max(seg.z0, seg.z1) + outerR
+          ) {
+            continue;
+          }
+
+          const { dist, roadY } = pointToSegmentDistAndY(wx, wz, seg);
+          if (dist >= outerR) continue;
+
+          const innerR = halfW + 1.5;
+          const distToEdge = dist - halfW;
+          const blend = dist <= innerR ? 0 : smoothstep((dist - innerR) / (outerR - innerR));
+          if (blend < bestBlend || (blend === bestBlend && distToEdge < bestDistToEdge)) {
+            bestBlend = blend;
+            bestRoadCarveY = roadY - 0.06;
+            bestDistToEdge = distToEdge;
+          }
+        }
+
+        if (bestBlend < 1.0) {
+          const idx = gz * padDim + gx;
+          const baseDemY = padHeights[idx];
+          padHeights[idx] = bestRoadCarveY + (baseDemY - bestRoadCarveY) * bestBlend;
+        }
+      }
+    }
+  }
+
+  // Step 4: Emit main grid vertices + analytic central-difference normals + 4 downward -25m skirts
+  const gridVertsPerEdge = segments + 1;
+  const mainVertCount = gridVertsPerEdge * gridVertsPerEdge;
+  const skirtVertCount = 4 * gridVertsPerEdge;
+  const totalVertCount = mainVertCount + skirtVertCount;
+
+  const positions = new Float32Array(totalVertCount * 3);
+  const normals = new Float32Array(totalVertCount * 3);
+  const uvs = new Float32Array(totalVertCount * 2);
+
+  const invTwoCell = 1 / (2 * cellM);
+
+  for (let iz = 0; iz <= segments; iz++) {
+    const wz = request.minZ + iz * cellM;
+    const v = iz / segments;
+    const pz = iz + 1;
+    for (let ix = 0; ix <= segments; ix++) {
+      const wx = request.minX + ix * cellM;
+      const u = ix / segments;
+      const px = ix + 1;
+
+      const h = padHeights[pz * padDim + px];
+      const hL = padHeights[pz * padDim + (px - 1)];
+      const hR = padHeights[pz * padDim + (px + 1)];
+      const hU = padHeights[(pz - 1) * padDim + px];
+      const hD = padHeights[(pz + 1) * padDim + px];
+
+      const dhdx = (hR - hL) * invTwoCell;
+      const dhdz = (hD - hU) * invTwoCell;
+      const nx = -dhdx;
+      const ny = 1.0;
+      const nz = -dhdz;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+
+      const vi = iz * gridVertsPerEdge + ix;
+      positions[vi * 3] = wx;
+      positions[vi * 3 + 1] = h;
+      positions[vi * 3 + 2] = wz;
+
+      normals[vi * 3] = nx * invLen;
+      normals[vi * 3 + 1] = ny * invLen;
+      normals[vi * 3 + 2] = nz * invLen;
+
+      uvs[vi * 2] = u;
+      uvs[vi * 2 + 1] = v;
+    }
+  }
+
+  // Main surface indices (CCW upward-facing in Three.js right-handed Y-up)
+  const mainTriCount = segments * segments * 2;
+  const skirtTriCount = 4 * segments * 2;
+  const indices = new Uint32Array((mainTriCount + skirtTriCount) * 3);
+  let idxPtr = 0;
+
+  for (let iz = 0; iz < segments; iz++) {
+    for (let ix = 0; ix < segments; ix++) {
+      const a = iz * gridVertsPerEdge + ix;
+      const b = a + 1;
+      const c = a + gridVertsPerEdge;
+      const d = c + 1;
+
+      indices[idxPtr++] = a;
+      indices[idxPtr++] = c;
+      indices[idxPtr++] = b;
+
+      indices[idxPtr++] = b;
+      indices[idxPtr++] = c;
+      indices[idxPtr++] = d;
+    }
+  }
+
+  // Append 4 downward -25m perimeter skirts (North, South, West, East)
+  let nextSkirtVert = mainVertCount;
+
+  const appendSkirtEdge = (
+    getBorderVertIndex: (k: number) => number,
+    flipWinding: boolean
+  ) => {
+    const startSkirt = nextSkirtVert;
+    for (let k = 0; k < gridVertsPerEdge; k++) {
+      const bIdx = getBorderVertIndex(k);
+      const sIdx = nextSkirtVert++;
+
+      positions[sIdx * 3] = positions[bIdx * 3];
+      positions[sIdx * 3 + 1] = positions[bIdx * 3 + 1] - CHUNK_SKIRT_DEPTH_METERS;
+      positions[sIdx * 3 + 2] = positions[bIdx * 3 + 2];
+
+      // Copy border surface normal so skirt blends smoothly across lighting transitions
+      normals[sIdx * 3] = normals[bIdx * 3];
+      normals[sIdx * 3 + 1] = normals[bIdx * 3 + 1];
+      normals[sIdx * 3 + 2] = normals[bIdx * 3 + 2];
+
+      uvs[sIdx * 2] = uvs[bIdx * 2];
+      uvs[sIdx * 2 + 1] = uvs[bIdx * 2 + 1];
+    }
+
+    for (let k = 0; k < segments; k++) {
+      const top0 = getBorderVertIndex(k);
+      const top1 = getBorderVertIndex(k + 1);
+      const bot0 = startSkirt + k;
+      const bot1 = startSkirt + k + 1;
+
+      if (!flipWinding) {
+        indices[idxPtr++] = top0;
+        indices[idxPtr++] = top1;
+        indices[idxPtr++] = bot0;
+
+        indices[idxPtr++] = top1;
+        indices[idxPtr++] = bot1;
+        indices[idxPtr++] = bot0;
+      } else {
+        indices[idxPtr++] = top0;
+        indices[idxPtr++] = bot0;
+        indices[idxPtr++] = top1;
+
+        indices[idxPtr++] = top1;
+        indices[idxPtr++] = bot0;
+        indices[idxPtr++] = bot1;
+      }
+    }
+  };
+
+  // North edge (iz = 0, ix = 0..segments, outward normal -Z)
+  appendSkirtEdge((k) => k, false);
+  // South edge (iz = segments, ix = 0..segments, outward normal +Z)
+  appendSkirtEdge((k) => segments * gridVertsPerEdge + k, true);
+  // West edge (ix = 0, iz = 0..segments, outward normal -X)
+  appendSkirtEdge((k) => k * gridVertsPerEdge, true);
+  // East edge (ix = segments, iz = 0..segments, outward normal +X)
+  appendSkirtEdge((k) => k * gridVertsPerEdge + segments, false);
+
+  // Step 5: Bake 64x64 IEEE-754 half-float heightmap for Pass 3 GPU grass snapping
+  const heightMapF16 = new Uint16Array(HEIGHTMAP_F16_SIZE * HEIGHTMAP_F16_SIZE);
+  const samplePadHeightBilinear = (u: number, v: number): number => {
+    const gx = clamp(u, 0, 1) * segments + 1;
+    const gz = clamp(v, 0, 1) * segments + 1;
+    const x0 = Math.floor(gx);
+    const z0 = Math.floor(gz);
+    const x1 = Math.min(padDim - 1, x0 + 1);
+    const z1 = Math.min(padDim - 1, z0 + 1);
+    const tx = gx - x0;
+    const tz = gz - z0;
+
+    const h00 = padHeights[z0 * padDim + x0];
+    const h10 = padHeights[z0 * padDim + x1];
+    const h01 = padHeights[z1 * padDim + x0];
+    const h11 = padHeights[z1 * padDim + x1];
+    const top = h00 + (h10 - h00) * tx;
+    const bot = h01 + (h11 - h01) * tx;
+    return top + (bot - top) * tz;
+  };
+
+  for (let hz = 0; hz < HEIGHTMAP_F16_SIZE; hz++) {
+    const v = hz / (HEIGHTMAP_F16_SIZE - 1);
+    const row = hz * HEIGHTMAP_F16_SIZE;
+    for (let hx = 0; hx < HEIGHTMAP_F16_SIZE; hx++) {
+      const u = hx / (HEIGHTMAP_F16_SIZE - 1);
+      heightMapF16[row + hx] = encodeFloat16(samplePadHeightBilinear(u, v));
+    }
+  }
+
+  // Step 6: Ground extracted buildings (LOD 0 & LOD 1 only) onto the final terrain heightfield
+  const groundedBuildings: BuildingFootprint[] = [];
+  if ((request.lod === 0 || request.lod === 1) && params.buildings && params.buildings.length > 0) {
+    for (let i = 0; i < params.buildings.length; i++) {
+      const b = params.buildings[i];
+      if (b.rings.length < 6 || b.ringLengths.length === 0) continue;
+      const outerLen = b.ringLengths[0];
+      if (outerLen < 3) continue;
+      let sumX = 0;
+      let sumZ = 0;
+      for (let k = 0; k < outerLen; k++) {
+        sumX += b.rings[k * 2];
+        sumZ += b.rings[k * 2 + 1];
+      }
+      const cx = sumX / outerLen;
+      const cz = sumZ / outerLen;
+      const baseY = samplePadHeightBilinear(cx / sizeM, cz / sizeM);
+      groundedBuildings.push({
+        rings: b.rings,
+        ringLengths: b.ringLengths,
+        baseY,
+        height: b.height,
+      });
+    }
+  }
+
+  // Step 7: Deterministic ecological foliage & boulder scatter (LOD 0 & LOD 1 only)
+  const foliage = scatterChunkFoliage({
+    lod: request.lod,
+    minX: request.minX,
+    minZ: request.minZ,
+    sizeM,
+    segments,
+    padHeights,
+    baseElevationM: request.baseElevationM,
+    splatRgba,
+    controlRg,
+    biomeAridity: request.biomeAridity ?? 0.25,
+    densityScale: request.densityScale ?? 1.0,
+  });
+
+  return {
+    requestId: request.requestId,
+    chunkKey: request.chunkKey,
+    lod: request.lod,
+    minX: request.minX,
+    minZ: request.minZ,
+    sizeM,
+    segments,
+    positions,
+    normals,
+    uvs,
+    indices,
+    splatRgba,
+    controlRg,
+    heightMapF16,
+    waterLevelY,
+    buildings: groundedBuildings,
+    foliage,
+    stats,
+  };
+}

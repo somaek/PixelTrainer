@@ -67,6 +67,10 @@ const NEAR_DEFAULT = 0.9;
 const NEAR_FIRST_PERSON = 0.45;
 const FAR_DEFAULT = 220000;
 
+const V2_NEAR_DEFAULT = 0.45;
+const V2_NEAR_FIRST_PERSON = 0.35;
+const V2_FAR_DEFAULT = 125000;
+
 // Mode framing constants (100% calibrated to previous 140% Chase cam framing)
 const CHASE_DIST_M = 5.29;                    // 7.4 / 1.4
 const CHASE_DESCENT_PULLIN_M = 0.14;          // 0.2 / 1.4
@@ -189,6 +193,7 @@ export class CameraRig3D {
   private appliedFov = -1;
   private appliedNear = -1;
   private appliedFar = -1;
+  private worldEngineV2 = false;
 
   // Pre-allocated smoothed vectors & scratch objects (zero per-frame heap allocations)
   private readonly smoothedHeading = new THREE.Vector3(0, 0, -1);
@@ -205,6 +210,14 @@ export class CameraRig3D {
   private readonly tmpVecB = new THREE.Vector3();
   private readonly tmpTargetCamPos = new THREE.Vector3();
   private readonly tmpTargetLook = new THREE.Vector3();
+
+  public setWorldEngineV2(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.worldEngineV2 === next) return;
+    this.worldEngineV2 = next;
+    this.appliedNear = -1;
+    this.appliedFar = -1;
+  }
 
   public getMode(): CameraMode3D {
     return this.mode;
@@ -415,14 +428,26 @@ export class CameraRig3D {
       this.appliedFov = targetFov;
       changed = true;
     }
-    if (Math.abs(this.appliedNear - near) > 0.001 || Math.abs(camera.near - near) > 0.001) {
-      camera.near = near;
-      this.appliedNear = near;
+    const effectiveNear = this.worldEngineV2
+      ? near === NEAR_FIRST_PERSON
+        ? V2_NEAR_FIRST_PERSON
+        : V2_NEAR_DEFAULT
+      : near;
+    const effectiveFar = this.worldEngineV2 ? V2_FAR_DEFAULT : far;
+    if (
+      Math.abs(this.appliedNear - effectiveNear) > 0.001 ||
+      Math.abs(camera.near - effectiveNear) > 0.001
+    ) {
+      camera.near = effectiveNear;
+      this.appliedNear = effectiveNear;
       changed = true;
     }
-    if (Math.abs(this.appliedFar - far) > 1 || Math.abs(camera.far - far) > 1) {
-      camera.far = far;
-      this.appliedFar = far;
+    if (
+      Math.abs(this.appliedFar - effectiveFar) > 1 ||
+      Math.abs(camera.far - effectiveFar) > 1
+    ) {
+      camera.far = effectiveFar;
+      this.appliedFar = effectiveFar;
       changed = true;
     }
     if (changed) {

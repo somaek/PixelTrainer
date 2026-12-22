@@ -1,0 +1,330 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildTerrainChunkPayload,
+  classifyOpenMapTilesSplat,
+  decodeFloat16,
+  decodeTerrariumRgb,
+  encodeFloat16,
+  normalizeSplatPixel,
+  packSplatAndWaterMasks,
+  rasterizeRoadDistanceMask,
+  resolveBuildingHeightMeters,
+} from './terrainChunkBuilder.ts';
+import {
+  CHUNK_SKIRT_DEPTH_METERS,
+  collectChunkPayloadTransferables,
+  CONTROL_TEXTURE_SIZE,
+  HEIGHTMAP_F16_SIZE,
+  SPLAT_TEXTURE_SIZE,
+  type ChunkBuildStats,
+  type ChunkRequest,
+  type RoadSegment2D,
+} from './terrainTypes.ts';
+import { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
+import { extractRoadSegmentsFromSpline } from './roadSegmentExtractor.ts';
+import type { CourseRoute } from '../game/types.ts';
+
+function makeEmptyStats(): ChunkBuildStats {
+  return {
+    buildMs: 0,
+    demTilesFetched: 0,
+    demTilesCached: 0,
+    mvtTilesFetched: 0,
+    mvtTilesCached: 0,
+    usedFallbackDem: false,
+    usedFallbackMvt: false,
+  };
+}
+
+test('Terrarium RGB decoding and IEEE-754 float16 round-trip accuracy', () => {
+  // Terrarium zero meters: R=128, G=0, B=0 -> 128*256 - 32768 = 0
+  assert.equal(decodeTerrariumRgb(128, 0, 0), 0);
+  // 100.5 meters -> 32868.5 -> R=128, G=100, B=128
+  assert.equal(decodeTerrariumRgb(128, 100, 128), 100.5);
+  // Negative elevation (-10m) -> 32758 -> R=127, G=246, B=0
+  assert.equal(decodeTerrariumRgb(127, 246, 0), -10);
+
+  for (const v of [0, -0.06, 1.25, -25.5, 412.75, 1850, -320.25]) {
+    const h = encodeFloat16(v);
+    const decoded = decodeFloat16(h);
+    const tol = Math.max(0.01, Math.abs(v) * 0.002);
+    assert.ok(
+      Math.abs(decoded - v) <= tol,
+      `float16 round-trip for ${v} gave ${decoded} (tol ${tol})`
+    );
+  }
+});
+
+test('splat RGBA normalization guarantees R+G+B+A === 255 and OpenMapTiles classification', () => {
+  assert.equal(classifyOpenMapTilesSplat('landcover', 'wood'), 'forest');
+  assert.equal(classifyOpenMapTilesSplat('landcover', 'grass'), 'grass');
+  assert.equal(classifyOpenMapTilesSplat('landcover', 'farmland'), 'farmland');
+  assert.equal(classifyOpenMapTilesSplat('landuse', 'residential'), 'urban');
+  assert.equal(classifyOpenMapTilesSplat('landuse', 'commercial'), 'urban');
+  assert.equal(classifyOpenMapTilesSplat('landuse', 'industrial'), 'urban');
+  assert.equal(classifyOpenMapTilesSplat('landuse', 'vineyard'), 'farmland');
+
+  const out = new Uint8Array(4);
+  const cases: Array<[number, number, number, number]> = [
+    [255, 0, 0, 0],
+    [100, 100, 100, 0],
+    [120, 80, 50, 90],
+    [0, 0, 0, 255],
+    [0, 0, 0, 0],
+    [33, 67, 155, 42],
+  ];
+  for (const [r, g, b, a] of cases) {
+    normalizeSplatPixel(r, g, b, a, out, 0);
+    assert.equal(
+      out[0] + out[1] + out[2] + out[3],
+      255,
+      `weights [${r},${g},${b},${a}] normalized to [${out.join(',')}] != 255`
+    );
+  }
+
+  // Building height fallback is deterministically in [6, 9] and respects render_height
+  assert.equal(resolveBuildingHeightMeters({ render_height: 18.5 }, 10, 20), 18.5);
+  const fallbackH = resolveBuildingHeightMeters({}, 42.3, 19.7);
+  assert.ok(fallbackH >= 6 && fallbackH <= 9, `expected 6..9m fallback, got ${fallbackH}`);
+  assert.equal(resolveBuildingHeightMeters({}, 42.3, 19.7), fallbackH);
+});
+
+test('road carving snaps roadbed within halfWidth+1.5m to roadY-0.06m, smoothsteps to +10m, and skips bridges/tunnels', () => {
+  const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  packSplatAndWaterMasks(null, null, splatRgba, controlRg);
+
+  // Two segments: x=64 is normal road at y=10m (DEM is y=20m); x=192 is a bridge at y=10m
+  const roadSegments: RoadSegment2D[] = [
+    { x0: 64, z0: 0, y0: 10, x1: 64, z1: 256, y1: 10, halfWidth: 3.75, isBridgeOrTunnel: false },
+    { x0: 192, z0: 0, y0: 10, x1: 192, z1: 256, y1: 10, halfWidth: 3.75, isBridgeOrTunnel: true },
+  ];
+
+  rasterizeRoadDistanceMask(controlRg, 0, 0, 256, roadSegments);
+
+  // Control mask R should be 255 at x=64 (px=64), 0 at x=64+20m, and 0 at bridge x=192
+  const pxOnRoad = (128 * CONTROL_TEXTURE_SIZE + 64) * 2;
+  const pxShoulder = (128 * CONTROL_TEXTURE_SIZE + 74) * 2; // 10m from center (6.25m outside road edge)
+  const pxFar = (128 * CONTROL_TEXTURE_SIZE + 84) * 2; // 20m from center (> 3.75 + 12)
+  const pxBridge = (128 * CONTROL_TEXTURE_SIZE + 192) * 2;
+
+  assert.equal(controlRg[pxOnRoad], 255);
+  assert.ok(controlRg[pxShoulder] > 0 && controlRg[pxShoulder] < 255);
+  assert.equal(controlRg[pxFar], 0);
+  assert.equal(controlRg[pxBridge], 0);
+
+  const req: ChunkRequest = {
+    requestId: 1,
+    chunkKey: 'carve-test',
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM: 256,
+    segments: 64, // 4m grid spacing
+    originLat: 45,
+    originLon: 6,
+    baseElevationM: 0,
+    roadSegments,
+  };
+
+  const payload = buildTerrainChunkPayload({
+    request: req,
+    elevationSampler: { sampleLocalY: () => 20 },
+    splatRgba,
+    controlRg,
+    stats: makeEmptyStats(),
+  });
+
+  const gridW = 65;
+  const midRow = 32;
+  const yAtRoadCenter = payload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64
+  const yAtRoadEdge = payload.positions[(midRow * gridW + 17) * 3 + 1]; // x=68 (dist=4m <= 5.25m)
+  const yAtShoulder = payload.positions[(midRow * gridW + 18) * 3 + 1]; // x=72 (dist=8m in [5.25, 13.75])
+  const yFar = payload.positions[(midRow * gridW + 22) * 3 + 1]; // x=88 (dist=24m > 13.75m)
+  const yUnderBridge = payload.positions[(midRow * gridW + 48) * 3 + 1]; // x=192
+
+  assert.ok(Math.abs(yAtRoadCenter - 9.94) < 1e-4, `expected 9.94m on road center, got ${yAtRoadCenter}`);
+  assert.ok(Math.abs(yAtRoadEdge - 9.94) < 1e-4, `expected 9.94m at +4m edge, got ${yAtRoadEdge}`);
+  assert.ok(yAtShoulder > 10 && yAtShoulder < 20, `expected smoothstep shoulder, got ${yAtShoulder}`);
+  assert.ok(Math.abs(yFar - 20) < 1e-4, `expected raw DEM 20m far from road, got ${yFar}`);
+  assert.ok(Math.abs(yUnderBridge - 20) < 1e-4, `bridge must not carve terrain, got ${yUnderBridge}`);
+
+  // Verify 4 downward -25m perimeter skirts and valid transferables
+  const mainVerts = 65 * 65;
+  const expectedTotalVerts = mainVerts + 4 * 65;
+  assert.equal(payload.positions.length, expectedTotalVerts * 3);
+  assert.equal(payload.heightMapF16.length, HEIGHTMAP_F16_SIZE * HEIGHTMAP_F16_SIZE);
+
+  // First skirt vertex matches north border vertex 0 shifted down by 25m
+  assert.equal(payload.positions[mainVerts * 3], payload.positions[0]);
+  assert.ok(
+    Math.abs(payload.positions[mainVerts * 3 + 1] - (payload.positions[1] - CHUNK_SKIRT_DEPTH_METERS)) <
+      1e-4
+  );
+  assert.equal(payload.positions[mainVerts * 3 + 2], payload.positions[2]);
+
+  const transferables = collectChunkPayloadTransferables(payload);
+  assert.ok(transferables.length >= 7);
+});
+
+test('water depression lowers vertices inside controlRg.G > 12 smoothly by 1.2m below waterLevelY', () => {
+  const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  packSplatAndWaterMasks(null, null, splatRgba, controlRg);
+
+  // Paint water (G=255) on right half of chunk (px >= 128)
+  for (let pz = 0; pz < CONTROL_TEXTURE_SIZE; pz++) {
+    for (let px = 128; px < CONTROL_TEXTURE_SIZE; px++) {
+      controlRg[(pz * CONTROL_TEXTURE_SIZE + px) * 2 + 1] = 255;
+    }
+  }
+
+  const req: ChunkRequest = {
+    requestId: 2,
+    chunkKey: 'water-test',
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM: 256,
+    segments: 32,
+    originLat: 45,
+    originLon: 6,
+    baseElevationM: 0,
+    roadSegments: [],
+  };
+
+  const payload = buildTerrainChunkPayload({
+    request: req,
+    elevationSampler: { sampleLocalY: () => 50 },
+    splatRgba,
+    controlRg,
+    stats: makeEmptyStats(),
+  });
+
+  assert.equal(payload.waterLevelY, 50);
+  const gridW = 33;
+  const yDry = payload.positions[(16 * gridW + 4) * 3 + 1];
+  const yWet = payload.positions[(16 * gridW + 24) * 3 + 1];
+  assert.ok(Math.abs(yDry - 50) < 1e-4);
+  assert.ok(Math.abs(yWet - 48.8) < 1e-4, `expected 48.8m depressed waterbed, got ${yWet}`);
+});
+
+test('analytic central-difference normals match across shared border between adjacent chunks', () => {
+  const splatA = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const ctrlA = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  packSplatAndWaterMasks(null, null, splatA, ctrlA);
+
+  const splatB = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const ctrlB = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  packSplatAndWaterMasks(null, null, splatB, ctrlB);
+
+  const smoothHill = {
+    sampleLocalY: (x: number, z: number) => 12 * Math.sin(x * 0.015) + 8 * Math.cos(z * 0.012),
+  };
+
+  const chunkA = buildTerrainChunkPayload({
+    request: {
+      requestId: 3,
+      chunkKey: 'adj-a',
+      lod: 0,
+      minX: 0,
+      minZ: 0,
+      sizeM: 256,
+      segments: 32,
+      originLat: 45,
+      originLon: 6,
+      baseElevationM: 0,
+      roadSegments: [],
+    },
+    elevationSampler: smoothHill,
+    splatRgba: splatA,
+    controlRg: ctrlA,
+    stats: makeEmptyStats(),
+  });
+
+  const chunkB = buildTerrainChunkPayload({
+    request: {
+      requestId: 4,
+      chunkKey: 'adj-b',
+      lod: 0,
+      minX: 256,
+      minZ: 0,
+      sizeM: 256,
+      segments: 32,
+      originLat: 45,
+      originLon: 6,
+      baseElevationM: 0,
+      roadSegments: [],
+    },
+    elevationSampler: smoothHill,
+    splatRgba: splatB,
+    controlRg: ctrlB,
+    stats: makeEmptyStats(),
+  });
+
+  // East border of chunkA (ix=32) must match West border of chunkB (ix=0) in both Y and normal!
+  const gridW = 33;
+  for (let iz = 0; iz <= 32; iz++) {
+    const idxA = (iz * gridW + 32) * 3;
+    const idxB = (iz * gridW + 0) * 3;
+    assert.ok(Math.abs(chunkA.positions[idxA + 1] - chunkB.positions[idxB + 1]) < 1e-5);
+    assert.ok(Math.abs(chunkA.normals[idxA] - chunkB.normals[idxB]) < 1e-5);
+    assert.ok(Math.abs(chunkA.normals[idxA + 1] - chunkB.normals[idxB + 1]) < 1e-5);
+    assert.ok(Math.abs(chunkA.normals[idxA + 2] - chunkB.normals[idxB + 2]) < 1e-5);
+  }
+});
+
+test('extractRoadSegmentsFromSpline preserves smoothed elevations, sector widths, and bridge/tunnel flags', () => {
+  const course: CourseRoute = {
+    id: 'v2-road-extract-test',
+    name: 'Bridge & Cobble Test',
+    description: 'Test route with bridge, tunnel, and cobbles',
+    totalDistanceKm: 1.0,
+    totalAscentMeters: 20,
+    maxGradient: 4,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Tarmac',
+        description: 'Tarmac',
+        startKm: 0,
+        endKm: 0.5,
+        avgGradient: 2,
+        maxGradient: 3,
+        roadType: 'tarmac',
+      },
+      {
+        id: 's2',
+        name: 'Cobbles',
+        description: 'Cobbles',
+        startKm: 0.5,
+        endKm: 1.0,
+        avgGradient: 2,
+        maxGradient: 4,
+        roadType: 'cobbles',
+      },
+    ],
+    structureSpans: [
+      { type: 'bridge', startM: 200, endM: 280, source: 'osm' },
+      { type: 'tunnel', startM: 600, endM: 680, source: 'osm' },
+    ],
+  };
+
+  const spline = new CourseSpline3D(course);
+  const segs = extractRoadSegmentsFromSpline(spline, course, { stepM: 5 });
+
+  assert.ok(segs.length > 150, `expected dense segments, got ${segs.length}`);
+  const bridgeOrTunnelSegs = segs.filter((s) => s.isBridgeOrTunnel);
+  const normalSegs = segs.filter((s) => !s.isBridgeOrTunnel);
+  const cobbleSegs = segs.filter((s) => Math.abs(s.halfWidth - 2.2) < 0.05);
+
+  assert.ok(bridgeOrTunnelSegs.length >= 25, `expected bridge+tunnel segments, got ${bridgeOrTunnelSegs.length}`);
+  assert.ok(normalSegs.length > 100);
+  assert.ok(cobbleSegs.length >= 50, `expected narrow cobble halfWidth segments, got ${cobbleSegs.length}`);
+});

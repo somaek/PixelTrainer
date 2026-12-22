@@ -297,3 +297,81 @@ export function saveGraphicsPresetPreference(
     // Ignore storage quota/privacy mode errors
   }
 }
+
+export const WORLD_ENGINE_V2_STORAGE_KEY = 'velopixel_world_engine_v2_v1';
+
+export interface GraphicsSettingsState {
+  preset: GraphicsPresetTier;
+  worldEngineV2: boolean;
+}
+
+/**
+ * Parses URL query override for World Engine V2 (`?v2=1` forces `true`, `?v2=0` forces `false`).
+ * Returns `null` when no override parameter is present.
+ */
+export function parseWorldEngineV2QueryOverride(search?: string): boolean | null {
+  const rawSearch =
+    search !== undefined
+      ? search
+      : typeof window !== 'undefined' && typeof window.location?.search === 'string'
+        ? window.location.search
+        : '';
+  if (!rawSearch) return null;
+  try {
+    const params = new URLSearchParams(rawSearch);
+    const val = params.get('v2');
+    if (val === '1' || val === 'true') return true;
+    if (val === '0' || val === 'false') return false;
+  } catch {
+    // Ignore malformed query strings
+  }
+  return null;
+}
+
+/**
+ * Resolves the active `worldEngineV2` flag (defaults to `false`).
+ * URL query overrides (`?v2=1` / `?v2=0`) always take precedence over persisted preferences.
+ */
+export function loadWorldEngineV2Preference(
+  storage?: Pick<Storage, 'getItem'> | null,
+  search?: string
+): boolean {
+  const queryOverride = parseWorldEngineV2QueryOverride(search);
+  if (queryOverride !== null) {
+    return queryOverride;
+  }
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof localStorage !== 'undefined'
+        ? localStorage
+        : null;
+  if (!target) return false;
+  try {
+    const saved = target.getItem(WORLD_ENGINE_V2_STORAGE_KEY);
+    if (saved === '1' || saved === 'true') return true;
+    if (saved === '0' || saved === 'false') return false;
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+  return false;
+}
+
+export function saveWorldEngineV2Preference(
+  enabled: boolean,
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof localStorage !== 'undefined'
+        ? localStorage
+        : null;
+  if (!target) return;
+  try {
+    target.setItem(WORLD_ENGINE_V2_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
+

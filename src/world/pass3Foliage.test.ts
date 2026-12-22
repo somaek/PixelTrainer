@@ -1,0 +1,455 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import { scatterChunkFoliage } from './foliageScatterBuilder.ts';
+import {
+  applySphericalCanopyNormals,
+  FoliagePoolSlotAllocator,
+  getFoliagePresetCapacities,
+} from './FoliageScatter.ts';
+import { buildGrassRingBaseOffsets, getGrassRingPresetConfig } from './RoadsideGrassRing.ts';
+import { buildTerrainChunkPayload } from './terrainChunkBuilder.ts';
+import {
+  collectChunkPayloadTransferables,
+  CONTROL_TEXTURE_SIZE,
+  FOLIAGE_INSTANCE_STRIDE,
+  SPLAT_TEXTURE_SIZE,
+} from './terrainTypes.ts';
+
+function makeFlatHeights(segments: number, elev = 10): Float32Array {
+  const padDim = segments + 3;
+  const arr = new Float32Array(padDim * padDim);
+  arr.fill(elev);
+  return arr;
+}
+
+function makeUniformSplat(r: number, g: number, b: number, a: number): Uint8Array {
+  const buf = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  for (let i = 0; i < SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE; i++) {
+    const o = i * 4;
+    buf[o] = r;
+    buf[o + 1] = g;
+    buf[o + 2] = b;
+    buf[o + 3] = a;
+  }
+  return buf;
+}
+
+function makeUniformControl(roadByte: number, waterByte: number): Uint8Array {
+  const buf = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  for (let i = 0; i < CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE; i++) {
+    buf[i * 2] = roadByte;
+    buf[i * 2 + 1] = waterByte;
+  }
+  return buf;
+}
+
+test('scatterChunkFoliage enforces hard rejections on water, roadbed, urban, and steep slopes (> 42 deg)', () => {
+  const segments = 32;
+  const sizeM = 512;
+  const flatHeights = makeFlatHeights(segments, 25);
+  const forestSplat = makeUniformSplat(0, 255, 0, 0);
+
+  // 1. Water rejection (waterMask > 0.02 -> byte > 5)
+  const waterCtrl = makeUniformControl(0, 20);
+  const waterResult = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 100,
+    splatRgba: forestSplat,
+    controlRg: waterCtrl,
+    biomeAridity: 0.15,
+    densityScale: 1.0,
+  });
+  assert.equal(waterResult.broadleaf.length, 0);
+  assert.equal(waterResult.conifer.length, 0);
+  assert.equal(waterResult.shrub.length, 0);
+  assert.equal(waterResult.rock.length, 0);
+
+  // 2. Roadbed rejection (roadMask > 0.85 -> byte >= 220)
+  const roadCtrl = makeUniformControl(235, 0);
+  const roadResult = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 100,
+    splatRgba: forestSplat,
+    controlRg: roadCtrl,
+    biomeAridity: 0.15,
+    densityScale: 1.0,
+  });
+  assert.equal(roadResult.broadleaf.length, 0);
+  assert.equal(roadResult.conifer.length, 0);
+  assert.equal(roadResult.shrub.length, 0);
+  assert.equal(roadResult.rock.length, 0);
+
+  // 3. Urban rejection (urban > 0.55)
+  const urbanSplat = makeUniformSplat(80, 0, 0, 175);
+  const dryCtrl = makeUniformControl(0, 0);
+  const urbanResult = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 100,
+    splatRgba: urbanSplat,
+    controlRg: dryCtrl,
+    biomeAridity: 0.15,
+    densityScale: 1.0,
+  });
+  assert.equal(urbanResult.broadleaf.length, 0);
+  assert.equal(urbanResult.conifer.length, 0);
+  assert.equal(urbanResult.shrub.length, 0);
+  assert.equal(urbanResult.rock.length, 0);
+
+  // 4. Steep slope rejection (> 42 deg; tan(55 deg) ≈ 1.43)
+  const padDim = segments + 3;
+  const cellM = sizeM / segments;
+  const cliffHeights = new Float32Array(padDim * padDim);
+  for (let gz = 0; gz < padDim; gz++) {
+    for (let gx = 0; gx < padDim; gx++) {
+      cliffHeights[gz * padDim + gx] = gx * cellM * 1.45; // ~55.4 deg slope everywhere
+    }
+  }
+  const cliffResult = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: cliffHeights,
+    baseElevationM: 100,
+    splatRgba: forestSplat,
+    controlRg: dryCtrl,
+    biomeAridity: 0.15,
+    densityScale: 1.0,
+  });
+  assert.equal(cliffResult.broadleaf.length, 0);
+  assert.equal(cliffResult.conifer.length, 0);
+  assert.equal(cliffResult.shrub.length, 0);
+  assert.equal(cliffResult.rock.length, 0);
+});
+
+test('scatterChunkFoliage enforces open farmland rule (zero interior trees, border hedgerows only)', () => {
+  const segments = 32;
+  const sizeM = 512;
+  const flatHeights = makeFlatHeights(segments, 15);
+  const dryCtrl = makeUniformControl(0, 0);
+
+  // Pure open farmland (no edges): 0 trees, 0 shrubs, 0 rocks
+  const pureFarmSplat = makeUniformSplat(20, 0, 235, 0);
+  const pureFarmRes = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 80,
+    splatRgba: pureFarmSplat,
+    controlRg: dryCtrl,
+    biomeAridity: 0.2,
+    densityScale: 1.0,
+  });
+  assert.equal(pureFarmRes.broadleaf.length, 0);
+  assert.equal(pureFarmRes.conifer.length, 0);
+  assert.equal(pureFarmRes.shrub.length, 0);
+  assert.equal(pureFarmRes.rock.length, 0);
+
+  // Split chunk: left half open farmland (x < 256), right half grass (x >= 256)
+  // Expect hedgerow shrubs along the x ≈ 256 boundary and ZERO trees inside farmland half
+  const splitSplat = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  for (let pz = 0; pz < SPLAT_TEXTURE_SIZE; pz++) {
+    for (let px = 0; px < SPLAT_TEXTURE_SIZE; px++) {
+      const o = (pz * SPLAT_TEXTURE_SIZE + px) * 4;
+      if (px < SPLAT_TEXTURE_SIZE / 2) {
+        splitSplat[o] = 15;
+        splitSplat[o + 1] = 0;
+        splitSplat[o + 2] = 240; // farmland
+        splitSplat[o + 3] = 0;
+      } else {
+        splitSplat[o] = 255; // grass
+        splitSplat[o + 1] = 0;
+        splitSplat[o + 2] = 0;
+        splitSplat[o + 3] = 0;
+      }
+    }
+  }
+
+  const splitRes = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 80,
+    splatRgba: splitSplat,
+    controlRg: dryCtrl,
+    biomeAridity: 0.2,
+    densityScale: 1.0,
+  });
+
+  // Verify ZERO trees appear in the farmland half (x < 252)
+  for (const buf of [splitRes.broadleaf, splitRes.conifer]) {
+    for (let i = 0; i < buf.length; i += FOLIAGE_INSTANCE_STRIDE) {
+      assert.ok(buf[i] >= 252, `Expected no trees in open farmland, found tree at x=${buf[i]}`);
+    }
+  }
+  // Verify hedgerow shrubs exist near the sharp farmland boundary (x in [240..256])
+  let borderShrubs = 0;
+  for (let i = 0; i < splitRes.shrub.length; i += FOLIAGE_INSTANCE_STRIDE) {
+    const x = splitRes.shrub[i];
+    if (x >= 240 && x <= 256) borderShrubs++;
+    if (x < 236) {
+      assert.fail(`Expected no interior farmland shrubs far from border, found shrub at x=${x}`);
+    }
+  }
+  assert.ok(borderShrubs > 0, `Expected hedgerow shrubs along farmland border, got ${borderShrubs}`);
+});
+
+test('scatterChunkFoliage boosts roadside shrub density in [0.18..0.75] band and shifts smoothly with aridity', () => {
+  const segments = 32;
+  const sizeM = 512;
+  const flatHeights = makeFlatHeights(segments, 20);
+  const grassSplat = makeUniformSplat(255, 0, 0, 0);
+
+  const openGrassCtrl = makeUniformControl(0, 0);
+  const roadsideBandCtrl = makeUniformControl(Math.round(0.45 * 255), 0);
+
+  const openRes = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 120,
+    splatRgba: grassSplat,
+    controlRg: openGrassCtrl,
+    biomeAridity: 0.2,
+    densityScale: 1.0,
+  });
+  const roadsideRes = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 120,
+    splatRgba: grassSplat,
+    controlRg: roadsideBandCtrl,
+    biomeAridity: 0.2,
+    densityScale: 1.0,
+  });
+  assert.ok(
+    roadsideRes.shrub.length > openRes.shrub.length * 1.8,
+    `Expected roadside shrub boost (${roadsideRes.shrub.length} vs ${openRes.shrub.length})`
+  );
+
+  // Aridity cutoff: wet Flanders (0.05) vs arid Spain/Colorado (0.95)
+  const forestSplat = makeUniformSplat(60, 195, 0, 0);
+  const wetRes = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 300,
+    splatRgba: forestSplat,
+    controlRg: openGrassCtrl,
+    biomeAridity: 0.05,
+    densityScale: 1.0,
+  });
+  const aridRes = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 300,
+    splatRgba: forestSplat,
+    controlRg: openGrassCtrl,
+    biomeAridity: 0.95,
+    densityScale: 1.0,
+  });
+
+  const wetTrees = (wetRes.broadleaf.length + wetRes.conifer.length) / FOLIAGE_INSTANCE_STRIDE;
+  const aridTrees = (aridRes.broadleaf.length + aridRes.conifer.length) / FOLIAGE_INSTANCE_STRIDE;
+  const wetRocks = wetRes.rock.length / FOLIAGE_INSTANCE_STRIDE;
+  const aridRocks = aridRes.rock.length / FOLIAGE_INSTANCE_STRIDE;
+  const wetShrubs = wetRes.shrub.length / FOLIAGE_INSTANCE_STRIDE;
+  const aridShrubs = aridRes.shrub.length / FOLIAGE_INSTANCE_STRIDE;
+
+  assert.ok(wetTrees > aridTrees * 3, `Expected wet biome trees (${wetTrees}) >> arid trees (${aridTrees})`);
+  assert.ok(aridRocks > wetRocks * 2, `Expected arid biome boulders (${aridRocks}) >> wet boulders (${wetRocks})`);
+  assert.ok(aridShrubs > wetShrubs, `Expected arid scrub shrubs (${aridShrubs}) > wet forest shrubs (${wetShrubs})`);
+
+  // Determinism & LOD 2 empty check
+  const wetRepeat = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: flatHeights,
+    baseElevationM: 300,
+    splatRgba: forestSplat,
+    controlRg: openGrassCtrl,
+    biomeAridity: 0.05,
+    densityScale: 1.0,
+  });
+  assert.deepEqual(wetRes.broadleaf, wetRepeat.broadleaf);
+  assert.deepEqual(wetRes.conifer, wetRepeat.conifer);
+
+  const lod2Res = scatterChunkFoliage({
+    lod: 2,
+    minX: 0,
+    minZ: 0,
+    sizeM: 2048,
+    segments: 16,
+    padHeights: makeFlatHeights(16, 20),
+    baseElevationM: 300,
+    splatRgba: forestSplat,
+    controlRg: openGrassCtrl,
+    biomeAridity: 0.05,
+    densityScale: 1.0,
+  });
+  assert.equal(lod2Res.broadleaf.length, 0);
+  assert.equal(lod2Res.conifer.length, 0);
+  assert.equal(lod2Res.shrub.length, 0);
+  assert.equal(lod2Res.rock.length, 0);
+});
+
+test('applySphericalCanopyNormals bends leaf-card normals smoothly outward with upward bias', () => {
+  const geo = new THREE.PlaneGeometry(2, 2, 1, 1);
+  geo.translate(2, 5, 0); // positioned east of center (0, 5, 0)
+  const center = new THREE.Vector3(0, 5, 0);
+  applySphericalCanopyNormals(geo, center, 0.3);
+
+  const pos = geo.getAttribute('position');
+  const norm = geo.getAttribute('normal');
+  assert.equal(norm.count, pos.count);
+
+  for (let i = 0; i < norm.count; i++) {
+    const nx = norm.getX(i);
+    const ny = norm.getY(i);
+    const nz = norm.getZ(i);
+    const len = Math.hypot(nx, ny, nz);
+    assert.ok(Math.abs(len - 1) < 1e-4, `Expected unit normal, got len=${len}`);
+    // Vertices are on +X side of center, so normal must point outward (+X)
+    assert.ok(nx > 0.3, `Expected outward +X normal, got nx=${nx}`);
+    // At y == center.y, upward bias ensures ny > 0
+    if (Math.abs(pos.getY(i) - center.y) < 1e-4) {
+      assert.ok(ny > 0.15, `Expected upward-biased normal, got ny=${ny}`);
+    }
+  }
+  geo.dispose();
+});
+
+test('FoliagePoolSlotAllocator maintains contiguous zero-fragmentation slots across chunk mounts and evictions', () => {
+  const pool = new FoliagePoolSlotAllocator(100);
+  const a = pool.allocate('c0', 30);
+  const b = pool.allocate('c1', 40);
+  const c = pool.allocate('c2', 20);
+  assert.deepEqual(a, { key: 'c0', start: 0, count: 30 });
+  assert.deepEqual(b, { key: 'c1', start: 30, count: 40 });
+  assert.deepEqual(c, { key: 'c2', start: 70, count: 20 });
+  assert.equal(pool.getActiveCount(), 90);
+
+  // Evict middle chunk c1 -> c2 compacts seamlessly down to start=30
+  const moved = pool.remove('c1');
+  assert.deepEqual(moved, { dstStart: 30, srcStart: 70, srcEnd: 90, removedCount: 40 });
+  assert.equal(pool.getActiveCount(), 50);
+  assert.equal(pool.hasChunk('c1'), false);
+  assert.deepEqual(pool.getSpan('c2'), { key: 'c2', start: 30, count: 20 });
+
+  // New allocation reuses freed capacity without leaking
+  const d = pool.allocate('c3', 60); // clamps to remaining 50
+  assert.deepEqual(d, { key: 'c3', start: 50, count: 50 });
+  assert.equal(pool.getActiveCount(), 100);
+});
+
+test('Toroidal grass ring preset configs and stratified base offsets match Pass 3 specs', () => {
+  assert.deepEqual(getGrassRingPresetConfig('low'), { count: 4000, boxSizeM: 90, halfExtentM: 45 });
+  assert.deepEqual(getGrassRingPresetConfig('medium'), { count: 9000, boxSizeM: 105, halfExtentM: 52.5 });
+  assert.deepEqual(getGrassRingPresetConfig('high'), { count: 16000, boxSizeM: 110, halfExtentM: 55 });
+  assert.deepEqual(getGrassRingPresetConfig('ultra'), { count: 16000, boxSizeM: 110, halfExtentM: 55 });
+
+  const offsets = buildGrassRingBaseOffsets(4000, 90);
+  assert.equal(offsets.length, 4000 * 3);
+  for (let i = 0; i < 4000; i++) {
+    const ox = offsets[i * 3];
+    const oz = offsets[i * 3 + 1];
+    const seed = offsets[i * 3 + 2];
+    assert.ok(ox >= -45 && ox <= 45, `offsetX out of bounds: ${ox}`);
+    assert.ok(oz >= -45 && oz <= 45, `offsetZ out of bounds: ${oz}`);
+    assert.ok(seed >= 0 && seed < 1, `seed out of bounds: ${seed}`);
+  }
+
+  // Preset foliage density scales monotonically from low -> ultra
+  assert.ok(getFoliagePresetCapacities('low').densityScale < getFoliagePresetCapacities('medium').densityScale);
+  assert.ok(getFoliagePresetCapacities('medium').densityScale < getFoliagePresetCapacities('high').densityScale);
+  assert.ok(getFoliagePresetCapacities('high').densityScale <= getFoliagePresetCapacities('ultra').densityScale);
+});
+
+test('buildTerrainChunkPayload populates transferable foliage scatter buffers', () => {
+  const splat = makeUniformSplat(40, 215, 0, 0);
+  const ctrl = makeUniformControl(0, 0);
+  const payload = buildTerrainChunkPayload({
+    request: {
+      requestId: 1,
+      chunkKey: 'l0:0:0',
+      lod: 0,
+      minX: 0,
+      minZ: 0,
+      sizeM: 512,
+      segments: 32,
+      originLat: 46.0,
+      originLon: 7.0,
+      baseElevationM: 400,
+      roadSegments: [],
+      biomeAridity: 0.15,
+      densityScale: 1.0,
+    },
+    elevationSampler: { sampleLocalY: () => 12 },
+    splatRgba: splat,
+    controlRg: ctrl,
+    stats: {
+      buildMs: 0,
+      demTilesFetched: 0,
+      demTilesCached: 0,
+      mvtTilesFetched: 0,
+      mvtTilesCached: 0,
+      usedFallbackDem: false,
+      usedFallbackMvt: false,
+    },
+  });
+
+  assert.ok(payload.foliage.broadleaf.length + payload.foliage.conifer.length > 0);
+  assert.equal(payload.foliage.broadleaf.length % FOLIAGE_INSTANCE_STRIDE, 0);
+  assert.equal(payload.foliage.conifer.length % FOLIAGE_INSTANCE_STRIDE, 0);
+
+  const transferables = collectChunkPayloadTransferables(payload);
+  assert.ok(transferables.includes(payload.foliage.broadleaf.buffer));
+  assert.ok(transferables.includes(payload.foliage.conifer.buffer));
+  assert.ok(transferables.includes(payload.foliage.shrub.buffer));
+  assert.ok(transferables.includes(payload.foliage.rock.buffer));
+});

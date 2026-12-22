@@ -81,7 +81,10 @@ import {
 import {
   GRAPHICS_PRESETS,
   loadGraphicsPresetPreference,
+  loadWorldEngineV2Preference,
+  parseWorldEngineV2QueryOverride,
   saveGraphicsPresetPreference,
+  saveWorldEngineV2Preference,
 } from './game/render3d/graphicsPresets.ts';
 import {
   type FitBackupRideMode,
@@ -891,6 +894,25 @@ export default function App() {
     loadGraphicsPresetPreference()
   );
   const graphicsPresetRef = useRef<GraphicsPresetTier>(graphicsPreset);
+  const worldEngineV2QueryOverride = React.useMemo(() => parseWorldEngineV2QueryOverride(), []);
+  const [worldEngineV2, setWorldEngineV2] = useState<boolean>(() =>
+    loadWorldEngineV2Preference()
+  );
+  const worldEngineV2Ref = useRef<boolean>(worldEngineV2);
+  const handleChangeWorldEngineV2 = useCallback((nextEnabled: boolean) => {
+    worldEngineV2Ref.current = nextEnabled;
+    setWorldEngineV2(nextEnabled);
+    saveWorldEngineV2Preference(nextEnabled);
+    threeRendererRef.current?.setWorldEngineV2(nextEnabled);
+    if (hudToastTimerRef.current !== null) {
+      window.clearTimeout(hudToastTimerRef.current);
+    }
+    setHudToast(nextEnabled ? 'World Engine V2: ON' : 'World Engine V2: OFF');
+    hudToastTimerRef.current = window.setTimeout(() => {
+      setHudToast(null);
+      hudToastTimerRef.current = null;
+    }, 2200);
+  }, []);
   const render3DAntialiasEnabled = GRAPHICS_PRESETS[graphicsPreset].antialias;
   const handleChangeGraphicsPreset = useCallback(
     (nextPreset: GraphicsPresetTier) => {
@@ -10795,6 +10817,7 @@ export default function App() {
         renderer3D.resize(stage.clientWidth, stage.clientHeight);
       }
       renderer3D.setGraphicsPreset(graphicsPresetRef.current);
+      renderer3D.setWorldEngineV2(worldEngineV2Ref.current);
       renderer3D.setTerrainColorMode(renderer3D.getTerrainColorMode());
       renderer3D.setWeatherMode(weather3DModeRef.current);
       renderer3D.setHudVisible(hudVisibleRef.current && gameStateRef.current !== 'title');
@@ -12152,6 +12175,9 @@ export default function App() {
               onOpenCloudSync={() => setIsCloudSyncModalOpen(true)}
               graphicsPreset={graphicsPreset}
               onChangeGraphicsPreset={handleChangeGraphicsPreset}
+              worldEngineV2={worldEngineV2}
+              worldEngineV2QueryOverride={worldEngineV2QueryOverride}
+              onChangeWorldEngineV2={handleChangeWorldEngineV2}
             />
           );
         })()}
@@ -13143,6 +13169,9 @@ export default function App() {
             onBack={handleBackFromStartLinePairing}
             graphicsPreset={graphicsPreset}
             onChangeGraphicsPreset={handleChangeGraphicsPreset}
+            worldEngineV2={worldEngineV2}
+            worldEngineV2QueryOverride={worldEngineV2QueryOverride}
+            onChangeWorldEngineV2={handleChangeWorldEngineV2}
           />
         );
       })()}
@@ -13492,6 +13521,9 @@ export default function App() {
           }}
           graphicsPreset={graphicsPreset}
           onChangeGraphicsPreset={handleChangeGraphicsPreset}
+          worldEngineV2={worldEngineV2}
+          worldEngineV2QueryOverride={worldEngineV2QueryOverride}
+          onChangeWorldEngineV2={handleChangeWorldEngineV2}
           onSaveAndExitTour={handleSaveAndExitTour}
           onSaveAndExitRide={
             !activeTourSave && !isGroupRideRider(playerState)

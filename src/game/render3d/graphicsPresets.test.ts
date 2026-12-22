@@ -14,8 +14,12 @@ import {
   GRAPHICS_PRESET_TIERS_ORDERED,
   GRAPHICS_PRESETS,
   loadGraphicsPresetPreference,
+  loadWorldEngineV2Preference,
   normalizeGraphicsPresetTier,
+  parseWorldEngineV2QueryOverride,
   saveGraphicsPresetPreference,
+  saveWorldEngineV2Preference,
+  WORLD_ENGINE_V2_STORAGE_KEY,
 } from './graphicsPresets.ts';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import { buildCourseRoadMeshes } from './roadMeshBuilder.ts';
@@ -600,4 +604,36 @@ test('distanceFadeShader preserves Early-Z, chains existing hooks, uses portable
   growMat.dispose();
   ditherMat.dispose();
 });
+
+test('worldEngineV2 feature flag defaults false, persists, and honors ?v2=1 / ?v2=0 URL query overrides', () => {
+  const backing = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => backing.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      backing.set(k, v);
+    },
+  };
+
+  assert.equal(parseWorldEngineV2QueryOverride(''), null);
+  assert.equal(parseWorldEngineV2QueryOverride('?foo=bar'), null);
+  assert.equal(parseWorldEngineV2QueryOverride('?v2=1'), true);
+  assert.equal(parseWorldEngineV2QueryOverride('?v2=0'), false);
+
+  // Default is false when unset
+  assert.equal(loadWorldEngineV2Preference(mockStorage, ''), false);
+
+  // Persists true/false
+  saveWorldEngineV2Preference(true, mockStorage);
+  assert.equal(backing.get(WORLD_ENGINE_V2_STORAGE_KEY), '1');
+  assert.equal(loadWorldEngineV2Preference(mockStorage, ''), true);
+
+  // ?v2=0 overrides saved true
+  assert.equal(loadWorldEngineV2Preference(mockStorage, '?v2=0'), false);
+
+  // ?v2=1 overrides saved false
+  saveWorldEngineV2Preference(false, mockStorage);
+  assert.equal(loadWorldEngineV2Preference(mockStorage, ''), false);
+  assert.equal(loadWorldEngineV2Preference(mockStorage, '?v2=1'), true);
+});
+
 
