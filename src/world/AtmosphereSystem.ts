@@ -59,6 +59,7 @@ export interface V2AtmospherePresetParams {
   horizonTintHex: string;
   mieStrength: number;
   wetness01: number;
+  envIntensity: number;
 }
 
 export function resolveV2AtmosphereParams(
@@ -71,45 +72,47 @@ export function resolveV2AtmosphereParams(
   switch (weather.preset) {
     case 'clear':
       return {
-        sunElevationDeg: 38,
+        sunElevationDeg: 30,
         sunAzimuthDeg: 42,
-        turbidity: 2.1 + aridity * 1.3,
-        rayleigh: 2.1,
-        mieCoefficient: 0.0040 + aridity * 0.0022,
-        mieDirectionalG: 0.82,
-        cloudOvercast: 0.02,
+        turbidity: 1.25 + aridity * 0.65,
+        rayleigh: 2.8,
+        mieCoefficient: 0.0024 + aridity * 0.0012,
+        mieDirectionalG: 0.86,
+        cloudOvercast: 0.08,
         hazeDensity,
-        exposure: 1.08,
-        sunIntensity: 2.85,
-        hemiIntensity: 1.15,
-        fillIntensity: 0.42,
-        sunColorHex: '#fff3d6',
-        hemiSkyHex: '#7eb8f0',
-        hemiGroundHex: '#6d785f',
-        horizonTintHex: '#b9daf4',
-        mieStrength: 0.30,
+        exposure: 1.04,
+        sunIntensity: 3.1,
+        hemiIntensity: 0.58,
+        fillIntensity: 0.16,
+        sunColorHex: '#fff0cc',
+        hemiSkyHex: '#5e9ad8',
+        hemiGroundHex: '#353e2f',
+        horizonTintHex: '#c6ddf0',
+        mieStrength: 0.22,
         wetness01: 0.0,
+        envIntensity: 0.38,
       };
     case 'partly-cloudy':
       return {
-        sunElevationDeg: 34,
+        sunElevationDeg: 28,
         sunAzimuthDeg: 46,
-        turbidity: 3.1 + aridity * 1.2,
-        rayleigh: 1.65,
-        mieCoefficient: 0.0062,
-        mieDirectionalG: 0.78,
-        cloudOvercast: 0.24,
+        turbidity: 2.2 + aridity * 0.8,
+        rayleigh: 2.3,
+        mieCoefficient: 0.0044,
+        mieDirectionalG: 0.82,
+        cloudOvercast: 0.28,
         hazeDensity,
         exposure: 1.02,
-        sunIntensity: 2.45,
-        hemiIntensity: 1.28,
-        fillIntensity: 0.50,
-        sunColorHex: '#fff4df',
-        hemiSkyHex: '#8ec0ea',
-        hemiGroundHex: '#727c68',
-        horizonTintHex: '#c5dced',
-        mieStrength: 0.24,
+        sunIntensity: 2.65,
+        hemiIntensity: 0.72,
+        fillIntensity: 0.22,
+        sunColorHex: '#fff2d8',
+        hemiSkyHex: '#6ea7e5',
+        hemiGroundHex: '#3e4738',
+        horizonTintHex: '#c2daee',
+        mieStrength: 0.18,
         wetness01: 0.0,
+        envIntensity: 0.44,
       };
     case 'overcast':
       return {
@@ -123,14 +126,15 @@ export function resolveV2AtmosphereParams(
         hazeDensity,
         exposure: 0.98,
         sunIntensity: 1.25,
-        hemiIntensity: 1.55,
-        fillIntensity: 0.62,
+        hemiIntensity: 1.05,
+        fillIntensity: 0.38,
         sunColorHex: '#e6ecf2',
         hemiSkyHex: '#aebcc8',
-        hemiGroundHex: '#5e655c',
+        hemiGroundHex: '#474d45',
         horizonTintHex: '#b7c4cf',
         mieStrength: 0.12,
         wetness01: 0.15,
+        envIntensity: 0.58,
       };
     case 'misty':
       return {
@@ -144,14 +148,15 @@ export function resolveV2AtmosphereParams(
         hazeDensity,
         exposure: 0.99,
         sunIntensity: 1.45,
-        hemiIntensity: 1.48,
-        fillIntensity: 0.58,
+        hemiIntensity: 1.02,
+        fillIntensity: 0.35,
         sunColorHex: '#edf1f5',
         hemiSkyHex: '#b6c6d4',
-        hemiGroundHex: '#636c63',
+        hemiGroundHex: '#4a524a',
         horizonTintHex: '#c4d0da',
-        mieStrength: 0.18,
+        mieStrength: 0.16,
         wetness01: 0.25,
+        envIntensity: 0.55,
       };
     case 'rain':
       return {
@@ -165,14 +170,15 @@ export function resolveV2AtmosphereParams(
         hazeDensity,
         exposure: 0.96,
         sunIntensity: 0.95,
-        hemiIntensity: 1.45,
-        fillIntensity: 0.55,
+        hemiIntensity: 0.98,
+        fillIntensity: 0.34,
         sunColorHex: '#d5dfe8',
         hemiSkyHex: '#99a8b6',
-        hemiGroundHex: '#4f574f',
+        hemiGroundHex: '#3f463f',
         horizonTintHex: '#a5b3bf',
         mieStrength: 0.08,
         wetness01: 0.85,
+        envIntensity: 0.48,
       };
     case 'snow':
       return {
@@ -186,14 +192,15 @@ export function resolveV2AtmosphereParams(
         hazeDensity,
         exposure: 1.00,
         sunIntensity: 1.20,
-        hemiIntensity: 1.62,
-        fillIntensity: 0.66,
+        hemiIntensity: 1.15,
+        fillIntensity: 0.42,
         sunColorHex: '#eef3f8',
         hemiSkyHex: '#c4d2df',
-        hemiGroundHex: '#8d97a0',
+        hemiGroundHex: '#737c85',
         horizonTintHex: '#cdd8e2',
         mieStrength: 0.14,
         wetness01: 0.20,
+        envIntensity: 0.58,
       };
   }
 }
@@ -368,31 +375,55 @@ void main() {
   vec3 extSun = exp(-(betaR + betaM) * sunAirMass * 5.2);
 
   vec3 inScatter = ((betaR * phaseR + betaM * phaseM) / max(betaR + betaM, vec3(1e-4))) * (1.0 - extView) * extSun;
-  vec3 clearSky = inScatter * 11.5 * uSkyIntensity;
 
-  // Lift zenith and smooth horizon scatter band
-  vec3 horizonGlow = uHorizonTint * (0.85 + 0.25 * pow(max(cosTheta, 0.0), 4.0));
-  float horizonBand = pow(1.0 - zenithCos, 4.2);
-  clearSky = mix(clearSky, horizonGlow, clamp(horizonBand * 0.72, 0.0, 0.92));
+  // AgX-safe clear daylight palette (linear values kept below highlight desaturation knee)
+  // Horizon #c6ddf0 -> Mid-sky (10-25 deg) #5e9ad8 -> Zenith #225fb0
+  vec3 horizonLinear = vec3(0.54, 0.71, 0.86);
+  vec3 midSkyLinear = vec3(0.11, 0.32, 0.68);
+  vec3 zenithLinear = vec3(0.022, 0.125, 0.44);
+  vec3 overcastHorizon = vec3(0.42, 0.48, 0.54);
+  vec3 overcastZenith = vec3(0.24, 0.29, 0.35);
 
-  // Crisp solar disc + aureole when clear or partly cloudy
+  float clearMix = 1.0 - smoothstep(0.28, 0.78, uCloudOvercast);
+  vec3 targetHorizon = mix(overcastHorizon, mix(uHorizonTint * 0.82, horizonLinear, 0.65), clearMix);
+  vec3 targetMid = mix(mix(overcastHorizon, overcastZenith, 0.45), midSkyLinear, clearMix);
+  vec3 targetZenith = mix(overcastZenith, zenithLinear, clearMix);
+
+  // Start cerulean blue low (right above mountain ridges, ~2..14 deg) so chase cam sees rich blue sky
+  vec3 clearSky = mix(targetHorizon, targetMid, smoothstep(0.015, 0.20, zenithCos));
+  clearSky = mix(clearSky, targetZenith, smoothstep(0.16, 0.68, zenithCos));
+
+  // Add restrained physical Rayleigh/Mie modulation so sun azimuth still warms sky naturally
+  vec3 physTint = clamp(inScatter * 3.4 * uSkyIntensity, vec3(0.0), vec3(0.55));
+  clearSky = mix(clearSky, clearSky * 0.72 + physTint, 0.28);
+
+  // Subtle horizon glow strictly near 0 deg elevation
+  vec3 horizonGlow = targetHorizon * (0.94 + 0.14 * pow(max(cosTheta, 0.0), 4.0));
+  float horizonBand = pow(1.0 - zenithCos, 9.0);
+  clearSky = mix(clearSky, horizonGlow, clamp(horizonBand * 0.48, 0.0, 0.72));
+
+  // Crisp solar disc + controlled aureole when clear or partly cloudy
   float sunDisc = smoothstep(0.99935, 0.99985, cosTheta) * (1.0 - uCloudOvercast * 0.92);
-  float sunHalo = pow(max(cosTheta, 0.0), 64.0) * 0.55 * (1.0 - uCloudOvercast * 0.75);
-  clearSky += vec3(1.0, 0.94, 0.80) * (sunDisc * 9.0 + sunHalo);
+  float sunHalo = pow(max(cosTheta, 0.0), 96.0) * 0.42 * (1.0 - uCloudOvercast * 0.75);
+  clearSky += vec3(1.0, 0.93, 0.78) * (sunDisc * 6.5 + sunHalo);
 
-  // Subtle high-altitude cirrus/stratus cloud deck driven by weather overcast factor
-  if (dir.y > 0.015 && uCloudOvercast > 0.01) {
-    vec2 cloudUv = dir.xz / (dir.y + 0.16) * 0.65;
-    float c1 = skyFbm(cloudUv);
-    float c2 = skyFbm(cloudUv * 2.1 + vec2(4.2, -3.1));
-    float cloudDensity = smoothstep(0.68 - uCloudOvercast * 0.58, 0.92 - uCloudOvercast * 0.35, c1 * 0.72 + c2 * 0.28);
-    float horizonFade = smoothstep(0.015, 0.24, dir.y);
-    float cloudAlpha = clamp(cloudDensity * horizonFade * (0.35 + uCloudOvercast * 0.65), 0.0, 0.96);
+  // Soft procedural fair-weather cumulus in clear/partly-cloudy + fuller decks in overcast
+  if (dir.y > 0.025 && uCloudOvercast > 0.01) {
+    vec2 cloudUv = dir.xz / (dir.y + 0.14) * 0.58;
+    float c1 = skyFbm(cloudUv + vec2(2.4, -1.7));
+    float c2 = skyFbm(cloudUv * 2.25 + vec2(4.2, -3.1));
+    float rawCloud = c1 * 0.70 + c2 * 0.30;
+    float threshLo = mix(0.60, 0.20, uCloudOvercast);
+    float threshHi = mix(0.84, 0.62, uCloudOvercast);
+    float cloudDensity = smoothstep(threshLo, threshHi, rawCloud);
+    float horizonFade = smoothstep(0.025, 0.20, dir.y);
+    float cloudStrength = mix(0.38, 0.92, smoothstep(0.08, 0.72, uCloudOvercast));
+    float cloudAlpha = clamp(cloudDensity * horizonFade * cloudStrength, 0.0, 0.94);
 
-    vec3 cloudLit = mix(vec3(0.95, 0.96, 0.98), vec3(0.70, 0.74, 0.79), uCloudOvercast * 0.78);
-    vec3 cloudShade = mix(vec3(0.64, 0.71, 0.80), vec3(0.46, 0.51, 0.57), uCloudOvercast * 0.82);
-    float silverLining = pow(max(cosTheta, 0.0), 6.0) * (1.0 - uCloudOvercast * 0.65) * 0.35;
-    vec3 cloudCol = mix(cloudShade, cloudLit, clamp(0.35 + c2 * 0.65, 0.0, 1.0)) + vec3(1.0, 0.95, 0.86) * silverLining;
+    vec3 cloudLit = mix(vec3(0.86, 0.89, 0.94), vec3(0.62, 0.66, 0.72), uCloudOvercast * 0.78);
+    vec3 cloudShade = mix(vec3(0.50, 0.60, 0.74), vec3(0.38, 0.43, 0.49), uCloudOvercast * 0.82);
+    float silverLining = pow(max(cosTheta, 0.0), 8.0) * (1.0 - uCloudOvercast * 0.65) * 0.22;
+    vec3 cloudCol = mix(cloudShade, cloudLit, clamp(0.28 + c2 * 0.72, 0.0, 1.0)) + vec3(1.0, 0.95, 0.86) * silverLining;
     clearSky = mix(clearSky, cloudCol, cloudAlpha);
   }
 
@@ -552,6 +583,7 @@ export class AtmosphereSystem {
     if (this.attachedScene) {
       this.attachedScene.remove(this.skyMesh);
       this.attachedScene.environment = this.savedEnvironment;
+      this.attachedScene.environmentIntensity = 1.0;
       this.attachedScene = null;
     }
     if (this.activeRenderer && this.hasSavedRendererState) {
@@ -613,11 +645,15 @@ export class AtmosphereSystem {
       this.activeRenderer.toneMappingExposure = params.exposure;
     }
 
+    if (this.attachedScene) {
+      this.attachedScene.environmentIntensity = params.envIntensity;
+    }
+
     if (targets) {
       targets.backgroundColor.copy(this.hazeColor);
       targets.fog.color.copy(this.hazeColor);
-      // Sync scene fog (for roads, riders, trees) to V2 weather haze density
-      targets.fog.density = params.hazeDensity * 1.45;
+      // Disable legacy FogExp2 density under V2 so custom aerial haze never double-fogs
+      targets.fog.density = 0;
       targets.sunLight.color.copy(this.sunColor);
       targets.sunLight.intensity = params.sunIntensity;
       targets.hemiLight.color.set(params.hemiSkyHex);
@@ -723,8 +759,8 @@ export class AtmosphereSystem {
       this.lastShadowHalfExtent = halfExtent;
     }
 
-    sunLight.shadow.bias = -0.00045;
-    sunLight.shadow.normalBias = 0.03;
+    sunLight.shadow.bias = -0.00035;
+    sunLight.shadow.normalBias = 0.04;
 
     const snapped = computeTexelSnappedShadowPosition(
       focusPosition.x,

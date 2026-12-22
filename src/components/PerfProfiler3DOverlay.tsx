@@ -153,6 +153,22 @@ export const PerfProfiler3DOverlay: React.FC<PerfProfiler3DOverlayProps> = ({
                   </span>
                 </span>
               </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">DEM / RoadY / Off</span>
+                <span className={snap.v2DemCalibrated ? 'text-slate-200' : 'text-amber-200'}>
+                  {snap.v2DemY !== null ? snap.v2DemY.toFixed(1) : '--'}
+                  <span className="text-slate-500"> / </span>
+                  {snap.v2RoadY !== null ? snap.v2RoadY.toFixed(1) : '--'}
+                  <span className="text-slate-500"> / </span>
+                  {snap.v2DemCalibrated
+                    ? `${snap.v2DemOffsetM >= 0 ? '+' : ''}${snap.v2DemOffsetM.toFixed(1)}m`
+                    : 'cal…'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Clim</span>
+                <span className="text-emerald-200">{snap.v2ClimateText}</span>
+              </div>
             </div>
           )}
 
@@ -174,12 +190,21 @@ export const PerfProfiler3DOverlay: React.FC<PerfProfiler3DOverlayProps> = ({
               <span>{formatMs(snap.terrainMs)}ms</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-400">webgl</span>
+              <span className="text-slate-400">webgl (gpu)</span>
               <span className="text-cyan-200">{formatMs(snap.webglRenderMs)}ms</span>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-400">hud2d</span>
               <span>{formatMs(snap.hud2dMs)}ms</span>
+            </div>
+            <div className="col-span-2 flex justify-between border-t border-white/5 pt-0.5 mt-0.5">
+              <span className="text-slate-400">cpu (non-gl)</span>
+              <span className="text-slate-200">
+                {formatMs(
+                  snap.packMs + snap.pelotonMs + snap.clutterMs + snap.terrainMs + snap.hud2dMs
+                )}
+                ms
+              </span>
             </div>
           </div>
 

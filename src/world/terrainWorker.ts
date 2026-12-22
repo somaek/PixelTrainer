@@ -28,9 +28,11 @@ import {
 } from './geoProjection.ts';
 import {
   buildTerrainChunkPayload,
+  classifyDarkConiferCanopy,
   classifyOpenMapTilesSplat,
   decodeTerrariumRgb,
   packSplatAndWaterMasks,
+  promoteForestWeightInSplat,
   rasterizeRoadDistanceMask,
   resolveBuildingHeightMeters,
   type ChunkElevationSampler,
@@ -39,6 +41,7 @@ import {
   collectChunkPayloadTransferables,
   CONTROL_TEXTURE_SIZE,
   DEFAULT_CHUNK_SEGMENTS_BY_LOD,
+  SAT_LUMA_TEXTURE_SIZE,
   SPLAT_TEXTURE_SIZE,
   type BuildingFootprint,
   type ChunkBuildStats,
@@ -47,7 +50,7 @@ import {
   type TerrainWorkerCommand,
   type TerrainWorkerMessage,
 } from './terrainTypes.ts';
-import { makeDemTileKey, makeMvtTileKey, sharedTileCache } from './tileCache.ts';
+import { makeDemTileKey, makeMvtTileKey, makeSatTileKey, sharedTileCache } from './tileCache.ts';
 
 interface WorkerScopeMinimal {
   onmessage: ((ev: MessageEvent<TerrainWorkerCommand>) => void) | null;
@@ -58,10 +61,14 @@ const workerScope = globalThis as unknown as WorkerScopeMinimal;
 
 const TERRARIUM_URL_TEMPLATE =
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+const ESRI_SAT_URL_TEMPLATE =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const OPENFREEMAP_TILEJSON_URL = 'https://tiles.openfreemap.org/planet';
 const MAX_CONCURRENT_FETCHES = 4;
 const DEM_LRU_CAPACITY = 128;
 const MVT_LRU_CAPACITY = 64;
+const SAT_LRU_CAPACITY = 64;
+const SAT_FOREST_INFER_ZOOM = 13;
 const FETCH_TIMEOUT_MS = 12000;
 
 // ---------------------------------------------------------------------------
@@ -149,6 +156,10 @@ const demInFlight = new Map<string, Promise<Float32Array | null>>();
 // Raw MVT ArrayBuffers cached in worker memory
 const mvtTileLru = new LruCache<ArrayBuffer | null>(MVT_LRU_CAPACITY);
 const mvtInFlight = new Map<string, Promise<ArrayBuffer | null>>();
+
+// Decoded ESRI satellite RGB pixels (256x256x3) for woodland inference when OSM lacks wood polygons
+const satTileLru = new LruCache<Uint8Array | null>(SAT_LRU_CAPACITY);
+const satInFlight = new Map<string, Promise<Uint8Array | null>>();
 
 // Reused 256x256 OffscreenCanvases
 let demDecodeCanvas: OffscreenCanvas | null = null;
@@ -273,6 +284,208 @@ async function loadDemTile(
 
   demInFlight.set(key, task);
   return task;
+}
+
+// ---------------------------------------------------------------------------
+// ESRI World Imagery satellite tile loading (woodland inference fallback)
+// ---------------------------------------------------------------------------
+
+async function decodeSatelliteBuffer(buffer: ArrayBuffer): Promise<Uint8Array | null> {
+  const ctx = ensureDemDecodeContext();
+  if (!ctx || typeof createImageBitmap === 'undefined') return null;
+
+  let bitmap: ImageBitmap | null = null;
+  try {
+    const blob = new Blob([buffer], { type: 'image/jpeg' });
+    bitmap = await createImageBitmap(blob);
+    ctx.clearRect(0, 0, 256, 256);
+    ctx.drawImage(bitmap, 0, 0, 256, 256);
+    const imgData = ctx.getImageData(0, 0, 256, 256).data;
+    const rgb = new Uint8Array(256 * 256 * 3);
+    for (let i = 0; i < 256 * 256; i++) {
+      const o4 = i * 4;
+      const o3 = i * 3;
+      rgb[o3] = imgData[o4];
+      rgb[o3 + 1] = imgData[o4 + 1];
+      rgb[o3 + 2] = imgData[o4 + 2];
+    }
+    return rgb;
+  } catch {
+    return null;
+  } finally {
+    bitmap?.close();
+  }
+}
+
+async function loadSatTile(
+  z: number,
+  x: number,
+  y: number,
+  offlineOnly: boolean
+): Promise<Uint8Array | null> {
+  const key = makeSatTileKey(z, x, y);
+  const memHit = satTileLru.get(key);
+  if (memHit !== undefined) return memHit;
+
+  const pending = satInFlight.get(key);
+  if (pending) return pending;
+
+  const task = (async (): Promise<Uint8Array | null> => {
+    try {
+      const cachedBuf = await sharedTileCache.get(key);
+      if (cachedBuf) {
+        const decoded = await decodeSatelliteBuffer(cachedBuf);
+        satTileLru.set(key, decoded);
+        return decoded;
+      }
+      if (offlineOnly) return null;
+
+      // Note: ESRI World Imagery uses /{z}/{y}/{x} order
+      const url = ESRI_SAT_URL_TEMPLATE.replace('{z}', String(z))
+        .replace('{y}', String(y))
+        .replace('{x}', String(x));
+      const rawBuf = await fetchSemaphore.run(async () => {
+        const resp = await fetchWithTimeout(url);
+        if (!resp.ok) return null;
+        return resp.arrayBuffer();
+      });
+      if (!rawBuf || rawBuf.byteLength === 0) return null;
+
+      void sharedTileCache.put(key, rawBuf);
+      const decoded = await decodeSatelliteBuffer(rawBuf);
+      satTileLru.set(key, decoded);
+      return decoded;
+    } catch {
+      return null;
+    } finally {
+      satInFlight.delete(key);
+    }
+  })();
+
+  satInFlight.set(key, task);
+  return task;
+}
+
+function computeForestCoverageFraction(splatRgba: Uint8Array): number {
+  let forestSum = 0;
+  const total = SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE;
+  // Stride 4 for fast approximate coverage check
+  for (let i = 0; i < total; i += 4) {
+    forestSum += splatRgba[i * 4 + 1] / 255;
+  }
+  return forestSum / (total / 4);
+}
+
+function inferForestFromSatellite(
+  satMap: Map<string, Uint8Array>,
+  satZoom: number,
+  request: ChunkRequest,
+  splatRgba: Uint8Array,
+  controlRg: Uint8Array
+): number {
+  if (satMap.size === 0) return 0;
+  const res = SPLAT_TEXTURE_SIZE;
+  const sizeM = request.sizeM;
+  const aridity = Math.max(0, Math.min(1, request.biomeAridity ?? 0.25));
+  let totalShiftedBytes = 0;
+
+  for (let pz = 0; pz < res; pz++) {
+    const v = (pz + 0.5) / res;
+    const wz = request.minZ + v * sizeM;
+    for (let px = 0; px < res; px++) {
+      const idx = pz * res + px;
+      const cOff = idx * 2;
+      // Fast reject before geo projection: water > 0.02, road > 0.85
+      if (controlRg[cOff + 1] > 5 || controlRg[cOff] > 217) continue;
+
+      const sOff = idx * 4;
+      // Fast reject explicit urban > 0.50, farmland > 0.55, or already-full forest
+      if (splatRgba[sOff + 3] > 128 || splatRgba[sOff + 2] > 140 || splatRgba[sOff + 1] >= 250) {
+        continue;
+      }
+
+      const u = (px + 0.5) / res;
+      const wx = request.minX + u * sizeM;
+      const geo = localXZToLatLon(
+        wx,
+        wz,
+        request.originLat,
+        request.originLon,
+        request.cosRefLat
+      );
+      const tc = latLonToTileXY(geo.lat, geo.lon, satZoom, 256);
+      const tile = satMap.get(`${tc.x}/${tc.y}`);
+      if (!tile) continue;
+
+      const sx = Math.max(0, Math.min(255, Math.floor(tc.pixelX)));
+      const sy = Math.max(0, Math.min(255, Math.floor(tc.pixelY)));
+      const p3 = (sy * 256 + sx) * 3;
+      const r = tile[p3] / 255;
+      const g = tile[p3 + 1] / 255;
+      const b = tile[p3 + 2] / 255;
+
+      const satCanopy = classifyDarkConiferCanopy(r, g, b);
+      if (satCanopy > 0) {
+        totalShiftedBytes += promoteForestWeightInSplat(splatRgba, controlRg, idx, satCanopy, aridity);
+      }
+    }
+  }
+  return totalShiftedBytes;
+}
+
+function buildSatLumaBuffer(
+  satMap: Map<string, Uint8Array>,
+  satZoom: number,
+  request: ChunkRequest
+): Uint8Array | null {
+  if (satMap.size === 0) return null;
+  const res = SAT_LUMA_TEXTURE_SIZE;
+  const total = res * res;
+  const out = new Uint8Array(total);
+  const validMask = new Uint8Array(total);
+  const sizeM = request.sizeM;
+  let sum = 0;
+  let count = 0;
+
+  for (let pz = 0; pz < res; pz++) {
+    const v = (pz + 0.5) / res;
+    const wz = request.minZ + v * sizeM;
+    for (let px = 0; px < res; px++) {
+      const u = (px + 0.5) / res;
+      const wx = request.minX + u * sizeM;
+      const geo = localXZToLatLon(
+        wx,
+        wz,
+        request.originLat,
+        request.originLon,
+        request.cosRefLat
+      );
+      const tc = latLonToTileXY(geo.lat, geo.lon, satZoom, 256);
+      const tile = satMap.get(`${tc.x}/${tc.y}`);
+      if (!tile) continue;
+
+      const sx = Math.max(0, Math.min(255, Math.floor(tc.pixelX)));
+      const sy = Math.max(0, Math.min(255, Math.floor(tc.pixelY)));
+      const p3 = (sy * 256 + sx) * 3;
+      const luma = Math.round(
+        0.2126 * tile[p3] + 0.7152 * tile[p3 + 1] + 0.0722 * tile[p3 + 2]
+      );
+      const idx = pz * res + px;
+      out[idx] = luma < 0 ? 0 : luma > 255 ? 255 : luma;
+      validMask[idx] = 1;
+      sum += out[idx];
+      count++;
+    }
+  }
+
+  if (count === 0) return null;
+  if (count < total) {
+    const mean = Math.round(sum / count);
+    for (let i = 0; i < total; i++) {
+      if (!validMask[i]) out[i] = mean;
+    }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -809,7 +1022,7 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
       const top = h00 + (h10 - h00) * fx;
       const bot = h01 + (h11 - h01) * fx;
       const elevM = top + (bot - top) * fy;
-      return elevM - request.baseElevationM;
+      return elevM + (request.demDatumOffsetM ?? 0) - request.baseElevationM;
     },
   };
 
@@ -830,6 +1043,28 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
     request.roadSegments
   );
 
+  // Reuse cached ESRI satellite imagery for both woodland inference and macro bare-hill luminance relief
+  let satLuma: Uint8Array | null = null;
+  if (!offlineOnly && request.lod <= 1) {
+    const needForestInference = computeForestCoverageFraction(splatRgba) < 0.65;
+    const satCoords = getCoveringTiles(minLat, maxLat, minLon, maxLon, SAT_FOREST_INFER_ZOOM);
+    if (needForestInference || request.lod === 0 || satCoords.length <= 4) {
+      const satMap = new Map<string, Uint8Array>();
+      await Promise.all(
+        satCoords.map(async (tc) => {
+          const rgb = await loadSatTile(tc.z, tc.x, tc.y, offlineOnly);
+          if (rgb) {
+            satMap.set(`${tc.x}/${tc.y}`, rgb);
+          }
+        })
+      );
+      if (needForestInference) {
+        inferForestFromSatellite(satMap, SAT_FOREST_INFER_ZOOM, request, splatRgba, controlRg);
+      }
+      satLuma = buildSatLumaBuffer(satMap, SAT_FOREST_INFER_ZOOM, request);
+    }
+  }
+
   // Extract buildings (gated by graphics preset: Low = LOD 0 only, Med/High/Ultra = LOD 0+1)
   const wantBuildings = request.includeBuildings ?? (request.lod === 0 || request.lod === 1);
   const rawBuildings = wantBuildings ? extractBuildingsFromMvt(decodedMvts, request) : [];
@@ -842,6 +1077,7 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
     buildings: rawBuildings,
     stats,
   });
+  payload.satLuma = satLuma;
 
   payload.stats.buildMs = Number((performance.now() - t0).toFixed(2));
 

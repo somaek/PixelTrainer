@@ -13,7 +13,7 @@
  */
 
 import * as THREE from 'three';
-import type { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
+import { createRoadFrame3D, type CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
 import {
   getWorldEngineV2PresetConfig,
   type GraphicsPresetTier,
@@ -22,17 +22,28 @@ import type { CourseRoute } from '../game/types.ts';
 import {
   BIOME_PALETTES,
   createBiomeAtlasTexture,
+  createBiomeNormalAtlasTexture,
   type BiomePalette,
   type BiomePaletteId,
 } from './BiomeAtlas.ts';
 import { FacadeAtlasCache, getRegionalFacadeSpec } from './FacadeAtlas.ts';
+import {
+  fetchAndDecodeTerrariumTile,
+  sampleTerrariumGridBilinear,
+} from './FarHorizonLayer.ts';
 import {
   applyPaletteToTownUniforms,
   createTownAtlasMaterial,
   createTownSharedUniforms,
   type TownSharedUniforms,
 } from './TownMaterial.ts';
-import { getCosRefLat } from './geoProjection.ts';
+import {
+  deriveClimateForestProfile,
+  fetchRouteClimateSummary,
+  type ClimateForestProfile,
+  type ClimateSummary,
+} from './ClimateLookup.ts';
+import { getCosRefLat, latLonToTileXY, localXZToLatLon } from './geoProjection.ts';
 import { extractRoadSegmentsFromSpline } from './roadSegmentExtractor.ts';
 import { decodeFloat16 } from './terrainChunkBuilder.ts';
 import {
@@ -45,6 +56,7 @@ import { getFoliagePresetCapacities } from './FoliageScatter.ts';
 import {
   CONTROL_TEXTURE_SIZE,
   HEIGHTMAP_F16_SIZE,
+  SAT_LUMA_TEXTURE_SIZE,
   SPLAT_TEXTURE_SIZE,
   type BuildingFootprint,
   type ChunkFoliageBuffers,
@@ -79,32 +91,42 @@ export interface StreamingPresetRings {
 /**
  * Resolves the 3 concentric LOD ring specifications for the active graphics preset.
  *
- *  - Low:         Ring 0 1.0km (512m @ 32), Ring 1 3.0km (1024m @ 16), Ring 2 off
- *  - Medium:      Ring 0 1.5km (512m @ 48), Ring 1 5.0km (1024m @ 24), Ring 2 9.0km (2048m @ 12)
- *  - High / Ultra: Ring 0 2.0km (512m @ 64), Ring 1 6.0km (1024m @ 32), Ring 2 15.0km (2048m @ 16)
+ *  - Low:          Ring 0 0.75km (512m @ 32), Ring 1 2.4km (1024m @ 16), Ring 2 off
+ *  - Medium:       Ring 0 0.95km (512m @ 40), Ring 1 3.0km (1024m @ 20), Ring 2 7.5km (2048m @ 12)
+ *  - High / Ultra: Ring 0 1.15km (512m @ 48), Ring 1 3.8km (2048m @ 24), Ring 2 11.0km (4096m @ 16)
  */
 export function getStreamingRingsForPreset(tier: GraphicsPresetTier): StreamingPresetRings {
   switch (tier) {
     case 'low':
       return {
-        ring0: { lod: 0, radiusM: 1000, chunkSizeM: 512, segments: 32 },
-        ring1: { lod: 1, radiusM: 3000, chunkSizeM: 1024, segments: 16 },
+        ring0: { lod: 0, radiusM: 750, chunkSizeM: 512, segments: 32 },
+        ring1: { lod: 1, radiusM: 2400, chunkSizeM: 1024, segments: 16 },
         ring2: null,
       };
     case 'medium':
       return {
-        ring0: { lod: 0, radiusM: 1500, chunkSizeM: 512, segments: 48 },
-        ring1: { lod: 1, radiusM: 5000, chunkSizeM: 1024, segments: 24 },
-        ring2: { lod: 2, radiusM: 9000, chunkSizeM: 2048, segments: 12 },
+        ring0: { lod: 0, radiusM: 950, chunkSizeM: 512, segments: 40 },
+        ring1: { lod: 1, radiusM: 3000, chunkSizeM: 1024, segments: 20 },
+        ring2: { lod: 2, radiusM: 7500, chunkSizeM: 2048, segments: 12 },
       };
     case 'high':
     case 'ultra':
       return {
-        ring0: { lod: 0, radiusM: 2000, chunkSizeM: 512, segments: 64 },
-        ring1: { lod: 1, radiusM: 6000, chunkSizeM: 2048, segments: 32 },
-        ring2: { lod: 2, radiusM: 15000, chunkSizeM: 4096, segments: 16 },
+        ring0: { lod: 0, radiusM: 1150, chunkSizeM: 512, segments: 48 },
+        ring1: { lod: 1, radiusM: 3800, chunkSizeM: 2048, segments: 24 },
+        ring2: { lod: 2, radiusM: 11000, chunkSizeM: 4096, segments: 16 },
       };
   }
+}
+
+/**
+ * Computes the median of a numeric array (returns `0` for empty input).
+ */
+export function computeMedianOffset(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
 }
 
 export function makeRingChunkKey(lod: ChunkLod, cx: number, cz: number): string {
@@ -296,6 +318,7 @@ export interface LoadedTerrainChunk {
   readonly material: THREE.MeshStandardMaterial;
   readonly splatTexture: THREE.DataTexture;
   readonly controlTexture: THREE.DataTexture;
+  readonly satLumaTexture: THREE.DataTexture | null;
   readonly heightMapF16: Uint16Array;
   readonly heightMapTexture: THREE.DataTexture | null;
   readonly waterLevelY: number | null;
@@ -350,14 +373,20 @@ export interface TerrainChunkManagerOptions {
   onChunkEvicted?: (chunkKey: string, lod: ChunkLod) => void;
   onChunkVisibilityChanged?: (chunkKey: string, lod: ChunkLod, visible: boolean) => void;
   onAllChunksCleared?: () => void;
+  onDemDatumCalibrated?: (offsetM: number) => void;
+  onClimateResolved?: (summary: ClimateSummary) => void;
 }
+
+const DEM_CALIBRATION_SAMPLE_COUNT = 28;
+const DEM_CALIBRATION_TIMEOUT_MS = 3500;
+const DEM_CALIBRATION_MAX_ABS_OFFSET_M = 500;
 
 function filterRoadSegmentsForBounds(
   allSegments: readonly RoadSegment2D[],
   minX: number,
   minZ: number,
   sizeM: number,
-  padM = 28
+  padM = 36
 ): RoadSegment2D[] {
   if (allSegments.length === 0) return [];
   const xLo = minX - padM;
@@ -387,9 +416,12 @@ function filterRoadSegmentsForBounds(
 export class TerrainChunkManager {
   public readonly root = new THREE.Group();
   public readonly biomeAtlas: THREE.DataArrayTexture;
+  public readonly biomeNormalAtlas: THREE.DataArrayTexture;
   public readonly terrainUniforms: TerrainSharedUniforms;
   public readonly waterUniforms: WaterSharedUniforms;
   public readonly townUniforms: TownSharedUniforms;
+
+  private readonly fallbackSatMap: THREE.DataTexture;
 
   private readonly facadeAtlasCache: FacadeAtlasCache;
   private readonly townMaterial: THREE.MeshStandardMaterial;
@@ -410,11 +442,15 @@ export class TerrainChunkManager {
     | ((chunkKey: string, lod: ChunkLod, visible: boolean) => void)
     | null;
   private readonly onAllChunksCleared: (() => void) | null;
+  private readonly onDemDatumCalibrated: ((offsetM: number) => void) | null;
+  private readonly onClimateResolved: ((summary: ClimateSummary) => void) | null;
 
   private presetTier: GraphicsPresetTier;
   private rings: StreamingPresetRings;
   private activeBiomeId: BiomePaletteId;
   private biomeAridity: number;
+  private climateSummary: ClimateSummary | null = null;
+  private forestProfile: ClimateForestProfile = deriveClimateForestProfile(0.28, 12, 200);
   private generation = 1;
   private nextRequestId = 1;
 
@@ -423,6 +459,12 @@ export class TerrainChunkManager {
   private originLon = 0;
   private cosRefLat = 1;
   private baseElevationM = 0;
+  private demDatumOffsetM = 0;
+  private demDatumCalibrated = false;
+  private calibratingDem = false;
+  private demCalibrationTimer: ReturnType<typeof setTimeout> | null = null;
+  private calibrationDemTiles = new Map<string, Float32Array>();
+  private calibrationDemZoom = 13;
   private fallbackLocalY = 0;
   private hasRealGeo = false;
   private allRoadSegments: RoadSegment2D[] = [];
@@ -451,13 +493,29 @@ export class TerrainChunkManager {
     this.onChunkEvicted = options.onChunkEvicted ?? null;
     this.onChunkVisibilityChanged = options.onChunkVisibilityChanged ?? null;
     this.onAllChunksCleared = options.onAllChunksCleared ?? null;
+    this.onDemDatumCalibrated = options.onDemDatumCalibrated ?? null;
+    this.onClimateResolved = options.onClimateResolved ?? null;
 
     const maxAniso = Math.max(1, options.maxAnisotropy ?? 4);
     this.biomeAtlas = createBiomeAtlasTexture(maxAniso);
+    this.biomeNormalAtlas = createBiomeNormalAtlasTexture(maxAniso);
+    this.fallbackSatMap = new THREE.DataTexture(
+      new Uint8Array([128]),
+      1,
+      1,
+      THREE.RedFormat,
+      THREE.UnsignedByteType
+    );
+    this.fallbackSatMap.colorSpace = THREE.NoColorSpace;
+    this.fallbackSatMap.needsUpdate = true;
     const palette = options.initialPalette ?? BIOME_PALETTES.alps_alpine;
     this.activeBiomeId = palette.id;
     this.biomeAridity = palette.aridity;
-    this.terrainUniforms = createTerrainSharedUniforms(this.biomeAtlas, palette);
+    this.terrainUniforms = createTerrainSharedUniforms(
+      this.biomeAtlas,
+      this.biomeNormalAtlas,
+      palette
+    );
     this.waterUniforms = createWaterSharedUniforms();
     this.townUniforms = createTownSharedUniforms(palette);
     this.facadeAtlasCache = new FacadeAtlasCache(maxAniso);
@@ -470,7 +528,13 @@ export class TerrainChunkManager {
 
   public setPalette(palette: BiomePalette): void {
     this.activeBiomeId = palette.id;
-    this.biomeAridity = palette.aridity;
+    // Preserve live Open-Meteo / cached aridity over static palette preset defaults
+    if (
+      !this.climateSummary ||
+      (this.climateSummary.source !== 'open-meteo' && this.climateSummary.source !== 'cache')
+    ) {
+      this.biomeAridity = palette.aridity;
+    }
     applyPaletteToTerrainUniforms(this.terrainUniforms, palette);
     applyPaletteToTownUniforms(this.townUniforms, palette);
     const nextAtlas = this.facadeAtlasCache.getTexture(palette.id);
@@ -480,9 +544,20 @@ export class TerrainChunkManager {
     }
   }
 
+  public getClimateSummary(): ClimateSummary | null {
+    return this.climateSummary;
+  }
+
+  public getForestProfile(): ClimateForestProfile {
+    return this.forestProfile;
+  }
+
   public setMaxAnisotropy(maxAnisotropy: number): void {
-    this.biomeAtlas.anisotropy = Math.max(1, Math.min(16, Math.floor(maxAnisotropy)));
+    const clamped = Math.max(1, Math.min(16, Math.floor(maxAnisotropy)));
+    this.biomeAtlas.anisotropy = clamped;
     this.biomeAtlas.needsUpdate = true;
+    this.biomeNormalAtlas.anisotropy = clamped;
+    this.biomeNormalAtlas.needsUpdate = true;
     this.facadeAtlasCache.setMaxAnisotropy(maxAnisotropy);
   }
 
@@ -506,12 +581,183 @@ export class TerrainChunkManager {
     return this.rings.ring2 ? this.rings.ring2.radiusM : this.rings.ring1.radiusM;
   }
 
+  public getDemDatumOffsetM(): number {
+    return this.demDatumOffsetM;
+  }
+
+  public isDemDatumCalibrated(): boolean {
+    return this.demDatumCalibrated;
+  }
+
+  /**
+   * Samples uncarved calibrated Terrarium DEM elevation in local world Y (falling back to
+   * loaded terrain chunk height if outside calibration tiles). Returns `null` if unavailable.
+   */
+  public sampleCalibratedDemHeight(worldX: number, worldZ: number): number | null {
+    if (this.hasRealGeo && this.calibrationDemTiles.size > 0) {
+      const geo = localXZToLatLon(
+        worldX,
+        worldZ,
+        this.originLat,
+        this.originLon,
+        this.cosRefLat
+      );
+      const rawElevM = sampleTerrariumGridBilinear(
+        this.calibrationDemTiles,
+        geo.lat,
+        geo.lon,
+        this.calibrationDemZoom
+      );
+      if (rawElevM !== null) {
+        return rawElevM + this.demDatumOffsetM - this.baseElevationM;
+      }
+    }
+    return this.sampleLoadedHeight(worldX, worldZ);
+  }
+
+  /**
+   * Returns calibrated uncarved DEM local Y (falling back to loaded chunk height if needed)
+   * alongside the rider's current `roadY` and vertical datum offset for telemetry.
+   */
+  public getElevationDiagnostics(
+    worldX: number,
+    worldZ: number,
+    roadY: number
+  ): { demY: number | null; roadY: number; offsetM: number; calibrated: boolean } {
+    return {
+      demY: this.sampleCalibratedDemHeight(worldX, worldZ),
+      roadY,
+      offsetM: this.demDatumOffsetM,
+      calibrated: this.demDatumCalibrated,
+    };
+  }
+
+  private clearDemCalibrationTimer(): void {
+    if (this.demCalibrationTimer !== null) {
+      clearTimeout(this.demCalibrationTimer);
+      this.demCalibrationTimer = null;
+    }
+  }
+
+  private async calibrateDemDatumOffset(
+    spline: CourseSpline3D,
+    expectedGen: number
+  ): Promise<void> {
+    const finishCalibration = (offsetM: number) => {
+      if (this.disposed || this.generation !== expectedGen || this.demDatumCalibrated) return;
+      this.clearDemCalibrationTimer();
+      this.demDatumOffsetM = offsetM;
+      this.demDatumCalibrated = true;
+      this.calibratingDem = false;
+      this.onDemDatumCalibrated?.(offsetM);
+      this.pumpWorkerPool();
+    };
+
+    // Guard against stalled network fetches so terrain always starts streaming within 3.5s
+    this.clearDemCalibrationTimer();
+    this.demCalibrationTimer = setTimeout(() => {
+      finishCalibration(0);
+    }, DEM_CALIBRATION_TIMEOUT_MS);
+
+    try {
+      const frame = createRoadFrame3D();
+      const cosRefLat = getCosRefLat(spline.meanLat);
+      const points: Array<{ lat: number; lon: number; roadAbsElevM: number }> = [];
+      const spanM = Math.max(0, spline.totalDistanceM);
+
+      for (let i = 0; i < DEM_CALIBRATION_SAMPLE_COUNT; i++) {
+        const distM =
+          DEM_CALIBRATION_SAMPLE_COUNT > 1
+            ? (spanM * i) / (DEM_CALIBRATION_SAMPLE_COUNT - 1)
+            : 0;
+        spline.sampleRoadFrame(distM, 0, frame);
+        const geo = localXZToLatLon(
+          frame.position.x,
+          frame.position.z,
+          spline.originLat,
+          spline.originLon,
+          cosRefLat
+        );
+        points.push({
+          lat: geo.lat,
+          lon: geo.lon,
+          roadAbsElevM: spline.baseElevationM + frame.position.y,
+        });
+      }
+
+      // Prefer z=13 for high-resolution alignment, fall back to z=12 if route spans >12 tiles
+      let zoom = 13;
+      const collectTiles = (z: number) => {
+        const map = new Map<string, { z: number; x: number; y: number }>();
+        for (let i = 0; i < points.length; i++) {
+          const tc = latLonToTileXY(points[i].lat, points[i].lon, z, 256);
+          const key = `${z}/${tc.x}/${tc.y}`;
+          if (!map.has(key)) {
+            map.set(key, { z, x: tc.x, y: tc.y });
+          }
+        }
+        return Array.from(map.values());
+      };
+
+      let coords = collectTiles(zoom);
+      if (coords.length > 12) {
+        zoom = 12;
+        coords = collectTiles(zoom);
+      }
+
+      const decodedTiles = new Map<string, Float32Array>();
+      let cursor = 0;
+      const limit = Math.min(6, coords.length);
+      await Promise.all(
+        Array.from({ length: limit }, async () => {
+          while (cursor < coords.length) {
+            if (this.disposed || this.generation !== expectedGen || this.demDatumCalibrated) {
+              return;
+            }
+            const coord = coords[cursor++];
+            const grid = await fetchAndDecodeTerrariumTile(coord);
+            if (grid) {
+              decodedTiles.set(`${coord.z}/${coord.x}/${coord.y}`, grid);
+            }
+          }
+        })
+      );
+
+      if (this.disposed || this.generation !== expectedGen || this.demDatumCalibrated) {
+        return;
+      }
+
+      const diffs: number[] = [];
+      for (let i = 0; i < points.length; i++) {
+        const pt = points[i];
+        const rawDemM = sampleTerrariumGridBilinear(decodedTiles, pt.lat, pt.lon, zoom);
+        if (rawDemM !== null && Number.isFinite(rawDemM)) {
+          diffs.push(pt.roadAbsElevM - rawDemM);
+        }
+      }
+
+      this.calibrationDemTiles = decodedTiles;
+      this.calibrationDemZoom = zoom;
+      const rawOffset = computeMedianOffset(diffs);
+      const offsetM =
+        diffs.length > 0 && Number.isFinite(rawOffset) && Math.abs(rawOffset) < DEM_CALIBRATION_MAX_ABS_OFFSET_M
+          ? rawOffset
+          : 0;
+      finishCalibration(offsetM);
+    } catch {
+      finishCalibration(0);
+    }
+  }
+
   public setCourse(spline: CourseSpline3D, course: CourseRoute): void {
     if (this.disposed) return;
     this.generation++;
+    const myGen = this.generation;
+    this.clearDemCalibrationTimer();
     this.evictAllChunks();
     this.queue.length = 0;
     this.inFlightKeys.clear();
+    this.calibrationDemTiles.clear();
 
     this.courseId = course.id;
     this.originLat = spline.originLat;
@@ -519,12 +765,64 @@ export class TerrainChunkManager {
     this.cosRefLat = getCosRefLat(spline.meanLat);
     this.baseElevationM = spline.baseElevationM;
     this.hasRealGeo = spline.hasRealGeo;
+    this.demDatumOffsetM = 0;
     this.fallbackLocalY = 0;
     this.allRoadSegments = extractRoadSegmentsFromSpline(spline, course);
 
     this.lastStreamCamX = Number.NaN;
     this.lastStreamCamZ = Number.NaN;
     this.lastPresetChanged = true;
+    this.climateSummary = null;
+    this.forestProfile = deriveClimateForestProfile(this.biomeAridity, 12, spline.baseElevationM);
+
+    // Query Open-Meteo trailing 365-day De Martonne climate at route midpoint (never blocks load)
+    if (spline.hasRealGeo) {
+      const midFrame = createRoadFrame3D();
+      spline.sampleRoadFrame(spline.totalDistanceM * 0.5, 0, midFrame);
+      const midGeo = localXZToLatLon(
+        midFrame.position.x,
+        midFrame.position.z,
+        spline.originLat,
+        spline.originLon,
+        this.cosRefLat
+      );
+      void fetchRouteClimateSummary(midGeo.lat, midGeo.lon, spline.baseElevationM).then(
+        (summary) => {
+          if (this.disposed || this.generation !== myGen) return;
+          const prevAridity = this.biomeAridity;
+          this.climateSummary = summary;
+          this.biomeAridity = summary.aridity;
+          this.forestProfile = deriveClimateForestProfile(
+            summary.aridity,
+            summary.meanTempC,
+            spline.baseElevationM
+          );
+          // Re-stream chunks only if live climate shifted aridity materially after chunks mounted
+          if (
+            this.demDatumCalibrated &&
+            Math.abs(prevAridity - summary.aridity) > 0.12 &&
+            this.chunks.size > 0
+          ) {
+            this.evictAllChunks();
+            this.queue.length = 0;
+            this.inFlightKeys.clear();
+            this.lastPresetChanged = true;
+          }
+          this.onClimateResolved?.(summary);
+          this.pumpWorkerPool();
+        }
+      );
+    }
+
+    if (spline.hasRealGeo && typeof document !== 'undefined') {
+      this.demDatumCalibrated = false;
+      this.calibratingDem = true;
+      void this.calibrateDemDatumOffset(spline, myGen);
+    } else {
+      this.demDatumCalibrated = true;
+      this.calibratingDem = false;
+      this.onDemDatumCalibrated?.(0);
+    }
   }
 
   /**
@@ -776,10 +1074,11 @@ export class TerrainChunkManager {
   }
 
   private pumpWorkerPool(): void {
-    if (this.disposed || this.queue.length === 0) return;
+    if (this.disposed || this.calibratingDem || this.queue.length === 0) return;
     this.ensureWorkerPool();
     if (this.workers.length === 0) return;
 
+    const ring1Ratio = this.getChildRatioForLod(1);
     for (let i = 0; i < this.workers.length; i++) {
       const slot = this.workers[i];
       if (slot.busy) continue;
@@ -795,19 +1094,21 @@ export class TerrainChunkManager {
             job.cx,
             job.cz,
             this.loadedKeys,
-            this.getChildRatioForLod(job.lod)
+            this.getChildRatioForLod(job.lod),
+            ring1Ratio
           )
         ) {
           continue;
         }
 
         const requestId = this.nextRequestId++;
+        const roadPadM = Math.max(45, (job.sizeM / job.segments) * 1.5 + 32);
         const roadSegments = filterRoadSegmentsForBounds(
           this.allRoadSegments,
           job.minX,
           job.minZ,
           job.sizeM,
-          28
+          roadPadM
         );
 
         const foliageCaps = getFoliagePresetCapacities(this.presetTier);
@@ -825,9 +1126,13 @@ export class TerrainChunkManager {
           originLon: this.originLon,
           cosRefLat: this.cosRefLat,
           baseElevationM: this.baseElevationM,
+          demDatumOffsetM: this.demDatumOffsetM,
           fallbackLocalY: this.fallbackLocalY,
           roadSegments,
           biomeAridity: this.biomeAridity,
+          coniferRatio: this.forestProfile.coniferRatio,
+          treeHeightScale: this.forestProfile.treeHeightScale,
+          forestDensityScale: this.forestProfile.forestDensityScale,
           densityScale: foliageCaps.densityScale,
           includeBuildings: job.lod <= v2PresetCfg.buildingsMaxLod,
           preferredRoofCols: facadeSpec.preferredRoofCols,
@@ -943,12 +1248,37 @@ export class TerrainChunkManager {
       heightMapTexture.needsUpdate = true;
     }
 
-    // Tiny LOD polygonOffset eliminates any Z-fighting during partial ring transitions
-    const polyOffset = lod === 0 ? 0 : lod === 1 ? 1.5 : 3.0;
+    // Optional per-chunk 128x128 R8 satellite luminance map for macro bare-hill normal relief
+    let satLumaTexture: THREE.DataTexture | null = null;
+    if (
+      payload.satLuma &&
+      payload.satLuma.length === SAT_LUMA_TEXTURE_SIZE * SAT_LUMA_TEXTURE_SIZE
+    ) {
+      satLumaTexture = new THREE.DataTexture(
+        payload.satLuma,
+        SAT_LUMA_TEXTURE_SIZE,
+        SAT_LUMA_TEXTURE_SIZE,
+        THREE.RedFormat,
+        THREE.UnsignedByteType
+      );
+      satLumaTexture.colorSpace = THREE.NoColorSpace;
+      satLumaTexture.wrapS = THREE.ClampToEdgeWrapping;
+      satLumaTexture.wrapT = THREE.ClampToEdgeWrapping;
+      satLumaTexture.minFilter = THREE.LinearMipmapLinearFilter;
+      satLumaTexture.magFilter = THREE.LinearFilter;
+      satLumaTexture.generateMipmaps = true;
+      satLumaTexture.flipY = false;
+      satLumaTexture.needsUpdate = true;
+    }
+
+    // Offset terrain slightly back in depth so road ribbons and finer LOD rings win cleanly
+    const polyOffset = lod === 0 ? 1 : lod === 1 ? 2.5 : 4.0;
     const material = createTerrainChunkMaterial({
       sharedUniforms: this.terrainUniforms,
       splatMap: splatTexture,
       controlMap: controlTexture,
+      satMap: satLumaTexture ?? this.fallbackSatMap,
+      hasSatMap: satLumaTexture !== null,
       lodPolygonOffsetFactor: polyOffset,
       lodPolygonOffsetUnits: polyOffset,
     });
@@ -1013,6 +1343,7 @@ export class TerrainChunkManager {
       material,
       splatTexture,
       controlTexture,
+      satLumaTexture,
       heightMapF16: payload.heightMapF16,
       heightMapTexture,
       waterLevelY: payload.waterLevelY,
@@ -1097,6 +1428,7 @@ export class TerrainChunkManager {
     chunk.geometry.dispose();
     chunk.splatTexture.dispose();
     chunk.controlTexture.dispose();
+    chunk.satLumaTexture?.dispose();
     chunk.heightMapTexture?.dispose();
     chunk.material.dispose();
     this.totalEvicted++;
@@ -1114,6 +1446,8 @@ export class TerrainChunkManager {
     if (this.disposed) return;
     this.disposed = true;
     this.generation++;
+    this.clearDemCalibrationTimer();
+    this.calibrationDemTiles.clear();
     this.evictAllChunks();
     this.queue.length = 0;
     this.inFlightKeys.clear();
@@ -1127,6 +1461,8 @@ export class TerrainChunkManager {
     this.sharedWaterGeometry.dispose();
     this.townMaterial.dispose();
     this.facadeAtlasCache.dispose();
+    this.fallbackSatMap.dispose();
+    this.biomeNormalAtlas.dispose();
     this.biomeAtlas.dispose();
   }
 }

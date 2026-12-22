@@ -157,6 +157,9 @@ export function extractRoadSegmentsFromSpline(
         isElevatedCrossing ||
         isDistInBridgeOrTunnelSpan(midDist, structureSpans, extraSpans);
 
+      const hasLeftRetainingWall = spline.hasRetainingWallAtDistance(midDist, -1);
+      const hasRightRetainingWall = spline.hasRetainingWallAtDistance(midDist, 1);
+
       segments.push({
         x0,
         z0,
@@ -166,6 +169,8 @@ export function extractRoadSegmentsFromSpline(
         y1,
         halfWidth,
         isBridgeOrTunnel,
+        hasLeftRetainingWall,
+        hasRightRetainingWall,
       });
     }
 

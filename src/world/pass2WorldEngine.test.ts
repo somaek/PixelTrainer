@@ -7,8 +7,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BIOME_ATLAS_LAYERS,
+  BIOME_LAYER_NORMAL_STRENGTHS,
+  generateBiomeAtlasAndNormals,
   generateBiomeAtlasPixels,
   selectBiomePalette,
+  sobelHeightfieldToNormalRgba,
 } from './BiomeAtlas.ts';
 import {
   computeTexelSnappedShadowPosition,
@@ -130,31 +133,35 @@ test('computeTexelSnappedShadowPosition snaps light-space UV to exact shadow tex
 
 test('TerrainChunkManager 3-ring presets match Low, Medium, High, and Ultra specifications', () => {
   const low = getStreamingRingsForPreset('low');
-  assert.equal(low.ring0.radiusM, 1000);
+  assert.equal(low.ring0.radiusM, 750);
   assert.equal(low.ring0.chunkSizeM, 512);
   assert.equal(low.ring0.segments, 32);
-  assert.equal(low.ring1.radiusM, 3000);
+  assert.equal(low.ring1.radiusM, 2400);
   assert.equal(low.ring1.segments, 16);
   assert.equal(low.ring2, null);
 
   const med = getStreamingRingsForPreset('medium');
-  assert.equal(med.ring0.radiusM, 1500);
-  assert.equal(med.ring0.segments, 48);
-  assert.equal(med.ring1.radiusM, 5000);
-  assert.equal(med.ring1.segments, 24);
+  assert.equal(med.ring0.radiusM, 950);
+  assert.equal(med.ring0.segments, 40);
+  assert.equal(med.ring1.radiusM, 3000);
+  assert.equal(med.ring1.segments, 20);
   assert.ok(med.ring2);
-  assert.equal(med.ring2.radiusM, 9000);
+  assert.equal(med.ring2.radiusM, 7500);
   assert.equal(med.ring2.chunkSizeM, 2048);
   assert.equal(med.ring2.segments, 12);
 
   const high = getStreamingRingsForPreset('high');
-  assert.equal(high.ring0.radiusM, 2000);
-  assert.equal(high.ring0.segments, 64);
-  assert.equal(high.ring1.radiusM, 6000);
-  assert.equal(high.ring1.segments, 32);
+  assert.equal(high.ring0.radiusM, 1150);
+  assert.equal(high.ring0.segments, 48);
+  assert.equal(high.ring1.radiusM, 3800);
+  assert.equal(high.ring1.segments, 24);
   assert.ok(high.ring2);
-  assert.equal(high.ring2.radiusM, 15000);
+  assert.equal(high.ring2.radiusM, 11000);
   assert.equal(high.ring2.segments, 16);
+
+  const highDesired = computeDesiredRingChunks(0, 0, 0, -1, high);
+  const lod0Count = highDesired.filter((c) => c.lod === 0).length;
+  assert.ok(lod0Count <= 24, `Expected <= 24 LOD 0 chunks on High/Ultra, got ${lod0Count}`);
 });
 
 test('TerrainChunkManager prioritizes forward LOD0 chunks, suppresses covered coarse tiles, and returns 4 surrounding LOD0 keys', () => {
@@ -203,4 +210,65 @@ test('FarHorizonLayer preset gating, 100km padding, and Ring 2 inner 85m depress
   assert.equal(computeHorizonInnerDepressionMeters(10000, 14500), FAR_HORIZON_DEPRESS_METERS);
   const mid = computeHorizonInnerDepressionMeters(13250, 14500);
   assert.ok(Math.abs(mid - FAR_HORIZON_DEPRESS_METERS * 0.5) < 0.01);
+});
+
+test('sobelHeightfieldToNormalRgba produces wrapping unit-length OpenGL normals with correct slope sign', () => {
+  const size = 16;
+  const hf = new Float32Array(size * size);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      // Height increases smoothly along +u (x) so left-facing slope has negative nx
+      hf[y * size + x] = Math.sin((x / size) * Math.PI * 2) * 0.5 + 0.5;
+    }
+  }
+  const rgba = new Uint8Array(size * size * 4);
+  sobelHeightfieldToNormalRgba(hf, size, 3.0, rgba, 0);
+
+  // At x=0 (where height rises sharply toward x=1), nx should be < 0 (R < 128)
+  const nx0 = (rgba[0] / 255) * 2 - 1;
+  const ny0 = (rgba[1] / 255) * 2 - 1;
+  const nz0 = (rgba[2] / 255) * 2 - 1;
+  assert.ok(nx0 < -0.1, `Expected negative nx on ascending +u slope, got ${nx0}`);
+  assert.ok(Math.abs(ny0) < 0.05, `Expected near-zero ny for pure u-wave, got ${ny0}`);
+  assert.ok(nz0 > 0.2, `Expected positive nz pointing upward, got ${nz0}`);
+
+  const len = Math.hypot(nx0, ny0, nz0);
+  assert.ok(Math.abs(len - 1.0) < 0.03, `Expected unit normal length, got ${len}`);
+});
+
+test('generateBiomeAtlasAndNormals builds 5 valid normal layers with cliffRock strongest', () => {
+  const size = 64;
+  const { albedo, normals } = generateBiomeAtlasAndNormals(size);
+  const layerBytes = size * size * 4;
+  assert.equal(albedo.length, layerBytes * BIOME_ATLAS_LAYERS);
+  assert.equal(normals.length, layerBytes * BIOME_ATLAS_LAYERS);
+
+  const avgTilt: number[] = [];
+  for (let layer = 0; layer < BIOME_ATLAS_LAYERS; layer++) {
+    const base = layer * layerBytes;
+    let tiltSum = 0;
+    for (let i = 0; i < size * size; i++) {
+      const off = base + i * 4;
+      const nx = (normals[off] / 255) * 2 - 1;
+      const ny = (normals[off + 1] / 255) * 2 - 1;
+      const nz = (normals[off + 2] / 255) * 2 - 1;
+      const len = Math.hypot(nx, ny, nz);
+      assert.ok(nz > 0, `Layer ${layer} normal Z must stay positive`);
+      assert.ok(Math.abs(len - 1.0) < 0.05, `Layer ${layer} normal must be near unit length (${len})`);
+      assert.equal(normals[off + 3], 255);
+      tiltSum += Math.hypot(nx, ny);
+    }
+    avgTilt.push(tiltSum / (size * size));
+  }
+
+  assert.ok(
+    BIOME_LAYER_NORMAL_STRENGTHS[4] > BIOME_LAYER_NORMAL_STRENGTHS[2] &&
+      BIOME_LAYER_NORMAL_STRENGTHS[2] > BIOME_LAYER_NORMAL_STRENGTHS[1] &&
+      BIOME_LAYER_NORMAL_STRENGTHS[1] > BIOME_LAYER_NORMAL_STRENGTHS[0],
+    'Expected strength ordering cliffRock > farmland > forest > grass'
+  );
+  assert.ok(
+    avgTilt[4] > avgTilt[0] * 1.4,
+    `Expected cliffRock normals (${avgTilt[4].toFixed(3)}) noticeably stronger than grass (${avgTilt[0].toFixed(3)})`
+  );
 });

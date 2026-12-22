@@ -116,13 +116,15 @@ test('scatterChunkFoliage enforces hard rejections on water, roadbed, urban, and
   assert.equal(urbanResult.shrub.length, 0);
   assert.equal(urbanResult.rock.length, 0);
 
-  // 4. Steep slope rejection (> 42 deg; tan(55 deg) ≈ 1.43)
+  // 4. Steep slope rejection (> 48 deg; tan(55 deg) ≈ 1.43)
   const padDim = segments + 3;
   const cellM = sizeM / segments;
   const cliffHeights = new Float32Array(padDim * padDim);
+  const hillsideHeights = new Float32Array(padDim * padDim);
   for (let gz = 0; gz < padDim; gz++) {
     for (let gx = 0; gx < padDim; gx++) {
       cliffHeights[gz * padDim + gx] = gx * cellM * 1.45; // ~55.4 deg slope everywhere
+      hillsideHeights[gz * padDim + gx] = gx * cellM * 1.0; // 45.0 deg slope (<= 48 deg)
     }
   }
   const cliffResult = scatterChunkFoliage({
@@ -142,6 +144,24 @@ test('scatterChunkFoliage enforces hard rejections on water, roadbed, urban, and
   assert.equal(cliffResult.conifer.length, 0);
   assert.equal(cliffResult.shrub.length, 0);
   assert.equal(cliffResult.rock.length, 0);
+
+  const hillsideResult = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights: hillsideHeights,
+    baseElevationM: 100,
+    splatRgba: forestSplat,
+    controlRg: dryCtrl,
+    biomeAridity: 0.15,
+    densityScale: 1.0,
+  });
+  assert.ok(
+    hillsideResult.broadleaf.length + hillsideResult.conifer.length + hillsideResult.shrub.length > 0,
+    'Expected 45 deg vegetated hillside to retain foliage under 48 deg cutoff'
+  );
 });
 
 test('scatterChunkFoliage enforces open farmland rule (zero interior trees, border hedgerows only)', () => {
@@ -388,10 +408,10 @@ test('FoliagePoolSlotAllocator maintains contiguous zero-fragmentation slots acr
 });
 
 test('Toroidal grass ring preset configs and stratified base offsets match Pass 3 specs', () => {
-  assert.deepEqual(getGrassRingPresetConfig('low'), { count: 4000, boxSizeM: 90, halfExtentM: 45 });
-  assert.deepEqual(getGrassRingPresetConfig('medium'), { count: 9000, boxSizeM: 105, halfExtentM: 52.5 });
-  assert.deepEqual(getGrassRingPresetConfig('high'), { count: 16000, boxSizeM: 110, halfExtentM: 55 });
-  assert.deepEqual(getGrassRingPresetConfig('ultra'), { count: 16000, boxSizeM: 110, halfExtentM: 55 });
+  assert.deepEqual(getGrassRingPresetConfig('low'), { count: 4000, boxSizeM: 96, halfExtentM: 48 });
+  assert.deepEqual(getGrassRingPresetConfig('medium'), { count: 9000, boxSizeM: 120, halfExtentM: 60 });
+  assert.deepEqual(getGrassRingPresetConfig('high'), { count: 16000, boxSizeM: 140, halfExtentM: 70 });
+  assert.deepEqual(getGrassRingPresetConfig('ultra'), { count: 16000, boxSizeM: 140, halfExtentM: 70 });
 
   const offsets = buildGrassRingBaseOffsets(4000, 90);
   assert.equal(offsets.length, 4000 * 3);

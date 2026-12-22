@@ -379,7 +379,7 @@ export function saveWorldEngineV2Preference(
  * Unified World Engine V2 subsystem preset specification:
  *  - Low:          DPR cap 1.0, shadow 1024, Ring 0+1 (3 km), 4,000 grass, foliage 0.55, buildings LOD 0 only
  *  - Medium:       DPR cap 1.5, shadow 1024, Ring 0+1+2 (9 km), 9,000 grass, foliage 0.80, buildings LOD 0+1
- *  - High / Ultra: DPR cap 2.0, shadow 2048, Ring 0+1+2 (15 km), 16,000 grass, foliage 1.00, buildings LOD 0+1
+ *  - High / Ultra: DPR cap 1.5, shadow 2048, Ring 0+1+2 (15 km), 16,000 grass, foliage 1.00, buildings LOD 0+1
  */
 export interface WorldEngineV2PresetConfig {
   readonly tier: GraphicsPresetTier;
@@ -418,7 +418,7 @@ export const WORLD_ENGINE_V2_PRESETS: Readonly<Record<GraphicsPresetTier, WorldE
   },
   high: {
     tier: 'high',
-    maxPixelRatio: 2.0,
+    maxPixelRatio: 1.5,
     shadowsEnabled: true,
     shadowMapSize: 2048,
     vistaKm: 15,
@@ -429,7 +429,7 @@ export const WORLD_ENGINE_V2_PRESETS: Readonly<Record<GraphicsPresetTier, WorldE
   },
   ultra: {
     tier: 'ultra',
-    maxPixelRatio: 2.0,
+    maxPixelRatio: 1.5,
     shadowsEnabled: true,
     shadowMapSize: 2048,
     vistaKm: 15,

@@ -322,6 +322,7 @@ export interface BuiltCourseMeshes {
     sceneryDrawDistanceM?: number
   ) => void;
   applyMaxAnisotropy: (maxAnisotropy: number) => void;
+  setV2AsphaltMode: (enabled: boolean) => void;
   dispose: () => void;
 }
 
@@ -4813,6 +4814,8 @@ export function buildCourseRoadMeshes(
   const guardrailTex = createGuardrailTexture(biomeId === 'nordic');
   textures.push(tarmacTex, cobblesTex, sterratoTex, ribinouTex, markingsTex, guardrailTex);
 
+  const v2WeatheredTarmacUniform = { value: 0.0 };
+  let v2ModeActive = false;
   const tarmacMat = new THREE.MeshLambertMaterial({
     map: tarmacTex,
     polygonOffset: true,
@@ -4820,6 +4823,82 @@ export function buildCourseRoadMeshes(
     polygonOffsetUnits: -2,
     fog: true,
   });
+  tarmacMat.customProgramCacheKey = () => 'chasse-tarmac-v2-weathering';
+  tarmacMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uV2WeatheredTarmac = v2WeatheredTarmacUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+varying vec2 vTarmacWorldXZ;
+varying float vTarmacCrossU;`
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+vec4 tarmacWorldPos = modelMatrix * vec4(transformed, 1.0);
+vTarmacWorldXZ = tarmacWorldPos.xz;
+vTarmacCrossU = uv.x;`
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+uniform float uV2WeatheredTarmac;
+varying vec2 vTarmacWorldXZ;
+varying float vTarmacCrossU;
+float tarmacHash(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.5);
+  return fract(p.x * p.y);
+}
+float tarmacNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(tarmacHash(i), tarmacHash(i + vec2(1.0, 0.0)), u.x),
+    mix(tarmacHash(i + vec2(0.0, 1.0)), tarmacHash(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+if (uV2WeatheredTarmac > 0.5) {
+  // Low-frequency sun-faded/patched asphalt variation
+  float macroPatch = tarmacNoise(vTarmacWorldXZ * 0.045);
+  float midPatch = tarmacNoise(vTarmacWorldXZ * 0.22 + vec2(9.1, 4.7));
+  // Fine aggregate grit up close
+  float fineGrain = tarmacNoise(vTarmacWorldXZ * 3.4);
+  float microGrit = tarmacHash(floor(vTarmacWorldXZ * 11.0));
+  // Faint dual tire-track wear lanes centered around road UV u=0.27 & u=0.73
+  float trackL = exp(-pow((vTarmacCrossU - 0.27) / 0.11, 2.0));
+  float trackR = exp(-pow((vTarmacCrossU - 0.73) / 0.11, 2.0));
+  float tireWear = clamp(trackL + trackR, 0.0, 1.0);
+  // Subtle dark debris/gutter darkening (~0.86x) right along the white edge line
+  float edgeDist = abs(vTarmacCrossU - 0.5);
+  float gutterBand = exp(-pow((edgeDist - 0.456) / 0.018, 2.0));
+  // 2-frequency world-XZ procedural noise (1.4m & 0.25m) to feather outer lip cleanly into terrain
+  float lipNoise =
+    (tarmacNoise(vTarmacWorldXZ * 0.714 + vec2(3.7, 11.3)) - 0.5) * 0.65 +
+    (tarmacNoise(vTarmacWorldXZ * 4.0 + vec2(19.1, 5.9)) - 0.5) * 0.35;
+  if (edgeDist > 0.483 + lipNoise * 0.018) {
+    discard;
+  }
+  // Weathered dusty gravel / crumbling asphalt lip outside the white line
+  float edgeDust = smoothstep(0.425, 0.486, edgeDist + lipNoise * 0.018);
+  float lipGrit = tarmacNoise(vTarmacWorldXZ * 3.8) * 0.22 + tarmacHash(floor(vTarmacWorldXZ * 13.0)) * 0.10;
+  float tarmacTone = 0.90 + (macroPatch - 0.5) * 0.16 + (midPatch - 0.5) * 0.08 + (fineGrain - 0.5) * 0.09 + (microGrit - 0.5) * 0.045;
+  tarmacTone *= mix(1.0, 0.87, tireWear);
+  tarmacTone *= mix(1.0, 0.86, gutterBand);
+  diffuseColor.rgb *= tarmacTone;
+  vec3 lipGravel = vec3(0.48, 0.45, 0.39) * (0.86 + lipGrit);
+  diffuseColor.rgb = mix(diffuseColor.rgb, lipGravel, edgeDust * 0.65);
+}`
+      );
+  };
   const cobblesMat = new THREE.MeshLambertMaterial({
     map: cobblesTex,
     polygonOffset: true,
@@ -5544,10 +5623,10 @@ export function buildCourseRoadMeshes(
         inRange && (!hasDir || dx * camFwdX! + dz * camFwdZ! >= -(ch.radius + 85));
       if (ch.ribbonMesh) ch.ribbonMesh.visible = visible;
       if (ch.markingsMesh) ch.markingsMesh.visible = visible;
-      if (ch.vergeMesh) ch.vergeMesh.visible = visible;
+      if (ch.vergeMesh) ch.vergeMesh.visible = visible && !v2ModeActive;
       if (ch.wallMesh) ch.wallMesh.visible = visible;
-      if (ch.wallSkirtMesh) ch.wallSkirtMesh.visible = visible;
-      if (ch.guardrailMesh) ch.guardrailMesh.visible = visible;
+      if (ch.wallSkirtMesh) ch.wallSkirtMesh.visible = visible && !v2ModeActive;
+      if (ch.guardrailMesh) ch.guardrailMesh.visible = visible && !v2ModeActive;
     }
 
     for (let i = 0; i < extraCullEntries.length; i++) {
@@ -5676,6 +5755,15 @@ export function buildCourseRoadMeshes(
     },
     updateVisibility,
     applyMaxAnisotropy,
+    setV2AsphaltMode(enabled: boolean) {
+      v2ModeActive = enabled;
+      v2WeatheredTarmacUniform.value = enabled ? 1.0 : 0.0;
+      vergeChunksGroup.visible = !enabled;
+      wallSkirtChunksGroup.visible = !enabled;
+      guardrailChunksGroup.visible = !enabled;
+      vergeMat.visible = !enabled;
+      unpavedVergeMat.visible = !enabled;
+    },
     dispose,
   };
   liveResult = result;

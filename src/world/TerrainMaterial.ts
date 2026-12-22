@@ -22,7 +22,7 @@
 import * as THREE from 'three';
 import type { BiomePalette } from './BiomeAtlas.ts';
 
-export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v1';
+export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v2';
 
 /**
  * Shared uniform block updated once per route/weather/frame and bound across all
@@ -30,6 +30,7 @@ export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v1';
  */
 export interface TerrainSharedUniforms {
   uBiomeAtlas: { value: THREE.DataArrayTexture };
+  uBiomeNormalAtlas: { value: THREE.DataArrayTexture };
   uGrassTint: { value: THREE.Color };
   uForestTint: { value: THREE.Color };
   uFarmTint: { value: THREE.Color };
@@ -47,10 +48,12 @@ export interface TerrainSharedUniforms {
 
 export function createTerrainSharedUniforms(
   biomeAtlas: THREE.DataArrayTexture,
+  biomeNormalAtlas: THREE.DataArrayTexture,
   palette: BiomePalette
 ): TerrainSharedUniforms {
   return {
     uBiomeAtlas: { value: biomeAtlas },
+    uBiomeNormalAtlas: { value: biomeNormalAtlas },
     uGrassTint: { value: new THREE.Color(palette.grassTint.r, palette.grassTint.g, palette.grassTint.b) },
     uForestTint: { value: new THREE.Color(palette.forestTint.r, palette.forestTint.g, palette.forestTint.b) },
     uFarmTint: { value: new THREE.Color(palette.farmTint.r, palette.farmTint.g, palette.farmTint.b) },
@@ -83,6 +86,10 @@ export interface CreateTerrainChunkMaterialOptions {
   sharedUniforms: TerrainSharedUniforms;
   splatMap: THREE.DataTexture;
   controlMap: THREE.DataTexture;
+  /** Optional per-chunk R8 satellite luminance map (`uSatMap`) for macro relief. */
+  satMap: THREE.DataTexture;
+  /** `1.0` when `satMap` contains real imagery luminance; `0.0` falls back to procedural macro relief. */
+  hasSatMap: boolean;
   /** Optional tiny LOD polygonOffset to prevent any overlap z-fighting during ring transitions. */
   lodPolygonOffsetFactor?: number;
   lodPolygonOffsetUnits?: number;
@@ -109,8 +116,11 @@ vV2ChunkUv = uv;
 const TERRAIN_FRAG_PARS = /* glsl */ `
 #include <common>
 uniform highp sampler2DArray uBiomeAtlas;
+uniform highp sampler2DArray uBiomeNormalAtlas;
 uniform sampler2D uSplatMap;
 uniform sampler2D uControlMap;
+uniform sampler2D uSatMap;
+uniform float uHasSatMap;
 uniform vec3 uGrassTint;
 uniform vec3 uForestTint;
 uniform vec3 uFarmTint;
@@ -144,15 +154,30 @@ float v2ValueNoise(vec2 p) {
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
-// Dual-scale rotated sampling removes visible texture periodicity from chase & helicopter cameras
-vec4 sampleNoTile(vec2 worldXZ, float layer, float scale) {
+// Dual-scale rotated sampling up close (< 120 m) removes tiling; single-tap beyond cuts GPU fetches in half
+vec4 sampleBiomeLayer(vec2 worldXZ, float layer, float scale, bool useDualTap) {
   vec2 uv1 = worldXZ * scale;
+  vec4 s1 = texture(uBiomeAtlas, vec3(uv1, layer));
+  if (!useDualTap) return s1;
   mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
   vec2 uv2 = (rot * worldXZ) * (scale * 0.37) + vec2(0.31, 0.67);
-  vec4 s1 = texture(uBiomeAtlas, vec3(uv1, layer));
   vec4 s2 = texture(uBiomeAtlas, vec3(uv2, layer));
   float blendW = 0.32 + 0.36 * v2ValueNoise(worldXZ * (scale * 0.14));
   return mix(s1, s2, blendW);
+}
+
+// Matching tangent-space normal sampling with transpose rotation un-twisting the secondary UV tap
+vec3 sampleBiomeNormalLayer(vec2 worldXZ, float layer, float scale, bool useDualTap) {
+  vec2 uv1 = worldXZ * scale;
+  vec3 n1 = texture(uBiomeNormalAtlas, vec3(uv1, layer)).xyz * 2.0 - 1.0;
+  if (!useDualTap) return n1;
+  mat2 rot = mat2(0.8, -0.6, 0.6, 0.8);
+  mat2 invRot = mat2(0.8, 0.6, -0.6, 0.8);
+  vec2 uv2 = (rot * worldXZ) * (scale * 0.37) + vec2(0.31, 0.67);
+  vec3 n2 = texture(uBiomeNormalAtlas, vec3(uv2, layer)).xyz * 2.0 - 1.0;
+  n2.xy = invRot * n2.xy;
+  float blendW = 0.32 + 0.36 * v2ValueNoise(worldXZ * (scale * 0.14));
+  return mix(n1, n2, blendW);
 }
 
 vec4 sampleTriplanarRock(vec3 worldPos, vec3 worldN, float scale) {
@@ -163,24 +188,45 @@ vec4 sampleTriplanarRock(vec3 worldPos, vec3 worldN, float scale) {
   vec4 rz = texture(uBiomeAtlas, vec3(worldPos.xy * scale, 4.0));
   return rx * blend.x + ry * blend.y + rz * blend.z;
 }
+
+// Ben Golus Whiteout triplanar normal blend in world space (zero UV stretching on vertical cuts)
+vec3 sampleTriplanarRockWorldNormal(vec3 worldPos, vec3 worldN, float scale) {
+  vec3 blend = pow(abs(worldN), vec3(4.0));
+  blend /= max(blend.x + blend.y + blend.z, 0.0001);
+  vec3 tnX = texture(uBiomeNormalAtlas, vec3(worldPos.zy * scale, 4.0)).xyz * 2.0 - 1.0;
+  vec3 tnY = texture(uBiomeNormalAtlas, vec3(worldPos.xz * scale, 4.0)).xyz * 2.0 - 1.0;
+  vec3 tnZ = texture(uBiomeNormalAtlas, vec3(worldPos.xy * scale, 4.0)).xyz * 2.0 - 1.0;
+  tnX = vec3(tnX.xy + worldN.zy, abs(tnX.z) * worldN.x);
+  tnY = vec3(tnY.xy + worldN.xz, abs(tnY.z) * worldN.y);
+  tnZ = vec3(tnZ.xy + worldN.xy, abs(tnZ.z) * worldN.z);
+  return normalize(tnX.zyx * blend.x + tnY.xzy * blend.y + tnZ.xyz * blend.z);
+}
 `;
 
 const TERRAIN_FRAG_COLOR = /* glsl */ `
 #include <color_fragment>
 float v2ComputedRoughness = 0.88;
+vec3 v2WorldN = normalize(vV2WorldNormal);
+float v2CamDist = length(vV2WorldPos - cameraPosition);
+vec4 v2Splat = texture2D(uSplatMap, vV2ChunkUv);
+float v2SplatSum = v2Splat.r + v2Splat.g + v2Splat.b + v2Splat.a;
+v2Splat = v2SplatSum > 0.001 ? (v2Splat / v2SplatSum) : vec4(1.0, 0.0, 0.0, 0.0);
+vec2 v2Ctrl = texture2D(uControlMap, vV2ChunkUv).rg;
+float v2RoadMask = v2Ctrl.r;
+float v2WaterMask = v2Ctrl.g;
+// 2-frequency analytic world-XZ noise (1.4m & 0.25m) breaks up roadside edge organically
+float v2VergeN1 = v2ValueNoise(vV2WorldPos.xz * 0.714 + vec2(3.7, 11.3)) - 0.5;
+float v2VergeN2 = v2ValueNoise(vV2WorldPos.xz * 4.0 + vec2(19.1, 5.9)) - 0.5;
+float v2VergeNoise = v2VergeN1 * 0.65 + v2VergeN2 * 0.35;
+float v2WarpedRoad = clamp(v2RoadMask + v2VergeNoise * 0.22, 0.0, 1.0);
+float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
 {
-  vec3 worldN = normalize(vV2WorldNormal);
+  vec3 worldN = v2WorldN;
   vec2 worldXZ = vV2WorldPos.xz;
-  float camDist = length(vV2WorldPos - cameraPosition);
-
-  // Sample per-chunk biome weights (R=grass, G=forest, B=farmland, A=urban) & control masks
-  vec4 splat = texture2D(uSplatMap, vV2ChunkUv);
-  float splatSum = splat.r + splat.g + splat.b + splat.a;
-  splat = splatSum > 0.001 ? (splat / splatSum) : vec4(1.0, 0.0, 0.0, 0.0);
-
-  vec2 ctrl = texture2D(uControlMap, vV2ChunkUv).rg;
-  float roadMask = ctrl.r;
-  float waterMask = ctrl.g;
+  float camDist = v2CamDist;
+  vec4 splat = v2Splat;
+  float roadMask = v2RoadMask;
+  float waterMask = v2WaterMask;
 
   // Low-frequency world variation prevents flat patches in the distance
   float macroPatch = v2ValueNoise(worldXZ * 0.0022);
@@ -188,52 +234,70 @@ float v2ComputedRoughness = 0.88;
   float macroTone = 0.86 + (macroPatch - 0.5) * 0.24 + (midPatch - 0.5) * 0.12;
   float aridity = uHazeAndBiome.w;
 
+  // Dark cool mossy pine-needle loam under humid conifer forests
+  vec3 forestFloorTint = mix(vec3(0.055, 0.115, 0.052), uForestTint, smoothstep(0.05, 0.55, aridity));
+
   // Macro biome colors (used at far distances >= 750m so ridges never alias)
   vec3 dryGrass = mix(uGrassTint, uFarmTint * vec3(1.08, 1.0, 0.88), aridity * 0.42);
   vec3 macroAlbedo = (
     dryGrass * splat.r +
-    uForestTint * splat.g +
+    forestFloorTint * splat.g +
     uFarmTint * splat.b +
     uUrbanTint * splat.a
   ) * macroTone;
 
-  // Near-field dual-scale rotated PBR detail (180m -> 750m distance fade into macro)
-  float farBlend = smoothstep(180.0, 750.0, camDist);
+  // Near-field PBR detail (dual-tap < 120m, single-tap 120m..620m, macro >= 620m)
+  float farBlend = smoothstep(160.0, 620.0, camDist);
+  bool useDualTap = camDist < 120.0;
   vec3 nearAlbedo = macroAlbedo;
   float nearRough = 0.86;
 
+  float urbanPavingLuma = 1.0;
   if (farBlend < 0.999) {
     vec3 accCol = vec3(0.0);
     float accRough = 0.0;
-    if (splat.r > 0.004) {
-      vec4 gTex = sampleNoTile(worldXZ, 0.0, 0.068);
-      accCol += (gTex.rgb * dryGrass * 1.42) * splat.r;
+    float accW = 0.0;
+    if (splat.r > 0.01) {
+      vec4 gTex = sampleBiomeLayer(worldXZ, 0.0, 0.085, useDualTap);
+      accCol += (gTex.rgb * dryGrass * 1.48) * splat.r;
       accRough += gTex.a * splat.r;
+      accW += splat.r;
     }
-    if (splat.g > 0.004) {
-      vec4 fTex = sampleNoTile(worldXZ, 1.0, 0.055);
-      accCol += (fTex.rgb * uForestTint * 1.48) * splat.g;
+    if (splat.g > 0.01) {
+      vec4 fTex = sampleBiomeLayer(worldXZ, 1.0, 0.068, useDualTap);
+      accCol += (fTex.rgb * forestFloorTint * 1.18) * splat.g;
       accRough += fTex.a * splat.g;
+      accW += splat.g;
     }
-    if (splat.b > 0.004) {
-      vec4 pTex = sampleNoTile(worldXZ, 2.0, 0.032);
-      accCol += (pTex.rgb * uFarmTint * 1.38) * splat.b;
+    if (splat.b > 0.01) {
+      vec4 pTex = sampleBiomeLayer(worldXZ, 2.0, 0.036, useDualTap);
+      accCol += (pTex.rgb * uFarmTint * 1.40) * splat.b;
       accRough += pTex.a * splat.b;
+      accW += splat.b;
     }
-    if (splat.a > 0.004) {
-      vec4 uTex = sampleNoTile(worldXZ, 3.0, 0.085);
-      accCol += (uTex.rgb * uUrbanTint * 1.36) * splat.a;
+    if (splat.a > 0.01) {
+      vec4 uTex = sampleBiomeLayer(worldXZ, 3.0, 0.095, useDualTap);
+      urbanPavingLuma = dot(uTex.rgb, vec3(0.299, 0.587, 0.114));
+      accCol += (uTex.rgb * uUrbanTint * 1.38) * splat.a;
       accRough += uTex.a * splat.a;
+      accW += splat.a;
     }
-    nearAlbedo = accCol * (0.90 + (macroPatch - 0.5) * 0.22);
-    nearRough = clamp(accRough, 0.55, 0.96);
+    float invW = accW > 0.001 ? (1.0 / accW) : 1.0;
+    nearAlbedo = (accCol * invW) * (0.88 + (macroPatch - 0.5) * 0.28);
+    // Crisp high-frequency micro-contrast within 0-220m so ground reads textured, not smooth clay
+    float nearDetailFade = 1.0 - smoothstep(60.0, 220.0, camDist);
+    if (nearDetailFade > 0.01) {
+      float detailGrain = 0.84 + 0.32 * v2ValueNoise(worldXZ * 0.45);
+      nearAlbedo *= mix(1.0, detailGrain, nearDetailFade);
+    }
+    nearRough = clamp(accRough * invW, 0.55, 0.96);
   }
 
   vec3 baseAlbedo = mix(nearAlbedo, macroAlbedo, farBlend);
   float baseRough = mix(nearRough, 0.92, farBlend);
 
-  // Slope-based triplanar cliff rock on faces steeper than ~32 degrees
-  float slopeRockMask = smoothstep(0.15, 0.34, 1.0 - worldN.y);
+  // Slope-based triplanar cliff rock on faces steeper than ~44 degrees
+  float slopeRockMask = v2SlopeRockMask;
   if (slopeRockMask > 0.001) {
     vec3 rockMacro = uRockTint * (0.85 + 0.25 * macroPatch);
     if (farBlend < 0.98) {
@@ -248,17 +312,37 @@ float v2ComputedRoughness = 0.88;
     }
   }
 
-  // Gravel/dirt road verge feathering from controlMap.r so the road ribbon sits organically
-  float vergeEdgeNoise = (v2ValueNoise(worldXZ * 0.28) - 0.5) * 0.16;
-  float vergeFactor = smoothstep(0.34, 0.88, roadMask + vergeEdgeNoise) * (1.0 - slopeRockMask * 0.5);
-  if (vergeFactor > 0.001) {
-    float grit = v2ValueNoise(worldXZ * 0.75) * 0.22 + v2ValueNoise(worldXZ * 0.16) * 0.12;
-    vec3 vergeColor = mix(uVergeTint, vec3(0.46, 0.45, 0.41), 0.28) * (0.80 + grit);
-    // Subtle darkening right under the roadbed edge for contact grounding
-    float underRoadShadow = smoothstep(0.72, 0.98, roadMask);
-    vergeColor *= mix(1.0, 0.76, underRoadShadow);
-    baseAlbedo = mix(baseAlbedo, vergeColor, vergeFactor * 0.84);
-    baseRough = mix(baseRough, 0.91, vergeFactor);
+  // Context-aware, noise-warped roadside shoulders (zero synthetic green tint override)
+  float urbanShoulder = smoothstep(0.28, 0.42, splat.a);
+  float ruralGravelBand = smoothstep(0.56, 0.88, v2WarpedRoad);
+  float urbanApronBand = smoothstep(0.30, 0.58, v2WarpedRoad);
+  float shoulderWeight = mix(ruralGravelBand, urbanApronBand, urbanShoulder);
+
+  if (shoulderWeight > 0.001) {
+    float underRoadShadow = smoothstep(0.76, 0.98, roadMask);
+    // Rural: warm dusty grey-tan crushed gravel / compacted earth transitioning straight into baseAlbedo
+    float pebbleFine = v2Hash21(floor(worldXZ * 14.0));
+    float pebbleMid = v2ValueNoise(worldXZ * 3.2);
+    float gravelGrain = 0.78 + pebbleMid * 0.24 + (pebbleFine - 0.5) * 0.16;
+    vec3 ruralGravelBase = mix(uVergeTint, vec3(0.47, 0.44, 0.39), 0.58);
+    // Subtle neutral warm shift so wet/teal palettes never paint green dirt on the shoulder
+    float rLuma = dot(ruralGravelBase, vec3(0.299, 0.587, 0.114));
+    ruralGravelBase = mix(ruralGravelBase, vec3(rLuma * 1.04, rLuma * 0.99, rLuma * 0.89), 0.45);
+    vec3 ruralShoulderCol = ruralGravelBase * gravelGrain * mix(1.0, 0.78, underRoadShadow);
+
+    // Urban / Villages (splat.a >= 0.35): weathered grey stone curb (#8b8982-#9e9a90) + dusty cobble apron
+    float curbToneMix = clamp(0.45 + v2VergeN1 * 0.7 + (pebbleMid - 0.5) * 0.35, 0.0, 1.0);
+    vec3 stoneSidewalk = mix(vec3(0.26, 0.25, 0.23), vec3(0.34, 0.32, 0.28), curbToneMix);
+    stoneSidewalk *= mix(0.84, 1.14, clamp(urbanPavingLuma, 0.25, 1.0));
+    // Crisp dark curb joint reveal line separating roadbed from village stone sidewalk
+    float curbJoint = exp(-pow((v2WarpedRoad - 0.80) / 0.032, 2.0));
+    stoneSidewalk *= mix(1.0, 0.64, curbJoint);
+    stoneSidewalk *= mix(1.0, 0.82, underRoadShadow);
+
+    vec3 finalShoulderCol = mix(ruralShoulderCol, stoneSidewalk, urbanShoulder);
+    float blendStrength = mix(0.82, 0.94, urbanShoulder);
+    baseAlbedo = mix(baseAlbedo, finalShoulderCol, shoulderWeight * blendStrength);
+    baseRough = mix(baseRough, mix(0.92, 0.84, urbanShoulder), shoulderWeight);
   }
 
   // Wet shoreline darkening & smooth specular sheen driven by controlMap.g
@@ -285,6 +369,104 @@ float v2ComputedRoughness = 0.88;
 const TERRAIN_FRAG_ROUGHNESS = /* glsl */ `
 #include <roughnessmap_fragment>
 roughnessFactor = v2ComputedRoughness;
+// Subtle grazing highlights on dry steep exposed rock facets under raking sun
+float v2DryRockMask = v2SlopeRockMask * (1.0 - smoothstep(0.02, 0.15, v2WaterMask));
+roughnessFactor = mix(roughnessFactor, 0.72, v2DryRockMask * 0.6);
+`;
+
+const TERRAIN_FRAG_NORMAL_MAPS = /* glsl */ `
+#include <normal_fragment_maps>
+{
+  vec3 geomWorldN = v2WorldN;
+  vec2 worldXZ = vV2WorldPos.xz;
+  // Keep micro normal-map bump alive along crushed gravel shoulders & urban curbs
+  float surfaceCalmMask = (1.0 - smoothstep(0.82, 0.96, v2RoadMask)) * (1.0 - smoothstep(0.02, 0.12, v2WaterMask));
+  float shoulderBumpBoost = smoothstep(0.50, 0.82, v2WarpedRoad) * (1.0 - smoothstep(0.88, 0.98, v2RoadMask));
+
+  // Planar orthonormal tangent basis aligned to world XZ (+u = East/+X, +v = South/+Z)
+  vec3 refAxis = abs(geomWorldN.z) < 0.92 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+  vec3 T = normalize(cross(geomWorldN, refAxis));
+  vec3 B = cross(T, geomWorldN);
+
+  vec3 perturbedWorldN = geomWorldN;
+
+  // 1) Branch-skipped micro biome normals (0-300 m, dual-tap < 110 m, skipped >= 320 m)
+  float microFade = (1.0 - smoothstep(110.0, 300.0, v2CamDist)) * surfaceCalmMask;
+  if (v2CamDist < 320.0 && microFade > 0.004) {
+    bool useDualTapN = v2CamDist < 110.0;
+    vec3 accTn = vec3(0.0);
+    float accW = 0.0;
+    if (v2Splat.r > 0.01) {
+      accTn += sampleBiomeNormalLayer(worldXZ, 0.0, 0.085, useDualTapN) * v2Splat.r;
+      accW += v2Splat.r;
+    }
+    if (v2Splat.g > 0.01) {
+      accTn += sampleBiomeNormalLayer(worldXZ, 1.0, 0.068, useDualTapN) * v2Splat.g;
+      accW += v2Splat.g;
+    }
+    if (v2Splat.b > 0.01) {
+      accTn += sampleBiomeNormalLayer(worldXZ, 2.0, 0.036, useDualTapN) * v2Splat.b;
+      accW += v2Splat.b;
+    }
+    if (v2Splat.a > 0.01) {
+      accTn += sampleBiomeNormalLayer(worldXZ, 3.0, 0.095, useDualTapN) * v2Splat.a;
+      accW += v2Splat.a;
+    }
+    if (accW > 0.001) {
+      vec3 blendedTn = normalize(accTn / accW);
+      float bumpAmt = microFade * mix(0.92, 1.38, shoulderBumpBoost);
+      blendedTn.xy *= bumpAmt;
+      blendedTn = normalize(blendedTn);
+      perturbedWorldN = normalize(T * blendedTn.x + B * blendedTn.y + geomWorldN * max(0.001, blendedTn.z));
+    }
+    // Zero-fetch analytic crushed-pebble micro-bump along immediate rural shoulder for raking sun relief
+    if (shoulderBumpBoost > 0.01 && v2CamDist < 95.0) {
+      float pebbleFade = (1.0 - smoothstep(35.0, 95.0, v2CamDist)) * shoulderBumpBoost * (1.0 - smoothstep(0.28, 0.42, v2Splat.a));
+      float pC = v2ValueNoise(worldXZ * 6.5);
+      float pX = v2ValueNoise((worldXZ + vec2(0.12, 0.0)) * 6.5);
+      float pZ = v2ValueNoise((worldXZ + vec2(0.0, 0.12)) * 6.5);
+      vec3 pGrad = vec3(pC - pX, 0.0, pC - pZ) * (1.8 * pebbleFade);
+      perturbedWorldN = normalize(perturbedWorldN + pGrad);
+    }
+  }
+
+  // 2) Triplanar Whiteout cliff rock normals for steep exposed slopes (zero UV stretching)
+  float rockNormFade = (1.0 - smoothstep(260.0, 900.0, v2CamDist)) * (1.0 - smoothstep(0.02, 0.12, v2WaterMask));
+  if (v2SlopeRockMask > 0.01 && v2CamDist < 900.0 && rockNormFade > 0.004) {
+    vec3 rockWorldN = sampleTriplanarRockWorldNormal(vV2WorldPos, geomWorldN, 0.048);
+    perturbedWorldN = normalize(mix(perturbedWorldN, rockWorldN, v2SlopeRockMask * rockNormFade));
+  }
+
+  // 3) Cheap 3-tap macro bare-hill relief (50 m - 4 km) from uSatMap luminance (mip bias +1.5)
+  //    or procedural ridge-noise fallback when imagery is absent (offline / LOD 2)
+  float macroDistMask = smoothstep(35.0, 90.0, v2CamDist) * (1.0 - smoothstep(2600.0, 4400.0, v2CamDist));
+  float macroRoadWaterMask = (1.0 - smoothstep(0.32, 0.50, v2RoadMask)) * (1.0 - smoothstep(0.02, 0.05, v2WaterMask));
+  float macroReliefMask = macroDistMask * macroRoadWaterMask;
+  if (macroReliefMask > 0.004) {
+    vec3 macroGrad = vec3(0.0);
+    float bumpStrength = 0.0;
+    if (uHasSatMap > 0.5) {
+      float uvStep = 1.0 / 128.0;
+      float sC = texture(uSatMap, vV2ChunkUv, 1.5).r;
+      float sX = texture(uSatMap, vV2ChunkUv + vec2(uvStep, 0.0), 1.5).r;
+      float sZ = texture(uSatMap, vV2ChunkUv + vec2(0.0, uvStep), 1.5).r;
+      macroGrad = vec3(sC - sX, 0.0, sC - sZ);
+      bumpStrength = 2.8 * macroReliefMask;
+    } else {
+      float mStep = 7.0;
+      float hC = v2ValueNoise(worldXZ * 0.015) * 0.6 + v2ValueNoise(worldXZ * 0.0052 + 7.1) * 0.4;
+      float hX = v2ValueNoise((worldXZ + vec2(mStep, 0.0)) * 0.015) * 0.6 + v2ValueNoise((worldXZ + vec2(mStep, 0.0)) * 0.0052 + 7.1) * 0.4;
+      float hZ = v2ValueNoise((worldXZ + vec2(0.0, mStep)) * 0.015) * 0.6 + v2ValueNoise((worldXZ + vec2(0.0, mStep)) * 0.0052 + 7.1) * 0.4;
+      macroGrad = vec3(hC - hX, 0.0, hC - hZ);
+      bumpStrength = 1.55 * macroReliefMask;
+    }
+    vec3 tangGrad = macroGrad - dot(macroGrad, perturbedWorldN) * perturbedWorldN;
+    perturbedWorldN = normalize(perturbedWorldN + tangGrad * bumpStrength);
+  }
+
+  // Critical: transform final world-space normal into Three.js view space
+  normal = normalize(mat3(viewMatrix) * perturbedWorldN);
+}
 `;
 
 const TERRAIN_FRAG_HAZE = /* glsl */ `
@@ -301,7 +483,7 @@ const TERRAIN_FRAG_HAZE = /* glsl */ `
   // Height-aware exponential aerial perspective haze (calibrated for 100km vistas)
   float avgHeight = max(0.0, 0.5 * (vV2WorldPos.y + cameraPosition.y) - baseY);
   float heightScale = 0.42 + 0.58 * exp(-avgHeight / heightFalloff);
-  float effDist = max(0.0, dist - 140.0);
+  float effDist = max(0.0, dist - 300.0);
   float hazeFactor = clamp(1.0 - exp(-effDist * hazeDensity * heightScale), 0.0, uAtmoStyle.y);
 
   // Subtle aerial desaturation with distance
@@ -324,25 +506,29 @@ const TERRAIN_FRAG_HAZE = /* glsl */ `
 export function createTerrainChunkMaterial(
   options: CreateTerrainChunkMaterialOptions
 ): THREE.MeshStandardMaterial {
+  const polyFactor = Math.max(1, options.lodPolygonOffsetFactor ?? 1);
+  const polyUnits = Math.max(1, options.lodPolygonOffsetUnits ?? 1);
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.9,
     metalness: 0.0,
     fog: false,
-    polygonOffset:
-      typeof options.lodPolygonOffsetFactor === 'number' && options.lodPolygonOffsetFactor !== 0,
-    polygonOffsetFactor: options.lodPolygonOffsetFactor ?? 0,
-    polygonOffsetUnits: options.lodPolygonOffsetUnits ?? 0,
+    polygonOffset: true,
+    polygonOffsetFactor: polyFactor,
+    polygonOffsetUnits: polyUnits,
   });
 
   mat.customProgramCacheKey = () => TERRAIN_MATERIAL_CACHE_KEY;
 
-  const { sharedUniforms, splatMap, controlMap } = options;
+  const { sharedUniforms, splatMap, controlMap, satMap, hasSatMap } = options;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uBiomeAtlas = sharedUniforms.uBiomeAtlas;
+    shader.uniforms.uBiomeNormalAtlas = sharedUniforms.uBiomeNormalAtlas;
     shader.uniforms.uSplatMap = { value: splatMap };
     shader.uniforms.uControlMap = { value: controlMap };
+    shader.uniforms.uSatMap = { value: satMap };
+    shader.uniforms.uHasSatMap = { value: hasSatMap ? 1.0 : 0.0 };
     shader.uniforms.uGrassTint = sharedUniforms.uGrassTint;
     shader.uniforms.uForestTint = sharedUniforms.uForestTint;
     shader.uniforms.uFarmTint = sharedUniforms.uFarmTint;
@@ -363,6 +549,7 @@ export function createTerrainChunkMaterial(
       .replace('#include <common>', TERRAIN_FRAG_PARS)
       .replace('#include <color_fragment>', TERRAIN_FRAG_COLOR)
       .replace('#include <roughnessmap_fragment>', TERRAIN_FRAG_ROUGHNESS)
+      .replace('#include <normal_fragment_maps>', TERRAIN_FRAG_NORMAL_MAPS)
       .replace('#include <opaque_fragment>', TERRAIN_FRAG_HAZE);
   };
 

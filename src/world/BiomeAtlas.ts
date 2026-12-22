@@ -24,6 +24,22 @@ import type { WeatherPresetId } from '../game/render3d/weatherService3d.ts';
 export const BIOME_ATLAS_SIZE = 512;
 export const BIOME_ATLAS_LAYERS = 5;
 
+/**
+ * Per-layer tangent-space Sobel normal strengths tuned for raking ~28°-32° sunlight:
+ *   0: grass     — medium-soft organic turf clumps and directional tufts
+ *   1: forest    — bumpy loam, roots, and leaf litter
+ *   2: farmland  — crisp parallel furrow / crop-row ridges
+ *   3: urban     — subtle paving/cobble seams
+ *   4: cliffRock — strong, sharp angular strata and fractured crevices
+ */
+export const BIOME_LAYER_NORMAL_STRENGTHS: readonly [number, number, number, number, number] = [
+  1.8,
+  2.4,
+  3.0,
+  2.0,
+  4.6,
+];
+
 export type BiomePaletteId =
   | 'flanders_wet'
   | 'alps_alpine'
@@ -54,32 +70,32 @@ export const BIOME_PALETTES: Readonly<Record<BiomePaletteId, BiomePalette>> = {
   flanders_wet: {
     id: 'flanders_wet',
     label: 'Flanders Classics (Wet Maritime)',
-    grassTint: { r: 0.42, g: 0.56, b: 0.28 },
-    forestTint: { r: 0.21, g: 0.34, b: 0.18 },
+    grassTint: { r: 0.24, g: 0.44, b: 0.16 },
+    forestTint: { r: 0.08, g: 0.19, b: 0.08 },
     farmTint: { r: 0.48, g: 0.43, b: 0.29 },
     urbanTint: { r: 0.54, g: 0.53, b: 0.51 },
     rockTint: { r: 0.44, g: 0.45, b: 0.46 },
-    vergeTint: { r: 0.45, g: 0.41, b: 0.32 },
+    vergeTint: { r: 0.41, g: 0.39, b: 0.31 },
     hazeColor: { r: 0.72, g: 0.79, b: 0.86 },
     aridity: 0.14,
   },
   alps_alpine: {
     id: 'alps_alpine',
     label: 'Alpine High Mountain',
-    grassTint: { r: 0.44, g: 0.57, b: 0.31 },
-    forestTint: { r: 0.18, g: 0.31, b: 0.20 },
+    grassTint: { r: 0.24, g: 0.43, b: 0.17 },
+    forestTint: { r: 0.07, g: 0.18, b: 0.09 },
     farmTint: { r: 0.54, g: 0.50, b: 0.33 },
     urbanTint: { r: 0.58, g: 0.57, b: 0.55 },
     rockTint: { r: 0.52, g: 0.53, b: 0.55 },
-    vergeTint: { r: 0.52, g: 0.49, b: 0.42 },
+    vergeTint: { r: 0.47, g: 0.45, b: 0.39 },
     hazeColor: { r: 0.68, g: 0.80, b: 0.93 },
     aridity: 0.28,
   },
   tuscany_warm: {
     id: 'tuscany_warm',
     label: 'Mediterranean / Strade Bianche',
-    grassTint: { r: 0.56, g: 0.57, b: 0.31 },
-    forestTint: { r: 0.28, g: 0.38, b: 0.21 },
+    grassTint: { r: 0.38, g: 0.46, b: 0.20 },
+    forestTint: { r: 0.17, g: 0.29, b: 0.13 },
     farmTint: { r: 0.68, g: 0.58, b: 0.36 },
     urbanTint: { r: 0.66, g: 0.60, b: 0.52 },
     rockTint: { r: 0.62, g: 0.57, b: 0.49 },
@@ -90,8 +106,8 @@ export const BIOME_PALETTES: Readonly<Record<BiomePaletteId, BiomePalette>> = {
   arid_high_plains: {
     id: 'arid_high_plains',
     label: 'Arid High Plains / Steppe',
-    grassTint: { r: 0.66, g: 0.59, b: 0.38 },
-    forestTint: { r: 0.36, g: 0.40, b: 0.26 },
+    grassTint: { r: 0.50, g: 0.46, b: 0.27 },
+    forestTint: { r: 0.24, g: 0.30, b: 0.18 },
     farmTint: { r: 0.72, g: 0.60, b: 0.40 },
     urbanTint: { r: 0.64, g: 0.58, b: 0.51 },
     rockTint: { r: 0.64, g: 0.52, b: 0.43 },
@@ -107,6 +123,10 @@ export interface BiomeSelectionInput {
   maxElevationM?: number;
   /** Optional De Martonne aridity index (e.g., `< 15` arid, `15..28` Mediterranean, `>= 28` humid). */
   aridityIndex?: number | null;
+  /** Optional normalized climate aridity (`0` = humid coastal/conifer, `1` = arid/desert). */
+  climateAridity01?: number | null;
+  /** Optional annual mean temperature (°C) from Open-Meteo archive. */
+  meanTempC?: number | null;
   /** Optional active weather preset influencing wet/overcast maritime tone. */
   weatherPreset?: WeatherPresetId;
   /** Optional route theme or biome hint (e.g. 'flanders', 'alpine', 'desert', 'tuscany'). */
@@ -143,6 +163,13 @@ export function selectBiomePalette(input: BiomeSelectionInput): BiomePalette {
       : null;
   const hint = (input.themeHint ?? '').toLowerCase();
 
+  const climateArid01 =
+    typeof input.climateAridity01 === 'number' && Number.isFinite(input.climateAridity01)
+      ? clamp(input.climateAridity01, 0, 1)
+      : aridityIdx !== null
+      ? clamp(1.0 - (aridityIdx - 8.0) / 38.0, 0, 1)
+      : null;
+
   let baseId: BiomePaletteId;
 
   if (hint.includes('desert') || hint.includes('arid') || hint.includes('canyon') || hint.includes('steppe')) {
@@ -151,20 +178,29 @@ export function selectBiomePalette(input: BiomeSelectionInput): BiomePalette {
     baseId = 'alps_alpine';
   } else if (hint.includes('flanders') || hint.includes('roubaix') || hint.includes('cobble') || hint.includes('nordic') || hint.includes('brit')) {
     baseId = 'flanders_wet';
-  } else if (hint.includes('tuscany') || hint.includes('strade') || hint.includes('mediterranean') || hint.includes('provence') || hint.includes('spain') || hint.includes('coastal')) {
+  } else if (hint.includes('tuscany') || hint.includes('strade') || hint.includes('mediterranean') || hint.includes('provence') || hint.includes('spain')) {
     baseId = 'tuscany_warm';
-  } else if (aridityIdx !== null && aridityIdx < 16) {
-    baseId = 'arid_high_plains';
+  } else if (climateArid01 !== null) {
+    // Drive biome selection directly from real rainfall/aridity & elevation
+    if (climateArid01 >= 0.68) {
+      baseId = 'arid_high_plains';
+    } else if (climateArid01 >= 0.45) {
+      baseId = 'tuscany_warm';
+    } else if (meanElev >= 950 || maxElev >= 1450) {
+      baseId = 'alps_alpine';
+    } else if (climateArid01 < 0.25) {
+      baseId = 'flanders_wet';
+    } else {
+      baseId = meanElev >= 550 ? 'alps_alpine' : 'flanders_wet';
+    }
   } else if (meanElev >= 950 || maxElev >= 1450) {
     baseId = 'alps_alpine';
-  } else if (aridityIdx !== null && aridityIdx < 28) {
-    baseId = 'tuscany_warm';
   } else if (absLat >= 48.5) {
     baseId = 'flanders_wet';
   } else if (absLat >= 32 && absLat <= 45) {
-    baseId = meanElev >= 800 && aridityIdx !== null && aridityIdx < 22 ? 'arid_high_plains' : 'tuscany_warm';
+    baseId = 'tuscany_warm';
   } else if (absLat < 32) {
-    baseId = aridityIdx !== null && aridityIdx >= 30 ? 'flanders_wet' : 'tuscany_warm';
+    baseId = 'tuscany_warm';
   } else {
     baseId = 'alps_alpine';
   }
@@ -179,10 +215,44 @@ export function selectBiomePalette(input: BiomeSelectionInput): BiomePalette {
   let vergeTint = { ...base.vergeTint };
   let hazeColor = { ...base.hazeColor };
 
-  // Blend aridity gently from real Open-Meteo climate index if provided
-  if (aridityIdx !== null) {
-    const climateAridity = clamp(1 - (aridityIdx - 8) / 36, 0.08, 0.92);
-    aridity = lerp(aridity, climateAridity, 0.45);
+  // Smoothly interpolate biome tints from real Open-Meteo climate aridity when available
+  if (climateArid01 !== null) {
+    const hasExactClimate = typeof input.climateAridity01 === 'number' && Number.isFinite(input.climateAridity01);
+    aridity = hasExactClimate ? climateArid01 : lerp(aridity, climateArid01, 0.55);
+
+    if (aridity < 0.25) {
+      // Humid Coastal / Conifer: rich deep forest greens & cool mossy loam understory
+      const humidT = 1.0 - aridity / 0.25;
+      grassTint = lerpRgb(grassTint, { r: 0.19, g: 0.38, b: 0.14 }, humidT * 0.65);
+      forestTint = lerpRgb(forestTint, { r: 0.055, g: 0.145, b: 0.068 }, humidT * 0.85);
+      vergeTint = lerpRgb(vergeTint, { r: 0.27, g: 0.28, b: 0.23 }, humidT * 0.72);
+    } else if (aridity < 0.45) {
+      const tempT = (aridity - 0.25) / 0.20;
+      grassTint = lerpRgb(
+        { r: 0.23, g: 0.43, b: 0.16 },
+        { r: 0.31, g: 0.44, b: 0.19 },
+        tempT
+      );
+      forestTint = lerpRgb(
+        { r: 0.075, g: 0.18, b: 0.082 },
+        { r: 0.115, g: 0.23, b: 0.105 },
+        tempT
+      );
+    } else if (aridity < 0.68) {
+      const medT = (aridity - 0.45) / 0.23;
+      grassTint = lerpRgb(grassTint, BIOME_PALETTES.tuscany_warm.grassTint, 0.45 + medT * 0.25);
+      forestTint = lerpRgb(forestTint, BIOME_PALETTES.tuscany_warm.forestTint, 0.45 + medT * 0.25);
+    } else {
+      const aridT = (aridity - 0.68) / 0.32;
+      grassTint = lerpRgb(BIOME_PALETTES.tuscany_warm.grassTint, BIOME_PALETTES.arid_high_plains.grassTint, aridT);
+      forestTint = lerpRgb(BIOME_PALETTES.tuscany_warm.forestTint, BIOME_PALETTES.arid_high_plains.forestTint, aridT);
+      vergeTint = lerpRgb(vergeTint, BIOME_PALETTES.arid_high_plains.vergeTint, aridT * 0.75);
+    }
+
+    if (typeof input.meanTempC === 'number' && Number.isFinite(input.meanTempC) && input.meanTempC < 10) {
+      const coolT = clamp((10 - input.meanTempC) / 14, 0, 0.55);
+      forestTint = lerpRgb(forestTint, { r: 0.06, g: 0.15, b: 0.09 }, coolT * 0.45);
+    }
   }
 
   // Modulate slightly for wet/overcast classics vs dry sunny skies
@@ -332,21 +402,85 @@ function toByte(v: number): number {
   return clamp(Math.round(v * 255), 0, 255);
 }
 
+export interface BiomeAtlasPixelBundle {
+  albedo: Uint8Array;
+  normals: Uint8Array;
+}
+
 /**
- * Generates raw seamless RGBA8 pixel data for the 5-layer biome atlas (`size * size * 5 * 4` bytes).
- * Each layer is encoded in neutral albedo/detail values centered around mid-high luminance so
- * regional `BiomePalette` tints multiply cleanly without over-darkening.
+ * Runs a wrapping 3x3 Sobel filter over a tileable scalar heightfield (`size * size`)
+ * and encodes OpenGL tangent-space normals `(nx, ny, nz)` into RGBA8 (`0..255`).
+ * Tangent axes align with UV (`+u` = East/`+X`, `+v` = South/`+Z`, `flipY = false`).
  */
-export function generateBiomeAtlasPixels(size = BIOME_ATLAS_SIZE): Uint8Array {
-  const layerStride = size * size * 4;
-  const data = new Uint8Array(layerStride * BIOME_ATLAS_LAYERS);
+export function sobelHeightfieldToNormalRgba(
+  heightfield: Float32Array,
+  size: number,
+  strength: number,
+  outRgba: Uint8Array,
+  outOffset = 0
+): void {
+  const s = strength * 0.125; // normalize Sobel kernel weight sum (1+2+1) * 2 = 8
+  for (let py = 0; py < size; py++) {
+    const ym = (py - 1 + size) % size;
+    const yp = (py + 1) % size;
+    const rowM = ym * size;
+    const row0 = py * size;
+    const rowP = yp * size;
+
+    for (let px = 0; px < size; px++) {
+      const xm = (px - 1 + size) % size;
+      const xp = (px + 1) % size;
+
+      const tl = heightfield[rowM + xm];
+      const t = heightfield[rowM + px];
+      const tr = heightfield[rowM + xp];
+      const l = heightfield[row0 + xm];
+      const r = heightfield[row0 + xp];
+      const bl = heightfield[rowP + xm];
+      const b = heightfield[rowP + px];
+      const br = heightfield[rowP + xp];
+
+      // Positive dH/du tilts normal toward -u; positive dH/dv tilts normal toward -v
+      const dHdu = (tr + 2 * r + br) - (tl + 2 * l + bl);
+      const dHdv = (bl + 2 * b + br) - (tl + 2 * t + tr);
+      const nx = -dHdu * s;
+      const ny = -dHdv * s;
+      const nz = 1.0;
+      const invLen = 1.0 / Math.hypot(nx, ny, nz);
+
+      const off = outOffset + (row0 + px) * 4;
+      outRgba[off] = toByte(nx * invLen * 0.5 + 0.5);
+      outRgba[off + 1] = toByte(ny * invLen * 0.5 + 0.5);
+      outRgba[off + 2] = toByte(nz * invLen * 0.5 + 0.5);
+      outRgba[off + 3] = 255;
+    }
+  }
+}
+
+/**
+ * Generates seamless RGBA8 albedo and matching Sobel tangent-space normal atlas pixels
+ * (`size * size * 5 * 4` bytes each) from the exact same underlying procedural heightfields.
+ */
+export function generateBiomeAtlasAndNormals(size = BIOME_ATLAS_SIZE): BiomeAtlasPixelBundle {
+  const pixelCount = size * size;
+  const layerStride = pixelCount * 4;
+  const albedo = new Uint8Array(layerStride * BIOME_ATLAS_LAYERS);
+  const normals = new Uint8Array(layerStride * BIOME_ATLAS_LAYERS);
+  const heightFields: Float32Array[] = [
+    new Float32Array(pixelCount),
+    new Float32Array(pixelCount),
+    new Float32Array(pixelCount),
+    new Float32Array(pixelCount),
+    new Float32Array(pixelCount),
+  ];
   const invSize = 1 / size;
 
   for (let py = 0; py < size; py++) {
     const v = py * invSize;
     for (let px = 0; px < size; px++) {
       const u = px * invSize;
-      const pOff = (py * size + px) * 4;
+      const cellIdx = py * size + px;
+      const pOff = cellIdx * 4;
 
       // -----------------------------------------------------------------------
       // Layer 0: Meadow grass micro-detail (tufts, blade grain, clover patches)
@@ -356,13 +490,14 @@ export function generateBiomeAtlasPixels(size = BIOME_ATLAS_SIZE): Uint8Array {
         const tuft = periodicFbm(u, v, 24, 3, 29);
         const blade = periodicValueNoise(u, v * 2.0, 64, 47);
         const speck = hash2Periodic(px, py, size, 61);
-        const shade = clamp(0.66 + (macro - 0.5) * 0.34 + (tuft - 0.5) * 0.24 + (blade - 0.5) * 0.16, 0.35, 1.0);
-        const warmShift = (macro - 0.5) * 0.08 + (speck - 0.5) * 0.04;
+        const shade = clamp(0.64 + (macro - 0.5) * 0.44 + (tuft - 0.5) * 0.34 + (blade - 0.5) * 0.26, 0.24, 1.0);
+        const warmShift = (macro - 0.5) * 0.10 + (speck - 0.5) * 0.05;
         const off = 0 * layerStride + pOff;
-        data[off] = toByte(clamp(shade * (0.94 + warmShift), 0, 1));
-        data[off + 1] = toByte(clamp(shade * 1.03, 0, 1));
-        data[off + 2] = toByte(clamp(shade * (0.85 - warmShift * 0.5), 0, 1));
-        data[off + 3] = toByte(clamp(0.76 + (0.5 - tuft) * 0.18, 0.45, 0.98)); // detail roughness hint
+        albedo[off] = toByte(clamp(shade * (0.93 + warmShift), 0, 1));
+        albedo[off + 1] = toByte(clamp(shade * 1.05, 0, 1));
+        albedo[off + 2] = toByte(clamp(shade * (0.82 - warmShift * 0.5), 0, 1));
+        albedo[off + 3] = toByte(clamp(0.76 + (0.5 - tuft) * 0.22, 0.42, 0.98));
+        heightFields[0][cellIdx] = macro * 0.36 + tuft * 0.42 + blade * 0.22;
       }
 
       // -----------------------------------------------------------------------
@@ -372,13 +507,15 @@ export function generateBiomeAtlasPixels(size = BIOME_ATLAS_SIZE): Uint8Array {
         const loam = periodicFbm(u, v, 8, 4, 103);
         const needlesA = periodicValueNoise(u + v * 0.5, v - u * 0.5, 48, 127);
         const needlesB = periodicValueNoise(u - v * 0.5, v + u * 0.5, 64, 149);
-        const moss = smoothstepRange(0.56, 0.82, periodicFbm(u, v, 12, 3, 173));
-        const base = clamp(0.58 + (loam - 0.5) * 0.36 + ((needlesA + needlesB) * 0.5 - 0.5) * 0.22, 0.28, 0.96);
+        const needles = (needlesA + needlesB) * 0.5;
+        const moss = smoothstepRange(0.52, 0.80, periodicFbm(u, v, 12, 3, 173));
+        const base = clamp(0.54 + (loam - 0.5) * 0.46 + (needles - 0.5) * 0.34, 0.20, 0.96);
         const off = 1 * layerStride + pOff;
-        data[off] = toByte(clamp(lerp(base * 0.92, base * 0.84, moss), 0, 1));
-        data[off + 1] = toByte(clamp(lerp(base * 0.96, base * 1.05, moss), 0, 1));
-        data[off + 2] = toByte(clamp(lerp(base * 0.78, base * 0.76, moss), 0, 1));
-        data[off + 3] = toByte(clamp(0.84 + (0.5 - loam) * 0.14, 0.55, 0.98));
+        albedo[off] = toByte(clamp(lerp(base * 0.90, base * 0.80, moss), 0, 1));
+        albedo[off + 1] = toByte(clamp(lerp(base * 0.96, base * 1.08, moss), 0, 1));
+        albedo[off + 2] = toByte(clamp(lerp(base * 0.74, base * 0.72, moss), 0, 1));
+        albedo[off + 3] = toByte(clamp(0.84 + (0.5 - loam) * 0.18, 0.52, 0.98));
+        heightFields[1][cellIdx] = loam * 0.48 + needles * 0.36 + moss * 0.16;
       }
 
       // -----------------------------------------------------------------------
@@ -393,10 +530,11 @@ export function generateBiomeAtlasPixels(size = BIOME_ATLAS_SIZE): Uint8Array {
         const rowTone = 0.74 + (furrow - 0.5) * 0.26 + (clod - 0.5) * 0.18 + (macroField - 0.5) * 0.16;
         const cropTip = smoothstepRange(0.62, 0.95, furrow) * 0.14;
         const off = 2 * layerStride + pOff;
-        data[off] = toByte(clamp(rowTone * (1.00 - cropTip * 0.35), 0, 1));
-        data[off + 1] = toByte(clamp(rowTone * (0.96 + cropTip * 0.55), 0, 1));
-        data[off + 2] = toByte(clamp(rowTone * (0.80 - cropTip * 0.20), 0, 1));
-        data[off + 3] = toByte(clamp(0.82 + (0.5 - furrow) * 0.12, 0.55, 0.98));
+        albedo[off] = toByte(clamp(rowTone * (1.00 - cropTip * 0.35), 0, 1));
+        albedo[off + 1] = toByte(clamp(rowTone * (0.96 + cropTip * 0.55), 0, 1));
+        albedo[off + 2] = toByte(clamp(rowTone * (0.80 - cropTip * 0.20), 0, 1));
+        albedo[off + 3] = toByte(clamp(0.82 + (0.5 - furrow) * 0.12, 0.55, 0.98));
+        heightFields[2][cellIdx] = furrow * 0.64 + clod * 0.24 + macroField * 0.12;
       }
 
       // -----------------------------------------------------------------------
@@ -421,10 +559,11 @@ export function generateBiomeAtlasPixels(size = BIOME_ATLAS_SIZE): Uint8Array {
         const finalLuma = lerp(stoneLuma, 0.34 + grain * 0.12, mortar);
         const warmStone = (stoneVar - 0.5) * 0.06;
         const off = 3 * layerStride + pOff;
-        data[off] = toByte(clamp(finalLuma + warmStone, 0, 1));
-        data[off + 1] = toByte(clamp(finalLuma + warmStone * 0.3, 0, 1));
-        data[off + 2] = toByte(clamp(finalLuma - warmStone * 0.6, 0, 1));
-        data[off + 3] = toByte(clamp(lerp(0.64, 0.94, mortar), 0.4, 0.98));
+        albedo[off] = toByte(clamp(finalLuma + warmStone, 0, 1));
+        albedo[off + 1] = toByte(clamp(finalLuma + warmStone * 0.3, 0, 1));
+        albedo[off + 2] = toByte(clamp(finalLuma - warmStone * 0.6, 0, 1));
+        albedo[off + 3] = toByte(clamp(lerp(0.64, 0.94, mortar), 0.4, 0.98));
+        heightFields[3][cellIdx] = lerp(0.84 + (stoneVar - 0.5) * 0.14 + (grain - 0.5) * 0.08, 0.12 + grain * 0.08, mortar);
       }
 
       // -----------------------------------------------------------------------
@@ -442,15 +581,42 @@ export function generateBiomeAtlasPixels(size = BIOME_ATLAS_SIZE): Uint8Array {
         rockLuma = lerp(rockLuma, 0.24, crack * 0.78);
         const mineralShift = (vor.cellId - 0.5) * 0.05;
         const off = 4 * layerStride + pOff;
-        data[off] = toByte(clamp(rockLuma + mineralShift, 0, 1));
-        data[off + 1] = toByte(clamp(rockLuma, 0, 1));
-        data[off + 2] = toByte(clamp(rockLuma - mineralShift * 0.7, 0, 1));
-        data[off + 3] = toByte(clamp(0.86 - ridge * 0.12 + crack * 0.1, 0.55, 0.98));
+        albedo[off] = toByte(clamp(rockLuma + mineralShift, 0, 1));
+        albedo[off + 1] = toByte(clamp(rockLuma, 0, 1));
+        albedo[off + 2] = toByte(clamp(rockLuma - mineralShift * 0.7, 0, 1));
+        albedo[off + 3] = toByte(clamp(0.86 - ridge * 0.12 + crack * 0.1, 0.55, 0.98));
+        const rockHeight = ridge * 0.44 + strata * 0.28 + vor.cellId * 0.16 + micro * 0.12;
+        heightFields[4][cellIdx] = clamp(lerp(rockHeight, 0.02, crack * 0.92), 0, 1);
       }
     }
   }
 
-  return data;
+  for (let layer = 0; layer < BIOME_ATLAS_LAYERS; layer++) {
+    sobelHeightfieldToNormalRgba(
+      heightFields[layer],
+      size,
+      BIOME_LAYER_NORMAL_STRENGTHS[layer],
+      normals,
+      layer * layerStride
+    );
+  }
+
+  return { albedo, normals };
+}
+
+/**
+ * Generates raw seamless RGBA8 albedo pixel data for the 5-layer biome atlas (`size * size * 5 * 4` bytes).
+ * Retained for callers/tests requesting albedo only.
+ */
+export function generateBiomeAtlasPixels(size = BIOME_ATLAS_SIZE): Uint8Array {
+  return getCachedBiomeAtlasBundle(size).albedo;
+}
+
+/**
+ * Generates raw seamless RGBA8 tangent-space normal map data for the 5-layer biome atlas.
+ */
+export function generateBiomeNormalAtlasPixels(size = BIOME_ATLAS_SIZE): Uint8Array {
+  return getCachedBiomeAtlasBundle(size).normals;
 }
 
 function smoothstepRange(edge0: number, edge1: number, x: number): number {
@@ -458,7 +624,16 @@ function smoothstepRange(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-const cachedAtlasPixelsBySize = new Map<number, Uint8Array>();
+const cachedAtlasBundleBySize = new Map<number, BiomeAtlasPixelBundle>();
+
+function getCachedBiomeAtlasBundle(size: number): BiomeAtlasPixelBundle {
+  let bundle = cachedAtlasBundleBySize.get(size);
+  if (!bundle) {
+    bundle = generateBiomeAtlasAndNormals(size);
+    cachedAtlasBundleBySize.set(size, bundle);
+  }
+  return bundle;
+}
 
 /**
  * Creates a reusable `512x512` 5-layer `THREE.DataArrayTexture` ready for WebGL2 `sampler2DArray`.
@@ -467,15 +642,34 @@ export function createBiomeAtlasTexture(
   maxAnisotropy = 4,
   size = BIOME_ATLAS_SIZE
 ): THREE.DataArrayTexture {
-  let pixels = cachedAtlasPixelsBySize.get(size);
-  if (!pixels) {
-    pixels = generateBiomeAtlasPixels(size);
-    cachedAtlasPixelsBySize.set(size, pixels);
-  }
+  const pixels = getCachedBiomeAtlasBundle(size).albedo;
   const texture = new THREE.DataArrayTexture(pixels, size, size, BIOME_ATLAS_LAYERS);
   texture.format = THREE.RGBAFormat;
   texture.type = THREE.UnsignedByteType;
   texture.colorSpace = THREE.SRGBColorSpace;
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.generateMipmaps = true;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = Math.max(1, Math.min(16, Math.floor(maxAnisotropy)));
+  texture.needsUpdate = true;
+  return texture;
+}
+
+/**
+ * Creates the matching linear-space `512x512` 5-layer `THREE.DataArrayTexture` of tangent-space
+ * Sobel normal maps (`NoColorSpace`) for `uBiomeNormalAtlas`.
+ */
+export function createBiomeNormalAtlasTexture(
+  maxAnisotropy = 4,
+  size = BIOME_ATLAS_SIZE
+): THREE.DataArrayTexture {
+  const pixels = getCachedBiomeAtlasBundle(size).normals;
+  const texture = new THREE.DataArrayTexture(pixels, size, size, BIOME_ATLAS_LAYERS);
+  texture.format = THREE.RGBAFormat;
+  texture.type = THREE.UnsignedByteType;
+  texture.colorSpace = THREE.NoColorSpace;
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.generateMipmaps = true;

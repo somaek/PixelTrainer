@@ -199,7 +199,7 @@ const WATER_FRAG_HAZE = /* glsl */ `
   float heightFalloff = max(45.0, uHazeParams.z);
   float avgHeight = max(0.0, 0.5 * (vWaterWorldPos.y + cameraPosition.y) - baseY);
   float heightScale = 0.42 + 0.58 * exp(-avgHeight / heightFalloff);
-  float effDist = max(0.0, dist - 140.0);
+  float effDist = max(0.0, dist - 300.0);
   float hazeFactor = clamp(1.0 - exp(-effDist * hazeDensity * heightScale), 0.0, uHazeParams.w);
 
   gl_FragColor.rgb = mix(gl_FragColor.rgb, uHazeColor, hazeFactor);

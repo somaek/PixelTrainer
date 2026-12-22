@@ -256,6 +256,7 @@ export class OverlayHud3D {
   private cssHeight = 540;
   private dpr = 1;
   private disposed = false;
+  private hadDrawnContent = true;
 
   // Pre-allocated pools & scratch Vector3 objects (zero per-frame heap churn)
   private readonly candidates: CandidateSlot[] = [];
@@ -313,14 +314,17 @@ export class OverlayHud3D {
   public resize(width: number, height: number, dpr = 1): void {
     this.cssWidth = Math.max(1, Math.round(width));
     this.cssHeight = Math.max(1, Math.round(height));
-    this.dpr = clamp(Number.isFinite(dpr) ? dpr : 1, 1, 2);
+    this.dpr = clamp(Number.isFinite(dpr) ? dpr : 1, 1, 1.25);
+    this.hadDrawnContent = true;
     this.applyCanvasResolution();
   }
 
   public clear(): void {
     if (!this.ctx || !this.canvas) return;
+    if (!this.hadDrawnContent) return;
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
     this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.hadDrawnContent = false;
   }
 
   public render(
@@ -334,15 +338,17 @@ export class OverlayHud3D {
   ): void {
     if (this.disposed || !this.ctx || !this.canvas) return;
 
-    const ctx = this.ctx;
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    ctx.clearRect(0, 0, this.cssWidth, this.cssHeight);
-
     const showTags = options?.enabled !== false;
     const showPacelineDebug = Boolean(options?.pacelineDebug);
     if (!showTags && !showPacelineDebug) {
+      this.clear();
       return;
     }
+
+    const ctx = this.ctx;
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, this.cssWidth, this.cssHeight);
+    this.hadDrawnContent = true;
 
     if (!showTags && showPacelineDebug) {
       this.renderPacelineDebugOverlay(ctx, camera, riders, riderCount, playerState, options);

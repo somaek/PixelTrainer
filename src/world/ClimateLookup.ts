@@ -1,0 +1,373 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Lightweight, keyless Open-Meteo Historical Weather Archive climate lookup
+ * with IndexedDB caching (via `tileCache.ts`), a 2.5 s timeout, and offline
+ * latitude/elevation fallback.
+ *
+ * Computes the De Martonne Aridity Index over the trailing 365 days ending
+ * 7 days before today (clearing ERA5-Land's ~5-day archive lag), maps it to
+ * normalized `aridity` in `[0, 1]`, and derives conifer/height/density profiles
+ * for World Engine V2 biomes and forest corridors.
+ */
+
+import { makeClimateCacheKey, sharedTileCache } from './tileCache.ts';
+
+export const OPEN_METEO_ARCHIVE_ENDPOINT = 'https://archive-api.open-meteo.com/v1/archive';
+export const CLIMATE_FETCH_TIMEOUT_MS = 2500;
+export const CLIMATE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+export type ClimateSource = 'open-meteo' | 'cache' | 'fallback';
+
+export interface ClimateSummary {
+  annualPrecipMm: number;
+  meanTempC: number;
+  martonne: number;
+  /** Normalized aridity in `[0, 1]` (`0` = humid coastal/conifer, `1` = arid/desert). */
+  aridity: number;
+  latBucket: number;
+  lonBucket: number;
+  source: ClimateSource;
+  fetchedAtMs: number;
+}
+
+export interface ClimateForestProfile {
+  aridity: number;
+  coniferRatio: number;
+  treeHeightScale: number;
+  forestDensityScale: number;
+  band: 'humid_conifer' | 'humid_temperate' | 'mediterranean' | 'arid';
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function formatUtcDateIso(date: Date): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function roundToQuarterDegree(deg: number): number {
+  return Math.round(deg * 4) / 4;
+}
+
+/**
+ * Builds the Open-Meteo archive URL covering the trailing 365 days ending
+ * 7 days prior to `nowDate` (UTC) to avoid ERA5-Land publication lag.
+ */
+export function buildOpenMeteoArchiveUrl(
+  lat: number,
+  lon: number,
+  nowDate = new Date()
+): string {
+  const end = new Date(
+    Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth(), nowDate.getUTCDate() - 7)
+  );
+  const start = new Date(end.getTime() - 364 * 24 * 60 * 60 * 1000);
+  const startStr = formatUtcDateIso(start);
+  const endStr = formatUtcDateIso(end);
+  return (
+    `${OPEN_METEO_ARCHIVE_ENDPOINT}` +
+    `?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
+    `&start_date=${startStr}&end_date=${endStr}` +
+    `&daily=precipitation_sum,temperature_2m_mean&timezone=UTC`
+  );
+}
+
+/**
+ * Computes De Martonne aridity index and normalized `[0, 1]` aridity factor
+ * from daily precipitation totals (mm) and daily mean temperatures (°C).
+ */
+export function computeDeMartonneClimate(
+  precipDaily: ReadonlyArray<number | null | undefined>,
+  tempDaily: ReadonlyArray<number | null | undefined>,
+  lat: number,
+  lon: number,
+  source: ClimateSource = 'open-meteo',
+  fetchedAtMs = Date.now()
+): ClimateSummary | null {
+  let precipSum = 0;
+  let validPrecipDays = 0;
+  for (let i = 0; i < precipDaily.length; i++) {
+    const v = precipDaily[i];
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      precipSum += v;
+      validPrecipDays++;
+    }
+  }
+
+  let tempSum = 0;
+  let validTempDays = 0;
+  for (let i = 0; i < tempDaily.length; i++) {
+    const v = tempDaily[i];
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      tempSum += v;
+      validTempDays++;
+    }
+  }
+
+  if (validPrecipDays < 30 || validTempDays < 30) {
+    return null;
+  }
+
+  // Annualize gently if a handful of trailing days were null
+  const annualPrecipMm = precipSum * (365 / validPrecipDays);
+  const meanTempC = tempSum / validTempDays;
+  const martonne = annualPrecipMm / Math.max(meanTempC + 10.0, 1.0);
+  const aridity = clamp(1.0 - (martonne - 8.0) / 47.0, 0.0, 1.0);
+
+  return {
+    annualPrecipMm: Math.round(annualPrecipMm),
+    meanTempC: Math.round(meanTempC * 10) / 10,
+    martonne: Math.round(martonne * 10) / 10,
+    aridity: Math.round(aridity * 1000) / 1000,
+    latBucket: roundToQuarterDegree(lat),
+    lonBucket: roundToQuarterDegree(lon),
+    source,
+    fetchedAtMs,
+  };
+}
+
+/**
+ * Maps `(aridity, meanTempC, avgElevationM)` directly to conifer share,
+ * tree height scaling, and forest density factor for worker scatter.
+ */
+export function deriveClimateForestProfile(
+  aridityRaw: number,
+  meanTempCRaw = 12,
+  avgElevationMRaw = 200
+): ClimateForestProfile {
+  const aridity = clamp(Number.isFinite(aridityRaw) ? aridityRaw : 0.35, 0, 1);
+  const meanTempC = Number.isFinite(meanTempCRaw) ? meanTempCRaw : 12;
+  const avgElevationM = Number.isFinite(avgElevationMRaw) ? avgElevationMRaw : 200;
+
+  // Cooler temperatures & higher elevations naturally favor conifers slightly
+  const coolBoost = clamp((13 - meanTempC) / 18, -0.05, 0.14);
+  const elevBoost = clamp((avgElevationM - 700) / 1400, 0, 0.24);
+
+  if (aridity < 0.25) {
+    const t = aridity / 0.25; // 0 = rainiest redwood/coastal, 1 = edge of humid temperate
+    return {
+      aridity,
+      coniferRatio: clamp(lerp(0.88, 0.78, t) + coolBoost * 0.25 + elevBoost * 0.15, 0.78, 0.88),
+      treeHeightScale: clamp(lerp(1.60, 1.35, t), 1.35, 1.60),
+      forestDensityScale: clamp(lerp(1.32, 1.18, t), 1.15, 1.35),
+      band: 'humid_conifer',
+    };
+  }
+
+  if (aridity < 0.45) {
+    const t = (aridity - 0.25) / 0.20;
+    return {
+      aridity,
+      coniferRatio: clamp(lerp(0.48, 0.36, t) + coolBoost * 0.45 + elevBoost * 0.35, 0.35, 0.65),
+      treeHeightScale: lerp(1.22, 1.06, t),
+      forestDensityScale: lerp(1.08, 0.96, t),
+      band: 'humid_temperate',
+    };
+  }
+
+  if (aridity < 0.68) {
+    const t = (aridity - 0.45) / 0.23;
+    return {
+      aridity,
+      coniferRatio: clamp(lerp(0.34, 0.28, t) + elevBoost * 0.5, 0.24, 0.58),
+      treeHeightScale: lerp(1.15, 0.95, t),
+      forestDensityScale: lerp(0.92, 0.72, t),
+      band: 'mediterranean',
+    };
+  }
+
+  const t = (aridity - 0.68) / 0.32;
+  return {
+    aridity,
+    coniferRatio: clamp(lerp(0.24, 0.12, t) + elevBoost * 0.65, 0.10, 0.55),
+    treeHeightScale: lerp(0.96, 0.78, t),
+    forestDensityScale: lerp(0.68, 0.42, t),
+    band: 'arid',
+  };
+}
+
+/**
+ * Offline fallback climate estimate derived from latitude and elevation so
+ * route loading never stalls when Open-Meteo is unreachable.
+ */
+export function buildFallbackClimateSummary(
+  lat: number,
+  lon: number,
+  avgElevationM = 200
+): ClimateSummary {
+  const absLat = Math.abs(Number.isFinite(lat) ? lat : 46);
+  const elev = Number.isFinite(avgElevationM) ? avgElevationM : 200;
+
+  let annualPrecipMm = 820;
+  let meanTempC = 12.5;
+  if (absLat >= 48) {
+    annualPrecipMm = 850;
+    meanTempC = 10.5;
+  } else if (absLat >= 40 && elev >= 900) {
+    annualPrecipMm = 950;
+    meanTempC = 7.5;
+  } else if (absLat >= 32 && absLat < 44) {
+    annualPrecipMm = elev >= 1100 ? 480 : 620;
+    meanTempC = elev >= 1100 ? 9.5 : 15.0;
+  } else if (absLat < 32) {
+    annualPrecipMm = 420;
+    meanTempC = 20.5;
+  }
+
+  const martonne = annualPrecipMm / Math.max(meanTempC + 10.0, 1.0);
+  const aridity = clamp(1.0 - (martonne - 8.0) / 47.0, 0.0, 1.0);
+
+  return {
+    annualPrecipMm: Math.round(annualPrecipMm),
+    meanTempC: Math.round(meanTempC * 10) / 10,
+    martonne: Math.round(martonne * 10) / 10,
+    aridity: Math.round(aridity * 1000) / 1000,
+    latBucket: roundToQuarterDegree(lat),
+    lonBucket: roundToQuarterDegree(lon),
+    source: 'fallback',
+    fetchedAtMs: Date.now(),
+  };
+}
+
+function encodeJsonBuffer(value: unknown): ArrayBuffer {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+}
+
+function decodeJsonBuffer<T>(buffer: ArrayBuffer): T | null {
+  try {
+    const text = new TextDecoder().decode(new Uint8Array(buffer));
+    return JSON.parse(text) as T;
+  } catch {
+    return null;
+  }
+}
+
+const memoryClimateCache = new Map<string, ClimateSummary>();
+const inFlightClimate = new Map<string, Promise<ClimateSummary>>();
+
+/**
+ * Fetches (or loads from IndexedDB cache) the trailing 365-day De Martonne
+ * climate summary for `(midLat, midLon)` with a strict `2.5 s` timeout and
+ * non-blocking fallback.
+ */
+export async function fetchRouteClimateSummary(
+  midLat: number,
+  midLon: number,
+  avgElevationM = 200,
+  options: { timeoutMs?: number; skipNetwork?: boolean } = {}
+): Promise<ClimateSummary> {
+  if (!Number.isFinite(midLat) || !Number.isFinite(midLon)) {
+    return buildFallbackClimateSummary(46, 6, avgElevationM);
+  }
+
+  const key = makeClimateCacheKey(midLat, midLon);
+  const now = Date.now();
+
+  const mem = memoryClimateCache.get(key);
+  if (mem && now - mem.fetchedAtMs < CLIMATE_CACHE_TTL_MS) {
+    return { ...mem, source: 'cache' };
+  }
+
+  const pending = inFlightClimate.get(key);
+  if (pending) return pending;
+
+  const task = (async (): Promise<ClimateSummary> => {
+    try {
+      // 1. Check IndexedDB cache first (instant offline hit)
+      const cachedBuf = await sharedTileCache.get(key);
+      if (cachedBuf) {
+        const parsed = decodeJsonBuffer<ClimateSummary>(cachedBuf);
+        if (
+          parsed &&
+          Number.isFinite(parsed.annualPrecipMm) &&
+          Number.isFinite(parsed.meanTempC) &&
+          Number.isFinite(parsed.aridity) &&
+          now - parsed.fetchedAtMs < CLIMATE_CACHE_TTL_MS
+        ) {
+          const hit: ClimateSummary = { ...parsed, source: 'cache' };
+          memoryClimateCache.set(key, hit);
+          return hit;
+        }
+      }
+
+      if (options.skipNetwork || typeof fetch === 'undefined') {
+        return buildFallbackClimateSummary(midLat, midLon, avgElevationM);
+      }
+
+      // 2. Query Open-Meteo Archive API with strict 2.5 s timeout
+      const url = buildOpenMeteoArchiveUrl(midLat, midLon);
+      const timeoutMs = options.timeoutMs ?? CLIMATE_FETCH_TIMEOUT_MS;
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = controller !== null ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+      interface OpenMeteoArchiveResponse {
+        daily?: {
+          precipitation_sum?: Array<number | null>;
+          temperature_2m_mean?: Array<number | null>;
+        };
+      }
+
+      let daily: OpenMeteoArchiveResponse['daily'] | undefined;
+      try {
+        const resp = await fetch(url, { mode: 'cors', signal: controller?.signal });
+        if (resp.ok) {
+          const parsed = (await resp.json()) as OpenMeteoArchiveResponse;
+          daily = parsed?.daily;
+        }
+      } finally {
+        if (timer !== null) clearTimeout(timer);
+      }
+
+      const computed =
+        daily && Array.isArray(daily.precipitation_sum) && Array.isArray(daily.temperature_2m_mean)
+          ? computeDeMartonneClimate(
+              daily.precipitation_sum,
+              daily.temperature_2m_mean,
+              midLat,
+              midLon,
+              'open-meteo',
+              Date.now()
+            )
+          : null;
+
+      if (computed) {
+        memoryClimateCache.set(key, computed);
+        void sharedTileCache.put(key, encodeJsonBuffer(computed));
+        return computed;
+      }
+
+      return buildFallbackClimateSummary(midLat, midLon, avgElevationM);
+    } catch {
+      return buildFallbackClimateSummary(midLat, midLon, avgElevationM);
+    } finally {
+      inFlightClimate.delete(key);
+    }
+  })();
+
+  inFlightClimate.set(key, task);
+  return task;
+}
+
+/**
+ * Formats the concise telemetry overlay string: `Clim: {mm}mm {temp}C arid={0.00}`
+ */
+export function formatClimateTelemetry(summary: ClimateSummary | null | undefined): string {
+  if (!summary) return '--';
+  const mm = Math.round(summary.annualPrecipMm);
+  const temp = summary.meanTempC.toFixed(1);
+  const arid = summary.aridity.toFixed(2);
+  return `${mm}mm ${temp}C arid=${arid}`;
+}

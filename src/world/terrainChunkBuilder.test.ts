@@ -95,12 +95,12 @@ test('splat RGBA normalization guarantees R+G+B+A === 255 and OpenMapTiles class
   assert.equal(resolveBuildingHeightMeters({}, 42.3, 19.7), fallbackH);
 });
 
-test('road carving snaps roadbed within halfWidth+1.5m to roadY-0.06m, smoothsteps to +10m, and skips bridges/tunnels', () => {
+test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill blend, roadbed floor (-0.18m), and skips bridges/walls', () => {
   const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
   const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
   packSplatAndWaterMasks(null, null, splatRgba, controlRg);
 
-  // Two segments: x=64 is normal road at y=10m (DEM is y=20m); x=192 is a bridge at y=10m
+  // Two segments: x=64 normal road; x=192 bridge
   const roadSegments: RoadSegment2D[] = [
     { x0: 64, z0: 0, y0: 10, x1: 64, z1: 256, y1: 10, halfWidth: 3.75, isBridgeOrTunnel: false },
     { x0: 192, z0: 0, y0: 10, x1: 192, z1: 256, y1: 10, halfWidth: 3.75, isBridgeOrTunnel: true },
@@ -126,7 +126,7 @@ test('road carving snaps roadbed within halfWidth+1.5m to roadY-0.06m, smoothste
     minX: 0,
     minZ: 0,
     sizeM: 256,
-    segments: 64, // 4m grid spacing
+    segments: 64, // cellM = 4m -> shelfR = 3.75 + 4*1.15 = 8.35m, outerR = 36.35m
     originLat: 45,
     originLon: 6,
     baseElevationM: 0,
@@ -143,17 +143,62 @@ test('road carving snaps roadbed within halfWidth+1.5m to roadY-0.06m, smoothste
 
   const gridW = 65;
   const midRow = 32;
-  const yAtRoadCenter = payload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64
-  const yAtRoadEdge = payload.positions[(midRow * gridW + 17) * 3 + 1]; // x=68 (dist=4m <= 5.25m)
-  const yAtShoulder = payload.positions[(midRow * gridW + 18) * 3 + 1]; // x=72 (dist=8m in [5.25, 13.75])
-  const yFar = payload.positions[(midRow * gridW + 22) * 3 + 1]; // x=88 (dist=24m > 13.75m)
+  const yAtRoadCenter = payload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64 (dist=0 <= halfW+0.8)
+  const yAtRoadEdge = payload.positions[(midRow * gridW + 17) * 3 + 1]; // x=68 (dist=4m <= halfW+0.8)
+  const yAtShelf = payload.positions[(midRow * gridW + 18) * 3 + 1]; // x=72 (dist=8m <= shelfR 8.35m)
+  const yMidBlend = payload.positions[(midRow * gridW + 22) * 3 + 1]; // x=88 (dist=24m blending to 36.35m)
+  const yFar = payload.positions[(midRow * gridW + 26) * 3 + 1]; // x=104 (dist=40m > outerR 36.35m)
   const yUnderBridge = payload.positions[(midRow * gridW + 48) * 3 + 1]; // x=192
 
-  assert.ok(Math.abs(yAtRoadCenter - 9.94) < 1e-4, `expected 9.94m on road center, got ${yAtRoadCenter}`);
-  assert.ok(Math.abs(yAtRoadEdge - 9.94) < 1e-4, `expected 9.94m at +4m edge, got ${yAtRoadEdge}`);
-  assert.ok(yAtShoulder > 10 && yAtShoulder < 20, `expected smoothstep shoulder, got ${yAtShoulder}`);
+  assert.ok(Math.abs(yAtRoadCenter - 9.82) < 1e-4, `expected 9.82m roadbed floor at center, got ${yAtRoadCenter}`);
+  assert.ok(Math.abs(yAtRoadEdge - 9.82) < 1e-4, `expected 9.82m roadbed floor at +4m edge, got ${yAtRoadEdge}`);
+  assert.ok(Math.abs(yAtShelf - 9.65) < 1e-4, `expected 9.65m ceiling shelf at +8m, got ${yAtShelf}`);
+  assert.ok(yMidBlend > 9.65 && yMidBlend < 20, `expected smooth 28m uphill blend at 24m, got ${yMidBlend}`);
   assert.ok(Math.abs(yFar - 20) < 1e-4, `expected raw DEM 20m far from road, got ${yFar}`);
   assert.ok(Math.abs(yUnderBridge - 20) < 1e-4, `bridge must not carve terrain, got ${yUnderBridge}`);
+
+  // Verify lower downhill valley stays untouched outside halfWidth + 0.8m (never raised up!)
+  const valleyPayload = buildTerrainChunkPayload({
+    request: req,
+    elevationSampler: { sampleLocalY: () => 2 }, // 8m below roadY=10
+    splatRgba,
+    controlRg,
+    stats: makeEmptyStats(),
+  });
+  const yValleyRoadCenter = valleyPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64
+  const yValleyShelf = valleyPayload.positions[(midRow * gridW + 18) * 3 + 1]; // x=72 (dist=8m > 4.55m)
+  assert.ok(Math.abs(yValleyRoadCenter - 9.82) < 1e-4, `expected roadbed raised to 9.82m, got ${yValleyRoadCenter}`);
+  assert.ok(Math.abs(yValleyShelf - 2) < 1e-4, `downhill valley must stay untouched at 2m, got ${yValleyShelf}`);
+
+  // Verify retaining-wall side skips 28m uphill blend outside shelf (heading South +Z, right=-X, left=+X)
+  const wallSeg: RoadSegment2D = {
+    x0: 64,
+    z0: 0,
+    y0: 10,
+    x1: 64,
+    z1: 256,
+    y1: 10,
+    halfWidth: 3.75,
+    isBridgeOrTunnel: false,
+    hasLeftRetainingWall: true,
+    hasRightRetainingWall: false,
+  };
+  const wallPayload = buildTerrainChunkPayload({
+    request: { ...req, roadSegments: [wallSeg] },
+    elevationSampler: { sampleLocalY: () => 20 },
+    splatRgba,
+    controlRg,
+    stats: makeEmptyStats(),
+  });
+  // For segment going +Z (dx=0, dz=256), left=(+1, 0) (+X), right=(-1, 0) (-X)
+  const yWallOuter = wallPayload.positions[(midRow * gridW + 19) * 3 + 1]; // x=76 (left wall side, dist=12m > shelfR)
+  const yNonWallOuter = wallPayload.positions[(midRow * gridW + 13) * 3 + 1]; // x=52 (right no-wall side, dist=12m)
+  const yWallRoadEdge = wallPayload.positions[(midRow * gridW + 17) * 3 + 1]; // x=68 (left retaining wall side, clamped <= 9.65m)
+  const yWallRoadCenter = wallPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64 (centerline, raised to 9.82m)
+  assert.ok(Math.abs(yWallOuter - 20) < 1e-4, `retaining-wall outer slope must preserve DEM 20m, got ${yWallOuter}`);
+  assert.ok(yNonWallOuter > 9.65 && yNonWallOuter < 20, `non-wall side should blend smoothly, got ${yNonWallOuter}`);
+  assert.ok(Math.abs(yWallRoadEdge - 9.65) < 1e-4, `expected retaining-wall edge clamped to 9.65m, got ${yWallRoadEdge}`);
+  assert.ok(Math.abs(yWallRoadCenter - 9.82) < 1e-4, `expected centerline roadbed floor 9.82m, got ${yWallRoadCenter}`);
 
   // Verify 4 downward -25m perimeter skirts and valid transferables
   const mainVerts = 65 * 65;

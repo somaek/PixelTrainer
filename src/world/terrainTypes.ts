@@ -12,6 +12,7 @@ export type ChunkLod = 0 | 1 | 2;
 export const SPLAT_TEXTURE_SIZE = 256;
 export const CONTROL_TEXTURE_SIZE = 256;
 export const HEIGHTMAP_F16_SIZE = 64;
+export const SAT_LUMA_TEXTURE_SIZE = 128;
 export const CHUNK_SKIRT_DEPTH_METERS = 25.0;
 export const ROAD_SHOULDER_TAPER_METERS = 12.0;
 
@@ -36,6 +37,10 @@ export interface RoadSegment2D {
   y1: number;
   halfWidth: number;
   isBridgeOrTunnel: boolean;
+  /** True when the left side (-1) of this segment carries a retaining wall. */
+  hasLeftRetainingWall?: boolean;
+  /** True when the right side (+1) of this segment carries a retaining wall. */
+  hasRightRetainingWall?: boolean;
 }
 
 export interface ChunkRequest {
@@ -58,12 +63,20 @@ export interface ChunkRequest {
   cosRefLat?: number;
   /** Reference elevation (m ASL) subtracted from DEM elevation so Y=0 matches course base. */
   baseElevationM: number;
+  /** Vertical datum offset (m): median(roadY - rawTerrariumY) added to sampled DEM elevations. */
+  demDatumOffsetM?: number;
   /** Fallback local Y elevation (meters relative to `baseElevationM`) when DEM tiles are unavailable. */
   fallbackLocalY?: number;
   /** Road spline segments overlapping or near this chunk (with at least ~20m padding). */
   roadSegments: RoadSegment2D[];
-  /** Regional biome aridity factor (`0` = wet Flanders/Alps, `1` = arid Spain/Colorado). */
+  /** Regional biome aridity factor (`0` = wet coastal/conifer, `1` = arid Spain/Colorado). */
   biomeAridity?: number;
+  /** Climate-driven fraction of trees that spawn as conifers (`0..1`). */
+  coniferRatio?: number;
+  /** Climate-driven tree height multiplier (`~0.78..1.60`). */
+  treeHeightScale?: number;
+  /** Climate-driven forest density multiplier (`~0.42..1.35`). */
+  forestDensityScale?: number;
   /** Graphics preset density scale multiplier for foliage scatter (`~0.55..1.0`). */
   densityScale?: number;
   /** Whether to extract & merge town building meshes in this chunk (Low preset: LOD 0 only; Med/High/Ultra: LOD 0+1). */
@@ -166,6 +179,8 @@ export interface ChunkPayload {
   foliage: ChunkFoliageBuffers;
   /** Merged single-draw-call pitched-roof town geometry for this chunk (or `null` when empty/disabled). */
   townMesh: TownMeshPayload | null;
+  /** Optional `128 * 128` satellite luminance map (R8) for macro bare-hill normal relief. */
+  satLuma?: Uint8Array | null;
   stats: ChunkBuildStats;
 }
 
@@ -201,6 +216,7 @@ export function collectChunkPayloadTransferables(payload: ChunkPayload): Transfe
   add(payload.splatRgba);
   add(payload.controlRg);
   add(payload.heightMapF16);
+  add(payload.satLuma);
 
   if (payload.foliage) {
     add(payload.foliage.broadleaf);

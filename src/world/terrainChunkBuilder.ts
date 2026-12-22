@@ -322,7 +322,7 @@ function pointToSegmentDistAndY(
   px: number,
   pz: number,
   seg: RoadSegment2D
-): { dist: number; roadY: number } {
+): { dist: number; roadY: number; sideDot: number } {
   const dx = seg.x1 - seg.x0;
   const dz = seg.z1 - seg.z0;
   const lenSq = dx * dx + dz * dz;
@@ -332,9 +332,12 @@ function pointToSegmentDistAndY(
   }
   const cx = seg.x0 + dx * t;
   const cz = seg.z0 + dz * t;
+  // Horizontal right vector matching CourseSpline3D is normalize(-dz, dx)
+  const sideDot = (px - cx) * -dz + (pz - cz) * dx;
   return {
     dist: Math.hypot(px - cx, pz - cz),
     roadY: seg.y0 + (seg.y1 - seg.y0) * t,
+    sideDot,
   };
 }
 
@@ -460,6 +463,83 @@ function sampleWaterMaskAtUv(controlRg: Uint8Array, u: number, v: number): numbe
  * Builds the complete carved, water-depressed, skirted terrain mesh + `heightMapF16` + analytic normals
  * from a padded `(segments + 3) x (segments + 3)` elevation grid.
  */
+/**
+ * Classifies dark conifer / redwood / fir / spruce canopy pixels from ESRI World Imagery
+ * RGB (`0..1`). Returns canopy confidence in `[0, 1]`.
+ *
+ * Rejects bright open pastures (`luma > 0.36`), dry tan dirt (`r > g * 1.08`), and
+ * deep shadows without green dominance (`g < r * 0.93` or `g < b * 0.95`).
+ */
+export function classifyDarkConiferCanopy(r: number, g: number, b: number): number {
+  const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+  const rToG = r / Math.max(g, 0.001);
+  if (luma >= 0.32 || luma > 0.36 || rToG >= 1.08 || g < r * 0.93 || g < b * 0.95) {
+    return 0;
+  }
+  // Peak confidence inside the dense conifer band [0.06..0.24]
+  let lumaConf: number;
+  if (luma >= 0.06 && luma <= 0.24) {
+    lumaConf = 1.0;
+  } else if (luma < 0.06) {
+    lumaConf = Math.max(0.25, luma / 0.06);
+  } else {
+    lumaConf = Math.max(0, (0.32 - luma) / 0.08);
+  }
+  // Slight bonus when green clearly leads red/blue over neutral grey charcoal
+  const oliveBias = Math.max(0, Math.min(1, 0.55 + (g - r) * 3.0 + (g - b) * 2.0));
+  return Math.max(0, Math.min(1, lumaConf * oliveBias));
+}
+
+/**
+ * Promotes satellite dark-conifer canopy confidence into `splatRgba.G` (forest floor)
+ * for eligible pixels outside water, roadbed, urban, and farmland masks, pulling
+ * weight from `R` (grass) and re-normalizing channels to sum to exactly `255`.
+ * Returns the delta (`0..255`) shifted from `R` into `G`.
+ */
+export function promoteForestWeightInSplat(
+  splatRgba: Uint8Array,
+  controlRg: Uint8Array,
+  pixelIdx: number,
+  satCanopy01: number,
+  aridity01: number
+): number {
+  if (!(satCanopy01 > 0.001)) return 0;
+
+  const cOff = pixelIdx * 2;
+  const roadMask = controlRg[cOff] / 255;
+  const waterMask = controlRg[cOff + 1] / 255;
+  if (waterMask > 0.02 || roadMask > 0.85) return 0;
+
+  const sOff = pixelIdx * 4;
+  const curR = splatRgba[sOff];
+  const curG = splatRgba[sOff + 1];
+  const curB = splatRgba[sOff + 2];
+  const curA = splatRgba[sOff + 3];
+  const sum = curR + curG + curB + curA;
+  const invSum = sum > 0 ? 1 / sum : 1 / 255;
+
+  const osmWood = curG * invSum;
+  const farmland = curB * invSum;
+  const urban = curA * invSum;
+  if (urban > 0.50 || farmland > 0.55) return 0;
+
+  const aridity = Math.max(0, Math.min(1, Number.isFinite(aridity01) ? aridity01 : 0.25));
+  const forestWeight = Math.max(osmWood, satCanopy01 * (1.0 - aridity * 0.75));
+  if (forestWeight <= osmWood + 0.002) return 0;
+
+  const maxForestBytes = Math.max(0, 255 - curB - curA);
+  const nextG = Math.min(maxForestBytes, Math.round(forestWeight * 255));
+  if (nextG <= curG) return 0;
+
+  const shifted = nextG - curG;
+  const nextR = Math.max(0, 255 - nextG - curB - curA);
+  splatRgba[sOff] = nextR;
+  splatRgba[sOff + 1] = nextG;
+  splatRgba[sOff + 2] = curB;
+  splatRgba[sOff + 3] = curA;
+  return shifted;
+}
+
 export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): ChunkPayload {
   const { request, elevationSampler, splatRgba, controlRg, stats } = params;
   const segments = Math.max(
@@ -472,16 +552,19 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
   const padHeights = new Float32Array(padDim * padDim);
   const waterMasks = new Float32Array(padDim * padDim);
 
-  // Filter non-bridge/tunnel road segments that can possibly affect this padded chunk (+14m margin)
+  // Filter non-bridge/tunnel road segments that can possibly affect this padded chunk (>= 45m margin)
   const carveSegments: RoadSegment2D[] = [];
-  const padMinX = request.minX - cellM - 24;
-  const padMaxX = request.minX + sizeM + cellM + 24;
-  const padMinZ = request.minZ - cellM - 24;
-  const padMaxZ = request.minZ + sizeM + cellM + 24;
+  const shelfMargin = cellM * 1.15;
+  const blendDistanceM = 28.0;
+  const padMargin = Math.max(45.0, cellM + shelfMargin + blendDistanceM);
+  const padMinX = request.minX - padMargin;
+  const padMaxX = request.minX + sizeM + padMargin;
+  const padMinZ = request.minZ - padMargin;
+  const padMaxZ = request.minZ + sizeM + padMargin;
   for (let i = 0; i < request.roadSegments.length; i++) {
     const seg = request.roadSegments[i];
     if (seg.isBridgeOrTunnel) continue;
-    const maxR = Math.max(0.5, seg.halfWidth) + 12.0;
+    const maxR = Math.max(0.5, seg.halfWidth) + shelfMargin + blendDistanceM;
     if (
       Math.max(seg.x0, seg.x1) + maxR < padMinX ||
       Math.min(seg.x0, seg.x1) - maxR > padMaxX ||
@@ -563,22 +646,31 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     }
   }
 
-  // Step 3: Carve non-bridge/tunnel roadSegments into the padded heightfield
-  // Within halfWidth + 1.5m: snap to roadY - 0.06m
-  // From halfWidth + 1.5m to halfWidth + 10m: smoothstep back to DEM elevation
+  // Step 3: One-way cell-aware ceiling clamp + smooth uphill blend + roadbed floor raise
+  //  - Within halfWidth + cellM * 1.15: one-way ceiling clamp height = min(height, roadY - 0.35)
+  //    so no uphill quad diagonal can slice through curved asphalt while lower valleys stay untouched.
+  //  - Outside that shelf over 28m: blend uphill cut slopes via min(height, mix(roadY - 0.35, height, t))
+  //    (skipped on retaining-wall sides so exposed walls/cliffs remain intact).
+  //  - Directly under roadbed (dist <= halfWidth + 0.8) when NOT on a retaining-wall side:
+  //    raise terrain up to roadY - 0.18 so the asphalt never floats over low depressions.
   if (carveSegments.length > 0) {
     for (let gz = 0; gz < padDim; gz++) {
       const wz = request.minZ + (gz - 1) * cellM;
       for (let gx = 0; gx < padDim; gx++) {
         const wx = request.minX + (gx - 1) * cellM;
-        let bestBlend = 1.0; // 0 = snapped to roadbed, 1 = raw DEM
-        let bestRoadCarveY = 0;
-        let bestDistToEdge = Infinity;
+        const idx = gz * padDim + gx;
+        const baseDemY = padHeights[idx];
+
+        let hasCeilingClamp = false;
+        let minCeilingY = Infinity;
+        let hasRoadbedFloor = false;
+        let bestRoadbedFloorY = Infinity;
 
         for (let s = 0; s < carveSegments.length; s++) {
           const seg = carveSegments[s];
           const halfW = Math.max(0.5, seg.halfWidth);
-          const outerR = halfW + 10.0;
+          const shelfR = halfW + shelfMargin;
+          const outerR = shelfR + blendDistanceM;
           if (
             wx < Math.min(seg.x0, seg.x1) - outerR ||
             wx > Math.max(seg.x0, seg.x1) + outerR ||
@@ -588,24 +680,45 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
             continue;
           }
 
-          const { dist, roadY } = pointToSegmentDistAndY(wx, wz, seg);
+          const { dist, roadY, sideDot } = pointToSegmentDistAndY(wx, wz, seg);
           if (dist >= outerR) continue;
 
-          const innerR = halfW + 1.5;
-          const distToEdge = dist - halfW;
-          const blend = dist <= innerR ? 0 : smoothstep((dist - innerR) / (outerR - innerR));
-          if (blend < bestBlend || (blend === bestBlend && distToEdge < bestDistToEdge)) {
-            bestBlend = blend;
-            bestRoadCarveY = roadY - 0.06;
-            bestDistToEdge = distToEdge;
+          const isRetainingWallSide =
+            (sideDot < 0 && seg.hasLeftRetainingWall) ||
+            (sideDot > 0 && seg.hasRightRetainingWall);
+
+          const shelfCeilingY = roadY - 0.35;
+          if (dist <= shelfR) {
+            hasCeilingClamp = true;
+            if (shelfCeilingY < minCeilingY) {
+              minCeilingY = shelfCeilingY;
+            }
+          } else if (!isRetainingWallSide) {
+            const t = smoothstep((dist - shelfR) / blendDistanceM);
+            const blendedCeilingY = shelfCeilingY + (baseDemY - shelfCeilingY) * t;
+            hasCeilingClamp = true;
+            if (blendedCeilingY < minCeilingY) {
+              minCeilingY = blendedCeilingY;
+            }
+          }
+
+          if (!isRetainingWallSide && dist <= halfW + 0.8) {
+            const floorY = roadY - 0.18;
+            hasRoadbedFloor = true;
+            if (floorY < bestRoadbedFloorY) {
+              bestRoadbedFloorY = floorY;
+            }
           }
         }
 
-        if (bestBlend < 1.0) {
-          const idx = gz * padDim + gx;
-          const baseDemY = padHeights[idx];
-          padHeights[idx] = bestRoadCarveY + (baseDemY - bestRoadCarveY) * bestBlend;
+        let nextY = baseDemY;
+        if (hasCeilingClamp) {
+          nextY = Math.min(nextY, minCeilingY);
         }
+        if (hasRoadbedFloor) {
+          nextY = Math.max(nextY, bestRoadbedFloorY);
+        }
+        padHeights[idx] = nextY;
       }
     }
   }
@@ -824,7 +937,11 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     splatRgba,
     controlRg,
     biomeAridity: request.biomeAridity ?? 0.25,
+    coniferRatio: request.coniferRatio,
+    treeHeightScale: request.treeHeightScale,
+    forestDensityScale: request.forestDensityScale,
     densityScale: request.densityScale ?? 1.0,
+    roadSegments: request.roadSegments,
   });
 
   return {

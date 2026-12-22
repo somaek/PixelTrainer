@@ -96,6 +96,8 @@ import { TerrainChunkManager } from '../../world/TerrainChunkManager.ts';
 import { FarHorizonLayer } from '../../world/FarHorizonLayer.ts';
 import { FoliageScatter } from '../../world/FoliageScatter.ts';
 import { RoadsideGrassRing } from '../../world/RoadsideGrassRing.ts';
+import { RoadsideFurnitureV2 } from '../../world/RoadsideFurnitureV2.ts';
+import { formatClimateTelemetry } from '../../world/ClimateLookup.ts';
 
 export type { PelotonGraphicsQualityTier } from './pelotonRenderer3d.ts';
 export type { GraphicsPresetTier } from './graphicsPresets.ts';
@@ -206,6 +208,11 @@ export interface Scene3DProfilerSnapshot {
   v2FoliageInstances: number;
   v2GrassDrawCalls: number;
   v2GrassTufts: number;
+  v2DemY: number | null;
+  v2RoadY: number | null;
+  v2DemOffsetM: number;
+  v2DemCalibrated: boolean;
+  v2ClimateText: string;
 }
 
 const HELICOPTER_FOG_SCALE = 1.15;
@@ -408,6 +415,7 @@ export class ThreeSceneRenderer {
   private v2FarHorizon: FarHorizonLayer | null = null;
   private v2Foliage: FoliageScatter | null = null;
   private v2GrassRing: RoadsideGrassRing | null = null;
+  private v2Furniture: RoadsideFurnitureV2 | null = null;
   private v2Palette: BiomePalette | null = null;
   private readonly tmpV2ShadowFocus = new THREE.Vector3();
   private terrainColorMode: TerrainColorMode3D = 'satellite';
@@ -681,7 +689,7 @@ export class ThreeSceneRenderer {
   public mountOverlay(canvas: HTMLCanvasElement | null): void {
     if (this.disposed) return;
     this.overlayHud.mount(canvas);
-    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+    const dpr = typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 1.25) : 1;
     this.overlayHud.resize(this.cssWidth, this.cssHeight, dpr);
   }
 
@@ -829,6 +837,7 @@ export class ThreeSceneRenderer {
     const v2Chunks = this.worldEngineV2 ? this.v2ChunkManager?.getStats() ?? null : null;
     const v2Foliage = this.worldEngineV2 ? this.v2Foliage?.getStats() ?? null : null;
     const v2Grass = this.worldEngineV2 ? this.v2GrassRing?.getStats() ?? null : null;
+    const v2Diag = this.getV2ElevationDiagnostics();
     return {
       fps,
       avgFrameMs,
@@ -865,7 +874,32 @@ export class ThreeSceneRenderer {
       v2FoliageInstances: v2Foliage?.totalInstances ?? 0,
       v2GrassDrawCalls: v2Grass?.drawCalls ?? 0,
       v2GrassTufts: v2Grass?.tuftCount ?? 0,
+      v2DemY: v2Diag?.demY ?? null,
+      v2RoadY: v2Diag?.roadY ?? null,
+      v2DemOffsetM: v2Diag?.offsetM ?? 0,
+      v2DemCalibrated: v2Diag?.calibrated ?? false,
+      v2ClimateText: this.worldEngineV2
+        ? formatClimateTelemetry(this.v2ChunkManager?.getClimateSummary())
+        : '--',
     };
+  }
+
+  private getV2ElevationDiagnostics(): {
+    demY: number | null;
+    roadY: number;
+    offsetM: number;
+    calibrated: boolean;
+  } | null {
+    if (!this.worldEngineV2 || !this.v2ChunkManager || !this.courseSpline) {
+      return null;
+    }
+    const distM = this.lastPlayerState?.distance ?? this.lastFrameState?.cameraDistanceMeters ?? 0;
+    this.courseSpline.sampleRoadFrame(distM, 0, this.tmpFrameA);
+    return this.v2ChunkManager.getElevationDiagnostics(
+      this.tmpFrameA.position.x,
+      this.tmpFrameA.position.z,
+      this.tmpFrameA.position.y
+    );
   }
 
   public setCameraMode(mode: CameraMode3D): CameraCycleResult3D {
@@ -1022,6 +1056,18 @@ export class ThreeSceneRenderer {
       this.v2GrassRing?.setGraphicsPreset(tier);
       this.v2ChunkManager.setGraphicsPreset(tier);
       this.v2FarHorizon?.setGraphicsPreset(tier, this.v2ChunkManager.getActiveRing2RadiusM());
+      if (this.v2Furniture) {
+        this.v2Furniture.setGraphicsPreset(tier);
+        if (this.courseSpline && this.activeCourse) {
+          this.v2Furniture.buildForCourse(
+            this.courseSpline,
+            this.activeCourse,
+            this.v2ChunkManager.isDemDatumCalibrated()
+              ? (x, z) => this.v2ChunkManager?.sampleCalibratedDemHeight(x, z) ?? null
+              : null
+          );
+        }
+      }
     }
     this.applyShadowQualitySettings();
     this.applyResolvedAtmosphere();
@@ -1121,6 +1167,10 @@ export class ThreeSceneRenderer {
     this.camera.far = 125000;
     this.camera.updateProjectionMatrix();
 
+    // Disable Three.js built-in fog so V2's custom aerial haze never double-fogs
+    this.scene.fog = null;
+    this.courseMeshes?.setV2AsphaltMode(true);
+
     // Hide V1 sky dome/clouds, terrain mesh, trees, and roadside clutter while V2 is active
     this.skySystem.root.visible = false;
     if (this.terrain) {
@@ -1150,6 +1200,11 @@ export class ThreeSceneRenderer {
       this.scene.add(this.v2GrassRing.root);
     }
 
+    if (!this.v2Furniture) {
+      this.v2Furniture = new RoadsideFurnitureV2(this.graphicsPreset, maxAniso);
+      this.scene.add(this.v2Furniture.root);
+    }
+
     if (!this.v2ChunkManager) {
       this.v2ChunkManager = new TerrainChunkManager({
         presetTier: this.graphicsPreset,
@@ -1164,7 +1219,9 @@ export class ThreeSceneRenderer {
             this.v2GrassRing.update(
               pos,
               this.v2ChunkManager.getSurroundingLod0Chunks(pos.x, pos.z),
-              0
+              0,
+              this.tmpCamFwd.x,
+              this.tmpCamFwd.z
             );
           }
           if (this.courseMeshes && this.courseMeshes.groundMesh.visible) {
@@ -1181,7 +1238,9 @@ export class ThreeSceneRenderer {
             this.v2GrassRing.update(
               pos,
               this.v2ChunkManager.getSurroundingLod0Chunks(pos.x, pos.z),
-              0
+              0,
+              this.tmpCamFwd.x,
+              this.tmpCamFwd.z
             );
           }
         },
@@ -1191,6 +1250,38 @@ export class ThreeSceneRenderer {
         onAllChunksCleared: () => {
           this.v2GrassRing?.clearChunkBindings();
           this.v2Foliage?.clearAll();
+        },
+        onDemDatumCalibrated: (offsetM) => {
+          if (
+            this.disposed ||
+            !this.worldEngineV2 ||
+            !this.v2FarHorizon ||
+            !this.v2ChunkManager ||
+            !this.courseSpline ||
+            !this.v2Palette
+          ) {
+            return;
+          }
+          const ring2Radius = this.v2ChunkManager.getActiveRing2RadiusM();
+          const startPos = this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos;
+          this.v2FarHorizon.updateStreamCenter(startPos.x, startPos.z);
+          void this.v2FarHorizon.buildForCourse(
+            this.courseSpline,
+            this.v2Palette,
+            ring2Radius,
+            offsetM
+          );
+          if (this.v2Furniture && this.activeCourse) {
+            this.v2Furniture.buildForCourse(
+              this.courseSpline,
+              this.activeCourse,
+              (x, z) => this.v2ChunkManager?.sampleCalibratedDemHeight(x, z) ?? null
+            );
+          }
+        },
+        onClimateResolved: () => {
+          if (this.disposed || !this.worldEngineV2) return;
+          this.syncV2AtmosphereAndUniforms();
         },
       });
       this.scene.add(this.v2ChunkManager.root);
@@ -1219,6 +1310,11 @@ export class ThreeSceneRenderer {
       this.v2GrassRing.dispose();
       this.v2GrassRing = null;
     }
+    if (this.v2Furniture) {
+      this.scene.remove(this.v2Furniture.root);
+      this.v2Furniture.dispose();
+      this.v2Furniture = null;
+    }
     if (this.v2Foliage) {
       this.scene.remove(this.v2Foliage.root);
       this.v2Foliage.dispose();
@@ -1240,7 +1336,10 @@ export class ThreeSceneRenderer {
     }
     this.v2Palette = null;
 
-    // Restore V1 sky, terrain, scenery, and roadside clutter visibility
+    // Restore V1 fog, environment intensity, asphalt shader, sky, terrain, scenery, and roadside clutter
+    this.scene.fog = this.fog;
+    this.scene.environmentIntensity = 1.0;
+    this.courseMeshes?.setV2AsphaltMode(false);
     this.skySystem.root.visible = true;
     if (this.terrain) {
       this.terrain.root.visible = true;
@@ -1257,10 +1356,13 @@ export class ThreeSceneRenderer {
     const spline = this.courseSpline;
     const course = this.activeCourse;
     const climate = course ? getImmediateRouteClimateProfile(course, course.theme) : null;
+    const liveClimate = this.v2ChunkManager?.getClimateSummary() ?? null;
     return selectBiomePalette({
       latitudeDeg: spline ? spline.meanLat : 46,
       meanElevationM: spline ? spline.baseElevationM : 200,
       aridityIndex: climate ? climate.meanAridityIndex : null,
+      climateAridity01: liveClimate ? liveClimate.aridity : null,
+      meanTempC: liveClimate ? liveClimate.meanTempC : null,
       weatherPreset: this.getActiveWeatherState().preset,
       themeHint: course?.theme ?? course?.name ?? null,
     });
@@ -1361,11 +1463,14 @@ export class ThreeSceneRenderer {
       this.v2ChunkManager.update(startPos, this.tmpCamFwd.x, this.tmpCamFwd.z, 0);
     }
 
-    if (this.v2FarHorizon && this.v2ChunkManager && this.v2Palette) {
-      const ring2Radius = this.v2ChunkManager.getActiveRing2RadiusM();
-      const startPos = this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos;
-      this.v2FarHorizon.updateStreamCenter(startPos.x, startPos.z);
-      void this.v2FarHorizon.buildForCourse(spline, this.v2Palette, ring2Radius);
+    if (this.v2Furniture) {
+      this.v2Furniture.buildForCourse(
+        spline,
+        course,
+        this.v2ChunkManager?.isDemDatumCalibrated()
+          ? (x, z) => this.v2ChunkManager?.sampleCalibratedDemHeight(x, z) ?? null
+          : null
+      );
     }
   }
 
@@ -1401,6 +1506,7 @@ export class ThreeSceneRenderer {
     this.courseMeshes = buildCourseRoadMeshes(spline, course, theme, undefined, undefined, {
       qualityTier: this.graphicsPreset,
     });
+    this.courseMeshes.setV2AsphaltMode(this.worldEngineV2);
     this.bannerDistsM.length = 0;
     const markers = this.courseMeshes.archMarkers;
     for (let i = 0; i < markers.length; i++) {
@@ -1969,7 +2075,9 @@ export class ThreeSceneRenderer {
               this.camera.position.x,
               this.camera.position.z
             ),
-            safeAtmoDt
+            safeAtmoDt,
+            this.tmpCamFwd.x,
+            this.tmpCamFwd.z
           );
         }
         if (this.courseMeshes && this.courseMeshes.groundMesh.visible && this.v2ChunkManager.getStats().lod0Count > 0) {
@@ -2326,6 +2434,7 @@ export class ThreeSceneRenderer {
       chunks: this.v2ChunkManager?.getStats() ?? null,
       foliage: this.v2Foliage?.getStats() ?? null,
       grass: this.v2GrassRing?.getStats() ?? null,
+      elevationDiag: this.getV2ElevationDiagnostics(),
     };
   }
 
@@ -2682,8 +2791,8 @@ export class ThreeSceneRenderer {
 
   private applyResolution(): void {
     const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-    // Keep 2D name tags & HUD crisp across all graphics presets
-    const overlayDpr = Math.min(rawDpr, 2.0);
+    // Cap 2D overlay backing store at 1.25x DPR to reclaim Retina compositing overhead
+    const overlayDpr = Math.min(rawDpr, 1.25);
     this.overlayHud.resize(this.cssWidth, this.cssHeight, overlayDpr);
 
     if (!this.renderer) return;

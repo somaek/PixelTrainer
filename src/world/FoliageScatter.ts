@@ -189,42 +189,43 @@ export function getFoliagePresetCapacities(tier: GraphicsPresetTier): FoliagePre
     case 'low':
       return {
         densityScale: 0.55,
-        broadleafMax: 4000,
-        coniferMax: 4000,
-        shrubMax: 3500,
-        rockMax: 1500,
-        billboardMax: 6000,
-        farmPropMax: 32,
+        broadleafMax: 1600,
+        coniferMax: 2400,
+        shrubMax: 1800,
+        rockMax: 700,
+        billboardMax: 1600,
+        farmPropMax: 24,
       };
     case 'medium':
       return {
         densityScale: 0.8,
-        broadleafMax: 8500,
-        coniferMax: 8500,
-        shrubMax: 7500,
-        rockMax: 3000,
-        billboardMax: 12000,
-        farmPropMax: 48,
+        broadleafMax: 3000,
+        coniferMax: 4800,
+        shrubMax: 3200,
+        rockMax: 1100,
+        billboardMax: 2600,
+        farmPropMax: 36,
       };
     case 'high':
       return {
         densityScale: 1.0,
-        broadleafMax: 14000,
-        coniferMax: 14000,
-        shrubMax: 12000,
-        rockMax: 4500,
-        billboardMax: 18000,
-        farmPropMax: 64,
+        broadleafMax: 4500,
+        coniferMax: 7500,
+        shrubMax: 4500,
+        rockMax: 1600,
+        billboardMax: 3400,
+        farmPropMax: 48,
       };
     case 'ultra':
+      // Strict <= 26k total active instance budget (sum = 25,948)
       return {
         densityScale: 1.0,
-        broadleafMax: 18000,
-        coniferMax: 18000,
-        shrubMax: 15000,
-        rockMax: 5500,
-        billboardMax: 24000,
-        farmPropMax: 64,
+        broadleafMax: 5500,
+        coniferMax: 9000,
+        shrubMax: 5500,
+        rockMax: 2000,
+        billboardMax: 3900,
+        farmPropMax: 48,
       };
   }
 }
@@ -638,6 +639,36 @@ function applyRadialCanopyAO(
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 }
 
+/**
+ * Multiplies a rich vertical AO gradient (`minAo = 0.40` dark shaded trunk/base -> `1.0` sunlit tip)
+ * into vertex colors so dense roadside tree walls show strong silhouette depth.
+ */
+function applyVerticalBaseToTipAO(
+  geo: THREE.BufferGeometry,
+  minAo = 0.40,
+  maxAo = 1.0
+): void {
+  const pos = geo.getAttribute('position');
+  const col = geo.getAttribute('color');
+  if (!pos || !col) return;
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i);
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const spanY = Math.max(0.01, maxY - minY);
+  for (let i = 0; i < pos.count; i++) {
+    const hNorm = Math.max(0, Math.min(1, (pos.getY(i) - minY) / spanY));
+    // Smooth curve keeps lower trunk & understory dark while lifting crown tips
+    const ao = minAo + (maxAo - minAo) * Math.pow(hNorm, 0.72);
+    col.setXYZ(i, col.getX(i) * ao, col.getY(i) * ao, col.getZ(i) * ao);
+  }
+  col.needsUpdate = true;
+}
+
 // ---------------------------------------------------------------------------
 // Procedural Archetype Builders (4 primary + LOD 1 billboard + farm prop)
 // ---------------------------------------------------------------------------
@@ -697,7 +728,11 @@ function buildBroadleafTreeGeometry(): THREE.BufferGeometry {
   applyRadialCanopyAO(canopy, canopyCenter, 3.1, 0.6);
   parts.push({ geo: canopy, foliageMask: 1.0, baseShade: 1.0 });
 
-  return mergeFoliageParts(parts);
+  const merged = mergeFoliageParts(parts);
+  applyVerticalBaseToTipAO(merged, 0.40, 1.0);
+  // Scale to realistic ~10.5m base height (9.5m..16m with instance scale)
+  merged.scale(1.38, 1.38, 1.38);
+  return merged;
 }
 
 /**
@@ -745,7 +780,11 @@ function buildConiferTreeGeometry(): THREE.BufferGeometry {
   applyRadialCanopyAO(canopy, canopyCenter, 4.4, 0.56);
   parts.push({ geo: canopy, foliageMask: 1.0, baseShade: 1.0 });
 
-  return mergeFoliageParts(parts);
+  const merged = mergeFoliageParts(parts);
+  applyVerticalBaseToTipAO(merged, 0.40, 1.0);
+  // Scale to realistic ~13.2m base height (15m..26m on humid coastal routes with instance height scale)
+  merged.scale(1.35, 1.35, 1.35);
+  return merged;
 }
 
 /**
@@ -774,7 +813,8 @@ function buildShrubBushGeometry(): THREE.BufferGeometry {
 
   const merged = mergeFoliageParts(cards.map((g) => ({ geo: g, foliageMask: 1.0 })));
   applySphericalCanopyNormals(merged, center, 0.42);
-  applyRadialCanopyAO(merged, center, 1.05, 0.64);
+  applyRadialCanopyAO(merged, center, 1.05, 0.56);
+  applyVerticalBaseToTipAO(merged, 0.44, 1.0);
   return merged;
 }
 
@@ -830,8 +870,9 @@ function buildRockBoulderGeometry(): THREE.BufferGeometry {
  * 5. LOD 1 distant crossed-quad tree billboard (> 250 m), sharing GPU wind & biome tint.
  */
 function buildDistantBillboardGeometry(): THREE.BufferGeometry {
-  const w = 7.4;
-  const h = 9.4;
+  // Widen crown ~1.6x so ~45% fewer LOD 1 trees still read as continuous timber slopes
+  const w = 15.6;
+  const h = 14.0;
   const q1 = new THREE.PlaneGeometry(w, h, 1, 1);
   q1.translate(0, h * 0.48, 0);
 
@@ -844,6 +885,7 @@ function buildDistantBillboardGeometry(): THREE.BufferGeometry {
     { geo: q2, foliageMask: 1.0, baseShade: 0.96 },
   ]);
   applySphericalCanopyNormals(merged, new THREE.Vector3(0, h * 0.45, 0), 0.45);
+  applyVerticalBaseToTipAO(merged, 0.42, 1.0);
   return merged;
 }
 
@@ -942,26 +984,26 @@ export function applyPaletteToFoliageUniforms(
   palette: BiomePalette
 ): void {
   const aridity = palette.aridity;
-  // Brighten forest tint cleanly for sunlit leaf cards so canopies feel vibrant against terrain
+  // Deepen canopy greens so trees read as bold silhouettes rather than grey-olive specks
   uniforms.uBroadleafTint.value.setRGB(
-    Math.min(1, palette.forestTint.r * 1.48 + palette.grassTint.r * 0.25 + aridity * 0.08),
-    Math.min(1, palette.forestTint.g * 1.62 + palette.grassTint.g * 0.24),
-    Math.min(1, palette.forestTint.b * 1.38 + palette.grassTint.b * 0.15)
+    Math.min(1, palette.forestTint.r * 0.92 + palette.grassTint.r * 0.14 + aridity * 0.04),
+    Math.min(1, palette.forestTint.g * 1.12 + palette.grassTint.g * 0.16),
+    Math.min(1, palette.forestTint.b * 0.84 + palette.grassTint.b * 0.08)
   );
   uniforms.uConiferTint.value.setRGB(
-    Math.min(1, palette.forestTint.r * 1.18),
-    Math.min(1, palette.forestTint.g * 1.36),
-    Math.min(1, palette.forestTint.b * 1.32)
+    Math.min(1, palette.forestTint.r * 0.58),
+    Math.min(1, palette.forestTint.g * 0.84),
+    Math.min(1, palette.forestTint.b * 0.68)
   );
   uniforms.uShrubTint.value.setRGB(
-    Math.min(1, palette.grassTint.r * 1.05 + palette.forestTint.r * 0.35 + aridity * 0.1),
-    Math.min(1, palette.grassTint.g * 1.08 + palette.forestTint.g * 0.32),
-    Math.min(1, palette.grassTint.b * 0.96 + palette.forestTint.b * 0.25)
+    Math.min(1, palette.grassTint.r * 0.82 + palette.forestTint.r * 0.28 + aridity * 0.06),
+    Math.min(1, palette.grassTint.g * 0.96 + palette.forestTint.g * 0.26),
+    Math.min(1, palette.grassTint.b * 0.74 + palette.forestTint.b * 0.18)
   );
   uniforms.uRockTint.value.setRGB(
-    palette.rockTint.r * 1.12,
-    palette.rockTint.g * 1.12,
-    palette.rockTint.b * 1.12
+    palette.rockTint.r * 1.04,
+    palette.rockTint.g * 1.04,
+    palette.rockTint.b * 1.04
   );
   uniforms.uHazeColor.value.setRGB(palette.hazeColor.r, palette.hazeColor.g, palette.hazeColor.b);
   uniforms.uHazeAndBiome.value.w = aridity;
@@ -1042,7 +1084,7 @@ const FOLIAGE_FRAG_HAZE = /* glsl */ `
 
   float avgHeight = max(0.0, 0.5 * (vFoliageWorldPos.y + cameraPosition.y) - baseY);
   float heightScale = 0.42 + 0.58 * exp(-avgHeight / heightFalloff);
-  float effDist = max(0.0, dist - 140.0);
+  float effDist = max(0.0, dist - 300.0);
   float hazeFactor = clamp(1.0 - exp(-effDist * hazeDensity * heightScale), 0.0, uAtmoStyle.y);
 
   float luma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));

@@ -34,6 +34,16 @@ export function makeSatTileKey(z: number, x: number, y: number): string {
   return `sat/${z}/${x}/${y}`;
 }
 
+/**
+ * Rounds coordinates to 0.25-degree buckets (`climate/{latBucket}/{lonBucket}`)
+ * so nearby or repeat routes reuse cached Open-Meteo climate summaries offline.
+ */
+export function makeClimateCacheKey(lat: number, lon: number): string {
+  const latBucket = (Math.round(lat * 4) / 4).toFixed(2);
+  const lonBucket = (Math.round(lon * 4) / 4).toFixed(2);
+  return `climate/${latBucket}/${lonBucket}`;
+}
+
 export class TileCache {
   private readonly dbName: string;
   private readonly maxEntries: number;

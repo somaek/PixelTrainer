@@ -36,7 +36,7 @@ export const FAR_HORIZON_PAD_METERS = 100000;
 export const FAR_HORIZON_GRID_SEGMENTS = 160;
 export const FAR_HORIZON_DEPRESS_METERS = 85.0;
 export const FAR_HORIZON_TRANSITION_WIDTH_M = 2500.0;
-export const FAR_HORIZON_CACHE_KEY = 'world-engine-v2-far-horizon-v1';
+export const FAR_HORIZON_CACHE_KEY = 'world-engine-v2-far-horizon-v2';
 
 const TERRARIUM_URL_TEMPLATE =
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
@@ -121,6 +121,8 @@ const FAR_HORIZON_VERT_PARS = /* glsl */ `
 uniform vec2 uStreamCenter;
 uniform float uRing2Radius;
 varying vec3 vFhWorldPos;
+varying vec3 vFhWorldNormal;
+varying vec2 vFhUv;
 `;
 
 const FAR_HORIZON_VERT_BEGIN = /* glsl */ `
@@ -135,6 +137,8 @@ vec2 fhCamDelta = fhWorldRaw.xz - cameraPosition.xz;
 float fhCurvDrop = dot(fhCamDelta, fhCamDelta) / 14880000.0;
 transformed.y -= (fhInnerDrop + fhCurvDrop);
 vFhWorldPos = vec3(fhWorldRaw.x, fhWorldRaw.y - fhInnerDrop - fhCurvDrop, fhWorldRaw.z);
+vFhWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
+vFhUv = uv;
 `;
 
 const FAR_HORIZON_FRAG_PARS = /* glsl */ `
@@ -145,6 +149,36 @@ uniform vec3 uSunColor;
 uniform vec4 uHazeParams;
 uniform float uMieStrength;
 varying vec3 vFhWorldPos;
+varying vec3 vFhWorldNormal;
+varying vec2 vFhUv;
+`;
+
+const FAR_HORIZON_FRAG_NORMAL_MAPS = /* glsl */ `
+#include <normal_fragment_maps>
+#ifdef USE_MAP
+{
+  vec3 fhViewVec = vFhWorldPos - cameraPosition;
+  float fhDist = length(fhViewVec);
+  float fhHeightFalloff = max(60.0, uHazeParams.z);
+  float fhAvgHeight = max(0.0, 0.5 * (vFhWorldPos.y + cameraPosition.y) - uHazeParams.y);
+  float fhHeightScale = 0.42 + 0.58 * exp(-fhAvgHeight / fhHeightFalloff);
+  float fhEffDist = max(0.0, fhDist - 300.0);
+  float fhHaze = clamp(1.0 - exp(-fhEffDist * uHazeParams.x * fhHeightScale), 0.0, uHazeParams.w);
+  float fhReliefFade = (1.0 - fhHaze) * 0.9;
+  if (fhReliefFade > 0.04) {
+    float fhStep = 1.0 / 512.0;
+    vec3 fhLumaW = vec3(0.2126, 0.7152, 0.0722);
+    float sC = dot(texture2D(map, vFhUv, 1.5).rgb, fhLumaW);
+    float sX = dot(texture2D(map, vFhUv + vec2(fhStep, 0.0), 1.5).rgb, fhLumaW);
+    float sZ = dot(texture2D(map, vFhUv + vec2(0.0, fhStep), 1.5).rgb, fhLumaW);
+    vec3 geomN = normalize(vFhWorldNormal);
+    vec3 grad = vec3(sC - sX, 0.0, sC - sZ);
+    vec3 tangGrad = grad - dot(grad, geomN) * geomN;
+    vec3 perturbedWorldN = normalize(geomN + tangGrad * (1.75 * fhReliefFade));
+    normal = normalize(mat3(viewMatrix) * perturbedWorldN);
+  }
+}
+#endif
 `;
 
 const FAR_HORIZON_FRAG_HAZE = /* glsl */ `
@@ -160,7 +194,7 @@ const FAR_HORIZON_FRAG_HAZE = /* glsl */ `
 
   float avgHeight = max(0.0, 0.5 * (vFhWorldPos.y + cameraPosition.y) - baseY);
   float heightScale = 0.42 + 0.58 * exp(-avgHeight / heightFalloff);
-  float effDist = max(0.0, dist - 140.0);
+  float effDist = max(0.0, dist - 300.0);
   float hazeFactor = clamp(1.0 - exp(-effDist * hazeDensity * heightScale), 0.0, uHazeParams.w);
 
   float luma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
@@ -218,7 +252,7 @@ async function decodeImageFromArrayBuffer(buf: ArrayBuffer): Promise<ImageBitmap
   }
 }
 
-async function fetchAndDecodeTerrariumTile(coord: TileCoord): Promise<Float32Array | null> {
+export async function fetchAndDecodeTerrariumTile(coord: TileCoord): Promise<Float32Array | null> {
   const key = makeDemTileKey(coord.z, coord.x, coord.y);
   let buf = await sharedTileCache.get(key);
   if (!buf) {
@@ -274,7 +308,7 @@ async function fetchAndDecodeEsriSatTile(coord: TileCoord): Promise<ImageBitmap 
   return decodeImageFromArrayBuffer(buf);
 }
 
-function sampleTerrariumGridBilinear(
+export function sampleTerrariumGridBilinear(
   tiles: ReadonlyMap<string, Float32Array>,
   lat: number,
   lon: number,
@@ -389,7 +423,8 @@ export class FarHorizonLayer {
   public async buildForCourse(
     spline: CourseSpline3D,
     palette: BiomePalette,
-    ring2RadiusM: number
+    ring2RadiusM: number,
+    demDatumOffsetM = 0
   ): Promise<void> {
     if (this.disposed) return;
     const token = ++this.buildToken;
@@ -475,7 +510,7 @@ export class FarHorizonLayer {
           const geo = localXZToLatLon(wx, wz, spline.originLat, spline.originLon, cosRefLat);
           const demElev = sampleTerrariumGridBilinear(demMap, geo.lat, geo.lon, demZoom);
           if (demElev !== null) {
-            localY = demElev - spline.baseElevationM;
+            localY = demElev + demDatumOffsetM - spline.baseElevationM;
           }
         }
 
@@ -603,6 +638,7 @@ export class FarHorizonLayer {
 
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', FAR_HORIZON_FRAG_PARS)
+        .replace('#include <normal_fragment_maps>', FAR_HORIZON_FRAG_NORMAL_MAPS)
         .replace('#include <opaque_fragment>', FAR_HORIZON_FRAG_HAZE);
     };
 

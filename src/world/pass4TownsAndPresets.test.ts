@@ -427,7 +427,7 @@ test('WorldEngineV2 presets match Low, Medium, High, and Ultra budgets', () => {
   assert.equal(med.buildingsMaxLod, 1);
 
   const high = getWorldEngineV2PresetConfig('high');
-  assert.equal(high.maxPixelRatio, 2.0);
+  assert.equal(high.maxPixelRatio, 1.5);
   assert.equal(high.shadowMapSize, 2048);
   assert.equal(high.vistaKm, 15);
   assert.equal(high.ring2Enabled, true);
@@ -439,6 +439,6 @@ test('WorldEngineV2 presets match Low, Medium, High, and Ultra budgets', () => {
 
   assert.equal(computeV2PresetPixelRatio('low', 2.0), 1.0);
   assert.equal(computeV2PresetPixelRatio('medium', 2.0), 1.5);
-  assert.equal(computeV2PresetPixelRatio('high', 2.0), 2.0);
+  assert.equal(computeV2PresetPixelRatio('high', 2.0), 1.5);
   assert.equal(computeV2PresetPixelRatio('high', 1.25), 1.25);
 });

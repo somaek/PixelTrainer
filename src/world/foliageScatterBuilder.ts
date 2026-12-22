@@ -29,6 +29,7 @@ import {
   SPLAT_TEXTURE_SIZE,
   type ChunkFoliageBuffers,
   type ChunkLod,
+  type RoadSegment2D,
 } from './terrainTypes.ts';
 
 export interface ScatterChunkFoliageParams {
@@ -47,13 +48,21 @@ export interface ScatterChunkFoliageParams {
   controlRg: Uint8Array;
   /** Regional biome aridity (`0` = wet/lush, `1` = arid/scrub). */
   biomeAridity: number;
+  /** Optional climate-driven fraction of trees that spawn as conifers (`0..1`). */
+  coniferRatio?: number;
+  /** Optional climate-driven tree height multiplier (`~0.78..1.60`). */
+  treeHeightScale?: number;
+  /** Optional climate-driven forest density multiplier (`~0.42..1.35`). */
+  forestDensityScale?: number;
   /** Preset density multiplier (`~0.35..1.15`). */
   densityScale: number;
+  /** Optional chunk-local/near road segments for exact 5m-70m corridor & setback math. */
+  roadSegments?: readonly RoadSegment2D[];
   /** Optional deterministic chunk seed offset (defaults to 0). */
   seedOffset?: number;
 }
 
-const MAX_SLOPE_DEG = 42.0;
+const MAX_SLOPE_DEG = 48.0;
 const COS_MAX_SLOPE = Math.cos((MAX_SLOPE_DEG * Math.PI) / 180);
 const WATER_REJECT_THRESHOLD = 0.02;
 const ROAD_REJECT_THRESHOLD = 0.85;
@@ -232,6 +241,50 @@ function sampleHeightAndSlopeCos(
   return { y, cosSlope };
 }
 
+const FOREST_SETBACK_M = 4.5;
+const FOREST_GUARDRAIL_SETBACK_M = 5.8;
+const CORRIDOR_NEAR_M = 5.0;
+const CORRIDOR_FAR_M = 70.0;
+const DISTANT_THIN_START_M = 80.0;
+const DISTANT_TREE_KEEP_FACTOR = 0.55; // ~45% fewer distant trees
+
+/** Computes minimum distance outside road edge (`dist - halfWidth`) and guardrail flag. */
+function sampleRoadEdgeClearance(
+  wx: number,
+  wz: number,
+  roadSegments: readonly RoadSegment2D[] | undefined
+): { clearanceM: number; hasGuardrail: boolean } {
+  if (!roadSegments || roadSegments.length === 0) {
+    return { clearanceM: Infinity, hasGuardrail: false };
+  }
+  let bestClearance = Infinity;
+  let hasGuardrail = false;
+  for (let i = 0; i < roadSegments.length; i++) {
+    const s = roadSegments[i];
+    const dx = s.x1 - s.x0;
+    const dz = s.z1 - s.z0;
+    const lenSq = dx * dx + dz * dz;
+    let t = 0;
+    if (lenSq > 1e-6) {
+      t = ((wx - s.x0) * dx + (wz - s.z0) * dz) / lenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+    }
+    const px = s.x0 + dx * t;
+    const pz = s.z0 + dz * t;
+    const dist = Math.hypot(wx - px, wz - pz);
+    const clearance = dist - s.halfWidth;
+    if (clearance < bestClearance) {
+      bestClearance = clearance;
+      // Right-handed +Y up: right = (-dz, dx)
+      const sideDot = (wx - px) * -dz + (wz - pz) * dx;
+      hasGuardrail =
+        sideDot >= 0 ? Boolean(s.hasRightRetainingWall) : Boolean(s.hasLeftRetainingWall);
+    }
+  }
+  return { clearanceM: bestClearance, hasGuardrail };
+}
+
 /**
  * Generates deterministic, ecologically-valid foliage and boulder instance arrays for a chunk.
  * Runs in the Web Worker with zero Three.js/DOM dependencies.
@@ -247,6 +300,7 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
     baseElevationM,
     splatRgba,
     controlRg,
+    roadSegments,
   } = params;
 
   if (lod === 2 || sizeM <= 0) {
@@ -263,20 +317,40 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
     0.2,
     1.5
   );
+  const forestDensityScale = clamp(
+    Number.isFinite(params.forestDensityScale) ? params.forestDensityScale! : 1.0,
+    0.35,
+    1.45
+  );
+  const treeHeightScale = clamp(
+    Number.isFinite(params.treeHeightScale) ? params.treeHeightScale! : 1.0,
+    0.72,
+    1.65
+  );
+  const explicitConiferRatio =
+    typeof params.coniferRatio === 'number' && Number.isFinite(params.coniferRatio)
+      ? clamp(params.coniferRatio, 0.05, 0.95)
+      : null;
   const seedOffset = params.seedOffset ?? 0;
+  const hasRoadGeometry = Boolean(roadSegments && roadSegments.length > 0);
 
-  // Aridity-driven ecological shift (wet Flanders/Alps -> arid Spain/Colorado)
-  const treeAridityFactor = clamp(1.0 - aridity * 0.88, 0.08, 1.0);
+  // Aridity-driven ecological shift (wet coastal/conifer -> arid Spain/Colorado)
+  const treeAridityFactor = clamp(1.0 - aridity * 0.94, 0.05, 1.0);
   const scrubAridityFactor = 0.72 + aridity * 1.15;
   const rockAridityFactor = 0.32 + aridity * 1.9;
 
-  // LOD 0: dense hero forests, busy roadside shrubs, boulders
-  // LOD 1: sparser distant forest trees for crossed-quad billboards + large arid outcrops
-  const gridStepM = lod === 0 ? 10.5 : 24.0;
-  const maxBroadleaf = lod === 0 ? Math.round(750 * densityScale) : Math.round(420 * densityScale);
-  const maxConifer = lod === 0 ? Math.round(750 * densityScale) : Math.round(420 * densityScale);
+  // LOD 0: tighter roadside conifer curtain, leaner distant slopes (<= 26k Ultra budget)
+  // LOD 1: ~45% sparser distant forest trees paired with wider billboards
+  const gridStepM = lod === 0 ? 10.0 : 32.0;
+  const maxBroadleaf = lod === 0 ? Math.round(680 * densityScale) : Math.round(180 * densityScale);
+  const maxConifer = lod === 0 ? Math.round(760 * densityScale) : Math.round(210 * densityScale);
+  const maxTotalTrees = lod === 0 ? Math.round(860 * densityScale) : Math.round(260 * densityScale);
+  // Reserve at least 55% of a road chunk's tree cap for the near 5m-70m forest corridor
+  const maxDistantTrees = hasRoadGeometry ? Math.round(maxTotalTrees * 0.45) : maxTotalTrees;
   const maxShrub = lod === 0 ? Math.round(680 * densityScale) : 0;
-  const maxRock = lod === 0 ? Math.round(240 * densityScale) : Math.round(60 * densityScale);
+  const maxRock = lod === 0 ? Math.round(160 * densityScale) : Math.round(35 * densityScale);
+  let totalTreesPlaced = 0;
+  let distantTreesPlaced = 0;
 
   const broadleaf: number[] = [];
   const conifer: number[] = [];
@@ -368,6 +442,19 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
       const rotRoll = hash2D(cx, cz, 71 + seedOffset);
       const tintRoll = hash2D(cx, cz, 89 + seedOffset);
 
+      const roadEdge = hasRoadGeometry
+        ? sampleRoadEdgeClearance(wx, wz, roadSegments)
+        : { clearanceM: Infinity, hasGuardrail: false };
+      const isForestedZone = splat.forest > 0.35;
+      const forestSetbackM = roadEdge.hasGuardrail ? FOREST_GUARDRAIL_SETBACK_M : FOREST_SETBACK_M;
+      const inForestCorridor =
+        lod === 0 &&
+        hasRoadGeometry &&
+        roadEdge.clearanceM >= CORRIDOR_NEAR_M &&
+        roadEdge.clearanceM <= CORRIDOR_FAR_M;
+      const isDistantTreeZone =
+        lod === 1 || (hasRoadGeometry && roadEdge.clearanceM > DISTANT_THIN_START_M);
+
       // Compute biome-driven probabilities
       let treeProb = 0;
       let shrubProb = 0;
@@ -380,20 +467,37 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
         shrubProb = isFarmlandBorder ? 0.42 * densityScale : 0;
         rockProb = 0;
       } else {
-        // Forest + meadow/grassland tree probability modulated by aridity & coherent grove patches
-        const groveNoise = valueNoise2D(wx, wz, 0.0085, 131);
-        const meadowGrove = groveNoise > 0.62 ? (groveNoise - 0.62) / 0.38 : 0;
+        // Forest + unmapped grass/mountain tree probability modulated by aridity & coherent grove patches
+        const groveNoise = valueNoise2D(wx, wz, 0.0068, 131);
+        const meadowGrove = groveNoise > 0.36 ? (groveNoise - 0.36) / 0.64 : 0;
         const rawTreeBase =
-          splat.forest * (lod === 0 ? 0.72 : 0.62) +
-          splat.grass * (lod === 0 ? 0.045 + meadowGrove * 0.24 : 0.035 + meadowGrove * 0.18);
-        treeProb = rawTreeBase * treeAridityFactor * densityScale;
+          splat.forest * (lod === 0 ? 0.80 : 0.62) +
+          splat.grass * (lod === 0 ? 0.16 + meadowGrove * 0.40 : 0.12 + meadowGrove * 0.28);
+        treeProb = rawTreeBase * treeAridityFactor * forestDensityScale * densityScale;
 
-        // Keep wide tree trunks safely back from immediate road asphalt edge
-        if (ctrl.roadMask > TREE_ROAD_REJECT_THRESHOLD || ctrl.roadHaloMax > ROAD_REJECT_THRESHOLD) {
+        // Reallocate instance budget: boost 5m-70m corridor (1.8x-2.2x in forest), thin >80m (~45% fewer)
+        if (inForestCorridor && splat.forest > 0.40) {
+          treeProb = Math.min(0.92, treeProb * 1.95);
+        } else if (isDistantTreeZone) {
+          treeProb *= DISTANT_TREE_KEEP_FACTOR;
+        }
+
+        // Tightened forested highway setback: allow tall conifers up to +4.5m (+5.8m on guardrail sides),
+        // and hard-reject any tree closer than that setback when road geometry is present.
+        if (isForestedZone && hasRoadGeometry && roadEdge.clearanceM < forestSetbackM) {
+          treeProb = 0;
+        }
+        const allowForestedCloseEdge =
+          isForestedZone && hasRoadGeometry && roadEdge.clearanceM >= forestSetbackM;
+        if (!allowForestedCloseEdge) {
+          if (ctrl.roadMask > TREE_ROAD_REJECT_THRESHOLD || ctrl.roadHaloMax > ROAD_REJECT_THRESHOLD) {
+            treeProb = 0;
+          }
+        } else if (ctrl.roadMask > ROAD_REJECT_THRESHOLD) {
           treeProb = 0;
         }
 
-        // Base shrub/bush probability
+        // Base shrub/bush probability (open forest keeps aridShrubs > wetShrubs)
         const rawShrubBase =
           splat.forest * 0.18 +
           splat.grass * (0.095 + aridity * 0.12) +
@@ -403,6 +507,10 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
         // Hard Rule 2: Busy roadside band boosts shrub/bush/wildflower probability by 2.5x
         if (isRoadsideBand) {
           shrubProb = Math.min(0.88, shrubProb * ROADSIDE_SHRUB_BOOST + 0.16 * densityScale);
+        }
+        // Dense understory brush/ferns inside the 5m-70m forested road corridor
+        if (inForestCorridor && splat.forest > 0.40) {
+          shrubProb = Math.min(0.90, shrubProb * 1.85 + 0.12 * densityScale);
         }
 
         // Boulders favor steeper slopes (> 15 deg), rocky cuts, and arid biomes
@@ -421,22 +529,64 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
       const pRock = rockProb * probScale;
 
       if (roll < pTree) {
-        // Choose conifer vs broadleaf from altitude + aridity + coherent species patch noise
+        // Choose conifer vs broadleaf from climate profile + altitude + coherent species patch noise
         const worldElevM = baseElevationM + y;
         const altConiferBias = clamp((worldElevM - 550) / 950, 0, 0.72);
         const speciesNoise = valueNoise2D(wx, wz, 0.005, 197);
-        const coniferThreshold = clamp(0.24 + altConiferBias - aridity * 0.14, 0.12, 0.85);
+        const coniferThreshold =
+          explicitConiferRatio !== null
+            ? clamp(explicitConiferRatio + altConiferBias * 0.25, 0.10, 0.92)
+            : clamp(0.24 + altConiferBias - aridity * 0.14, 0.12, 0.85);
         const isConifer = speciesNoise < coniferThreshold;
 
-        const scale = (0.78 + scaleRoll * 0.56) * (1.0 - aridity * 0.18);
-        const rotY = rotRoll * TWO_PI;
-        if (isConifer) {
-          pushInstance(conifer, maxConifer, wx, y - 0.14, wz, scale, rotY, tintRoll);
-        } else {
-          pushInstance(broadleaf, maxBroadleaf, wx, y - 0.14, wz, scale, rotY, tintRoll);
+        // Tall 15-26m humid conifers (13.2m base * 1.35..1.60 height scale); wider distant silhouettes
+        const canPlaceTree =
+          totalTreesPlaced < maxTotalTrees &&
+          (!isDistantTreeZone || distantTreesPlaced < maxDistantTrees);
+        if (canPlaceTree) {
+          const distantBoost = isDistantTreeZone ? 1.24 + scaleRoll * 0.18 : 1.0;
+          const baseScale = (0.86 + scaleRoll * 0.46) * treeHeightScale * distantBoost;
+          const rotY = rotRoll * TWO_PI;
+          let placed = false;
+          if (isConifer) {
+            placed = pushInstance(conifer, maxConifer, wx, y - 0.16, wz, baseScale, rotY, tintRoll);
+            // Mix 1.4-3.2m understory fern/brush right at the base of corridor conifers
+            if (
+              placed &&
+              lod === 0 &&
+              inForestCorridor &&
+              splat.forest > 0.40 &&
+              shrub.length / 6 < maxShrub &&
+              hash2D(cx, cz, 409 + seedOffset) < 0.65
+            ) {
+              const ang = hash2D(cx, cz, 419 + seedOffset) * TWO_PI;
+              const dist = 1.6 + hash2D(cx, cz, 431 + seedOffset) * 2.2;
+              const fx = wx + Math.cos(ang) * dist;
+              const fz = wz + Math.sin(ang) * dist;
+              if (fx >= minX && fx < minX + sizeM && fz >= minZ && fz < minZ + sizeM) {
+                const fu = (fx - minX) / sizeM;
+                const fv = (fz - minZ) / sizeM;
+                const fCtrl = sampleControlWithHalo(controlRg, fu, fv);
+                if (fCtrl.waterMask <= WATER_REJECT_THRESHOLD && fCtrl.roadMask <= ROAD_REJECT_THRESHOLD) {
+                  const fScale = 1.25 + hash2D(cx, cz, 443 + seedOffset) * 1.55; // ~1.4-3.2m
+                  pushInstance(shrub, maxShrub, fx, y - 0.08, fz, fScale, ang, 0.35 + tintRoll * 0.45);
+                }
+              }
+            }
+          } else {
+            placed = pushInstance(broadleaf, maxBroadleaf, wx, y - 0.16, wz, baseScale, rotY, tintRoll);
+          }
+          if (placed) {
+            totalTreesPlaced++;
+            if (isDistantTreeZone) distantTreesPlaced++;
+          }
         }
       } else if (lod === 0 && roll < pTree + pShrub) {
-        const roadsideBoostScale = isRoadsideBand ? 0.82 + scaleRoll * 0.55 : 0.72 + scaleRoll * 0.52;
+        // 1.1..2.6x on ~1.1m base shrub -> lush 1.4..3.2m roadside bushes/ferns
+        const roadsideBoostScale =
+          isRoadsideBand || (inForestCorridor && splat.forest > 0.40)
+            ? 1.22 + scaleRoll * 1.38
+            : 0.92 + scaleRoll * 0.78;
         // Encode slight wildflower tint richness in upper range [0.55..1.0] for roadside shrubs
         const tint = isRoadsideBand ? 0.45 + tintRoll * 0.55 : tintRoll * 0.65;
         pushInstance(
@@ -478,7 +628,7 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
             if (sSplat.urban <= URBAN_REJECT_THRESHOLD && sSplat.farmland <= OPEN_FARMLAND_THRESHOLD) {
               const sElev = sampleHeightAndSlopeCos(padHeights, segments, sizeM, su, sv);
               if (Number.isFinite(sElev.y) && sElev.cosSlope >= COS_MAX_SLOPE) {
-                const sScale = 0.68 + hash2D(cx, cz, 251 + kSalt + seedOffset) * 0.58;
+                const sScale = 1.15 + hash2D(cx, cz, 251 + kSalt + seedOffset) * 1.15;
                 const sRot = hash2D(cx, cz, 263 + kSalt + seedOffset) * TWO_PI;
                 const sTint = 0.5 + hash2D(cx, cz, 277 + kSalt + seedOffset) * 0.5;
                 pushInstance(shrub, maxShrub, sx, sElev.y - 0.08, sz, sScale, sRot, sTint);

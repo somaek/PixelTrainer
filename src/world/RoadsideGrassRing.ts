@@ -41,12 +41,12 @@ export interface GrassRingPresetConfig {
 export function getGrassRingPresetConfig(tier: GraphicsPresetTier): GrassRingPresetConfig {
   switch (tier) {
     case 'low':
-      return { count: 4000, boxSizeM: 90, halfExtentM: 45 };
+      return { count: 4000, boxSizeM: 96, halfExtentM: 48 };
     case 'medium':
-      return { count: 9000, boxSizeM: 105, halfExtentM: 52.5 };
+      return { count: 9000, boxSizeM: 120, halfExtentM: 60 };
     case 'high':
     case 'ultra':
-      return { count: 16000, boxSizeM: 110, halfExtentM: 55 };
+      return { count: 16000, boxSizeM: 140, halfExtentM: 70 };
   }
 }
 
@@ -59,21 +59,24 @@ function hash1D(i: number, salt: number): number {
 }
 
 /**
- * Builds a single crossed 3-blade grass tuft geometry (9 triangles total) with `uv.y`
- * encoding height along the blade (`0.0` at ground root -> `1.0` at pointed tip).
+ * Builds a slender crossed 4-blade grass tuft geometry (12 triangles total, 0.19-0.38m tall)
+ * with `uv.y` encoding height along the blade (`0.0` at ground root -> `1.0` at pointed tip).
  */
 function buildCrossedGrassTuftGeometry(): THREE.BufferGeometry {
-  const bladeCount = 3;
+  const bladeCount = 5;
   // Each blade: 5 vertices (bottom-L, bottom-R, mid-L, mid-R, tip) -> 3 triangles (9 indices)
   const positions = new Float32Array(bladeCount * 5 * 3);
   const normals = new Float32Array(bladeCount * 5 * 3);
   const uvs = new Float32Array(bladeCount * 5 * 2);
   const indices = new Uint16Array(bladeCount * 9);
 
+  // Splayed, gently arched natural roadside weed/grass clump (varied heights & outward curves)
   const bladeSpecs = [
-    { angle: 0.0, height: 0.56, halfW: 0.088, lean: 0.12, offsetX: 0.0, offsetZ: 0.0 },
-    { angle: Math.PI / 3, height: 0.48, halfW: 0.078, lean: 0.15, offsetX: 0.06, offsetZ: -0.04 },
-    { angle: (Math.PI * 2) / 3, height: 0.62, halfW: 0.084, lean: 0.13, offsetX: -0.06, offsetZ: 0.05 },
+    { angle: 0.14, height: 0.28, halfW: 0.044, lean: 0.19, offsetX: -0.02, offsetZ: 0.01 },
+    { angle: 1.38, height: 0.20, halfW: 0.038, lean: 0.16, offsetX: 0.05, offsetZ: -0.03 },
+    { angle: 2.62, height: 0.31, halfW: 0.046, lean: 0.22, offsetX: -0.05, offsetZ: 0.04 },
+    { angle: 3.91, height: 0.16, halfW: 0.035, lean: 0.15, offsetX: 0.04, offsetZ: 0.05 },
+    { angle: 5.12, height: 0.24, halfW: 0.041, lean: 0.20, offsetX: 0.01, offsetZ: -0.05 },
   ];
 
   let vPtr = 0;
@@ -83,7 +86,7 @@ function buildCrossedGrassTuftGeometry(): THREE.BufferGeometry {
     const spec = bladeSpecs[b];
     const cosA = Math.cos(spec.angle);
     const sinA = Math.sin(spec.angle);
-    // Blade tangent (width axis) and perpendicular lean direction
+    // Blade tangent (width axis) and outward splay/arch direction
     const tx = cosA;
     const tz = sinA;
     const lx = -sinA;
@@ -91,18 +94,18 @@ function buildCrossedGrassTuftGeometry(): THREE.BufferGeometry {
 
     const baseVert = vPtr;
     const w0 = spec.halfW;
-    const w1 = spec.halfW * 0.62;
-    const y1 = spec.height * 0.54;
-    const y2 = spec.height;
-    const lean1 = spec.lean * 0.35;
-    const lean2 = spec.lean;
+    const w1 = spec.halfW * 0.60;
+    const y1 = spec.height * 0.56;
+    const y2 = spec.height * 0.88;
+    const lean1 = spec.lean * 0.44;
+    const lean2 = spec.lean * 1.12;
 
     const verts: Array<[number, number, number, number, number]> = [
       // [x, y, z, u, v]
       [spec.offsetX - tx * w0, 0, spec.offsetZ - tz * w0, 0, 0],
       [spec.offsetX + tx * w0, 0, spec.offsetZ + tz * w0, 1, 0],
-      [spec.offsetX - tx * w1 + lx * lean1, y1, spec.offsetZ - tz * w1 + lz * lean1, 0.15, 0.54],
-      [spec.offsetX + tx * w1 + lx * lean1, y1, spec.offsetZ + tz * w1 + lz * lean1, 0.85, 0.54],
+      [spec.offsetX - tx * w1 + lx * lean1, y1, spec.offsetZ - tz * w1 + lz * lean1, 0.18, 0.54],
+      [spec.offsetX + tx * w1 + lx * lean1, y1, spec.offsetZ + tz * w1 + lz * lean1, 0.82, 0.54],
       [spec.offsetX + lx * lean2, y2, spec.offsetZ + lz * lean2, 0.5, 1.0],
     ];
 
@@ -112,10 +115,9 @@ function buildCrossedGrassTuftGeometry(): THREE.BufferGeometry {
       positions[vPtr * 3 + 1] = vy;
       positions[vPtr * 3 + 2] = vz;
 
-      // Soft upward-biased normal so grass blends smoothly with terrain lighting
-      const nx = lx * 0.25;
+      const nx = lx * 0.28;
       const ny = 0.94;
-      const nz = lz * 0.25;
+      const nz = lz * 0.28;
       const nLen = Math.hypot(nx, ny, nz);
       normals[vPtr * 3] = nx / nLen;
       normals[vPtr * 3 + 1] = ny / nLen;
@@ -232,6 +234,7 @@ function createDummyControlTexture(): THREE.DataTexture {
 
 export interface GrassRingSharedUniforms {
   uCameraPos: { value: THREE.Vector3 };
+  uGrassCenterXZ: { value: THREE.Vector2 };
   uTime: { value: number };
   uHalfExtent: { value: number };
   uChunkBounds: { value: THREE.Vector4[] };
@@ -240,6 +243,7 @@ export interface GrassRingSharedUniforms {
   uControlMaps: { value: THREE.DataTexture[] };
   uGrassBaseTint: { value: THREE.Color };
   uGrassTipTint: { value: THREE.Color };
+  uForestTint: { value: THREE.Color };
   uFarmTint: { value: THREE.Color };
   uHazeColor: { value: THREE.Color };
   uSunDir: { value: THREE.Vector3 };
@@ -255,6 +259,7 @@ const GRASS_VERT_PARS = /* glsl */ `
 attribute vec3 aBaseOffset;
 
 uniform vec3 uCameraPos;
+uniform vec2 uGrassCenterXZ;
 uniform float uTime;
 uniform float uHalfExtent;
 uniform vec4 uChunkBounds[4];
@@ -266,122 +271,157 @@ uniform vec4 uHazeAndBiome;
 varying float vGrassHeightFrac;
 varying float vGrassSeed;
 varying float vGrassFarmWeight;
+varying float vGrassForestWeight;
 varying vec3 vGrassWorldPos;
+`;
+
+const GRASS_VERT_BEGIN_NORMAL = /* glsl */ `
+vec3 grassTerrainNormal = vec3(0.0, 1.0, 0.0);
+vec3 grassWorldCenter = vec3(0.0);
+bool grassHasChunk = false;
+float grassGroundY = 0.0;
+vec4 grassSplatVal = vec4(1.0, 0.0, 0.0, 0.0);
+vec2 grassCtrlVal = vec2(0.0, 0.0);
+vec2 grassRelXZ = vec2(0.0);
+vec2 grassWorldXZ = vec2(0.0);
+{
+  float boxSize = uHalfExtent * 2.0;
+  // Forward-biased toroidal wrap anchored in world space so blades never slide with the camera
+  grassRelXZ = mod(aBaseOffset.xy - uGrassCenterXZ + uHalfExtent, boxSize) - uHalfExtent;
+  grassWorldXZ = uGrassCenterXZ + grassRelXZ;
+  float hStepUv = 1.0 / 64.0;
+
+  // Constant-index unrolled lookups across 4 surrounding LOD 0 chunks with 3-tap heightmap normals
+  if (!grassHasChunk && uChunkBounds[0].w > 0.5) {
+    vec2 cuv = (grassWorldXZ - uChunkBounds[0].xy) / uChunkBounds[0].z;
+    if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
+      vec2 huv = (cuv * 63.0 + 0.5) / 64.0;
+      vec2 muv = (cuv * 255.0 + 0.5) / 256.0;
+      float hC = texture2D(uHeightMaps[0], huv).r;
+      float hX = texture2D(uHeightMaps[0], vec2(min(huv.x + hStepUv, 63.5 / 64.0), huv.y)).r;
+      float hZ = texture2D(uHeightMaps[0], vec2(huv.x, min(huv.y + hStepUv, 63.5 / 64.0))).r;
+      float stepM = uChunkBounds[0].z / 63.0;
+      grassTerrainNormal = normalize(vec3((hC - hX) / stepM, 1.0, (hC - hZ) / stepM));
+      grassGroundY = hC;
+      grassSplatVal = texture2D(uSplatMaps[0], muv);
+      grassCtrlVal = texture2D(uControlMaps[0], muv).rg;
+      grassHasChunk = true;
+    }
+  }
+  if (!grassHasChunk && uChunkBounds[1].w > 0.5) {
+    vec2 cuv = (grassWorldXZ - uChunkBounds[1].xy) / uChunkBounds[1].z;
+    if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
+      vec2 huv = (cuv * 63.0 + 0.5) / 64.0;
+      vec2 muv = (cuv * 255.0 + 0.5) / 256.0;
+      float hC = texture2D(uHeightMaps[1], huv).r;
+      float hX = texture2D(uHeightMaps[1], vec2(min(huv.x + hStepUv, 63.5 / 64.0), huv.y)).r;
+      float hZ = texture2D(uHeightMaps[1], vec2(huv.x, min(huv.y + hStepUv, 63.5 / 64.0))).r;
+      float stepM = uChunkBounds[1].z / 63.0;
+      grassTerrainNormal = normalize(vec3((hC - hX) / stepM, 1.0, (hC - hZ) / stepM));
+      grassGroundY = hC;
+      grassSplatVal = texture2D(uSplatMaps[1], muv);
+      grassCtrlVal = texture2D(uControlMaps[1], muv).rg;
+      grassHasChunk = true;
+    }
+  }
+  if (!grassHasChunk && uChunkBounds[2].w > 0.5) {
+    vec2 cuv = (grassWorldXZ - uChunkBounds[2].xy) / uChunkBounds[2].z;
+    if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
+      vec2 huv = (cuv * 63.0 + 0.5) / 64.0;
+      vec2 muv = (cuv * 255.0 + 0.5) / 256.0;
+      float hC = texture2D(uHeightMaps[2], huv).r;
+      float hX = texture2D(uHeightMaps[2], vec2(min(huv.x + hStepUv, 63.5 / 64.0), huv.y)).r;
+      float hZ = texture2D(uHeightMaps[2], vec2(huv.x, min(huv.y + hStepUv, 63.5 / 64.0))).r;
+      float stepM = uChunkBounds[2].z / 63.0;
+      grassTerrainNormal = normalize(vec3((hC - hX) / stepM, 1.0, (hC - hZ) / stepM));
+      grassGroundY = hC;
+      grassSplatVal = texture2D(uSplatMaps[2], muv);
+      grassCtrlVal = texture2D(uControlMaps[2], muv).rg;
+      grassHasChunk = true;
+    }
+  }
+  if (!grassHasChunk && uChunkBounds[3].w > 0.5) {
+    vec2 cuv = (grassWorldXZ - uChunkBounds[3].xy) / uChunkBounds[3].z;
+    if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
+      vec2 huv = (cuv * 63.0 + 0.5) / 64.0;
+      vec2 muv = (cuv * 255.0 + 0.5) / 256.0;
+      float hC = texture2D(uHeightMaps[3], huv).r;
+      float hX = texture2D(uHeightMaps[3], vec2(min(huv.x + hStepUv, 63.5 / 64.0), huv.y)).r;
+      float hZ = texture2D(uHeightMaps[3], vec2(huv.x, min(huv.y + hStepUv, 63.5 / 64.0))).r;
+      float stepM = uChunkBounds[3].z / 63.0;
+      grassTerrainNormal = normalize(vec3((hC - hX) / stepM, 1.0, (hC - hZ) / stepM));
+      grassGroundY = hC;
+      grassSplatVal = texture2D(uSplatMaps[3], muv);
+      grassCtrlVal = texture2D(uControlMaps[3], muv).rg;
+      grassHasChunk = true;
+    }
+  }
+}
+#include <beginnormal_vertex>
+// Blend blade normal 72% toward terrain normal with slight sky bias so blades never go pitch black
+objectNormal = normalize(mix(objectNormal, grassTerrainNormal, 0.72) + vec3(0.0, 0.15, 0.0));
 `;
 
 const GRASS_VERT_BEGIN = /* glsl */ `
 #include <begin_vertex>
-vec3 grassWorldCenter = vec3(0.0);
 {
-  float boxSize = uHalfExtent * 2.0;
-  // Toroidal modulo-wrap anchored in world space so blades never slide with the camera
-  vec2 relXZ = mod(aBaseOffset.xy - uCameraPos.xz + uHalfExtent, boxSize) - uHalfExtent;
-  vec2 worldXZ = uCameraPos.xz + relXZ;
-
-  bool hasChunk = false;
-  float groundY = 0.0;
-  vec4 splatVal = vec4(1.0, 0.0, 0.0, 0.0);
-  vec2 ctrlVal = vec2(0.0, 0.0);
-
-  // Constant-index unrolled lookups across 4 surrounding LOD 0 chunks (strict WebGL2 spec compliant)
-  if (!hasChunk && uChunkBounds[0].w > 0.5) {
-    vec2 cuv = (worldXZ - uChunkBounds[0].xy) / uChunkBounds[0].z;
-    if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
-      vec2 huv = (cuv * 63.0 + 0.5) / 64.0;
-      vec2 muv = (cuv * 255.0 + 0.5) / 256.0;
-      groundY = texture2D(uHeightMaps[0], huv).r;
-      splatVal = texture2D(uSplatMaps[0], muv);
-      ctrlVal = texture2D(uControlMaps[0], muv).rg;
-      hasChunk = true;
-    }
-  }
-  if (!hasChunk && uChunkBounds[1].w > 0.5) {
-    vec2 cuv = (worldXZ - uChunkBounds[1].xy) / uChunkBounds[1].z;
-    if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
-      vec2 huv = (cuv * 63.0 + 0.5) / 64.0;
-      vec2 muv = (cuv * 255.0 + 0.5) / 256.0;
-      groundY = texture2D(uHeightMaps[1], huv).r;
-      splatVal = texture2D(uSplatMaps[1], muv);
-      ctrlVal = texture2D(uControlMaps[1], muv).rg;
-      hasChunk = true;
-    }
-  }
-  if (!hasChunk && uChunkBounds[2].w > 0.5) {
-    vec2 cuv = (worldXZ - uChunkBounds[2].xy) / uChunkBounds[2].z;
-    if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
-      vec2 huv = (cuv * 63.0 + 0.5) / 64.0;
-      vec2 muv = (cuv * 255.0 + 0.5) / 256.0;
-      groundY = texture2D(uHeightMaps[2], huv).r;
-      splatVal = texture2D(uSplatMaps[2], muv);
-      ctrlVal = texture2D(uControlMaps[2], muv).rg;
-      hasChunk = true;
-    }
-  }
-  if (!hasChunk && uChunkBounds[3].w > 0.5) {
-    vec2 cuv = (worldXZ - uChunkBounds[3].xy) / uChunkBounds[3].z;
-    if (cuv.x >= 0.0 && cuv.x <= 1.0 && cuv.y >= 0.0 && cuv.y <= 1.0) {
-      vec2 huv = (cuv * 63.0 + 0.5) / 64.0;
-      vec2 muv = (cuv * 255.0 + 0.5) / 256.0;
-      groundY = texture2D(uHeightMaps[3], huv).r;
-      splatVal = texture2D(uSplatMaps[3], muv);
-      ctrlVal = texture2D(uControlMaps[3], muv).rg;
-      hasChunk = true;
-    }
-  }
-
-  float roadMask = ctrlVal.r;
-  float waterMask = ctrlVal.g;
-  float splatSum = splatVal.r + splatVal.g + splatVal.b + splatVal.a;
-  vec4 splatN = splatSum > 0.001 ? (splatVal / splatSum) : vec4(1.0, 0.0, 0.0, 0.0);
+  float roadMask = grassCtrlVal.r;
+  float waterMask = grassCtrlVal.g;
+  float splatSum = grassSplatVal.r + grassSplatVal.g + grassSplatVal.b + grassSplatVal.a;
+  vec4 splatN = splatSum > 0.001 ? (grassSplatVal / splatSum) : vec4(1.0, 0.0, 0.0, 0.0);
   float urban = splatN.a;
 
-  // Smooth fade near outer ring boundary to eliminate pop-in on toroidal wrap
-  float boxFrac = max(abs(relXZ.x), abs(relXZ.y)) / max(uHalfExtent, 1.0);
-  float edgeFade = 1.0 - smoothstep(0.72, 0.98, boxFrac);
+  // Wide radial far-edge fade so distant tufts shrink invisibly into matching ground color
+  float edgeFade = 1.0 - smoothstep(uHalfExtent * 0.50, uHalfExtent * 0.98, length(grassRelXZ));
 
-  // Strict ecological collapse to 0.0 on water, roads, urban, or unbound chunk
-  float validMask = hasChunk ? 1.0 : 0.0;
-  if (waterMask > 0.02 || roadMask > 0.78 || urban > 0.45) {
+  // Suppress grass on water, immediate crushed-gravel strip, urban sidewalks (> 0.30), unbound chunks, or steep cuts
+  float validMask = grassHasChunk ? 1.0 : 0.0;
+  if (waterMask > 0.02 || roadMask > 0.72 || urban > 0.30) {
     validMask = 0.0;
   }
+  float slopeMask = smoothstep(0.70, 0.80, grassTerrainNormal.y);
 
-  // Smooth shoulder taper right next to asphalt edge so tufts hug the gravel verge cleanly
-  float shoulderTaper = smoothstep(0.78, 0.65, roadMask);
-  float vergeLushness = mix(1.0, 1.18, smoothstep(0.15, 0.35, roadMask) * shoulderTaper);
+  // Subtle spatial breakup so grass edge outside the gravel strip feels natural, not ruler-straight
+  float edgeWarp = sin(grassWorldXZ.x * 0.65 + grassWorldXZ.y * 0.41) * 0.045;
+  float shoulderTaper = smoothstep(0.72, 0.46, roadMask + edgeWarp);
+  float vergeLushness = mix(1.0, 1.14, smoothstep(0.16, 0.42, roadMask) * shoulderTaper);
   float seed = aBaseOffset.z;
-  float randScale = 0.78 + fract(seed * 17.31) * 0.64;
+  float randScale = 0.72 + fract(seed * 17.31) * 0.54;
   float aridity = uHazeAndBiome.w;
-  float biomeHeight = mix(1.08, 0.62, aridity) * (0.82 + 0.28 * splatN.r);
-  float tuftScale = validMask * edgeFade * shoulderTaper * vergeLushness * randScale * biomeHeight;
+  float biomeHeight = mix(1.02, 0.78, aridity) * (0.88 + 0.22 * splatN.r);
+  float tuftScale = validMask * slopeMask * edgeFade * shoulderTaper * vergeLushness * randScale * biomeHeight;
 
-  // Per-tuft deterministic yaw rotation
+  // Per-tuft deterministic yaw + varied pitch splay so clumps never look like vertical needles
   float yaw = seed * 6.2831853;
   float cy = cos(yaw);
   float sy = sin(yaw);
+  float pitchTilt = (fract(seed * 31.7) - 0.5) * 0.46;
   vec3 localPos = transformed;
+  localPos.xz += vec2(pitchTilt * localPos.y, (fract(seed * 13.3) - 0.5) * 0.46 * localPos.y);
   localPos.xz = vec2(localPos.x * cy - localPos.z * sy, localPos.x * sy + localPos.z * cy);
   localPos *= tuftScale;
 
   // Tip-only wind bend driven by uTime and coherent world-space gust waves
   float bladeFrac = uv.y;
   float bendW = bladeFrac * bladeFrac * tuftScale;
-  float gustPhase = worldXZ.x * 0.24 + worldXZ.y * 0.19 + seed * 4.5;
-  float windX = (sin(uTime * 2.15 + gustPhase) * 0.65 + sin(uTime * 4.1 + gustPhase * 1.6) * 0.35) * 0.16;
-  float windZ = cos(uTime * 1.75 + gustPhase * 1.25) * 0.10;
+  float gustPhase = grassWorldXZ.x * 0.24 + grassWorldXZ.y * 0.19 + seed * 4.5;
+  float windX = (sin(uTime * 2.15 + gustPhase) * 0.65 + sin(uTime * 4.1 + gustPhase * 1.6) * 0.35) * 0.12;
+  float windZ = cos(uTime * 1.75 + gustPhase * 1.25) * 0.08;
   localPos.x += windX * bendW;
   localPos.z += windZ * bendW;
-  localPos.y -= (abs(windX) + abs(windZ)) * 0.22 * bendW;
+  localPos.y -= (abs(windX) + abs(windZ)) * 0.20 * bendW;
 
   // Earth curvature drop matching TerrainMaterial so blades sit flush on the surface
-  vec2 camDeltaXZ = worldXZ - cameraPosition.xz;
+  vec2 camDeltaXZ = grassWorldXZ - cameraPosition.xz;
   float curvDrop = dot(camDeltaXZ, camDeltaXZ) / 14880000.0;
 
-  grassWorldCenter = vec3(worldXZ.x, groundY - 0.01 - curvDrop, worldXZ.y);
+  grassWorldCenter = vec3(grassWorldXZ.x, grassGroundY - 0.015 - curvDrop, grassWorldXZ.y);
   transformed = grassWorldCenter + localPos;
 
   vGrassHeightFrac = bladeFrac;
   vGrassSeed = seed;
   vGrassFarmWeight = splatN.b;
+  vGrassForestWeight = splatN.g;
   vGrassWorldPos = transformed;
 }
 `;
@@ -395,6 +435,7 @@ const GRASS_FRAG_PARS = /* glsl */ `
 #include <common>
 uniform vec3 uGrassBaseTint;
 uniform vec3 uGrassTipTint;
+uniform vec3 uForestTint;
 uniform vec3 uFarmTint;
 uniform vec3 uHazeColor;
 uniform vec3 uSunDir;
@@ -405,17 +446,25 @@ uniform vec4 uAtmoStyle;
 varying float vGrassHeightFrac;
 varying float vGrassSeed;
 varying float vGrassFarmWeight;
+varying float vGrassForestWeight;
 varying vec3 vGrassWorldPos;
 `;
 
 const GRASS_FRAG_COLOR = /* glsl */ `
 #include <color_fragment>
 {
-  vec3 rootCol = mix(uGrassBaseTint * 0.58, uFarmTint * 0.62, vGrassFarmWeight * 0.55);
-  vec3 tipCol = mix(uGrassTipTint * 1.15, uFarmTint * 1.25, vGrassFarmWeight * 0.5);
-  float warmShift = 0.86 + vGrassSeed * 0.28;
-  vec3 bladeCol = mix(rootCol, tipCol, smoothstep(0.08, 0.92, vGrassHeightFrac)) * warmShift;
-  diffuseColor.rgb *= bladeCol;
+  float aridity = uHazeAndBiome.w;
+  // Ground-matched warm-olive / soil hue blended 72% toward local terrain color
+  vec3 soilLift = mix(vec3(0.32, 0.36, 0.20), vec3(0.47, 0.43, 0.30), aridity);
+  vec3 satGroundColor = mix(uGrassBaseTint, uForestTint, vGrassForestWeight * 0.72);
+  satGroundColor = mix(satGroundColor, uFarmTint, vGrassFarmWeight * 0.62);
+  satGroundColor = mix(satGroundColor, soilLift, 0.22 + aridity * 0.18);
+  vec3 richBladeBase = mix(uGrassBaseTint, satGroundColor, 0.72);
+  vec3 richBladeTip = mix(uGrassTipTint, satGroundColor * 1.12, 0.56);
+  // Lifted root-to-tip shading (0.64 grounded base -> 1.08 sunlit tip) avoids dark black-bristle spikes
+  float rootAo = mix(0.64, 1.08, smoothstep(0.0, 0.78, vGrassHeightFrac));
+  float warmShift = 0.90 + vGrassSeed * 0.22;
+  diffuseColor.rgb *= mix(richBladeBase, richBladeTip, vGrassHeightFrac) * rootAo * warmShift;
 }
 `;
 
@@ -432,7 +481,7 @@ const GRASS_FRAG_HAZE = /* glsl */ `
 
   float avgHeight = max(0.0, 0.5 * (vGrassWorldPos.y + cameraPosition.y) - baseY);
   float heightScale = 0.42 + 0.58 * exp(-avgHeight / heightFalloff);
-  float effDist = max(0.0, dist - 140.0);
+  float effDist = max(0.0, dist - 300.0);
   float hazeFactor = clamp(1.0 - exp(-effDist * hazeDensity * heightScale), 0.0, uAtmoStyle.y);
 
   float sunDot = max(dot(viewDir, uSunDir), 0.0);
@@ -448,17 +497,27 @@ export function applyPaletteToGrassUniforms(
   palette: BiomePalette
 ): void {
   const aridity = palette.aridity;
+  // Match actual local terrain brightness & warm-olive hue (no extra darkening)
   uniforms.uGrassBaseTint.value.setRGB(
-    palette.grassTint.r * (0.95 + aridity * 0.14),
-    palette.grassTint.g * (1.02 - aridity * 0.08),
-    palette.grassTint.b * 0.92
+    Math.min(1, palette.grassTint.r * (1.02 + aridity * 0.08)),
+    Math.min(1, palette.grassTint.g * (1.00 - aridity * 0.04)),
+    Math.min(1, palette.grassTint.b * 0.94)
   );
   uniforms.uGrassTipTint.value.setRGB(
-    Math.min(1, palette.grassTint.r * 1.48 + aridity * 0.18),
-    Math.min(1, palette.grassTint.g * 1.45),
-    Math.min(1, palette.grassTint.b * 1.15)
+    Math.min(1, palette.grassTint.r * 1.18 + aridity * 0.08),
+    Math.min(1, palette.grassTint.g * 1.16),
+    Math.min(1, palette.grassTint.b * 0.98)
   );
-  uniforms.uFarmTint.value.setRGB(palette.farmTint.r, palette.farmTint.g, palette.farmTint.b);
+  uniforms.uForestTint.value.setRGB(
+    palette.forestTint.r * 1.08,
+    palette.forestTint.g * 1.08,
+    palette.forestTint.b * 0.96
+  );
+  uniforms.uFarmTint.value.setRGB(
+    palette.farmTint.r * 1.02,
+    palette.farmTint.g * 1.00,
+    palette.farmTint.b * 0.92
+  );
   uniforms.uHazeColor.value.setRGB(palette.hazeColor.r, palette.hazeColor.g, palette.hazeColor.b);
   uniforms.uHazeAndBiome.value.w = aridity;
 }
@@ -494,6 +553,7 @@ export class RoadsideGrassRing {
 
     this.uniforms = {
       uCameraPos: { value: new THREE.Vector3() },
+      uGrassCenterXZ: { value: new THREE.Vector2() },
       uTime: { value: 0 },
       uHalfExtent: { value: this.config.halfExtentM },
       uChunkBounds: {
@@ -520,6 +580,7 @@ export class RoadsideGrassRing {
       },
       uGrassBaseTint: { value: new THREE.Color() },
       uGrassTipTint: { value: new THREE.Color() },
+      uForestTint: { value: new THREE.Color() },
       uFarmTint: { value: new THREE.Color() },
       uHazeColor: { value: new THREE.Color(palette.hazeColor.r, palette.hazeColor.g, palette.hazeColor.b) },
       uSunDir: { value: new THREE.Vector3(0.55, 0.58, 0.6).normalize() },
@@ -532,14 +593,15 @@ export class RoadsideGrassRing {
 
     this.material = new THREE.MeshStandardMaterial({
       color: 0xffffff,
-      roughness: 0.86,
+      roughness: 0.92,
       metalness: 0.0,
       side: THREE.DoubleSide,
       fog: false,
     });
-    this.material.customProgramCacheKey = () => 'v2-toroidal-grass-ring-v1';
+    this.material.customProgramCacheKey = () => 'v2-toroidal-grass-ring-v2';
     this.material.onBeforeCompile = (shader) => {
       shader.uniforms.uCameraPos = this.uniforms.uCameraPos;
+      shader.uniforms.uGrassCenterXZ = this.uniforms.uGrassCenterXZ;
       shader.uniforms.uTime = this.uniforms.uTime;
       shader.uniforms.uHalfExtent = this.uniforms.uHalfExtent;
       shader.uniforms.uChunkBounds = this.uniforms.uChunkBounds;
@@ -548,6 +610,7 @@ export class RoadsideGrassRing {
       shader.uniforms.uControlMaps = this.uniforms.uControlMaps;
       shader.uniforms.uGrassBaseTint = this.uniforms.uGrassBaseTint;
       shader.uniforms.uGrassTipTint = this.uniforms.uGrassTipTint;
+      shader.uniforms.uForestTint = this.uniforms.uForestTint;
       shader.uniforms.uFarmTint = this.uniforms.uFarmTint;
       shader.uniforms.uHazeColor = this.uniforms.uHazeColor;
       shader.uniforms.uSunDir = this.uniforms.uSunDir;
@@ -557,6 +620,7 @@ export class RoadsideGrassRing {
 
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', GRASS_VERT_PARS)
+        .replace('#include <beginnormal_vertex>', GRASS_VERT_BEGIN_NORMAL)
         .replace('#include <begin_vertex>', GRASS_VERT_BEGIN)
         .replace('#include <project_vertex>', GRASS_VERT_PROJECT);
 
@@ -650,11 +714,18 @@ export class RoadsideGrassRing {
   public update(
     cameraPos: THREE.Vector3,
     surroundingLod0Chunks: readonly LoadedTerrainChunk[],
-    dtSeconds: number
+    dtSeconds: number,
+    camForwardX = 0,
+    camForwardZ = 0
   ): void {
     if (this.disposed) return;
 
     this.uniforms.uCameraPos.value.copy(cameraPos);
+    const fwdLen = Math.hypot(camForwardX, camForwardZ);
+    const biasM = fwdLen > 1e-4 ? this.config.halfExtentM * 0.62 : 0;
+    const fx = fwdLen > 1e-4 ? camForwardX / fwdLen : 0;
+    const fz = fwdLen > 1e-4 ? camForwardZ / fwdLen : 0;
+    this.uniforms.uGrassCenterXZ.value.set(cameraPos.x + fx * biasM, cameraPos.z + fz * biasM);
     this.uniforms.uTime.value += Math.max(0, Math.min(0.1, dtSeconds));
 
     let changed = false;
