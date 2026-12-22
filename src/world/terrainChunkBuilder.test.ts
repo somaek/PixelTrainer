@@ -150,14 +150,15 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
   const yFar = payload.positions[(midRow * gridW + 26) * 3 + 1]; // x=104 (dist=40m > outerR 36.35m)
   const yUnderBridge = payload.positions[(midRow * gridW + 48) * 3 + 1]; // x=192
 
-  assert.ok(Math.abs(yAtRoadCenter - 9.82) < 1e-4, `expected 9.82m roadbed floor at center, got ${yAtRoadCenter}`);
-  assert.ok(Math.abs(yAtRoadEdge - 9.82) < 1e-4, `expected 9.82m roadbed floor at +4m edge, got ${yAtRoadEdge}`);
-  assert.ok(Math.abs(yAtShelf - 9.65) < 1e-4, `expected 9.65m ceiling shelf at +8m, got ${yAtShelf}`);
-  assert.ok(yMidBlend > 9.65 && yMidBlend < 20, `expected smooth 28m uphill blend at 24m, got ${yMidBlend}`);
+  // Strict final ceiling clamp (flat absGrade=0 -> clearance = 0.32m -> 9.68m)
+  assert.ok(Math.abs(yAtRoadCenter - 9.68) < 1e-4, `expected 9.68m ceiling clamp at center, got ${yAtRoadCenter}`);
+  assert.ok(Math.abs(yAtRoadEdge - 9.68) < 1e-4, `expected 9.68m ceiling clamp at +4m edge, got ${yAtRoadEdge}`);
+  assert.ok(Math.abs(yAtShelf - 9.68) < 1e-4, `expected 9.68m ceiling shelf at +8m, got ${yAtShelf}`);
+  assert.ok(yMidBlend > 9.68 && yMidBlend < 20, `expected smooth 24m quintic uphill blend at 24m, got ${yMidBlend}`);
   assert.ok(Math.abs(yFar - 20) < 1e-4, `expected raw DEM 20m far from road, got ${yFar}`);
   assert.ok(Math.abs(yUnderBridge - 20) < 1e-4, `bridge must not carve terrain, got ${yUnderBridge}`);
 
-  // Verify lower downhill valley stays untouched outside halfWidth + 0.8m (never raised up!)
+  // Verify deep valley (>=4.5m drop) stays completely untouched (never raised into a vertical spike)
   const valleyPayload = buildTerrainChunkPayload({
     request: req,
     elevationSampler: { sampleLocalY: () => 2 }, // 8m below roadY=10
@@ -166,11 +167,11 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
     stats: makeEmptyStats(),
   });
   const yValleyRoadCenter = valleyPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64
-  const yValleyShelf = valleyPayload.positions[(midRow * gridW + 18) * 3 + 1]; // x=72 (dist=8m > 4.55m)
-  assert.ok(Math.abs(yValleyRoadCenter - 9.82) < 1e-4, `expected roadbed raised to 9.82m, got ${yValleyRoadCenter}`);
+  const yValleyShelf = valleyPayload.positions[(midRow * gridW + 18) * 3 + 1]; // x=72
+  assert.ok(Math.abs(yValleyRoadCenter - 2) < 1e-4, `deep ravine (>=4.5m) must stay untouched at 2m, got ${yValleyRoadCenter}`);
   assert.ok(Math.abs(yValleyShelf - 2) < 1e-4, `downhill valley must stay untouched at 2m, got ${yValleyShelf}`);
 
-  // Verify retaining-wall side skips 28m uphill blend outside shelf (heading South +Z, right=-X, left=+X)
+  // Verify retaining-wall side skips 24m uphill blend outside shelf (heading South +Z, right=-X, left=+X)
   const wallSeg: RoadSegment2D = {
     x0: 64,
     z0: 0,
@@ -193,12 +194,12 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
   // For segment going +Z (dx=0, dz=256), left=(+1, 0) (+X), right=(-1, 0) (-X)
   const yWallOuter = wallPayload.positions[(midRow * gridW + 19) * 3 + 1]; // x=76 (left wall side, dist=12m > shelfR)
   const yNonWallOuter = wallPayload.positions[(midRow * gridW + 13) * 3 + 1]; // x=52 (right no-wall side, dist=12m)
-  const yWallRoadEdge = wallPayload.positions[(midRow * gridW + 17) * 3 + 1]; // x=68 (left retaining wall side, clamped <= 9.65m)
-  const yWallRoadCenter = wallPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64 (centerline, raised to 9.82m)
+  const yWallRoadEdge = wallPayload.positions[(midRow * gridW + 17) * 3 + 1]; // x=68 (left retaining wall side, clamped <= 9.68m)
+  const yWallRoadCenter = wallPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64 (centerline, clamped <= 9.68m)
   assert.ok(Math.abs(yWallOuter - 20) < 1e-4, `retaining-wall outer slope must preserve DEM 20m, got ${yWallOuter}`);
-  assert.ok(yNonWallOuter > 9.65 && yNonWallOuter < 20, `non-wall side should blend smoothly, got ${yNonWallOuter}`);
-  assert.ok(Math.abs(yWallRoadEdge - 9.65) < 1e-4, `expected retaining-wall edge clamped to 9.65m, got ${yWallRoadEdge}`);
-  assert.ok(Math.abs(yWallRoadCenter - 9.82) < 1e-4, `expected centerline roadbed floor 9.82m, got ${yWallRoadCenter}`);
+  assert.ok(yNonWallOuter > 9.68 && yNonWallOuter < 20, `non-wall side should blend smoothly, got ${yNonWallOuter}`);
+  assert.ok(Math.abs(yWallRoadEdge - 9.68) < 1e-4, `expected retaining-wall edge clamped to 9.68m, got ${yWallRoadEdge}`);
+  assert.ok(Math.abs(yWallRoadCenter - 9.68) < 1e-4, `expected centerline clamped to 9.68m, got ${yWallRoadCenter}`);
 
   // Verify 4 downward -25m perimeter skirts and valid transferables
   const mainVerts = 65 * 65;
@@ -372,4 +373,109 @@ test('extractRoadSegmentsFromSpline preserves smoothed elevations, sector widths
   assert.ok(bridgeOrTunnelSegs.length >= 25, `expected bridge+tunnel segments, got ${bridgeOrTunnelSegs.length}`);
   assert.ok(normalSegs.length > 100);
   assert.ok(cobbleSegs.length >= 50, `expected narrow cobble halfWidth segments, got ${cobbleSegs.length}`);
+});
+
+test('concave 0% -> +7% climb transition guarantees zero vertices or triangle midpoints above roadY - 0.15m on LOD 0 (48x48 @ 512m) and LOD 1 (24x24 @ 1024m)', () => {
+  const halfWidth = 3.75;
+  // Road runs gently curving along Z from 0..1024m with a concave sag transition from 0% to +7%
+  const roadYAtZ = (z: number): number => {
+    if (z <= 250) return 50;
+    const t = Math.min(1, (z - 250) / 160);
+    const ramp = z <= 410 ? 0.5 * 0.07 * t * t * 160 : 0.5 * 0.07 * 160 + (z - 410) * 0.07;
+    return 50 + ramp;
+  };
+  const roadXAtZ = (z: number): number => 256 + Math.sin(z * 0.008) * 18;
+
+  const roadSegments: RoadSegment2D[] = [];
+  for (let z = 0; z < 1024; z += 16) {
+    roadSegments.push({
+      x0: roadXAtZ(z),
+      z0: z,
+      y0: roadYAtZ(z),
+      x1: roadXAtZ(z + 16),
+      z1: z + 16,
+      y1: roadYAtZ(z + 16),
+      halfWidth,
+      isBridgeOrTunnel: false,
+    });
+  }
+
+  const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  packSplatAndWaterMasks(null, null, splatRgba, controlRg);
+
+  const cases: Array<{ label: string; lod: 0 | 1; sizeM: number; segments: number }> = [
+    { label: 'LOD 0 (48x48 @ 512m)', lod: 0, sizeM: 512, segments: 48 },
+    { label: 'LOD 1 (24x24 @ 1024m)', lod: 1, sizeM: 1024, segments: 24 },
+  ];
+
+  for (const tc of cases) {
+    const req: ChunkRequest = {
+      requestId: tc.lod + 100,
+      chunkKey: `climb-sag-${tc.lod}`,
+      lod: tc.lod,
+      minX: 0,
+      minZ: 0,
+      sizeM: tc.sizeM,
+      segments: tc.segments,
+      originLat: 68.7,
+      originLon: 16.5,
+      baseElevationM: 0,
+      roadSegments,
+    };
+
+    // Steep side-sloping mountain wall trying to poke across the roadbed on the uphill climb
+    const payload = buildTerrainChunkPayload({
+      request: req,
+      elevationSampler: {
+        sampleLocalY: (wx, wz) => roadYAtZ(wz) + 2.2 + (wx - roadXAtZ(wz)) * 0.25,
+      },
+      splatRgba,
+      controlRg,
+      stats: makeEmptyStats(),
+    });
+
+    const mainVerts = (tc.segments + 1) * (tc.segments + 1);
+    let maxVertExcess = -Infinity;
+    let maxMidExcess = -Infinity;
+
+    // 1. Every terrain vertex inside halfWidth stays <= roadY - 0.15m
+    for (let i = 0; i < mainVerts; i++) {
+      const vx = payload.positions[i * 3];
+      const vy = payload.positions[i * 3 + 1];
+      const vz = payload.positions[i * 3 + 2];
+      if (vz < 0 || vz > tc.sizeM) continue;
+      if (Math.abs(vx - roadXAtZ(vz)) <= halfWidth) {
+        const excess = vy - (roadYAtZ(vz) - 0.15);
+        if (excess > maxVertExcess) maxVertExcess = excess;
+      }
+    }
+
+    // 2. Every terrain triangle midpoint inside halfWidth stays <= roadY - 0.15m
+    const mainTriCount = tc.segments * tc.segments * 2;
+    for (let t = 0; t < mainTriCount; t++) {
+      const i0 = payload.indices[t * 3];
+      const i1 = payload.indices[t * 3 + 1];
+      const i2 = payload.indices[t * 3 + 2];
+      const mx = (payload.positions[i0 * 3] + payload.positions[i1 * 3] + payload.positions[i2 * 3]) / 3;
+      const my =
+        (payload.positions[i0 * 3 + 1] + payload.positions[i1 * 3 + 1] + payload.positions[i2 * 3 + 1]) / 3;
+      const mz =
+        (payload.positions[i0 * 3 + 2] + payload.positions[i1 * 3 + 2] + payload.positions[i2 * 3 + 2]) / 3;
+      if (mz < 0 || mz > tc.sizeM) continue;
+      if (Math.abs(mx - roadXAtZ(mz)) <= halfWidth) {
+        const excess = my - (roadYAtZ(mz) - 0.15);
+        if (excess > maxMidExcess) maxMidExcess = excess;
+      }
+    }
+
+    assert.ok(
+      maxVertExcess <= 0,
+      `${tc.label}: found terrain vertex poking above roadY-0.15m (excess=${maxVertExcess.toFixed(3)}m)`
+    );
+    assert.ok(
+      maxMidExcess <= 0,
+      `${tc.label}: found terrain triangle midpoint poking above roadY-0.15m (excess=${maxMidExcess.toFixed(3)}m)`
+    );
+  }
 });

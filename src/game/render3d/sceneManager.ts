@@ -1459,6 +1459,20 @@ export class ThreeSceneRenderer {
     const spline = this.courseSpline;
     const course = this.activeCourse;
     this.v2Palette = this.computeV2PaletteForActiveCourse();
+    if (this.v2Atmosphere) {
+      // Compute dominant travel bearing from the route (falling back to first 35% for loops)
+      const totalDist = Math.max(1, spline.totalDistanceM);
+      const p0 = spline.getPointAtDistance(0);
+      const pEnd = spline.getPointAtDistance(totalDist);
+      let dx = pEnd.x - p0.x;
+      let dz = pEnd.z - p0.z;
+      if (Math.hypot(dx, dz) < totalDist * 0.12) {
+        const pMid = spline.getPointAtDistance(Math.min(totalDist, totalDist * 0.35));
+        dx = pMid.x - p0.x;
+        dz = pMid.z - p0.z;
+      }
+      this.v2Atmosphere.setRouteTravelDirection(dx, dz, 65);
+    }
     this.syncV2AtmosphereAndUniforms();
 
     if (this.v2ChunkManager) {
@@ -2090,6 +2104,7 @@ export class ThreeSceneRenderer {
       }
       if (this.v2FarHorizon) {
         this.v2FarHorizon.uniforms.uHazeParams.value.y = this.valleyBaseY;
+        this.v2FarHorizon.uniforms.uTime.value += Math.max(0, Math.min(0.1, safeAtmoDt));
         this.v2FarHorizon.updateStreamCenter(this.camera.position.x, this.camera.position.z);
       }
     } else {

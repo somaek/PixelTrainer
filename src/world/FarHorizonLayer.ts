@@ -38,7 +38,7 @@ export const FAR_HORIZON_DEPRESS_METERS = 3000.0;
 export const FAR_HORIZON_DISCARD_INSET_M = 750.0;
 export const FAR_HORIZON_DEPRESS_INSET_M = 1200.0;
 export const FAR_HORIZON_TRANSITION_WIDTH_M = 2500.0;
-export const FAR_HORIZON_CACHE_KEY = 'world-engine-v2-far-horizon-v3';
+export const FAR_HORIZON_CACHE_KEY = 'world-engine-v2-far-horizon-v4';
 export const FAR_HORIZON_SAT_CANVAS_SIZE = 2048;
 
 const TERRARIUM_URL_TEMPLATE =
@@ -117,6 +117,7 @@ export interface FarHorizonSharedUniforms {
   /** [hazeDensityPerM, hazeBaseY, hazeHeightFalloffM, maxHazeOpacity] */
   uHazeParams: { value: THREE.Vector4 };
   uMieStrength: { value: number };
+  uTime: { value: number };
 }
 
 const FAR_HORIZON_VERT_PARS = /* glsl */ `
@@ -154,10 +155,36 @@ uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec4 uHazeParams;
 uniform float uMieStrength;
+uniform float uTime;
 varying vec3 vFhWorldPos;
 varying vec3 vFhWorldNormal;
 varying vec2 vFhUv;
 varying float vFhDistXZ;
+
+float fhHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float fhValueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(fhHash21(i), fhHash21(i + vec2(1.0, 0.0)), u.x),
+    mix(fhHash21(i + vec2(0.0, 1.0)), fhHash21(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+vec3 fhBoostVibrancy(vec3 col) {
+  vec3 g = sqrt(max(col, vec3(0.0)));
+  vec3 curvedG = mix(g, g * g * (3.0 - 2.0 * g), 0.28);
+  vec3 lin = curvedG * curvedG;
+  float l = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+  return max(vec3(0.0), mix(vec3(l), lin, 1.18));
+}
 `;
 
 // Crisp inner cutout strictly inside uRing2Radius - 750m so coarse horizon triangles
@@ -167,6 +194,25 @@ const FAR_HORIZON_FRAG_CLIP = /* glsl */ `
 #include <clipping_planes_fragment>
 if (vFhDistXZ < uRing2Radius - 750.0) {
   discard;
+}
+`;
+
+const FAR_HORIZON_FRAG_MAP = /* glsl */ `
+#include <map_fragment>
+{
+  // Boost distant satellite vibrancy/contrast so alpine/northern peaks don't look chalky under AgX
+  vec3 fhCol = fhBoostVibrancy(diffuseColor.rgb);
+  // Lightweight multi-frequency world-space rock/scree micro-contrast on sloped mountain faces (>0.15, fading 3km->12km)
+  float fhDist = length(vFhWorldPos - cameraPosition);
+  float fhSlope = smoothstep(0.15, 0.45, 1.0 - normalize(vFhWorldNormal).y);
+  float fhScreeFade = 1.0 - smoothstep(3000.0, 12000.0, fhDist);
+  if (fhSlope > 0.01 && fhScreeFade > 0.005) {
+    float n1 = fhValueNoise(vFhWorldPos.xz * 0.036 + vec2(vFhWorldPos.y * 0.045, 3.1));
+    float n2 = fhValueNoise(vFhWorldPos.xz * 0.11 + vec2(vFhWorldPos.y * 0.09, 9.7));
+    float screeGrain = 0.78 + n1 * 0.24 + n2 * 0.20;
+    fhCol = mix(fhCol, fhCol * screeGrain, fhSlope * fhScreeFade * 0.65);
+  }
+  diffuseColor.rgb = fhCol;
 }
 `;
 
@@ -186,8 +232,20 @@ const FAR_HORIZON_FRAG_HAZE = /* glsl */ `
   float effDist = max(0.0, dist - 300.0);
   float hazeFactor = clamp(1.0 - exp(-effDist * hazeDensity * heightScale), 0.0, uHazeParams.w);
 
-  float luma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
-  vec3 cooledRgb = mix(gl_FragColor.rgb, vec3(luma), hazeFactor * 0.25);
+  // Cool slate-blue shadow tint vs warmer sunlit ridges + slow-drifting cloud shadows
+  float ndl = clamp(dot(normalize(vFhWorldNormal), uSunDir), 0.0, 1.0);
+  vec3 shadowTint = vec3(0.84, 0.90, 1.06);
+  vec3 sunlitTint = vec3(1.06, 1.02, 0.95);
+  vec3 sculptedRgb = gl_FragColor.rgb * mix(shadowTint, sunlitTint, smoothstep(0.05, 0.65, ndl));
+
+  vec2 cloudUv = vFhWorldPos.xz * (1.0 / 1800.0) + vec2(uTime * 0.0085, uTime * 0.0042);
+  float cloudRaw = fhValueNoise(cloudUv) * 0.68 + fhValueNoise(cloudUv * 2.15 + vec2(11.3, 4.7)) * 0.32;
+  float cloudBand = smoothstep(0.42, 0.78, cloudRaw);
+  float cloudShadow = mix(1.0, 0.80, cloudBand);
+  sculptedRgb *= mix(1.0, cloudShadow, smoothstep(0.05, 0.45, ndl));
+
+  float luma = dot(sculptedRgb, vec3(0.2126, 0.7152, 0.0722));
+  vec3 cooledRgb = mix(sculptedRgb, vec3(luma), hazeFactor * 0.25);
 
   float sunDot = max(dot(viewDir, uSunDir), 0.0);
   float mieGlow = pow(sunDot, 6.0) * uMieStrength * smoothstep(0.08, 0.78, hazeFactor);
@@ -384,6 +442,7 @@ export class FarHorizonLayer {
       uSunColor: { value: new THREE.Color('#fff4df') },
       uHazeParams: { value: new THREE.Vector4(0.000032, -20.0, 260.0, 0.96) },
       uMieStrength: { value: 0.24 },
+      uTime: { value: 0.0 },
     };
   }
 
@@ -620,6 +679,7 @@ export class FarHorizonLayer {
       shader.uniforms.uSunColor = u.uSunColor;
       shader.uniforms.uHazeParams = u.uHazeParams;
       shader.uniforms.uMieStrength = u.uMieStrength;
+      shader.uniforms.uTime = u.uTime;
 
       shader.vertexShader = shader.vertexShader
         .replace('#include <common>', FAR_HORIZON_VERT_PARS)
@@ -628,6 +688,7 @@ export class FarHorizonLayer {
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', FAR_HORIZON_FRAG_PARS)
         .replace('#include <clipping_planes_fragment>', FAR_HORIZON_FRAG_CLIP)
+        .replace('#include <map_fragment>', FAR_HORIZON_FRAG_MAP)
         .replace('#include <opaque_fragment>', FAR_HORIZON_FRAG_HAZE);
     };
 

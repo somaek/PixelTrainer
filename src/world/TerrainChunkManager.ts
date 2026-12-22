@@ -853,7 +853,9 @@ export class TerrainChunkManager {
   ): void {
     if (this.disposed || !this.courseId) return;
 
-    this.waterUniforms.uTime.value += Math.max(0, Math.min(0.1, dtSeconds));
+    const safeDt = Math.max(0, Math.min(0.1, dtSeconds));
+    this.waterUniforms.uTime.value += safeDt;
+    this.terrainUniforms.uTime.value += safeDt;
 
     const movedSq =
       Number.isFinite(this.lastStreamCamX) && Number.isFinite(this.lastStreamCamZ)
@@ -1119,7 +1121,7 @@ export class TerrainChunkManager {
         }
 
         const requestId = this.nextRequestId++;
-        const roadPadM = Math.max(45, (job.sizeM / job.segments) * 1.5 + 32);
+        const roadPadM = Math.max(60, (job.sizeM / job.segments) * 1.5 + 36);
         const roadSegments = filterRoadSegmentsForBounds(
           this.allRoadSegments,
           job.minX,
@@ -1289,8 +1291,8 @@ export class TerrainChunkManager {
       satLumaTexture.needsUpdate = true;
     }
 
-    // Offset terrain slightly back in depth so road ribbons and finer LOD rings win cleanly
-    const polyOffset = lod === 0 ? 1 : lod === 1 ? 2.5 : 4.0;
+    // Offset terrain back in depth so road ribbons and finer LOD rings win cleanly at 2x speed
+    const polyOffset = lod === 0 ? 1 : lod === 1 ? 4.0 : 6.0;
     const material = createTerrainChunkMaterial({
       sharedUniforms: this.terrainUniforms,
       splatMap: splatTexture,

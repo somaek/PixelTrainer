@@ -44,6 +44,15 @@ export function smoothstep(t: number): number {
 }
 
 /**
+ * C2-continuous quintic smootherstep (`6t^5 - 15t^4 + 10t^3`) so roadside
+ * carving transitions produce zero lighting/normal creases parallel to the road.
+ */
+export function smootherstep(t: number): number {
+  const c = clamp(t, 0, 1);
+  return c * c * c * (c * (c * 6 - 15) + 10);
+}
+
+/**
  * Decodes AWS Terrarium RGB pixels into elevation in meters: `(R * 256 + G + B / 256) - 32768`.
  */
 export function decodeTerrariumRgb(r: number, g: number, b: number): number {
@@ -343,7 +352,7 @@ function pointToSegmentDistAndY(
   px: number,
   pz: number,
   seg: RoadSegment2D
-): { dist: number; roadY: number; sideDot: number } {
+): { dist: number; roadY: number; sideDot: number; absGrade: number } {
   const dx = seg.x1 - seg.x0;
   const dz = seg.z1 - seg.z0;
   const lenSq = dx * dx + dz * dz;
@@ -355,10 +364,12 @@ function pointToSegmentDistAndY(
   const cz = seg.z0 + dz * t;
   // Horizontal right vector matching CourseSpline3D is normalize(-dz, dx)
   const sideDot = (px - cx) * -dz + (pz - cz) * dx;
+  const absGrade = lenSq > 1e-6 ? Math.abs(seg.y1 - seg.y0) / Math.sqrt(lenSq) : 0;
   return {
     dist: Math.hypot(px - cx, pz - cz),
     roadY: seg.y0 + (seg.y1 - seg.y0) * t,
     sideDot,
+    absGrade,
   };
 }
 
@@ -575,11 +586,11 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
   const padHeights = new Float32Array(padDim * padDim);
   const waterMasks = new Float32Array(padDim * padDim);
 
-  // Filter non-bridge/tunnel road segments that can possibly affect this padded chunk (>= 45m margin)
+  // Filter non-bridge/tunnel road segments that can possibly affect this padded chunk (>= 60m margin)
   const carveSegments: RoadSegment2D[] = [];
-  const shelfMargin = cellM * 1.15;
-  const blendDistanceM = 28.0;
-  const padMargin = Math.max(45.0, cellM + shelfMargin + blendDistanceM);
+  const shelfMargin = cellM * 1.25;
+  const blendDistanceM = 24.0;
+  const padMargin = Math.max(60.0, cellM + shelfMargin + blendDistanceM);
   const padMinX = request.minX - padMargin;
   const padMaxX = request.minX + sizeM + padMargin;
   const padMinZ = request.minZ - padMargin;
@@ -669,16 +680,16 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     }
   }
 
-  // Step 3: One-way cell-aware ceiling clamp + smooth uphill blend + gentle rolling fill-blending
-  //  - Uphill (roadY < baseDemY): within halfWidth + cellM * 1.15 clamp down to min(height, roadY - 0.35),
-  //    blending back over 28m (skipped on retaining-wall sides).
+  // Step 3: Gentle rolling fill-blending FIRST, then strict grade-aware one-way ceiling clamp LAST.
   //  - Rolling fills (0 < roadY - baseDemY < 4.5m, non-retaining-wall side): gently raise roadbed
-  //    within halfWidth + 1.4m up to roadY - 0.12m and blend back down to rawDEM across an 18m
-  //    cubic smoothstep taper so small mismatches never form vertical walls.
+  //    within halfWidth + 1.4m and blend back to rawDEM across a C2-continuous 20m quintic smootherstep ramp.
   //  - Genuine ravines/cliffs (roadY - baseDemY >= 4.5m): leave downhill drop untouched outside roadbed.
+  //  - FINAL STRICT CEILING CLAMP: for every non-tunnel vertex within halfWidth + cellM * 1.25,
+  //    clamp height <= roadY - (0.32 + min(absGrade * 3.5, 0.45)), tracking the lowest ceiling
+  //    across all nearby segments so concave climb transitions, curves, and crests never bury asphalt.
   const FILL_MAX_DELTA_M = 4.5;
   const FILL_SHELF_MARGIN_M = 1.4;
-  const FILL_TAPER_DIST_M = 18.0;
+  const FILL_TAPER_DIST_M = 20.0;
   if (carveSegments.length > 0) {
     for (let gz = 0; gz < padDim; gz++) {
       const wz = request.minZ + (gz - 1) * cellM;
@@ -689,8 +700,6 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
 
         let hasCeilingClamp = false;
         let minCeilingY = Infinity;
-        let hasRoadbedFloor = false;
-        let bestRoadbedFloorY = Infinity;
         let hasGentleFill = false;
         let bestGentleFillY = -Infinity;
 
@@ -709,60 +718,53 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
             continue;
           }
 
-          const { dist, roadY, sideDot } = pointToSegmentDistAndY(wx, wz, seg);
+          const { dist, roadY, sideDot, absGrade } = pointToSegmentDistAndY(wx, wz, seg);
           if (dist >= outerR) continue;
 
           const isRetainingWallSide =
             (sideDot < 0 && seg.hasLeftRetainingWall) ||
             (sideDot > 0 && seg.hasRightRetainingWall);
 
-          const shelfCeilingY = roadY - 0.35;
-          if (dist <= shelfR) {
-            hasCeilingClamp = true;
-            if (shelfCeilingY < minCeilingY) {
-              minCeilingY = shelfCeilingY;
-            }
-          } else if (!isRetainingWallSide && dist < shelfR + blendDistanceM) {
-            const t = smoothstep((dist - shelfR) / blendDistanceM);
-            const blendedCeilingY = shelfCeilingY + (baseDemY - shelfCeilingY) * t;
-            hasCeilingClamp = true;
-            if (blendedCeilingY < minCeilingY) {
-              minCeilingY = blendedCeilingY;
-            }
-          }
+          // Grade-aware sag clearance (~0.32m flat, ~0.55m on a 6.7% climb, capped at 0.77m)
+          const clearanceM = 0.32 + Math.min(absGrade * 3.5, 0.45);
+          const shelfCeilingY = roadY - clearanceM;
 
           const fillDelta = roadY - baseDemY;
           if (!isRetainingWallSide && fillDelta > 0 && fillDelta < FILL_MAX_DELTA_M) {
-            const fillTopY = roadY - 0.12;
+            const fillTopY = roadY - Math.max(0.18, clearanceM);
             if (dist <= fillShelfR) {
               hasGentleFill = true;
               if (fillTopY > bestGentleFillY) bestGentleFillY = fillTopY;
             } else if (dist < fillShelfR + FILL_TAPER_DIST_M) {
-              const t = smoothstep((dist - fillShelfR) / FILL_TAPER_DIST_M);
+              const t = smootherstep((dist - fillShelfR) / FILL_TAPER_DIST_M);
               const taperedY = fillTopY + (baseDemY - fillTopY) * t;
               hasGentleFill = true;
               if (taperedY > bestGentleFillY) bestGentleFillY = taperedY;
             }
           }
 
-          if (!isRetainingWallSide && dist <= halfW + 0.8) {
-            const floorY = roadY - 0.18;
-            hasRoadbedFloor = true;
-            if (floorY < bestRoadbedFloorY) {
-              bestRoadbedFloorY = floorY;
+          if (dist <= shelfR) {
+            hasCeilingClamp = true;
+            if (shelfCeilingY < minCeilingY) {
+              minCeilingY = shelfCeilingY;
+            }
+          } else if (!isRetainingWallSide && dist < shelfR + blendDistanceM) {
+            const t = smootherstep((dist - shelfR) / blendDistanceM);
+            const blendedCeilingY = shelfCeilingY + (baseDemY - shelfCeilingY) * t;
+            hasCeilingClamp = true;
+            if (blendedCeilingY < minCeilingY) {
+              minCeilingY = blendedCeilingY;
             }
           }
         }
 
+        // Strict ordering: fill-raising pass FIRST, one-way ceiling clamp ALWAYS LAST
         let nextY = baseDemY;
-        if (hasCeilingClamp) {
-          nextY = Math.min(nextY, minCeilingY);
-        }
         if (hasGentleFill) {
           nextY = Math.max(nextY, bestGentleFillY);
         }
-        if (hasRoadbedFloor) {
-          nextY = Math.max(nextY, bestRoadbedFloorY);
+        if (hasCeilingClamp) {
+          nextY = Math.min(nextY, minCeilingY);
         }
         padHeights[idx] = nextY;
       }

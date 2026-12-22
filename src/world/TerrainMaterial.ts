@@ -22,7 +22,7 @@
 import * as THREE from 'three';
 import type { BiomePalette } from './BiomeAtlas.ts';
 
-export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v3';
+export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v4';
 
 /**
  * Shared uniform block updated once per route/weather/frame and bound across all
@@ -44,6 +44,8 @@ export interface TerrainSharedUniforms {
   uHazeAndBiome: { value: THREE.Vector4 };
   /** [mieStrength, maxHazeOpacity, wetness01, reserved] */
   uAtmoStyle: { value: THREE.Vector4 };
+  /** Elapsed simulation time (seconds) for slow-drifting world-space cloud shadows. */
+  uTime: { value: number };
 }
 
 export function createTerrainSharedUniforms(
@@ -65,6 +67,7 @@ export function createTerrainSharedUniforms(
     uSunColor: { value: new THREE.Color('#fff5db') },
     uHazeAndBiome: { value: new THREE.Vector4(0.000032, -20.0, 260.0, palette.aridity) },
     uAtmoStyle: { value: new THREE.Vector4(0.24, 0.94, 0.0, 0.0) },
+    uTime: { value: 0.0 },
   };
 }
 
@@ -132,6 +135,7 @@ uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec4 uHazeAndBiome;
 uniform vec4 uAtmoStyle;
+uniform float uTime;
 
 varying vec3 vV2WorldPos;
 varying vec3 vV2WorldNormal;
@@ -201,6 +205,15 @@ vec3 sampleTriplanarRockWorldNormal(vec3 worldPos, vec3 worldN, float scale) {
   tnZ = vec3(tnZ.xy + worldN.xy, abs(tnZ.z) * worldN.z);
   return normalize(tnX.zyx * blend.x + tnY.xzy * blend.y + tnZ.xyz * blend.z);
 }
+
+// Perceptual mid-grey S-curve + saturation boost (1.18x) so northern/alpine terrain stays crisp under AgX
+vec3 v2BoostVibrancy(vec3 col) {
+  vec3 g = sqrt(max(col, vec3(0.0)));
+  vec3 curvedG = mix(g, g * g * (3.0 - 2.0 * g), 0.28);
+  vec3 lin = curvedG * curvedG;
+  float l = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+  return max(vec3(0.0), mix(vec3(l), lin, 1.18));
+}
 `;
 
 const TERRAIN_FRAG_COLOR = /* glsl */ `
@@ -254,10 +267,10 @@ float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
     if (uHasSatMap > 0.5) {
       float satCrisp = texture(uSatMap, vV2ChunkUv, 0.0).r;
       // Modulate clean base strictly around neutral luma without painting coarse dark olive/brown splat blobs
-      float satContrast = clamp(0.68 + satCrisp * 0.82, 0.52, 1.28);
+      float satContrast = clamp(0.66 + satCrisp * 0.88, 0.50, 1.32);
       farSatMod = neutralFarBase * satContrast;
     }
-    macroAlbedo = mix(macroAlbedo, farSatMod, distCleanBlend);
+    macroAlbedo = mix(macroAlbedo, v2BoostVibrancy(farSatMod), distCleanBlend);
   }
 
   // Near-field PBR detail (dual-tap < 120m, single-tap 120m..600m, crisp far base >= 600m)
@@ -310,15 +323,29 @@ float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
   vec3 baseAlbedo = mix(nearAlbedo, macroAlbedo, farBlend);
   float baseRough = mix(nearRough, 0.92, farBlend);
 
+  // Crisp high-frequency world-space rock/scree micro-contrast on sloped mountain faces (>0.15, fading 3km->12km)
+  float screeSlope = smoothstep(0.15, 0.42, 1.0 - worldN.y);
+  float screeRangeFade = 1.0 - smoothstep(3000.0, 12000.0, camDist);
+  if (screeSlope > 0.01 && screeRangeFade > 0.005) {
+    float s1 = v2ValueNoise(worldXZ * 0.042 + vec2(vV2WorldPos.y * 0.055, 1.9));
+    float s2 = v2ValueNoise(worldXZ * 0.135 + vec2(vV2WorldPos.y * 0.11, 8.3));
+    float screeMicro = 0.78 + s1 * 0.24 + s2 * 0.20;
+    vec3 screeCol = mix(baseAlbedo, uRockTint * 1.12, 0.28) * screeMicro;
+    baseAlbedo = mix(baseAlbedo, screeCol, screeSlope * screeRangeFade * 0.55);
+  }
+
   // Slope-based triplanar cliff rock on faces steeper than ~44 degrees (subtle high-freq analytic grain at range)
   float slopeRockMask = v2SlopeRockMask;
   if (slopeRockMask > 0.001) {
-    float farRockGrain = 0.90 + 0.20 * v2ValueNoise(worldXZ * 0.085 + vec2(vV2WorldPos.y * 0.06, 4.7));
-    vec3 rockMacro = uRockTint * (0.88 + 0.16 * macroPatch) * farRockGrain;
+    float farRockGrain = 0.86 + 0.28 * (
+      v2ValueNoise(worldXZ * 0.068 + vec2(vV2WorldPos.y * 0.06, 4.7)) * 0.6 +
+      v2ValueNoise(worldXZ * 0.19 + vec2(vV2WorldPos.y * 0.12, 13.1)) * 0.4
+    );
+    vec3 rockMacro = v2BoostVibrancy(uRockTint * (0.88 + 0.18 * macroPatch) * farRockGrain);
     if (farBlend < 0.98) {
       vec4 rockSample = sampleTriplanarRock(vV2WorldPos, worldN, 0.048);
       vec3 rockDetail = rockSample.rgb * uRockTint * 1.48;
-      vec3 rockCol = mix(rockDetail, rockMacro, farBlend * 0.82);
+      vec3 rockCol = mix(rockDetail, rockMacro, farBlend * 0.78);
       baseAlbedo = mix(baseAlbedo, rockCol, slopeRockMask);
       baseRough = mix(baseRough, mix(rockSample.a, 0.88, farBlend), slopeRockMask);
     } else {
@@ -443,49 +470,28 @@ const TERRAIN_FRAG_NORMAL_MAPS = /* glsl */ `
     }
   }
 
-  // 2) Triplanar Whiteout cliff rock normals for steep exposed slopes (zero UV stretching)
-  float rockNormFade = (1.0 - smoothstep(260.0, 900.0, v2CamDist)) * (1.0 - smoothstep(0.02, 0.12, v2WaterMask));
-  if (v2SlopeRockMask > 0.01 && v2CamDist < 900.0 && rockNormFade > 0.004) {
-    vec3 rockWorldN = sampleTriplanarRockWorldNormal(vV2WorldPos, geomWorldN, 0.048);
-    perturbedWorldN = normalize(mix(perturbedWorldN, rockWorldN, v2SlopeRockMask * rockNormFade));
+  // 2) Triplanar Whiteout cliff rock normals on sloped mountain faces (>0.15, fading 3km->12km)
+  float slopeDetailMask = smoothstep(0.15, 0.42, 1.0 - geomWorldN.y);
+  float rockNormFade = (1.0 - smoothstep(3000.0, 12000.0, v2CamDist)) * (1.0 - smoothstep(0.02, 0.12, v2WaterMask));
+  if (slopeDetailMask > 0.02 && v2CamDist < 12000.0 && rockNormFade > 0.004) {
+    float triWeight = mix(v2SlopeRockMask, slopeDetailMask * 0.52, smoothstep(320.0, 900.0, v2CamDist));
+    if (triWeight > 0.01) {
+      vec3 rockWorldN = sampleTriplanarRockWorldNormal(vV2WorldPos, geomWorldN, v2CamDist < 900.0 ? 0.048 : 0.016);
+      perturbedWorldN = normalize(mix(perturbedWorldN, rockWorldN, triWeight * rockNormFade));
+    }
   }
 
-  // 3) Gentle 3-tap macro bare-hill relief ONLY inside 60-350m at bias 0.0 (never positive mip bias!)
-  //    Fades completely to 0 beyond 350m so LOD 1/2 mountains rely strictly on crisp DEM analytic normals.
-  float macroDistMask = smoothstep(60.0, 120.0, v2CamDist) * (1.0 - smoothstep(240.0, 350.0, v2CamDist));
-  float macroRoadWaterMask = (1.0 - smoothstep(0.32, 0.50, v2RoadMask)) * (1.0 - smoothstep(0.02, 0.05, v2WaterMask));
-  float macroReliefMask = macroDistMask * macroRoadWaterMask;
-  if (macroReliefMask > 0.004 && v2CamDist < 350.0) {
-    vec3 macroGrad = vec3(0.0);
-    float bumpStrength = 0.0;
-    if (uHasSatMap > 0.5) {
-      float uvStep = 1.0 / 128.0;
-      float sC = texture(uSatMap, vV2ChunkUv, 0.0).r;
-      float sX = texture(uSatMap, vV2ChunkUv + vec2(uvStep, 0.0), 0.0).r;
-      float sZ = texture(uSatMap, vV2ChunkUv + vec2(0.0, uvStep), 0.0).r;
-      macroGrad = vec3(sC - sX, 0.0, sC - sZ);
-      bumpStrength = 0.85 * macroReliefMask;
-    } else {
-      float mStep = 7.0;
-      float hC = v2ValueNoise(worldXZ * 0.015) * 0.6 + v2ValueNoise(worldXZ * 0.0052 + 7.1) * 0.4;
-      float hX = v2ValueNoise((worldXZ + vec2(mStep, 0.0)) * 0.015) * 0.6 + v2ValueNoise((worldXZ + vec2(mStep, 0.0)) * 0.0052 + 7.1) * 0.4;
-      float hZ = v2ValueNoise((worldXZ + vec2(0.0, mStep)) * 0.015) * 0.6 + v2ValueNoise((worldXZ + vec2(0.0, mStep)) * 0.0052 + 7.1) * 0.4;
-      macroGrad = vec3(hC - hX, 0.0, hC - hZ);
-      bumpStrength = 0.70 * macroReliefMask;
-    }
-    vec3 tangGrad = macroGrad - dot(macroGrad, perturbedWorldN) * perturbedWorldN;
-    perturbedWorldN = normalize(perturbedWorldN + tangGrad * bumpStrength);
-  }
-  // Subtle high-frequency analytic rock grain strictly on genuinely steep faces beyond 240m
-  if (v2SlopeRockMask > 0.05 && v2CamDist > 240.0) {
-    float farRockFade = smoothstep(240.0, 520.0, v2CamDist) * (1.0 - smoothstep(2600.0, 6000.0, v2CamDist));
+  // 3) Blurry uSatMap luminance macro-bump kept strictly OFF to avoid puffy/muddy mountain blobs.
+  //    Add crisp multi-frequency analytic rock/scree normal breakup strictly on sloped faces (>0.15, 240m->12km).
+  if (slopeDetailMask > 0.02 && v2CamDist > 240.0 && v2CamDist < 12000.0) {
+    float farRockFade = smoothstep(240.0, 620.0, v2CamDist) * (1.0 - smoothstep(3000.0, 12000.0, v2CamDist));
     if (farRockFade > 0.005) {
-      float rC = v2ValueNoise(worldXZ * 0.095 + vec2(vV2WorldPos.y * 0.05, 2.3));
-      float rX = v2ValueNoise((worldXZ + vec2(3.5, 0.0)) * 0.095 + vec2(vV2WorldPos.y * 0.05, 2.3));
-      float rZ = v2ValueNoise((worldXZ + vec2(0.0, 3.5)) * 0.095 + vec2(vV2WorldPos.y * 0.05, 2.3));
+      float rC = v2ValueNoise(worldXZ * 0.055 + vec2(vV2WorldPos.y * 0.05, 2.3)) * 0.6 + v2ValueNoise(worldXZ * 0.16 + vec2(vV2WorldPos.y * 0.11, 7.1)) * 0.4;
+      float rX = v2ValueNoise((worldXZ + vec2(4.0, 0.0)) * 0.055 + vec2(vV2WorldPos.y * 0.05, 2.3)) * 0.6 + v2ValueNoise((worldXZ + vec2(4.0, 0.0)) * 0.16 + vec2(vV2WorldPos.y * 0.11, 7.1)) * 0.4;
+      float rZ = v2ValueNoise((worldXZ + vec2(0.0, 4.0)) * 0.055 + vec2(vV2WorldPos.y * 0.05, 2.3)) * 0.6 + v2ValueNoise((worldXZ + vec2(0.0, 4.0)) * 0.16 + vec2(vV2WorldPos.y * 0.11, 7.1)) * 0.4;
       vec3 rGrad = vec3(rC - rX, 0.0, rC - rZ);
       vec3 rTang = rGrad - dot(rGrad, perturbedWorldN) * perturbedWorldN;
-      perturbedWorldN = normalize(perturbedWorldN + rTang * (0.48 * v2SlopeRockMask * farRockFade));
+      perturbedWorldN = normalize(perturbedWorldN + rTang * (0.68 * slopeDetailMask * farRockFade));
     }
   }
 
@@ -511,9 +517,23 @@ const TERRAIN_FRAG_HAZE = /* glsl */ `
   float effDist = max(0.0, dist - 300.0);
   float hazeFactor = clamp(1.0 - exp(-effDist * hazeDensity * heightScale), 0.0, uAtmoStyle.y);
 
+  // Sun/shadow color split (cool slate-blue shadows vs warmer sunlit ridges) + slow-drifting cloud shadows
+  float ndl = clamp(dot(normalize(vV2WorldNormal), uSunDir), 0.0, 1.0);
+  float mtnSplitMask = smoothstep(180.0, 900.0, dist);
+  vec3 shadowTint = vec3(0.84, 0.90, 1.06);
+  vec3 sunlitTint = vec3(1.06, 1.02, 0.95);
+  vec3 sculptedRgb = gl_FragColor.rgb * mix(vec3(1.0), mix(shadowTint, sunlitTint, smoothstep(0.05, 0.65, ndl)), mtnSplitMask);
+
+  // Drifting world-XZ cloud shadow bands (~1,800m scale, 0.80..1.0 on sunlit slopes)
+  vec2 cloudUv = vV2WorldPos.xz * (1.0 / 1800.0) + vec2(uTime * 0.0085, uTime * 0.0042);
+  float cloudRaw = v2ValueNoise(cloudUv) * 0.68 + v2ValueNoise(cloudUv * 2.15 + vec2(11.3, 4.7)) * 0.32;
+  float cloudBand = smoothstep(0.42, 0.78, cloudRaw);
+  float cloudShadow = mix(1.0, 0.80, cloudBand);
+  sculptedRgb *= mix(1.0, cloudShadow, smoothstep(0.05, 0.45, ndl));
+
   // Subtle aerial desaturation with distance
-  float luma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
-  vec3 cooledRgb = mix(gl_FragColor.rgb, vec3(luma), hazeFactor * 0.22);
+  float luma = dot(sculptedRgb, vec3(0.2126, 0.7152, 0.0722));
+  vec3 cooledRgb = mix(sculptedRgb, vec3(luma), hazeFactor * 0.22);
 
   // Forward sun-axis Mie scattering tint inside atmospheric haze
   float sunDot = max(dot(viewDir, uSunDir), 0.0);
@@ -565,6 +585,7 @@ export function createTerrainChunkMaterial(
     shader.uniforms.uSunColor = sharedUniforms.uSunColor;
     shader.uniforms.uHazeAndBiome = sharedUniforms.uHazeAndBiome;
     shader.uniforms.uAtmoStyle = sharedUniforms.uAtmoStyle;
+    shader.uniforms.uTime = sharedUniforms.uTime;
 
     shader.vertexShader = shader.vertexShader
       .replace('#include <common>', TERRAIN_VERT_PARS)

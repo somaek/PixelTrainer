@@ -106,11 +106,12 @@ test('gentle fill-blending raises rolling fills (<4.5m) smoothly over 18m withou
   const yMidTaper = sampleBuiltHeight(resFill.positions, segments, minX, minZ, sizeM, 14.0, 0); // 8.6m into 18m taper
   const yOutside = sampleBuiltHeight(resFill.positions, segments, minX, minZ, sizeM, 28.0, 0); // past 4 + 1.4 + 18 = 23.4
 
-  assert.ok(Math.abs(yCenter - 9.88) < 0.05, `center should sit at roadY - 0.12 (9.88), got ${yCenter.toFixed(3)}`);
-  assert.ok(Math.abs(yShelf - 9.88) < 0.05, `fill shelf (+1.0m outside edge) should sit at 9.88, got ${yShelf.toFixed(3)}`);
+  // Strict final ceiling clamp on flat road (absGrade=0 -> clearance = 0.32m -> roadY - 0.32 = 9.68m)
+  assert.ok(Math.abs(yCenter - 9.68) < 0.05, `center should sit at roadY - 0.32 (9.68), got ${yCenter.toFixed(3)}`);
+  assert.ok(Math.abs(yShelf - 9.68) < 0.05, `fill shelf (+1.0m outside edge) should sit at 9.68, got ${yShelf.toFixed(3)}`);
   assert.ok(
-    yMidTaper > 8.6 && yMidTaper < 9.5,
-    `mid-taper at x=14m should blend smoothly between 8.0 and 9.88, got ${yMidTaper.toFixed(3)}`
+    yMidTaper > 8.4 && yMidTaper < 9.5,
+    `mid-taper at x=14m should blend smoothly between 8.0 and 9.68, got ${yMidTaper.toFixed(3)}`
   );
   assert.ok(Math.abs(yOutside - 8.0) < 0.05, `outside taper at x=28m should return to rawDEM 8.0, got ${yOutside.toFixed(3)}`);
 
@@ -137,19 +138,19 @@ test('gentle fill-blending raises rolling fills (<4.5m) smoothly over 18m withou
   );
 });
 
-test('two-stage V2 shoulder constants define low-profile gravel lip and matte earth taper', () => {
-  assert.equal(V2_GRAVEL_LIP_WIDTH_M, 0.70);
-  assert.equal(V2_GRAVEL_LIP_DROP_M, 0.06);
-  assert.equal(V2_EARTH_TAPER_OUT_M, 3.60);
-  assert.equal(V2_EARTH_TAPER_DROP_M, 1.25);
+test('smooth alpha-feathered V2 shoulder constants define 0.55m gravel lip and 1.80m outer fade', () => {
+  assert.equal(V2_GRAVEL_LIP_WIDTH_M, 0.55);
+  assert.equal(V2_GRAVEL_LIP_DROP_M, 0.03);
+  assert.equal(V2_EARTH_TAPER_OUT_M, 1.80);
+  assert.equal(V2_EARTH_TAPER_DROP_M, 0.24);
   assert.equal(V2_SAFETY_TUCK_DROP_M, 2.60);
 
   const lipSlopeDeg = (Math.atan2(V2_GRAVEL_LIP_DROP_M, V2_GRAVEL_LIP_WIDTH_M) * 180) / Math.PI;
   const taperSlopeDeg =
-    (Math.atan2(V2_EARTH_TAPER_DROP_M, V2_EARTH_TAPER_OUT_M - V2_GRAVEL_LIP_WIDTH_M) * 180) /
+    (Math.atan2(V2_EARTH_TAPER_DROP_M - V2_GRAVEL_LIP_DROP_M, V2_EARTH_TAPER_OUT_M - V2_GRAVEL_LIP_WIDTH_M) * 180) /
     Math.PI;
-  assert.ok(lipSlopeDeg < 6, `gravel lip should be ~5 deg crown, got ${lipSlopeDeg.toFixed(2)}`);
-  assert.ok(taperSlopeDeg < 25, `earth taper should be ~23 deg slope, got ${taperSlopeDeg.toFixed(2)}`);
+  assert.ok(lipSlopeDeg < 4, `gravel lip should stay ultra-gentle (~3.1 deg), got ${lipSlopeDeg.toFixed(2)}`);
+  assert.ok(taperSlopeDeg < 11, `feathered outer verge should stay shallow (~9.6 deg), got ${taperSlopeDeg.toFixed(2)}`);
 });
 
 test('compact ditch scrub bushes spawn in 1.6-4.0m unguarded band and stay suppressed behind guardrails', () => {

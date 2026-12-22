@@ -72,7 +72,7 @@ export function resolveV2AtmosphereParams(
   switch (weather.preset) {
     case 'clear':
       return {
-        sunElevationDeg: 30,
+        sunElevationDeg: 26,
         sunAzimuthDeg: 42,
         turbidity: 1.25 + aridity * 0.65,
         rayleigh: 2.8,
@@ -94,7 +94,7 @@ export function resolveV2AtmosphereParams(
       };
     case 'partly-cloudy':
       return {
-        sunElevationDeg: 28,
+        sunElevationDeg: 27,
         sunAzimuthDeg: 46,
         turbidity: 2.2 + aridity * 0.8,
         rayleigh: 2.3,
@@ -289,6 +289,25 @@ export function computeTexelSnappedShadowPosition(
   };
 }
 
+/**
+ * Computes a raking cross-light sun azimuth (degrees in Three.js spherical coordinates,
+ * where 0° = +Z, 90° = +X) oriented `offsetDeg` (default 65°) off the dominant route travel
+ * vector `(travelDirX, travelDirZ)` so distant peaks have strong sculptural relief from km 0.
+ */
+export function computeCrossLightSunAzimuthDeg(
+  travelDirX: number,
+  travelDirZ: number,
+  offsetDeg = 65
+): number {
+  const len = Math.hypot(travelDirX, travelDirZ);
+  if (!Number.isFinite(len) || len < 1e-4) {
+    return 65;
+  }
+  const travelAzDeg = THREE.MathUtils.radToDeg(Math.atan2(travelDirX, travelDirZ));
+  const raw = (travelAzDeg + offsetDeg) % 360;
+  return raw < 0 ? raw + 360 : raw;
+}
+
 const PHYSICAL_SKY_VERT = /* glsl */ `
 varying vec3 vWorldDir;
 void main() {
@@ -474,6 +493,7 @@ export class AtmosphereSystem {
   private hasSavedRendererState = false;
 
   private activeParams: V2AtmospherePresetParams;
+  private sunAzimuthOverrideDeg: number | null = null;
   private readonly sunDir = new THREE.Vector3(0.55, 0.58, 0.60).normalize();
   private readonly hazeColor = new THREE.Color('#c5dced');
   private readonly sunColor = new THREE.Color('#fff4df');
@@ -540,8 +560,21 @@ export class AtmosphereSystem {
 
   private updateSunDirectionFromParams(params: V2AtmospherePresetParams): void {
     const phi = THREE.MathUtils.degToRad(90 - params.sunElevationDeg);
-    const theta = THREE.MathUtils.degToRad(params.sunAzimuthDeg);
+    const azDeg = this.sunAzimuthOverrideDeg ?? params.sunAzimuthDeg;
+    const theta = THREE.MathUtils.degToRad(azDeg);
     this.sunDir.setFromSphericalCoords(1, phi, theta).normalize();
+  }
+
+  /**
+   * Orients default clear/partly-cloudy sun azimuth at a raking ~65° cross-angle to the
+   * route's dominant travel direction so mountain relief reads crisply from kilometer 0.
+   */
+  public setRouteTravelDirection(dx: number, dz: number, offsetDeg = 65): void {
+    if (!Number.isFinite(dx) || !Number.isFinite(dz) || Math.hypot(dx, dz) < 1e-4) {
+      this.sunAzimuthOverrideDeg = null;
+      return;
+    }
+    this.sunAzimuthOverrideDeg = computeCrossLightSunAzimuthDeg(dx, dz, offsetDeg);
   }
 
   public attach(scene: THREE.Scene, renderer: THREE.WebGLRenderer | null): void {
@@ -617,6 +650,12 @@ export class AtmosphereSystem {
   ): void {
     if (this.disposed) return;
     const params = resolveV2AtmosphereParams(weather, palette);
+    if (
+      this.sunAzimuthOverrideDeg !== null &&
+      (weather.preset === 'clear' || weather.preset === 'partly-cloudy')
+    ) {
+      params.sunAzimuthDeg = this.sunAzimuthOverrideDeg;
+    }
     this.activeParams = params;
     this.updateSunDirectionFromParams(params);
 
@@ -668,7 +707,8 @@ export class AtmosphereSystem {
       );
     }
 
-    const pmremKey = `${weather.preset}|${palette?.id ?? ''}`;
+    const azBucket = Math.round(params.sunAzimuthDeg / 10);
+    const pmremKey = `${weather.preset}|${palette?.id ?? ''}|${azBucket}`;
     if (this.pmremDirty || this.lastPmremKey !== pmremKey) {
       this.pmremDirty = true;
       this.lastPmremKey = pmremKey;
