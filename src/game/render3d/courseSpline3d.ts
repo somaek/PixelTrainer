@@ -2166,21 +2166,61 @@ export class CourseSpline3D {
 
             const dot = txi * htx[j] + tzi * htz[j];
             if (Math.abs(dot) > 0.5) {
-              // Prevent samples behind course start (d=0m) or past course finish from collapsing onto the endpoint
-              const alongM = ddx * txi + ddz * tzi;
-              if (
-                (j <= coreStart + 1 || j >= coreEnd - 1) &&
-                Math.abs(alongM) > maxLongitudinalSkewM
-              ) {
-                continue;
+              // Prevent samples strictly behind KM 0 or past Finish from collapsing onto the seam endpoints.
+              // Any candidate near coreStart / coreEnd (within maxHorizDistM) must not accept an out-of-bounds
+              // sample across the start/finish boundary, and canonical redirects must stay within maxHorizDistM.
+              const boundaryLookSteps = Math.ceil(maxHorizDistM / stepM) + 1;
+              const endpointMarginM = 0.05;
+              if (j <= coreStart + boundaryLookSteps) {
+                const sFromStart =
+                  (xi - this.posX[coreStart]) * htx[coreStart] +
+                  (zi - this.posZ[coreStart]) * htz[coreStart];
+                if (sFromStart < -endpointMarginM) {
+                  continue;
+                }
+              }
+              if (j >= coreEnd - boundaryLookSteps) {
+                const sPastEnd =
+                  (xi - this.posX[coreEnd]) * htx[coreEnd] +
+                  (zi - this.posZ[coreEnd]) * htz[coreEnd];
+                if (sPastEnd > endpointMarginM) {
+                  continue;
+                }
               }
 
               if (j < i) {
-                // Prefer canonical earlier passes so 3+ pass circuits all reference Pass 1
-                const candIdx =
-                  this.isCanonicalPassArr[j] === 0 && this.canonicalSampleIdxArr[j] >= coreStart
-                    ? this.canonicalSampleIdxArr[j]
-                    : j;
+                // Prefer canonical earlier passes so 3+ pass circuits all reference Pass 1,
+                // but only redirect when the canonical sample itself is within search bounds
+                // and does not cross the KM 0 / Finish seam boundary.
+                let candIdx = j;
+                if (
+                  this.isCanonicalPassArr[j] === 0 &&
+                  this.canonicalSampleIdxArr[j] >= coreStart
+                ) {
+                  const mappedIdx = this.canonicalSampleIdxArr[j];
+                  const mDx = this.posX[mappedIdx] - xi;
+                  const mDz = this.posZ[mappedIdx] - zi;
+                  if (mDx * mDx + mDz * mDz > maxHorizDistSq) {
+                    continue;
+                  }
+                  if (mappedIdx <= coreStart + boundaryLookSteps) {
+                    const sFromStart =
+                      (xi - this.posX[coreStart]) * htx[coreStart] +
+                      (zi - this.posZ[coreStart]) * htz[coreStart];
+                    if (sFromStart < -endpointMarginM) {
+                      continue;
+                    }
+                  }
+                  if (mappedIdx >= coreEnd - boundaryLookSteps) {
+                    const sPastEnd =
+                      (xi - this.posX[coreEnd]) * htx[coreEnd] +
+                      (zi - this.posZ[coreEnd]) * htz[coreEnd];
+                    if (sPastEnd > endpointMarginM) {
+                      continue;
+                    }
+                  }
+                  candIdx = mappedIdx;
+                }
                 if (dSq < bestEarlierParDistSq) {
                   bestEarlierParDistSq = dSq;
                   bestEarlierParIdx = candIdx;
@@ -2331,27 +2371,23 @@ export class CourseSpline3D {
       };
 
       let sStart = rawStart;
-      if (rawStart > coreStart + 2) {
-        while (sStart <= rawEnd && !isSharedTrunkSample(sStart)) {
-          this.isCanonicalPassArr[sStart] = 1;
-          this.overlapTypeArr[sStart] = OVERLAP_NONE;
-          this.canonicalSampleIdxArr[sStart] = -1;
-          this.canonicalFIdxArr[sStart] = -1;
-          this.canonicalSnapWeightArr[sStart] = 0;
-          sStart++;
-        }
+      while (sStart <= rawEnd && !isSharedTrunkSample(sStart)) {
+        this.isCanonicalPassArr[sStart] = 1;
+        this.overlapTypeArr[sStart] = OVERLAP_NONE;
+        this.canonicalSampleIdxArr[sStart] = -1;
+        this.canonicalFIdxArr[sStart] = -1;
+        this.canonicalSnapWeightArr[sStart] = 0;
+        sStart++;
       }
 
       let sEnd = rawEnd;
-      if (rawEnd < coreEnd - 2) {
-        while (sEnd >= sStart && !isSharedTrunkSample(sEnd)) {
-          this.isCanonicalPassArr[sEnd] = 1;
-          this.overlapTypeArr[sEnd] = OVERLAP_NONE;
-          this.canonicalSampleIdxArr[sEnd] = -1;
-          this.canonicalFIdxArr[sEnd] = -1;
-          this.canonicalSnapWeightArr[sEnd] = 0;
-          sEnd--;
-        }
+      while (sEnd >= sStart && !isSharedTrunkSample(sEnd)) {
+        this.isCanonicalPassArr[sEnd] = 1;
+        this.overlapTypeArr[sEnd] = OVERLAP_NONE;
+        this.canonicalSampleIdxArr[sEnd] = -1;
+        this.canonicalFIdxArr[sEnd] = -1;
+        this.canonicalSnapWeightArr[sEnd] = 0;
+        sEnd--;
       }
 
       if (sEnd - sStart + 1 < 4) {
@@ -2580,9 +2616,13 @@ export class CourseSpline3D {
         const needDy = (targetY - curEndY) / (1 - frac);
         const needDz = (targetZ - curEndZ) / (1 - frac);
         const gapM = Math.hypot(needDx, needDz);
+        const effectiveRampM = Math.min(
+          maxRampM,
+          Math.max(30, gapM * 3.2, Math.abs(needDy) * 140)
+        );
         const rampSteps = Math.min(
           Math.max(4, Math.floor(i0 * 0.25)),
-          Math.max(8, Math.round(Math.min(maxRampM, Math.max(30, gapM * 3.2)) / stepM))
+          Math.max(8, Math.round(effectiveRampM / stepM))
         );
         for (let k = 0; k <= rampSteps; k++) {
           const idx = i0 - k;
@@ -2599,9 +2639,13 @@ export class CourseSpline3D {
         const needDy = targetY - coreY[anchorIdx];
         const needDz = targetZ - coreZ[anchorIdx];
         const gapM = Math.hypot(needDx, needDz);
+        const effectiveRampM = Math.min(
+          maxRampM,
+          Math.max(30, gapM * 3.2, Math.abs(needDy) * 140)
+        );
         const rampSteps = Math.min(
           Math.max(4, Math.floor(anchorIdx * 0.25)),
-          Math.max(8, Math.round(Math.min(maxRampM, Math.max(30, gapM * 3.2)) / stepM))
+          Math.max(8, Math.round(effectiveRampM / stepM))
         );
         for (let k = 0; k <= rampSteps; k++) {
           const idx = anchorIdx - k;
@@ -2715,14 +2759,19 @@ export class CourseSpline3D {
           sampleCoreAtFIdx(coreX, lap1FIdx) - coreX[0],
           sampleCoreAtFIdx(coreZ, lap1FIdx) - coreZ[0]
         );
-        if (lap1Gap > 1e-4 && lap1Gap <= maxExplicitGapM) {
+        const lap1ElevGap = Math.abs(sampleCoreAtFIdx(coreY, lap1FIdx) - coreY[0]);
+        if (Math.hypot(lap1Gap, lap1ElevGap) > 1e-4 && lap1Gap <= maxExplicitGapM) {
           const lap1Idx = Math.min(last, Math.round(lap1FIdx));
           const needDx = coreX[0] - coreX[lap1Idx];
           const needDy = coreY[0] - coreY[lap1Idx];
           const needDz = coreZ[0] - coreZ[lap1Idx];
+          const effectiveRampM = Math.min(
+            120,
+            Math.max(30, lap1Gap * 3.0, Math.abs(needDy) * 140)
+          );
           const rampSteps = Math.min(
             Math.max(4, Math.floor(lap1Idx * 0.2)),
-            Math.max(8, Math.round(Math.min(120, Math.max(30, lap1Gap * 3.0)) / stepM))
+            Math.max(8, Math.round(effectiveRampM / stepM))
           );
           for (let k = 0; k <= rampSteps; k++) {
             const idx = lap1Idx - k;
@@ -2803,9 +2852,13 @@ export class CourseSpline3D {
       const needDz = targetZ - this.posZ[i0];
       const gapM = Math.hypot(needDx, needDy, needDz);
       if (gapM > 1e-4) {
+        const effectiveRampM = Math.min(
+          120,
+          Math.max(28, gapM * 4.0, Math.abs(needDy) * 140)
+        );
         const rampSteps = Math.min(
           Math.max(4, Math.floor((i0 - coreStart) * 0.25)),
-          Math.max(8, Math.round(Math.min(80, Math.max(28, gapM * 4.0)) / stepM))
+          Math.max(8, Math.round(effectiveRampM / stepM))
         );
         for (let k = 0; k <= rampSteps; k++) {
           const idx = i0 - k;
@@ -2847,9 +2900,13 @@ export class CourseSpline3D {
       const needDz = desiredI0Z - this.posZ[i0];
       const gapM = Math.hypot(needDx, needDy, needDz);
       if (gapM > 1e-4) {
+        const effectiveRampM = Math.min(
+          120,
+          Math.max(28, gapM * 4.0, Math.abs(needDy) * 140)
+        );
         const rampSteps = Math.min(
           Math.max(4, Math.floor((i0 - coreStart) * 0.25)),
-          Math.max(8, Math.round(Math.min(80, Math.max(28, gapM * 4.0)) / stepM))
+          Math.max(8, Math.round(effectiveRampM / stepM))
         );
         for (let k = 0; k <= rampSteps; k++) {
           const idx = i0 - k;
@@ -4742,11 +4799,13 @@ export class CourseSpline3D {
           const inSharpFeature =
             this.isNearCrossingAtDistance(dMid, 16.0) || isNearTurnaroundBulb(dMid);
           const featureRefine = inSharpFeature && span > Math.max(cfg.minStepM * 1.4, 3.0);
+          const maxVertChordErrM =
+            qualityTier === 'low' ? 0.016 : qualityTier === 'medium' ? 0.012 : 0.009;
 
           if (
             maxAng > cfg.maxHeadingDeltaRad ||
             chordErrXZ > cfg.maxChordErrorM ||
-            chordErrY > cfg.maxChordErrorM * 1.5 ||
+            chordErrY > maxVertChordErrM ||
             featureRefine
           ) {
             shouldSplit = true;

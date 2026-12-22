@@ -479,7 +479,7 @@ test('Ribinou double-track profile is narrower than sterrato & cobbles with inte
   assert.ok(maxRibinou < maxCobble, `Expected ribinou lift ${maxRibinou} < cobble ${maxCobble}`);
 });
 
-test('resolveRoadsideFoliageClearances hugs ribinou and sterrato edges safely while leaving tarmac unchanged', () => {
+test('resolveRoadsideFoliageClearances hugs cobbles, ribinou, and sterrato edges safely while leaving tarmac unchanged', () => {
   const course = makeSurfaceTestCourse(true, true);
   course.sectors.push({
     id: 'rib-edge-1',
@@ -502,10 +502,20 @@ test('resolveRoadsideFoliageClearances hugs ribinou and sterrato edges safely wh
   assert.equal(tarmac.grassClearM, 4.35);
   assert.equal(tarmac.bushClearM, 5.2);
 
-  // Cobbles remain untouched (same as tarmac)
+  // Rural cobbles hug the narrow 2.20m pavé edge closely without entering the stones
   sampleRoadProfileAtDistance(900, course, sample);
   const cobbles = resolveRoadsideFoliageClearances(sample);
-  assert.deepEqual(cobbles, tarmac);
+  assert.ok(cobbles.grassClearM > COBBLE_ROAD_HALF_WIDTH_METERS);
+  assert.ok(cobbles.grassMinLatM > COBBLE_ROAD_HALF_WIDTH_METERS);
+  assert.ok(cobbles.bushMinLatM > COBBLE_ROAD_HALF_WIDTH_METERS + 0.5);
+  assert.ok(cobbles.grassMinLatM < tarmac.grassMinLatM);
+  assert.ok(cobbles.flowerMinLatM < tarmac.flowerMinLatM);
+  assert.ok(cobbles.bushMinLatM < tarmac.bushMinLatM);
+  assert.ok(cobbles.bushClearM < tarmac.bushClearM);
+
+  // Urban concrete sidewalks push cobbles foliage back to default clearances
+  const cobblesSidewalk = resolveRoadsideFoliageClearances(sample, true);
+  assert.deepEqual(cobblesSidewalk, tarmac);
 
   // Sterrato tightens low foliage closer to 3.55m edge without entering the road
   sampleRoadProfileAtDistance(1900, course, sample);
@@ -515,6 +525,7 @@ test('resolveRoadsideFoliageClearances hugs ribinou and sterrato edges safely wh
   assert.ok(sterrato.flowerMinLatM < tarmac.flowerMinLatM);
   assert.ok(sterrato.bushMinLatM < tarmac.bushMinLatM);
   assert.ok(sterrato.bushClearM < tarmac.bushClearM);
+  assert.ok(cobbles.grassMinLatM < sterrato.grassMinLatM);
 
   // Ribinou hugs the narrow 1.90m track tightly while keeping road surface clear
   sampleRoadProfileAtDistance(2700, course, sample);
@@ -522,10 +533,10 @@ test('resolveRoadsideFoliageClearances hugs ribinou and sterrato edges safely wh
   assert.ok(ribinou.grassClearM > RIBINOU_ROAD_HALF_WIDTH_METERS);
   assert.ok(ribinou.grassMinLatM > RIBINOU_ROAD_HALF_WIDTH_METERS);
   assert.ok(ribinou.bushMinLatM > RIBINOU_ROAD_HALF_WIDTH_METERS + 0.5);
-  assert.ok(ribinou.grassMinLatM < sterrato.grassMinLatM);
-  assert.ok(ribinou.flowerMinLatM < sterrato.flowerMinLatM);
-  assert.ok(ribinou.bushMinLatM < sterrato.bushMinLatM);
-  assert.ok(ribinou.bushClearM < sterrato.bushClearM);
+  assert.ok(ribinou.grassMinLatM < cobbles.grassMinLatM);
+  assert.ok(ribinou.flowerMinLatM < cobbles.flowerMinLatM);
+  assert.ok(ribinou.bushMinLatM < cobbles.bushMinLatM);
+  assert.ok(ribinou.bushClearM < cobbles.bushClearM);
 
   // Mid-transition smoothly interpolates between tarmac and ribinou
   sampleRoadProfileAtDistance(2490, course, sample);

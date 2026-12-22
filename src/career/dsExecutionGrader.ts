@@ -34,6 +34,7 @@ export const PROTECT_DRAFT_SHIELD_RATE_PER_MIN = 4.0;
 export const PROTECT_ESCORT_RATE_PER_MIN = 2.0;
 export const PROTECT_STEADY_RATE_PER_MIN = 0.0;
 export const PROTECT_DECAY_RATE_PER_MIN = -4.0;
+export const DOMESTIQUE_ORDER_GRACE_SECONDS = 15;
 export const LEAD_OUT_WINDOW_KM = 3.0;
 export const LEAD_OUT_DELIVERY_KM = 0.5;
 export const LEAD_OUT_DELIVERY_MAX_RANK = 10;
@@ -41,6 +42,20 @@ export const DS_TRUST_MIN_DELTA = -18;
 export const DS_TRUST_MAX_DELTA = 12;
 
 export type DsMeterTrend = 'fast-up' | 'up' | 'steady' | 'down';
+
+export type DomestiqueCommandFamily =
+  | 'neutral'
+  | 'recover'
+  | 'hold-g1'
+  | 'wait-leader'
+  | 'bridge-leader'
+  | 'control'
+  | 'chase'
+  | 'train'
+  | 'breakaway'
+  | 'mark-rival'
+  | 'win'
+  | 'protect';
 
 export type ProtectedLeaderRole = Exclude<StageRaceTeamRole, 'domestique'>;
 
@@ -103,6 +118,9 @@ export interface DsExecutionTrackerState {
   // Legacy mirror kept equal to domestiqueScore for backward compatibility
   protectScore: number;
   lastActiveCommandId: string | null;
+  lastOrderFamily: DomestiqueCommandFamily | null;
+  orderGraceRemainingSeconds: number;
+  orderGracePenaltyBlocked: boolean;
   lastMeterRatePerMin: number;
   lastMeterTrend: DsMeterTrend;
   lastMeterReason: string;
@@ -241,6 +259,9 @@ export function createDsExecutionTracker(
     domestiqueScore: DOMESTIQUE_INITIAL_SCORE,
     protectScore: DOMESTIQUE_INITIAL_SCORE,
     lastActiveCommandId: null,
+    lastOrderFamily: null,
+    orderGraceRemainingSeconds: 0,
+    orderGracePenaltyBlocked: false,
     lastMeterRatePerMin: 0,
     lastMeterTrend: 'steady',
     lastMeterReason: '',
@@ -343,6 +364,13 @@ export function sanitizeDsExecutionTrackerState(
       typeof r.lastActiveCommandId === 'string' && r.lastActiveCommandId.trim().length > 0
         ? r.lastActiveCommandId
         : null,
+    lastOrderFamily: isDomestiqueCommandFamily(r.lastOrderFamily) ? r.lastOrderFamily : null,
+    orderGraceRemainingSeconds: clamp(
+      num(r.orderGraceRemainingSeconds, 0),
+      0,
+      DOMESTIQUE_ORDER_GRACE_SECONDS
+    ),
+    orderGracePenaltyBlocked: bool(r.orderGracePenaltyBlocked),
     lastMeterRatePerMin: num(r.lastMeterRatePerMin, 0),
     lastMeterTrend,
     lastMeterReason: typeof r.lastMeterReason === 'string' ? r.lastMeterReason : '',
@@ -468,6 +496,121 @@ function updateEmaDerivative(
     nextValue,
     nextEma: prevEma + alpha * (inst - prevEma),
   };
+}
+
+const DOMESTIQUE_COMMAND_FAMILIES: ReadonlySet<string> = new Set<DomestiqueCommandFamily>([
+  'neutral',
+  'recover',
+  'hold-g1',
+  'wait-leader',
+  'bridge-leader',
+  'control',
+  'chase',
+  'train',
+  'breakaway',
+  'mark-rival',
+  'win',
+  'protect',
+]);
+
+function isDomestiqueCommandFamily(v: unknown): v is DomestiqueCommandFamily {
+  return typeof v === 'string' && DOMESTIQUE_COMMAND_FAMILIES.has(v);
+}
+
+export function resolveDomestiqueCommandFamily(
+  state: Pick<DsExecutionTrackerState, 'stageJob'>,
+  sample: Pick<
+    DsExecutionTickSample,
+    | 'activeDsOrder'
+    | 'isNeutralized'
+    | 'activeTeamOrder'
+    | 'activeTrainMode'
+    | 'inTrain'
+    | 'isPeelingOffTrain'
+  >
+): DomestiqueCommandFamily {
+  const orderId = sample.activeDsOrder?.id ?? null;
+
+  if (
+    orderId === 'neutral-rollout' ||
+    sample.isNeutralized ||
+    sample.activeTeamOrder === 'warmup'
+  ) {
+    return 'neutral';
+  }
+  if (
+    orderId === 'bonk-recover' ||
+    orderId === 'wprime-recover' ||
+    orderId === 'breakaway-prep'
+  ) {
+    return 'recover';
+  }
+  if (orderId === 'second-half-hold-g1') {
+    return 'hold-g1';
+  }
+  if (orderId === 'drop-back-protector' || orderId === 'wait-35m-leader') {
+    return 'wait-leader';
+  }
+  if (orderId === 'second-half-rescue-bridge' || orderId === 'bridge-to-leader') {
+    return 'bridge-leader';
+  }
+  if (
+    orderId === 'protect-controlling-pull' ||
+    orderId === 'control-pull-front' ||
+    orderId === 'control-mtn-tempo' ||
+    orderId === 'control-gatekeep-pull' ||
+    orderId === 'control-queue' ||
+    orderId === 'control-rotating-off' ||
+    orderId === 'chase-caught-settle'
+  ) {
+    return 'control';
+  }
+  if (
+    orderId === 'chase-coalition-pull' ||
+    orderId === 'chase-coalition-queue' ||
+    orderId === 'chase-panic-pull' ||
+    orderId === 'chase-panic-queue' ||
+    orderId === 'chase-rotating-off'
+  ) {
+    return 'chase';
+  }
+  if (
+    orderId === 'train-pilot' ||
+    orderId === 'train-slot' ||
+    orderId === 'train-peel-off' ||
+    (orderId === null &&
+      (sample.activeTrainMode != null || sample.inTrain || sample.isPeelingOffTrain))
+  ) {
+    return 'train';
+  }
+  if (
+    orderId === 'breakaway-pull-escape' ||
+    orderId === 'break-launch' ||
+    orderId === 'break-bridge' ||
+    orderId === 'breakaway-launch' ||
+    orderId === 'breakaway-bridge' ||
+    (orderId === null && state.stageJob === 'breakaway')
+  ) {
+    return 'breakaway';
+  }
+  if (
+    orderId === 'mark-rival-attack' ||
+    orderId === 'mark-rival-bridge' ||
+    orderId === 'mark-rival-shadow' ||
+    (orderId === null && (state.stageJob === 'mark-gc' || state.stageJob === 'mark-kom'))
+  ) {
+    return 'mark-rival';
+  }
+  if (
+    orderId === 'win-conserve' ||
+    orderId === 'win-finale-sprint' ||
+    orderId === 'win-finale-bridge' ||
+    orderId === 'win-finale-escape-pull' ||
+    orderId === 'win-finale-attack'
+  ) {
+    return 'win';
+  }
+  return 'protect';
 }
 
 function evaluateUnifiedDomestiqueCommand(params: {
@@ -764,6 +907,9 @@ export function stepDsExecutionTracker(
     sample.activeDsOrder?.id === 'neutral-rollout'
   ) {
     if (
+      state.lastOrderFamily === 'neutral' &&
+      state.orderGraceRemainingSeconds === 0 &&
+      !state.orderGracePenaltyBlocked &&
       state.lastMeterRatePerMin === 0 &&
       state.lastMeterTrend === 'steady' &&
       state.lastMeterReason === 'NEUTRAL'
@@ -773,6 +919,9 @@ export function stepDsExecutionTracker(
     return {
       ...state,
       lastActiveCommandId: sample.activeDsOrder?.id ?? 'neutral-rollout',
+      lastOrderFamily: 'neutral',
+      orderGraceRemainingSeconds: 0,
+      orderGracePenaltyBlocked: false,
       lastMeterRatePerMin: 0,
       lastMeterTrend: 'steady',
       lastMeterReason: 'NEUTRAL',
@@ -875,13 +1024,31 @@ export function stepDsExecutionTracker(
 
   const leaderActive = sample.protectedLeaderActive ?? true;
   const lastActiveCommandId = sample.activeDsOrder?.id ?? null;
+  let lastOrderFamily: DomestiqueCommandFamily | null = state.lastOrderFamily;
+  let orderGraceRemainingSeconds = 0;
+  let orderGracePenaltyBlocked = false;
 
   if (state.role === 'domestique') {
+    const currentFamily = resolveDomestiqueCommandFamily(state, sample);
+    lastOrderFamily = currentFamily;
+
     if (freeRoleUnlocked) {
       lastMeterRatePerMin = 0;
       lastMeterTrend = 'steady';
       lastMeterReason = 'FREE ROLE';
+      orderGraceRemainingSeconds = 0;
+      orderGracePenaltyBlocked = false;
     } else {
+      const switchedMajorFamily =
+        state.lastOrderFamily !== null &&
+        state.lastOrderFamily !== 'neutral' &&
+        currentFamily !== state.lastOrderFamily;
+      const graceActiveThisTick =
+        switchedMajorFamily || state.orderGraceRemainingSeconds > 0;
+      orderGraceRemainingSeconds = switchedMajorFamily
+        ? Math.max(0, DOMESTIQUE_ORDER_GRACE_SECONDS - dtSeconds)
+        : Math.max(0, state.orderGraceRemainingSeconds - dtSeconds);
+
       const evaluated = evaluateUnifiedDomestiqueCommand({
         state,
         sample,
@@ -894,9 +1061,18 @@ export function stepDsExecutionTracker(
         emaGapToMarkedRivalDeltaMps: rivalGapEma.nextEma,
         emaGapToBreakDeltaMps: breakGapEma.nextEma,
       });
-      lastMeterRatePerMin = evaluated.ratePerMin;
-      lastMeterTrend = rateToTrend(evaluated.ratePerMin);
-      lastMeterReason = evaluated.reason;
+
+      if (graceActiveThisTick && evaluated.ratePerMin < 0) {
+        lastMeterRatePerMin = 0;
+        lastMeterTrend = 'steady';
+        lastMeterReason = evaluated.reason;
+        orderGracePenaltyBlocked = true;
+      } else {
+        lastMeterRatePerMin = evaluated.ratePerMin;
+        lastMeterTrend = rateToTrend(evaluated.ratePerMin);
+        lastMeterReason = evaluated.reason;
+        orderGracePenaltyBlocked = false;
+      }
 
       domestiqueScore = clamp(
         domestiqueScore + (lastMeterRatePerMin / 60) * dtSeconds,
@@ -970,6 +1146,9 @@ export function stepDsExecutionTracker(
     domestiqueScore,
     protectScore: domestiqueScore,
     lastActiveCommandId,
+    lastOrderFamily,
+    orderGraceRemainingSeconds,
+    orderGracePenaltyBlocked,
     lastMeterRatePerMin,
     lastMeterTrend,
     lastMeterReason,

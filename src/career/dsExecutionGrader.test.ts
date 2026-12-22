@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DOMESTIQUE_ORDER_GRACE_SECONDS,
   computeExpectedRank,
   createDsExecutionTracker,
   gradeRaceExecution,
@@ -857,6 +858,9 @@ test('Legacy protectScore-only dsTrackerState hydrates cleanly through sanitizer
   assert.equal(sanitized.domestiqueScore, 62);
   assert.equal(sanitized.protectScore, 62);
   assert.equal(sanitized.protectedLeaderId, null);
+  assert.equal(sanitized.lastOrderFamily, null);
+  assert.equal(sanitized.orderGraceRemainingSeconds, 0);
+  assert.equal(sanitized.orderGracePenaltyBlocked, false);
   assert.equal(sanitized.emaWPrimeDeltaPerSec, 0);
   assert.equal('wentRogue' in sanitized, false);
 
@@ -967,5 +971,243 @@ test('Sample race sequence trace: escort -> control pull -> chase queue -> W\' r
   assert.ok(state.domestiqueScore > 75 && state.domestiqueScore <= 100);
   assert.equal(state.domestiqueScore, state.protectScore);
 });
+
+test('Domestique 15s grace period blocks penalties across Protect <-> Chase switches while allowing early positive gains', () => {
+  const mkOrder = (
+    id: string,
+    targetRole: 'draft' | 'pull' | 'recover' = 'draft'
+  ) => ({
+    id,
+    targetRole,
+    showWattMeter: targetRole === 'pull',
+    targetWatts: 330,
+    pctCp: 92,
+    urgency: 'normal' as const,
+  });
+
+  let state = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'protect-leader',
+    referenceCpWatts: 360,
+    protectedLeaderId: 'leader-1',
+  });
+
+  // 1. Escorting leader at back of pack -> steady positive points, no grace on initial tick
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 280,
+      distanceRemainingKm: 35,
+      gapToProtectedLeaderMeters: 2.5,
+      aheadOfProtectedLeader: true,
+      protectedLeaderInPlayerDraft: true,
+      inSameGroupAsProtectedLeader: true,
+      activeDsOrder: mkOrder('protect-escort', 'draft'),
+    },
+    30,
+    1.0
+  );
+  const scoreBeforeChase = state.domestiqueScore;
+  assert.ok(scoreBeforeChase > 75);
+  assert.equal(state.lastOrderFamily, 'protect');
+  assert.equal(state.orderGraceRemainingSeconds, 0);
+
+  // 2. DS issues Chase while player is 40m behind front chase line -> 15s grace blocks -6/m penalty
+  state = stepDsExecutionTracker(
+    state,
+    {
+      powerWatts: 390,
+      distanceRemainingKm: 34,
+      isFrontOfGroupPuller: false,
+      inFrontPullingQueue: false,
+      inSameGroupAsProtectedLeader: true,
+      activeDsOrder: mkOrder('chase-coalition-queue', 'draft'),
+    },
+    1.0
+  );
+  assert.equal(state.lastOrderFamily, 'chase');
+  assert.equal(state.orderGraceRemainingSeconds, DOMESTIQUE_ORDER_GRACE_SECONDS - 1);
+  assert.equal(state.orderGracePenaltyBlocked, true);
+  assert.equal(state.lastMeterRatePerMin, 0);
+  assert.equal(state.lastMeterTrend, 'steady');
+  assert.equal(state.lastMeterReason, 'JOIN CHASE');
+  assert.equal(state.domestiqueScore, scoreBeforeChase);
+
+  // 4 more seconds riding through pack -> still protected
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 395,
+      distanceRemainingKm: 33.9,
+      isFrontOfGroupPuller: false,
+      inFrontPullingQueue: false,
+      inSameGroupAsProtectedLeader: true,
+      activeDsOrder: mkOrder('chase-coalition-queue', 'draft'),
+    },
+    4,
+    1.0
+  );
+  assert.equal(state.orderGraceRemainingSeconds, DOMESTIQUE_ORDER_GRACE_SECONDS - 5);
+  assert.equal(state.domestiqueScore, scoreBeforeChase);
+
+  // 3. Reaches chase line on second 6 -> earns +6/m immediately even though grace still ticking down
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 340,
+      distanceRemainingKm: 33.5,
+      isFrontOfGroupPuller: false,
+      inFrontPullingQueue: true,
+      inSameGroupAsProtectedLeader: true,
+      activeDsOrder: mkOrder('chase-coalition-queue', 'draft'),
+    },
+    5,
+    1.0
+  );
+  const scoreAfterChaseWork = state.domestiqueScore;
+  assert.equal(state.lastMeterRatePerMin, 6);
+  assert.equal(state.orderGracePenaltyBlocked, false);
+  assert.equal(state.orderGraceRemainingSeconds, DOMESTIQUE_ORDER_GRACE_SECONDS - 10);
+  assert.ok(scoreAfterChaseWork > scoreBeforeChase);
+
+  // 4. Break caught -> DS switches back to Protect while leader is 40m behind
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 220,
+      distanceRemainingKm: 32,
+      gapToProtectedLeaderMeters: 40,
+      inSameGroupAsProtectedLeader: true,
+      activeDsOrder: mkOrder('protect-escort', 'draft'),
+    },
+    15,
+    1.0
+  );
+  assert.equal(state.lastOrderFamily, 'protect');
+  assert.equal(state.domestiqueScore, scoreAfterChaseWork, '15s after switching back to Protect has zero penalty');
+  assert.equal(state.orderGraceRemainingSeconds, 0);
+
+  // 5. Second 16 still >10m behind leader -> standard -4/m decay resumes
+  state = stepDsExecutionTracker(
+    state,
+    {
+      powerWatts: 220,
+      distanceRemainingKm: 31.9,
+      gapToProtectedLeaderMeters: 35,
+      inSameGroupAsProtectedLeader: true,
+      activeDsOrder: mkOrder('protect-escort', 'draft'),
+    },
+    1.0
+  );
+  assert.equal(state.orderGracePenaltyBlocked, false);
+  assert.equal(state.lastMeterRatePerMin, -4);
+  assert.ok(state.domestiqueScore < scoreAfterChaseWork);
+});
+
+test('Routine paceline sub-command rotations within Chase or Control do not reset the grace timer', () => {
+  const mkOrder = (
+    id: string,
+    targetRole: 'draft' | 'pull' | 'recover' = 'draft'
+  ) => ({
+    id,
+    targetRole,
+    showWattMeter: targetRole === 'pull',
+    targetWatts: 340,
+    pctCp: 95,
+    urgency: 'normal' as const,
+  });
+
+  let state = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'protect-leader',
+    referenceCpWatts: 360,
+  });
+
+  // Start in protect, then switch to chase and exhaust the 15s grace period
+  state = stepDsExecutionTracker(
+    state,
+    {
+      powerWatts: 290,
+      distanceRemainingKm: 25,
+      gapToProtectedLeaderMeters: 2,
+      activeDsOrder: mkOrder('protect-escort', 'draft'),
+    },
+    1.0
+  );
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 350,
+      distanceRemainingKm: 24,
+      isFrontOfGroupPuller: true,
+      activeDsOrder: mkOrder('chase-coalition-pull', 'pull'),
+    },
+    DOMESTIQUE_ORDER_GRACE_SECONDS,
+    1.0
+  );
+  assert.equal(state.orderGraceRemainingSeconds, 0);
+
+  // Rotate from chase-coalition-pull -> chase-rotating-off -> chase-panic-pull (same 'chase' family)
+  state = stepDsExecutionTracker(
+    state,
+    {
+      powerWatts: 210,
+      distanceRemainingKm: 23.9,
+      isFrontOfGroupPuller: false,
+      inFrontPullingQueue: false,
+      activeDsOrder: mkOrder('chase-rotating-off', 'recover'),
+    },
+    1.0
+  );
+  assert.equal(state.lastOrderFamily, 'chase');
+  assert.equal(state.orderGraceRemainingSeconds, 0);
+
+  state = stepDsExecutionTracker(
+    state,
+    {
+      powerWatts: 210,
+      distanceRemainingKm: 23.8,
+      isFrontOfGroupPuller: false,
+      inFrontPullingQueue: false,
+      activeDsOrder: mkOrder('chase-panic-pull', 'pull'),
+    },
+    1.0
+  );
+  assert.equal(state.lastOrderFamily, 'chase');
+  assert.equal(state.orderGraceRemainingSeconds, 0);
+  assert.equal(state.orderGracePenaltyBlocked, false);
+  assert.equal(state.lastMeterRatePerMin, -6);
+
+  // Switch to Control family -> triggers fresh 15s grace; rotating inside Control does not reset it
+  state = stepDsExecutionTracker(
+    state,
+    {
+      powerWatts: 220,
+      distanceRemainingKm: 23,
+      isFrontOfGroupPuller: false,
+      inFrontPullingQueue: false,
+      activeDsOrder: mkOrder('control-queue', 'draft'),
+    },
+    1.0
+  );
+  assert.equal(state.lastOrderFamily, 'control');
+  assert.equal(state.orderGraceRemainingSeconds, DOMESTIQUE_ORDER_GRACE_SECONDS - 1);
+  assert.equal(state.orderGracePenaltyBlocked, true);
+
+  state = stepDsExecutionTracker(
+    state,
+    {
+      powerWatts: 220,
+      distanceRemainingKm: 22.9,
+      isFrontOfGroupPuller: false,
+      inFrontPullingQueue: false,
+      activeDsOrder: mkOrder('control-pull-front', 'pull'),
+    },
+    1.0
+  );
+  assert.equal(state.lastOrderFamily, 'control');
+  assert.equal(state.orderGraceRemainingSeconds, DOMESTIQUE_ORDER_GRACE_SECONDS - 2);
+});
+
 
 

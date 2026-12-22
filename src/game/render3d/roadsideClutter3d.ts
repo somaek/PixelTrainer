@@ -134,16 +134,19 @@ export interface RoadsideFoliageClearances {
 /**
  * Computes surface-aware minimum lateral offsets and clearances for low roadside
  * vegetation (grass tufts, wildflowers, bushes, and hedgerows) so foliage hugs
- * narrow `ribinou` double-tracks and `sterrato` gravel shoulders without entering
- * the playable riding surface or altering tarmac/tree/obstacle clearances.
+ * narrow `ribinou` double-tracks, narrow `cobbles`, and `sterrato` gravel shoulders
+ * without entering the playable riding surface, raised town sidewalks, or altering
+ * tarmac/tree/obstacle clearances.
  */
 export function resolveRoadsideFoliageClearances(
-  profile: RoadProfileSample3D
+  profile: RoadProfileSample3D,
+  hasConcreteSidewalk = false
 ): RoadsideFoliageClearances {
   const rw = Math.max(0, Math.min(1, profile.ribinouWeight));
   const dw = Math.max(0, Math.min(1, profile.dirtWeight));
-  const softWeight = Math.min(1, rw + dw);
-  if (softWeight <= 1e-4) {
+  const cw = hasConcreteSidewalk ? 0 : Math.max(0, Math.min(1, profile.cobbleWeight));
+  const hugWeight = Math.min(1, rw + dw + cw);
+  if (hugWeight <= 1e-4) {
     return {
       grassMinLatM: 4.40,
       flowerMinLatM: 4.95,
@@ -153,22 +156,23 @@ export function resolveRoadsideFoliageClearances(
     };
   }
 
-  const wSum = rw + dw;
+  const wSum = rw + dw + cw;
   const rFrac = rw / wSum;
   const dFrac = dw / wSum;
+  const cFrac = cw / wSum;
 
-  const targetGrassMin = profile.halfWidthM + rFrac * 0.14 + dFrac * 0.20;
-  const targetFlowerMin = profile.halfWidthM + rFrac * 0.34 + dFrac * 0.50;
-  const targetBushMin = profile.halfWidthM + rFrac * 0.85 + dFrac * 1.05;
-  const targetGrassClear = profile.halfWidthM + rFrac * 0.10 + dFrac * 0.15;
-  const targetBushClear = profile.halfWidthM + rFrac * 0.72 + dFrac * 0.90;
+  const targetGrassMin = profile.halfWidthM + rFrac * 0.14 + dFrac * 0.20 + cFrac * 0.16;
+  const targetFlowerMin = profile.halfWidthM + rFrac * 0.34 + dFrac * 0.50 + cFrac * 0.38;
+  const targetBushMin = profile.halfWidthM + rFrac * 0.85 + dFrac * 1.05 + cFrac * 0.88;
+  const targetGrassClear = profile.halfWidthM + rFrac * 0.10 + dFrac * 0.15 + cFrac * 0.12;
+  const targetBushClear = profile.halfWidthM + rFrac * 0.72 + dFrac * 0.90 + cFrac * 0.75;
 
   return {
-    grassMinLatM: 4.40 * (1 - softWeight) + targetGrassMin * softWeight,
-    flowerMinLatM: 4.95 * (1 - softWeight) + targetFlowerMin * softWeight,
-    bushMinLatM: 5.60 * (1 - softWeight) + targetBushMin * softWeight,
-    grassClearM: MIN_CLEAR_GRASS_M * (1 - softWeight) + targetGrassClear * softWeight,
-    bushClearM: MIN_CLEAR_BUSH_ROCK_M * (1 - softWeight) + targetBushClear * softWeight,
+    grassMinLatM: 4.40 * (1 - hugWeight) + targetGrassMin * hugWeight,
+    flowerMinLatM: 4.95 * (1 - hugWeight) + targetFlowerMin * hugWeight,
+    bushMinLatM: 5.60 * (1 - hugWeight) + targetBushMin * hugWeight,
+    grassClearM: MIN_CLEAR_GRASS_M * (1 - hugWeight) + targetGrassClear * hugWeight,
+    bushClearM: MIN_CLEAR_BUSH_ROCK_M * (1 - hugWeight) + targetBushClear * hugWeight,
   };
 }
 
@@ -2662,6 +2666,11 @@ export class RoadsideClutter3D {
     const metroU = this.osmData ? this.osmData.sampleMetroIntensityAtDistance(canonicalMidM) : 0;
     const inDenseCity = urbanU >= 0.45;
     const inTown = urbanU >= 0.36 || (this.osmData ? this.osmData.isTownAt(roadMidX, roadMidZ) : false);
+    const hasSidewalkAt = (dM: number): boolean => {
+      if (!this.osmData) return false;
+      const canonD = spline.hasWrappedLeadOut ? spline.mapToCanonicalCircuitDistance(dM) : dM;
+      return this.osmData.sampleUrbanIntensityAtDistance(canonD) > 0.377;
+    };
 
     // Sample local De Martonne Aridity Index & Esri satellite ground cover for constant-budget clutter recipe
     const distFrac = clamp(canonicalMidM / Math.max(1, spline.totalDistanceM), 0, 1);
@@ -3088,7 +3097,7 @@ export class RoadsideClutter3D {
         const itemInChute = this.isInBarrierChute(distM);
         const side = seededRand(seed, salt + 3) < 0.5 ? -1 : 1;
         const gProfile = sampleRoadProfileAtDistance(distM, this.course, this.tmpRoadProfile);
-        const gClear = resolveRoadsideFoliageClearances(gProfile);
+        const gClear = resolveRoadsideFoliageClearances(gProfile, hasSidewalkAt(distM));
         // Pack roadside grass thickly across the shoulder seam, extending wider across open dry prairie
         const ditchRibbon = seededRand(seed, salt + 4) < (isSemiAridPrairie ? 0.62 : 0.82);
         const minLat = itemInChute ? MIN_CHUTE_CLEAR_M : gClear.grassMinLatM;
@@ -3120,7 +3129,10 @@ export class RoadsideClutter3D {
             this.course,
             this.tmpRoadProfile
           );
-          if (hit.distToCenterM < resolveRoadsideFoliageClearances(hitProfile).grassClearM) {
+          if (
+            hit.distToCenterM <
+            resolveRoadsideFoliageClearances(hitProfile, hasSidewalkAt(hit.distAlongCourseM)).grassClearM
+          ) {
             continue;
           }
         }
@@ -3166,7 +3178,7 @@ export class RoadsideClutter3D {
         const itemInChute = this.isInBarrierChute(distM);
         const side = seededRand(seed, salt + 2) < 0.5 ? -1 : 1;
         const fProfile = sampleRoadProfileAtDistance(distM, this.course, this.tmpRoadProfile);
-        const fClear = resolveRoadsideFoliageClearances(fProfile);
+        const fClear = resolveRoadsideFoliageClearances(fProfile, hasSidewalkAt(distM));
         const minLat = itemInChute ? MIN_CHUTE_CLEAR_M : fClear.flowerMinLatM;
         const latAbs = minLat + seededRand(seed, salt + 3) * 16.0;
         if (latAbs <= 28.0 && spline.hasSwitchbackDropZoneAtDistance(distM, side, 22.0)) continue;
@@ -3192,7 +3204,10 @@ export class RoadsideClutter3D {
             this.course,
             this.tmpRoadProfile
           );
-          if (hit.distToCenterM < resolveRoadsideFoliageClearances(hitProfile).grassClearM) {
+          if (
+            hit.distToCenterM <
+            resolveRoadsideFoliageClearances(hitProfile, hasSidewalkAt(hit.distAlongCourseM)).grassClearM
+          ) {
             continue;
           }
         }
@@ -3274,7 +3289,10 @@ export class RoadsideClutter3D {
               this.course,
               this.tmpRoadProfile
             );
-            if (hit.distToCenterM < resolveRoadsideFoliageClearances(hitProfile).bushClearM) {
+            if (
+              hit.distToCenterM <
+              resolveRoadsideFoliageClearances(hitProfile, hasSidewalkAt(hit.distAlongCourseM)).bushClearM
+            ) {
               continue;
             }
           }
@@ -3312,8 +3330,12 @@ export class RoadsideClutter3D {
         const clDist = sliceStartM + seededRand(seed, clSalt + 1) * SLICE_LEN_M;
         const clSide = seededRand(seed, clSalt + 2) < 0.5 ? -1 : 1;
         const clProfile = sampleRoadProfileAtDistance(clDist, this.course, this.tmpRoadProfile);
-        const clSoftW = Math.min(1, clProfile.ribinouWeight + clProfile.dirtWeight);
-        const clClear = resolveRoadsideFoliageClearances(clProfile);
+        const clHasSidewalk = hasSidewalkAt(clDist);
+        const clSoftW = Math.min(
+          1,
+          clProfile.ribinouWeight + clProfile.dirtWeight + (clHasSidewalk ? 0 : clProfile.cobbleWeight)
+        );
+        const clClear = resolveRoadsideFoliageClearances(clProfile, clHasSidewalk);
         const clBaseDefault = farmlandHedgerowBias
           ? 5.6
           : isAridClimate || spec.isArid
@@ -3364,7 +3386,10 @@ export class RoadsideClutter3D {
               this.course,
               this.tmpRoadProfile
             );
-            if (hit.distToCenterM < resolveRoadsideFoliageClearances(hitProfile).bushClearM) {
+            if (
+              hit.distToCenterM <
+              resolveRoadsideFoliageClearances(hitProfile, hasSidewalkAt(hit.distAlongCourseM)).bushClearM
+            ) {
               continue;
             }
           }

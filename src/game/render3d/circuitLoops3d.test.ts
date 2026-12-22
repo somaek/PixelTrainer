@@ -5,6 +5,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import * as THREE from 'three';
 import {
   CourseSpline3D,
@@ -12,7 +14,8 @@ import {
   DEFAULT_LEAD_IN_METERS,
   DEFAULT_LEAD_OUT_METERS,
 } from './courseSpline3d.ts';
-import { buildCourseRoadMeshes } from './roadMeshBuilder.ts';
+import { buildCourseRoadMeshes, ROAD_SURFACE_ELEV_M } from './roadMeshBuilder.ts';
+import { PelotonRenderer3D } from './pelotonRenderer3d.ts';
 import { Terrain3D } from './terrainMeshBuilder.ts';
 import { SceneryInstancer3D } from './sceneryInstancer3d.ts';
 import { RoadsideClutter3D } from './roadsideClutter3d.ts';
@@ -500,4 +503,158 @@ test('Out-and-back GPX and linear point-to-point courses stay point-to-point wit
   assert.equal(splineClassic.circuitMode, 'point-to-point');
   assert.equal(splineClassic.leadInM, DEFAULT_LEAD_IN_METERS);
   assert.equal(splineClassic.leadOutM, DEFAULT_LEAD_OUT_METERS);
+});
+
+test('Multi-lap closed circuits with vertical seam offsets keep monotonic finish progression and upright above-road riders', () => {
+  // 1. Deterministic synthetic 2-lap loop with 0.9m vertical discontinuity across the finish seam
+  const base1Lap = buildClosedLoopCourse({ radiusM: 420, gpsGapM: 0, id: 'synth-2lap-seam' });
+  const twoLapSynth = buildMultiLapRoute(base1Lap, 2);
+  twoLapSynth.gpxProfile = {
+    ...twoLapSynth.gpxProfile!,
+    points: twoLapSynth.gpxProfile!.points.map((pt, idx, arr) =>
+      idx >= arr.length - 6
+        ? { ...pt, rawElevationM: pt.rawElevationM - 0.9, smoothedElevationM: pt.smoothedElevationM - 0.9 }
+        : pt
+    ),
+  };
+
+  const base4Lap = buildClosedLoopCourse({ radiusM: 210, gpsGapM: 0, id: 'synth-4lap-seam' });
+  const fourLapSynth = buildMultiLapRoute(base4Lap, 4);
+
+  const routesToVerify: Array<{ label: string; course: CourseRoute; seamDists?: number[] }> = [
+    { label: 'synthetic-2lap-vertical-seam', course: twoLapSynth },
+    {
+      label: 'synthetic-4lap-all-seams',
+      course: fourLapSynth,
+      seamDists: [
+        base4Lap.totalDistanceKm * 1000,
+        base4Lap.totalDistanceKm * 2000,
+        base4Lap.totalDistanceKm * 3000,
+        fourLapSynth.totalDistanceKm * 1000,
+      ],
+    },
+  ];
+  const scheldePath = path.resolve('public/assets/aistudio/scheldeprijs-2-laps.route_3e59249c.json');
+  if (fs.existsSync(scheldePath)) {
+    const raw = JSON.parse(fs.readFileSync(scheldePath, 'utf8'));
+    if (raw?.route) {
+      routesToVerify.push({ label: 'scheldeprijs-2-laps', course: raw.route as CourseRoute });
+    }
+  }
+  const byronPath = path.resolve('public/assets/aistudio/byron-bay-australia.route_1e86efa6.json');
+  if (fs.existsSync(byronPath)) {
+    const raw = JSON.parse(fs.readFileSync(byronPath, 'utf8'));
+    if (raw?.route) {
+      routesToVerify.push({
+        label: 'byron-bay-4-laps',
+        course: raw.route as CourseRoute,
+        seamDists: [1220, 2440, 3660, 4880],
+      });
+    }
+  }
+
+  for (const { label, course, seamDists } of routesToVerify) {
+    const spline = new CourseSpline3D(course);
+    const totalM = spline.totalDistanceM;
+    const checkSeams = seamDists ?? [totalM];
+    const fFront = createRoadFrame3D();
+    const fRear = createRoadFrame3D();
+
+    let minWheelbaseHorizM = Infinity;
+    for (const seamM of checkSeams) {
+      for (let d = seamM - 15; d <= seamM + 15; d += 0.5) {
+        spline.sampleRoadFrame(d + 0.5, 0, fFront);
+        spline.sampleRoadFrame(d - 0.5, 0, fRear);
+        const horiz = Math.hypot(
+          fFront.position.x - fRear.position.x,
+          fFront.position.z - fRear.position.z
+        );
+        if (horiz < minWheelbaseHorizM) minWheelbaseHorizM = horiz;
+      }
+    }
+    assert.ok(
+      minWheelbaseHorizM > 0.9,
+      `${label}: expected horizontal 1m wheelbase progress > 0.90m across all lap seams, got ${minWheelbaseHorizM.toFixed(4)}m`
+    );
+
+    const meshes = buildCourseRoadMeshes(spline, course, undefined, undefined, undefined, {
+      qualityTier: 'medium',
+    });
+    meshes.root.updateMatrixWorld(true);
+    const raycaster = new THREE.Raycaster();
+    const peloton = new PelotonRenderer3D();
+    peloton.root.position.y = ROAD_SURFACE_ELEV_M;
+
+    const frame = createRoadFrame3D();
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scale = new THREE.Vector3();
+    const up = new THREE.Vector3();
+    const fwd = new THREE.Vector3();
+
+    let minUpY = Infinity;
+    let minFwdY = Infinity;
+    let minRoadClearanceM = Infinity;
+
+    for (const seamM of checkSeams) {
+      for (let d = seamM - 55; d <= seamM + 30; d += 1.0) {
+        const rider = {
+          id: 'p1',
+          name: 'Player',
+          isPlayer: true,
+          distance: d,
+          lane3dM: 0,
+          speed: 12,
+          powerWatts: 300,
+          ftp: 300,
+          cadenceRpm: 90,
+          draftSavedWatts: 0,
+          position: 1,
+          teamId: 't1',
+          jerseyColor: '#ff0000',
+          accentColor: '#ffffff',
+          skinTone: '#e0b090',
+          helmetColor: '#111111',
+          hairColor: '#222222',
+          bikeColor: '#111111',
+        } as unknown as Parameters<PelotonRenderer3D['update']>[0][number];
+
+        peloton.update([rider], spline, 'p1', 0.05, false, null, totalM, undefined, null, course);
+        spline.sampleRoadFrame(d, 0, frame);
+
+        (peloton as unknown as { bikeFrameMesh: THREE.InstancedMesh }).bikeFrameMesh.getMatrixAt(0, mat);
+        mat.decompose(pos, quat, scale);
+        up.set(0, 1, 0).applyQuaternion(quat);
+        fwd.set(0, 0, 1).applyQuaternion(quat);
+        if (up.y < minUpY) minUpY = up.y;
+        if (fwd.y < minFwdY) minFwdY = fwd.y;
+
+        const worldBikeY = pos.y + ROAD_SURFACE_ELEV_M;
+        raycaster.set(new THREE.Vector3(pos.x, worldBikeY + 8, pos.z), new THREE.Vector3(0, -1, 0));
+        const roadHits = raycaster
+          .intersectObject(meshes.root, true)
+          .filter(
+            (h) =>
+              h.object.name.startsWith('road-ribbon') &&
+              Math.abs(h.point.y - (frame.position.y + ROAD_SURFACE_ELEV_M)) < 0.8
+          );
+        if (roadHits.length > 0) {
+          const roadY = Math.max(...roadHits.map((h) => h.point.y));
+          const clearance = worldBikeY - roadY;
+          if (clearance < minRoadClearanceM) minRoadClearanceM = clearance;
+        }
+      }
+    }
+
+    assert.ok(minUpY > 0.95, `${label}: riders must stay upright across all lap seams (minUpY=${minUpY.toFixed(3)})`);
+    assert.ok(minFwdY > -0.15, `${label}: riders must not pitch nose-down across all lap seams (minFwdY=${minFwdY.toFixed(3)})`);
+    assert.ok(
+      minRoadClearanceM > 0.005,
+      `${label}: bike base must stay strictly above road ribbon across all lap seams (minClearance=${minRoadClearanceM.toFixed(4)}m)`
+    );
+
+    meshes.dispose();
+    peloton.dispose();
+  }
 });

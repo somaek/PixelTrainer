@@ -6,15 +6,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  adjustBotErgTargetWatts,
   BOT_ERG_EASE_RATE_MAX_PER_SEC,
   BOT_ERG_LIFT_RATE_MAX_PER_SEC,
   BOT_ERG_MAX_MULTIPLIER,
+  BOT_ERG_MAX_TARGET_WATTS,
   BOT_ERG_MIN_MULTIPLIER,
+  BOT_ERG_MIN_TARGET_WATTS,
+  BOT_ERG_TARGET_STEP_WATTS,
   BOT_ERG_WAIT_UP_SCALE,
+  clampManualErgWatts,
   createBotErgState,
+  cycleTrainingControlMode,
+  getAllowedTrainingControlModes,
   getBotErgHudSnapshot,
+  getDefaultBotErgTargetWatts,
+  MANUAL_ERG_DEFAULT_WATTS,
+  MANUAL_ERG_MAX_WATTS,
+  MANUAL_ERG_MIN_WATTS,
   setBotErgEnabled,
+  setBotErgTargetWatts,
   stepBotErgController,
+  supportsBotErgForTrainingType,
   type BotErgState,
   type BotErgTickInput,
 } from './botErgController.ts';
@@ -592,4 +605,123 @@ test('Bot ERG 6-rider Z2 pack avoids Flying V wedge, clears escort locks, stagge
     avgPlayerDraft >= 0.18,
     `Expected clean draft behind Bot ERG front pair, got ${(avgPlayerDraft * 100).toFixed(1)}%`
   );
+});
+
+test('training control modes: allowed modes, E-key cycling, and manual ERG clamping', () => {
+  assert.equal(supportsBotErgForTrainingType('z2_group'), true);
+  assert.equal(supportsBotErgForTrainingType('recon'), true);
+  assert.equal(supportsBotErgForTrainingType('intervals_threshold'), true);
+  assert.equal(supportsBotErgForTrainingType('intervals_vo2'), true);
+  assert.equal(supportsBotErgForTrainingType('intervals_sprint'), true);
+  assert.equal(supportsBotErgForTrainingType('chaingang'), false);
+
+  assert.deepEqual(getAllowedTrainingControlModes('chaingang'), ['terrain', 'erg']);
+  assert.deepEqual(getAllowedTrainingControlModes('z2_group'), ['terrain', 'erg', 'bot_erg']);
+  assert.deepEqual(getAllowedTrainingControlModes('recon'), ['terrain', 'erg', 'bot_erg']);
+  assert.deepEqual(getAllowedTrainingControlModes('intervals_threshold'), ['terrain', 'erg', 'bot_erg']);
+
+  // Chaingang cycles terrain <-> erg only
+  assert.equal(cycleTrainingControlMode('terrain', 'chaingang'), 'erg');
+  assert.equal(cycleTrainingControlMode('erg', 'chaingang'), 'terrain');
+
+  // Z2 / Recon / Workout cycle terrain -> erg -> bot_erg -> terrain
+  assert.equal(cycleTrainingControlMode('terrain', 'recon'), 'erg');
+  assert.equal(cycleTrainingControlMode('erg', 'recon'), 'bot_erg');
+  assert.equal(cycleTrainingControlMode('bot_erg', 'recon'), 'terrain');
+
+  // Manual ERG defaults and bounds
+  assert.equal(MANUAL_ERG_DEFAULT_WATTS, 150);
+  assert.equal(clampManualErgWatts(150), 150);
+  assert.equal(clampManualErgWatts(10), MANUAL_ERG_MIN_WATTS);
+  assert.equal(clampManualErgWatts(5000), MANUAL_ERG_MAX_WATTS);
+});
+
+test('Bot ERG default targets and dynamic ±5W target wattage adjustments with scaled deadband', () => {
+  // Default starting targets: Z2 = 65% CP rounded to 5W, Recon = 70% CP rounded to 5W, Workout = active step
+  assert.equal(getDefaultBotErgTargetWatts({ type: 'z2_group', referenceCpWatts: 300 }), 195);
+  assert.equal(getDefaultBotErgTargetWatts({ type: 'recon', referenceCpWatts: 300 }), 210);
+  assert.equal(
+    getDefaultBotErgTargetWatts({
+      type: 'intervals_threshold',
+      referenceCpWatts: 300,
+      workoutTargetWatts: 285,
+    }),
+    285
+  );
+  assert.equal(
+    getDefaultBotErgTargetWatts({
+      type: 'intervals_vo2',
+      referenceCpWatts: 300,
+      workoutTargetWatts: 340,
+    }),
+    340
+  );
+
+  // Create Bot ERG state at 280W threshold target and verify dynamic deadband & ±5W steps
+  let state = createBotErgState({ referenceCpWatts: 300, enabled: true, targetWatts: 280 });
+  assert.equal(state.targetWatts, 280);
+  assert.ok(Math.abs(state.targetPctCp - 280 / 300) < 1e-6);
+  const initialRecommended = state.recommendedBotBasePctCp;
+
+  // Steady riding at 280W should stay locked at 1.00x
+  state = advanceBotErg(
+    state,
+    {
+      rawWatts: 280,
+      gapAheadOfPackMeters: 0,
+      gapBehindPackMeters: 0,
+      isOnFront: false,
+      isDrafting: true,
+    },
+    15,
+    0.25
+  );
+  assert.equal(state.status, 'locked');
+  assert.equal(state.botPaceMultiplier, 1.0);
+
+  // Adjusting target up by +5W increases targetWatts and recommendedBotBasePctCp immediately
+  state = adjustBotErgTargetWatts(state, BOT_ERG_TARGET_STEP_WATTS);
+  assert.equal(state.targetWatts, 285);
+  assert.ok(state.recommendedBotBasePctCp > initialRecommended);
+
+  // Adjusting down by -10W drops to 275W
+  state = adjustBotErgTargetWatts(state, -10);
+  assert.equal(state.targetWatts, 275);
+  assert.equal(getBotErgHudSnapshot(state).targetWatts, 275);
+
+  // Riding clearly below custom 275W target (e.g., 210W) lifts the bots so the player rises toward 275W
+  const lifted = advanceBotErg(
+    state,
+    {
+      rawWatts: 210,
+      gapAheadOfPackMeters: 0,
+      gapBehindPackMeters: 0,
+      isOnFront: false,
+      isDrafting: true,
+    },
+    12,
+    0.25
+  );
+  assert.equal(lifted.status, 'lifting');
+  assert.ok(lifted.botPaceMultiplier > 1.05);
+
+  // Riding clearly above custom 275W target (e.g., 340W) eases the bots so the player drops toward 275W
+  const eased = advanceBotErg(
+    state,
+    {
+      rawWatts: 340,
+      gapAheadOfPackMeters: 0,
+      gapBehindPackMeters: 0,
+      isOnFront: false,
+      isDrafting: true,
+    },
+    12,
+    0.25
+  );
+  assert.equal(eased.status, 'easing');
+  assert.ok(eased.botPaceMultiplier < 0.95);
+
+  // Clamping boundaries
+  assert.equal(setBotErgTargetWatts(state, 10).targetWatts, BOT_ERG_MIN_TARGET_WATTS);
+  assert.equal(setBotErgTargetWatts(state, 9999).targetWatts, BOT_ERG_MAX_TARGET_WATTS);
 });

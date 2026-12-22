@@ -1979,13 +1979,11 @@ export class PelotonRenderer3D {
 
       // Right-handed 1.0m wheelbase basis aligned across front & rear tire contact points:
       // local +Z = forward (front - rear), local +Y = averaged road normal, local +X = rider-left
-      this.tmpFwdAxis.set(
-        ff.position.x - rf.position.x,
-        ff.position.y - rf.position.y,
-        ff.position.z - rf.position.z
-      );
-      if (this.tmpFwdAxis.lengthSq() > 1e-8) {
-        this.tmpFwdAxis.normalize();
+      const fwdDx = ff.position.x - rf.position.x;
+      const fwdDy = ff.position.y - rf.position.y;
+      const fwdDz = ff.position.z - rf.position.z;
+      if (fwdDx * fwdDx + fwdDz * fwdDz > 1e-4) {
+        this.tmpFwdAxis.set(fwdDx, fwdDy, fwdDz).normalize();
       } else {
         this.tmpFwdAxis.set(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
       }

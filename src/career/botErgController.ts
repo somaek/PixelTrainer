@@ -3,6 +3,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { TrainingSessionType } from './careerProgression.ts';
+
+export type TrainingControlMode = 'terrain' | 'erg' | 'bot_erg';
+
+export const MANUAL_ERG_DEFAULT_WATTS = 150;
+export const MANUAL_ERG_MIN_WATTS = 50;
+export const MANUAL_ERG_MAX_WATTS = 1200;
+export const MANUAL_ERG_STEP_WATTS = 5;
+
+export const BOT_ERG_MIN_TARGET_WATTS = 60;
+export const BOT_ERG_MAX_TARGET_WATTS = 1200;
+export const BOT_ERG_TARGET_STEP_WATTS = 5;
+export const BOT_ERG_RECON_MIDPOINT_PCT_CP = 0.70;
+
 export const BOT_ERG_WINDOW_SECONDS = 5.0;
 export const BOT_ERG_MIN_MULTIPLIER = 0.65;
 export const BOT_ERG_MAX_MULTIPLIER = 1.25;
@@ -44,6 +58,8 @@ export interface BotErgSamplePoint {
 export interface BotErgState {
   enabled: boolean;
   referenceCpWatts: number;
+  targetWatts: number;
+  targetPctCp: number;
   samples: BotErgSamplePoint[];
   rolling5sWatts: number;
   rolling5sPctCp: number;
@@ -69,6 +85,8 @@ export interface BotErgHudSnapshot {
   enabled: boolean;
   status: BotErgStatus;
   paceMultiplier: number;
+  targetWatts: number;
+  targetPctCp: number;
   rolling5sWatts: number;
   rolling5sPctCp: number;
   cueText: string | null;
@@ -76,26 +94,109 @@ export interface BotErgHudSnapshot {
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
+export function supportsBotErgForTrainingType(type: TrainingSessionType): boolean {
+  return type !== 'chaingang';
+}
+
+export function getAllowedTrainingControlModes(
+  type: TrainingSessionType
+): TrainingControlMode[] {
+  return supportsBotErgForTrainingType(type) ? ['terrain', 'erg', 'bot_erg'] : ['terrain', 'erg'];
+}
+
+export function cycleTrainingControlMode(
+  current: TrainingControlMode,
+  type: TrainingSessionType
+): TrainingControlMode {
+  const allowed = getAllowedTrainingControlModes(type);
+  const idx = allowed.indexOf(current);
+  return allowed[(idx + 1) % allowed.length];
+}
+
+export function clampManualErgWatts(watts: number): number {
+  const safe = Number.isFinite(watts) ? watts : MANUAL_ERG_DEFAULT_WATTS;
+  return clamp(Math.round(safe), MANUAL_ERG_MIN_WATTS, MANUAL_ERG_MAX_WATTS);
+}
+
+export function clampBotErgTargetWatts(watts: number): number {
+  const safe = Number.isFinite(watts) ? watts : MANUAL_ERG_DEFAULT_WATTS;
+  return clamp(Math.round(safe), BOT_ERG_MIN_TARGET_WATTS, BOT_ERG_MAX_TARGET_WATTS);
+}
+
+export function getDefaultBotErgTargetWatts(params: {
+  type: TrainingSessionType;
+  referenceCpWatts: number;
+  workoutTargetWatts?: number | null;
+}): number {
+  if (
+    typeof params.workoutTargetWatts === 'number' &&
+    Number.isFinite(params.workoutTargetWatts) &&
+    params.workoutTargetWatts > 0
+  ) {
+    return clampBotErgTargetWatts(params.workoutTargetWatts);
+  }
+  const refCp = Math.max(
+    100,
+    Number.isFinite(params.referenceCpWatts) ? params.referenceCpWatts : 250
+  );
+  const midpointPct =
+    params.type === 'recon' ? BOT_ERG_RECON_MIDPOINT_PCT_CP : BOT_ERG_PLAYER_Z2_MIDPOINT;
+  const roundedToFive = Math.round((refCp * midpointPct) / 5) * 5;
+  return clampBotErgTargetWatts(roundedToFive);
+}
+
+function getDeadbandBounds(targetPctCp: number): {
+  lowPctCp: number;
+  highPctCp: number;
+  frontPullMaxPctCp: number;
+  waitUpMinPctCp: number;
+  waitUpReleasePctCp: number;
+} {
+  const half = clamp(targetPctCp * 0.108, 0.04, 0.07);
+  return {
+    lowPctCp: Math.max(0.15, targetPctCp - half),
+    highPctCp: targetPctCp + half,
+    frontPullMaxPctCp: targetPctCp + 0.10,
+    waitUpMinPctCp: Math.max(0.24, targetPctCp - 0.17),
+    waitUpReleasePctCp: Math.max(0.18, targetPctCp - 0.25),
+  };
+}
+
 function computeRecommendedBotBasePctCp(
+  targetPctCp: number,
   botPaceMultiplier: number,
   waitUpScale: number
 ): number {
-  const baseFactor = BOT_ERG_PLAYER_Z2_MIDPOINT / (1 - BOT_ERG_EXPECTED_DRAFT_SAVINGS);
+  const baseFactor = targetPctCp / (1 - BOT_ERG_EXPECTED_DRAFT_SAVINGS);
   return Number((baseFactor * botPaceMultiplier * waitUpScale).toFixed(4));
 }
 
 export function createBotErgState(options: {
   referenceCpWatts: number;
   enabled?: boolean;
+  targetWatts?: number;
 }): BotErgState {
   const enabled = options.enabled ?? true;
   const referenceCpWatts = Math.max(
     100,
     Number.isFinite(options.referenceCpWatts) ? options.referenceCpWatts : 250
   );
+  const hasExplicitTarget =
+    typeof options.targetWatts === 'number' &&
+    Number.isFinite(options.targetWatts) &&
+    options.targetWatts > 0;
+  const targetWatts = hasExplicitTarget
+    ? clampBotErgTargetWatts(options.targetWatts!)
+    : clampBotErgTargetWatts(Math.round(referenceCpWatts * BOT_ERG_PLAYER_Z2_MIDPOINT));
+  const targetPctCp = hasExplicitTarget
+    ? targetWatts / referenceCpWatts
+    : BOT_ERG_PLAYER_Z2_MIDPOINT;
+
   return {
     enabled,
     referenceCpWatts,
+    targetWatts,
+    targetPctCp,
     samples: [],
     rolling5sWatts: 0,
     rolling5sPctCp: 0,
@@ -103,10 +204,32 @@ export function createBotErgState(options: {
     outsideDeadbandSeconds: 0,
     waitUpActive: false,
     waitUpScale: 1.0,
-    recommendedBotBasePctCp: computeRecommendedBotBasePctCp(1.0, 1.0),
+    recommendedBotBasePctCp: computeRecommendedBotBasePctCp(targetPctCp, 1.0, 1.0),
     status: enabled ? 'locked' : 'disabled',
     cueText: null,
   };
+}
+
+export function setBotErgTargetWatts(state: BotErgState, watts: number): BotErgState {
+  const nextTargetWatts = clampBotErgTargetWatts(watts);
+  if (nextTargetWatts === state.targetWatts) return state;
+  const nextTargetPctCp = nextTargetWatts / state.referenceCpWatts;
+  const largeJump = Math.abs(nextTargetWatts - state.targetWatts) >= 20;
+  return {
+    ...state,
+    targetWatts: nextTargetWatts,
+    targetPctCp: nextTargetPctCp,
+    outsideDeadbandSeconds: largeJump ? 0 : state.outsideDeadbandSeconds,
+    recommendedBotBasePctCp: computeRecommendedBotBasePctCp(
+      nextTargetPctCp,
+      state.botPaceMultiplier,
+      state.enabled ? state.waitUpScale : 1.0
+    ),
+  };
+}
+
+export function adjustBotErgTargetWatts(state: BotErgState, deltaWatts: number): BotErgState {
+  return setBotErgTargetWatts(state, state.targetWatts + deltaWatts);
 }
 
 export function setBotErgEnabled(state: BotErgState, enabled: boolean): BotErgState {
@@ -117,6 +240,7 @@ export function setBotErgEnabled(state: BotErgState, enabled: boolean): BotErgSt
     waitUpActive: enabled ? state.waitUpActive : false,
     waitUpScale: enabled ? state.waitUpScale : 1.0,
     recommendedBotBasePctCp: computeRecommendedBotBasePctCp(
+      state.targetPctCp,
       state.botPaceMultiplier,
       enabled ? state.waitUpScale : 1.0
     ),
@@ -184,12 +308,17 @@ export function stepBotErgController(
       outsideDeadbandSeconds: 0,
       waitUpActive: false,
       waitUpScale: 1.0,
-      recommendedBotBasePctCp: computeRecommendedBotBasePctCp(state.botPaceMultiplier, 1.0),
+      recommendedBotBasePctCp: computeRecommendedBotBasePctCp(
+        state.targetPctCp,
+        state.botPaceMultiplier,
+        1.0
+      ),
       status: 'disabled',
       cueText: null,
     };
   }
 
+  const bounds = getDeadbandBounds(state.targetPctCp);
   const instantPctCp = rawWatts / state.referenceCpWatts;
   const isCoasting =
     rawWatts < BOT_ERG_COAST_WATTS_THRESHOLD ||
@@ -199,12 +328,12 @@ export function stepBotErgController(
   if (
     isCoasting ||
     input.gapBehindPackMeters < BOT_ERG_WAIT_UP_RELEASE_GAP_METERS ||
-    rolling5sPctCp < BOT_ERG_WAIT_UP_RELEASE_PCT_CP
+    rolling5sPctCp < bounds.waitUpReleasePctCp
   ) {
     waitUpActive = false;
   } else if (
     input.gapBehindPackMeters > BOT_ERG_WAIT_UP_ACTIVATE_GAP_METERS &&
-    rolling5sPctCp >= BOT_ERG_WAIT_UP_MIN_PCT_CP
+    rolling5sPctCp >= bounds.waitUpMinPctCp
   ) {
     waitUpActive = true;
   }
@@ -229,12 +358,12 @@ export function stepBotErgController(
     cueText = 'Coasting — holding group pace';
   } else if (
     input.gapAheadOfPackMeters > BOT_ERG_SURGE_GAP_METERS &&
-    rolling5sPctCp > BOT_ERG_DEADBAND_HIGH_PCT_CP
+    rolling5sPctCp > bounds.highPctCp
   ) {
     outsideDeadbandSeconds = 0;
     status = 'off_front_surge';
     cueText = 'Easy — drop back into the pack!';
-  } else if (input.isOnFront && rolling5sPctCp <= BOT_ERG_FRONT_PULL_MAX_PCT_CP) {
+  } else if (input.isOnFront && rolling5sPctCp <= bounds.frontPullMaxPctCp) {
     outsideDeadbandSeconds = 0;
     status = 'front_pull';
     cueText = 'Front pull — teammates drafting';
@@ -243,16 +372,16 @@ export function stepBotErgController(
     status = 'wait_up';
     cueText = 'Group easing up — latch back on';
   } else if (
-    rolling5sPctCp >= BOT_ERG_DEADBAND_LOW_PCT_CP &&
-    rolling5sPctCp <= BOT_ERG_DEADBAND_HIGH_PCT_CP
+    rolling5sPctCp >= bounds.lowPctCp &&
+    rolling5sPctCp <= bounds.highPctCp
   ) {
     outsideDeadbandSeconds = 0;
     status = 'locked';
     cueText = null;
-  } else if (rolling5sPctCp < BOT_ERG_DEADBAND_LOW_PCT_CP) {
+  } else if (rolling5sPctCp < bounds.lowPctCp) {
     outsideDeadbandSeconds += dt;
     if (outsideDeadbandSeconds >= BOT_ERG_OUTSIDE_DEADBAND_CONFIRM_SEC) {
-      const err = BOT_ERG_DEADBAND_LOW_PCT_CP - rolling5sPctCp;
+      const err = bounds.lowPctCp - rolling5sPctCp;
       const errFrac = clamp(err / 0.12, 0, 1);
       const rate = BOT_ERG_LIFT_RATE_MAX_PER_SEC * errFrac;
       botPaceMultiplier = clamp(
@@ -268,7 +397,7 @@ export function stepBotErgController(
   } else {
     outsideDeadbandSeconds += dt;
     if (outsideDeadbandSeconds >= BOT_ERG_OUTSIDE_DEADBAND_CONFIRM_SEC) {
-      const err = rolling5sPctCp - BOT_ERG_DEADBAND_HIGH_PCT_CP;
+      const err = rolling5sPctCp - bounds.highPctCp;
       const errFrac = clamp(err / 0.14, 0, 1);
       const rate = BOT_ERG_EASE_RATE_MAX_PER_SEC * errFrac;
       botPaceMultiplier = clamp(
@@ -292,7 +421,11 @@ export function stepBotErgController(
     outsideDeadbandSeconds,
     waitUpActive,
     waitUpScale,
-    recommendedBotBasePctCp: computeRecommendedBotBasePctCp(botPaceMultiplier, waitUpScale),
+    recommendedBotBasePctCp: computeRecommendedBotBasePctCp(
+      state.targetPctCp,
+      botPaceMultiplier,
+      waitUpScale
+    ),
     status,
     cueText,
   };
@@ -303,6 +436,8 @@ export function getBotErgHudSnapshot(state: BotErgState): BotErgHudSnapshot {
     enabled: state.enabled,
     status: state.status,
     paceMultiplier: Number(state.botPaceMultiplier.toFixed(3)),
+    targetWatts: state.targetWatts,
+    targetPctCp: Number(state.targetPctCp.toFixed(3)),
     rolling5sWatts: Math.round(state.rolling5sWatts),
     rolling5sPctCp: Number(state.rolling5sPctCp.toFixed(3)),
     cueText: state.cueText,

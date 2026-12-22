@@ -2347,9 +2347,9 @@ function evaluateBaseAiRiderDecision(
       const cruisePctCp =
         typeof rider.botErgTargetPctCp === 'number' &&
         Number.isFinite(rider.botErgTargetPctCp)
-          ? Math.max(0.40, Math.min(1.35, rider.botErgTargetPctCp))
+          ? Math.max(0.28, Math.min(1.65, rider.botErgTargetPctCp))
           : 0.8333;
-      const cruiseWatts = Math.max(80, Math.round(rider.criticalPower * cruisePctCp));
+      const cruiseWatts = Math.max(70, Math.round(rider.criticalPower * cruisePctCp));
       const actualDepthM = Math.max(0, packFrontDist - rider.distance);
       const depthErrorM = actualDepthM - targetDepthM;
 

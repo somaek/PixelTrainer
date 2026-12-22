@@ -17,6 +17,8 @@ export interface CareerDsHudSnapshot {
   ratePerMin?: number;
   rateTrend?: DsMeterTrend;
   rateReason?: string;
+  orderGraceSeconds?: number;
+  orderGracePenaltyBlocked?: boolean;
 }
 
 interface CareerDsHudProps {
@@ -37,10 +39,17 @@ function formatStageJobShort(stageJob: StageJob): string {
   }
 }
 
-function formatRateDisplay(ratePerMin: number, trend: DsMeterTrend): {
+function formatRateDisplay(
+  ratePerMin: number,
+  trend: DsMeterTrend,
+  graceBlocked: boolean
+): {
   label: string;
   colorClass: string;
 } {
+  if (graceBlocked) {
+    return { label: '— 0.0/m', colorClass: 'text-amber-300' };
+  }
   const rounded = Math.round(ratePerMin * 10) / 10;
   const absStr = Math.abs(rounded).toFixed(1);
   if (trend === 'fast-up' || rounded >= 4.0) {
@@ -65,10 +74,19 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
     pct >= 80 ? 'bg-emerald-400' : pct >= 55 ? 'bg-[#FFD700]' : 'bg-rose-400';
   const pctTextColor =
     pct >= 80 ? 'text-emerald-300' : pct >= 55 ? 'text-[#FFD700]' : 'text-rose-300';
+  const graceSeconds = Math.max(0, Math.round(snapshot.orderGraceSeconds ?? 0));
+  const graceActive = graceSeconds > 0 && !snapshot.freeRoleUnlocked;
+  const graceBlocked = graceActive && Boolean(snapshot.orderGracePenaltyBlocked);
   const ratePerMin = snapshot.ratePerMin ?? 0;
   const rateTrend: DsMeterTrend = snapshot.rateTrend ?? 'steady';
-  const rateDisplay = formatRateDisplay(ratePerMin, rateTrend);
+  const rateDisplay = formatRateDisplay(ratePerMin, rateTrend, graceBlocked);
   const rateReason = snapshot.rateReason?.trim() || '';
+  const statusLabel = graceBlocked
+    ? `GRACE · ${rateReason || 'REPOSITIONING'}`
+    : rateReason || 'DOMESTIQUE METER';
+  const graceBadgeClass = graceBlocked
+    ? 'px-1 py-0.5 bg-amber-400/15 border border-amber-400/60 rounded text-[9px] font-bold text-amber-300 tabular-nums shrink-0'
+    : 'px-1 py-0.5 bg-cyan-400/10 border border-cyan-400/40 rounded text-[9px] font-bold text-cyan-200 tabular-nums shrink-0';
 
   if (docked) {
     return (
@@ -106,15 +124,29 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
         </div>
 
         <div className="flex items-center justify-between gap-2 text-[9.5px] leading-none">
-          <span className="text-slate-400 uppercase tracking-wider truncate">
-            {rateReason || 'DOMESTIQUE METER'}
-          </span>
           <span
-            data-testid="career-ds-rate"
-            className={`font-bold tabular-nums shrink-0 ${rateDisplay.colorClass}`}
+            data-testid="career-ds-reason"
+            className={`uppercase tracking-wider truncate ${graceBlocked ? 'text-amber-300 font-semibold' : 'text-slate-400'}`}
           >
-            {rateDisplay.label}
+            {statusLabel}
           </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {graceActive && (
+              <span
+                data-testid="career-ds-grace-badge"
+                className={graceBadgeClass}
+                title="Order transition grace period active — point deductions paused"
+              >
+                GRACE {graceSeconds}s
+              </span>
+            )}
+            <span
+              data-testid="career-ds-rate"
+              className={`font-bold tabular-nums shrink-0 ${rateDisplay.colorClass}`}
+            >
+              {rateDisplay.label}
+            </span>
+          </div>
         </div>
 
         {snapshot.freeRoleUnlocked && (
@@ -169,6 +201,15 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
                 FREE
               </span>
             )}
+            {isCompact && graceActive && (
+              <span
+                data-testid="career-ds-grace-badge"
+                className={graceBadgeClass}
+                title="Order transition grace period active — point deductions paused"
+              >
+                GRACE {graceSeconds}s
+              </span>
+            )}
             {isCompact && (
               <span
                 data-testid="career-ds-rate"
@@ -203,15 +244,29 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = fal
             </div>
 
             <div className="mt-1 flex items-center justify-between gap-2 text-[9.5px] leading-none">
-              <span className="text-slate-400 uppercase tracking-wider truncate">
-                {rateReason || 'DOMESTIQUE METER'}
-              </span>
               <span
-                data-testid="career-ds-rate"
-                className={`font-bold tabular-nums shrink-0 ${rateDisplay.colorClass}`}
+                data-testid="career-ds-reason"
+                className={`uppercase tracking-wider truncate ${graceBlocked ? 'text-amber-300 font-semibold' : 'text-slate-400'}`}
               >
-                {rateDisplay.label}
+                {statusLabel}
               </span>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {graceActive && (
+                  <span
+                    data-testid="career-ds-grace-badge"
+                    className={graceBadgeClass}
+                    title="Order transition grace period active — point deductions paused"
+                  >
+                    GRACE {graceSeconds}s
+                  </span>
+                )}
+                <span
+                  data-testid="career-ds-rate"
+                  className={`font-bold tabular-nums shrink-0 ${rateDisplay.colorClass}`}
+                >
+                  {rateDisplay.label}
+                </span>
+              </div>
             </div>
           </>
         )}

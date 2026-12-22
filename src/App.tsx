@@ -405,13 +405,21 @@ import {
 } from './career/workoutEscortController.ts';
 import {
   BOT_ERG_EXPECTED_DRAFT_SAVINGS,
-  BOT_ERG_PLAYER_Z2_MIDPOINT,
+  MANUAL_ERG_DEFAULT_WATTS,
+  adjustBotErgTargetWatts,
+  clampBotErgTargetWatts,
+  clampManualErgWatts,
   createBotErgState,
+  cycleTrainingControlMode,
+  getAllowedTrainingControlModes,
   getBotErgHudSnapshot,
+  getDefaultBotErgTargetWatts,
   setBotErgEnabled,
+  setBotErgTargetWatts,
   stepBotErgController,
   type BotErgHudSnapshot,
   type BotErgState,
+  type TrainingControlMode,
 } from './career/botErgController.ts';
 import {
   MAX_INTENSITY_BIAS_PCT,
@@ -749,6 +757,10 @@ function loadSavedGroupRideSelectionForDivision(
 }
 
 function buildCareerDsHudSnapshot(ds: DsExecutionTrackerState): CareerDsHudSnapshot {
+  const orderGraceSeconds =
+    ds.orderGraceRemainingSeconds > 0.05
+      ? Math.max(1, Math.ceil(ds.orderGraceRemainingSeconds))
+      : 0;
   return {
     role: ds.role,
     stageJob: ds.stageJob,
@@ -758,6 +770,8 @@ function buildCareerDsHudSnapshot(ds: DsExecutionTrackerState): CareerDsHudSnaps
     ratePerMin: ds.lastMeterRatePerMin,
     rateTrend: ds.lastMeterTrend,
     rateReason: ds.lastMeterReason,
+    orderGraceSeconds,
+    orderGracePenaltyBlocked: orderGraceSeconds > 0 && ds.orderGracePenaltyBlocked,
   };
 }
 
@@ -1725,6 +1739,12 @@ export default function App() {
   const careerBotErgStateRef = useRef<BotErgState | null>(null);
   const careerHudTimerRef = useRef<number>(0);
   const careerSettledForSessionRef = useRef<boolean>(false);
+  const trainingControlModeRef = useRef<TrainingControlMode>('terrain');
+  const [trainingControlMode, setTrainingControlMode] = useState<TrainingControlMode>('terrain');
+  const manualErgWattsRef = useRef<number>(MANUAL_ERG_DEFAULT_WATTS);
+  const [manualErgWatts, setManualErgWatts] = useState<number>(MANUAL_ERG_DEFAULT_WATTS);
+  const botErgWorkoutOffsetWattsRef = useRef<number>(0);
+  const [botErgWorkoutOffsetWatts, setBotErgWorkoutOffsetWatts] = useState<number>(0);
   const careerWorkoutErgEnabledRef = useRef<boolean>(false);
   const [careerWorkoutErgEnabled, setCareerWorkoutErgEnabled] = useState<boolean>(false);
   const careerWorkoutBiasPctRef = useRef<number>(100);
@@ -2747,15 +2767,19 @@ export default function App() {
         if (
           !hasErgHold &&
           activeCareerSessionRef.current?.kind === 'training' &&
-          activeCareerSessionRef.current.structuredWorkout &&
           careerWorkoutErgEnabledRef.current &&
           isTrainerConnected &&
-          bleStateRef.current.supportsSimControl &&
-          careerWorkoutSampleRef.current
+          bleStateRef.current.supportsSimControl
         ) {
+          const initTargetWatts =
+            activeCareerSessionRef.current.structuredWorkout &&
+            careerWorkoutSampleRef.current &&
+            !careerWorkoutSampleRef.current.isComplete
+              ? careerWorkoutSampleRef.current.targetWatts
+              : manualErgWattsRef.current;
           pendingStartErgWattsRef.current = {
-            targetWatts: careerWorkoutSampleRef.current.targetWatts,
-            stepIdx: careerWorkoutSampleRef.current.activeStep?.index ?? -1,
+            targetWatts: initTargetWatts,
+            stepIdx: careerWorkoutSampleRef.current?.activeStep?.index ?? -1,
           };
           careerWorkoutLastStepIdxRef.current = -1;
           careerWorkoutLastErgWattsRef.current = null;
@@ -3785,6 +3809,12 @@ export default function App() {
 
   const exitCareerContext = useCallback((options?: { keepActiveSlot?: boolean }) => {
     void bluetoothCyclingManager.exitErgMode();
+    trainingControlModeRef.current = 'terrain';
+    setTrainingControlMode('terrain');
+    manualErgWattsRef.current = MANUAL_ERG_DEFAULT_WATTS;
+    setManualErgWatts(MANUAL_ERG_DEFAULT_WATTS);
+    botErgWorkoutOffsetWattsRef.current = 0;
+    setBotErgWorkoutOffsetWatts(0);
     careerWorkoutErgEnabledRef.current = false;
     setCareerWorkoutErgEnabled(false);
     careerWorkoutBiasPctRef.current = 100;
@@ -3816,98 +3846,298 @@ export default function App() {
     }
   }, []);
 
-  const handleToggleCareerBotErg = useCallback(() => {
-    const botState = careerBotErgStateRef.current;
-    if (!botState) return;
-    if (!botState.enabled && careerWorkoutErgEnabledRef.current) {
-      return; // Never engage Bot ERG while FTMS ERG is active
+  const applyTrainingErgOutput = useCallback((targetWatts: number, stepIdx: number) => {
+    const safeWatts = clampManualErgWatts(targetWatts);
+    if (
+      bleStateRef.current.trainerStatus === 'connected' &&
+      bleStateRef.current.supportsSimControl
+    ) {
+      if (isStartCountdownBlocking(startCountdownRef.current)) {
+        pendingStartErgWattsRef.current = {
+          targetWatts: safeWatts,
+          stepIdx,
+        };
+      } else {
+        careerWorkoutLastStepIdxRef.current = stepIdx;
+        careerWorkoutLastErgWattsRef.current = safeWatts;
+        careerWorkoutLastErgSentMsRef.current = performance.now();
+        void bluetoothCyclingManager.sendTargetPower(safeWatts);
+      }
+    } else if (bleStateRef.current.trainerStatus !== 'connected') {
+      simTargetWattsRef.current = safeWatts;
+      setSimTargetWatts(safeWatts);
     }
-    const nextState = setBotErgEnabled(botState, !botState.enabled);
-    careerBotErgStateRef.current = nextState;
-    setCareerBotErgHudSnapshot(getBotErgHudSnapshot(nextState));
   }, []);
 
-  const handleToggleCareerWorkoutErg = useCallback(() => {
-    const sess = activeCareerSessionRef.current;
-    if (!sess || sess.kind !== 'training' || !sess.structuredWorkout) return;
-    const next = !careerWorkoutErgEnabledRef.current;
-    careerWorkoutErgEnabledRef.current = next;
-    setCareerWorkoutErgEnabled(next);
-    if (next && careerBotErgStateRef.current?.enabled) {
-      const disabledBot = setBotErgEnabled(careerBotErgStateRef.current, false);
-      careerBotErgStateRef.current = disabledBot;
-      setCareerBotErgHudSnapshot(getBotErgHudSnapshot(disabledBot));
-    }
-    if (!next) {
+  const handleSetTrainingControlMode = useCallback(
+    (nextMode: TrainingControlMode, options?: { showToast?: boolean }) => {
+      const sess = activeCareerSessionRef.current;
+      if (!sess || sess.kind !== 'training') return;
+      const allowed = getAllowedTrainingControlModes(sess.type);
+      if (!allowed.includes(nextMode)) return;
+
+      trainingControlModeRef.current = nextMode;
+      setTrainingControlMode(nextMode);
+      const isErg = nextMode === 'erg';
+      careerWorkoutErgEnabledRef.current = isErg;
+      setCareerWorkoutErgEnabled(isErg);
+
+      if (nextMode === 'terrain') {
+        pendingStartErgWattsRef.current = null;
+        careerWorkoutLastStepIdxRef.current = -1;
+        careerWorkoutLastErgWattsRef.current = null;
+        careerWorkoutLastErgSentMsRef.current = 0;
+        void bluetoothCyclingManager.exitErgMode();
+
+        if (careerBotErgStateRef.current) {
+          const disabledBot = setBotErgEnabled(careerBotErgStateRef.current, false);
+          careerBotErgStateRef.current = disabledBot;
+          setCareerBotErgHudSnapshot(
+            sess.type === 'z2_group' ? getBotErgHudSnapshot(disabledBot) : null
+          );
+        }
+        sess.useBotErgRacePack = sess.type === 'z2_group';
+        if (sess.useCompanionEscort) {
+          if (!careerEscortStateRef.current) {
+            careerEscortStateRef.current = createWorkoutEscortState();
+          }
+          careerEscortModeRef.current = careerEscortModeRef.current ?? 'camp-escort';
+          setCareerEscortHudMode(careerEscortModeRef.current);
+        }
+        if (options?.showToast) {
+          setHudToast('Terrain Mode');
+          if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
+          hudToastTimerRef.current = window.setTimeout(() => {
+            setHudToast(null);
+            hudToastTimerRef.current = null;
+          }, 1800);
+        }
+        return;
+      }
+
+      if (nextMode === 'erg') {
+        if (careerBotErgStateRef.current) {
+          const disabledBot = setBotErgEnabled(careerBotErgStateRef.current, false);
+          careerBotErgStateRef.current = disabledBot;
+          setCareerBotErgHudSnapshot(
+            sess.type === 'z2_group' ? getBotErgHudSnapshot(disabledBot) : null
+          );
+        }
+        sess.useBotErgRacePack = sess.type === 'z2_group';
+        if (sess.useCompanionEscort) {
+          if (!careerEscortStateRef.current) {
+            careerEscortStateRef.current = createWorkoutEscortState();
+          }
+          careerEscortModeRef.current = careerEscortModeRef.current ?? 'camp-escort';
+          setCareerEscortHudMode(careerEscortModeRef.current);
+        }
+
+        let targetWatts = manualErgWattsRef.current;
+        let stepIdx = -1;
+        if (sess.structuredWorkout) {
+          const elapsed = careerTrainingTrackerRef.current?.elapsedSeconds ?? 0;
+          const sample = sampleStructuredWorkoutAtTime(
+            sess.structuredWorkout,
+            elapsed,
+            sess.referenceCpWatts,
+            careerWorkoutBiasPctRef.current
+          );
+          careerWorkoutSampleRef.current = sample;
+          setCareerWorkoutHudSample(sample);
+          if (!sample.isComplete) {
+            targetWatts = sample.targetWatts;
+            stepIdx = sample.activeStep?.index ?? -1;
+          }
+        }
+        applyTrainingErgOutput(targetWatts, stepIdx);
+        if (options?.showToast) {
+          const hasFtms =
+            bleStateRef.current.trainerStatus === 'connected' &&
+            bleStateRef.current.supportsSimControl;
+          setHudToast(hasFtms ? `ERG Mode · ${targetWatts} W` : `Virtual ERG · ${targetWatts} W`);
+          if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
+          hudToastTimerRef.current = window.setTimeout(() => {
+            setHudToast(null);
+            hudToastTimerRef.current = null;
+          }, 1800);
+        }
+        return;
+      }
+
+      // nextMode === 'bot_erg'
+      pendingStartErgWattsRef.current = null;
       careerWorkoutLastStepIdxRef.current = -1;
       careerWorkoutLastErgWattsRef.current = null;
       careerWorkoutLastErgSentMsRef.current = 0;
       void bluetoothCyclingManager.exitErgMode();
+
+      let targetWatts: number;
+      if (sess.structuredWorkout) {
+        const elapsed = careerTrainingTrackerRef.current?.elapsedSeconds ?? 0;
+        const sample =
+          careerWorkoutSampleRef.current ??
+          sampleStructuredWorkoutAtTime(
+            sess.structuredWorkout,
+            elapsed,
+            sess.referenceCpWatts,
+            careerWorkoutBiasPctRef.current
+          );
+        careerWorkoutSampleRef.current = sample;
+        setCareerWorkoutHudSample(sample);
+        if (!sample.isComplete) {
+          targetWatts = clampBotErgTargetWatts(
+            sample.targetWatts + botErgWorkoutOffsetWattsRef.current
+          );
+        } else {
+          targetWatts =
+            careerBotErgStateRef.current?.targetWatts ??
+            getDefaultBotErgTargetWatts({
+              type: sess.type,
+              referenceCpWatts: sess.referenceCpWatts,
+            });
+        }
+      } else if (careerBotErgStateRef.current) {
+        targetWatts = careerBotErgStateRef.current.targetWatts;
+      } else {
+        targetWatts = getDefaultBotErgTargetWatts({
+          type: sess.type,
+          referenceCpWatts: sess.referenceCpWatts,
+        });
+      }
+
+      const nextBotState = careerBotErgStateRef.current
+        ? setBotErgTargetWatts(setBotErgEnabled(careerBotErgStateRef.current, true), targetWatts)
+        : createBotErgState({
+            referenceCpWatts: sess.referenceCpWatts,
+            enabled: true,
+            targetWatts,
+          });
+      careerBotErgStateRef.current = nextBotState;
+      sess.useBotErgRacePack = true;
+      setCareerBotErgHudSnapshot(getBotErgHudSnapshot(nextBotState));
+      setCareerEscortHudMode(null);
+      if (options?.showToast) {
+        setHudToast(`Bot ERG · ${nextBotState.targetWatts} W`);
+        if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
+        hudToastTimerRef.current = window.setTimeout(() => {
+          setHudToast(null);
+          hudToastTimerRef.current = null;
+        }, 1800);
+      }
+    },
+    [applyTrainingErgOutput]
+  );
+
+  const handleCycleTrainingControlMode = useCallback(() => {
+    const sess = activeCareerSessionRef.current;
+    if (!sess || sess.kind !== 'training') return;
+    const nextMode = cycleTrainingControlMode(trainingControlModeRef.current, sess.type);
+    handleSetTrainingControlMode(nextMode, { showToast: true });
+  }, [handleSetTrainingControlMode]);
+
+  const handleAdjustManualErgWatts = useCallback(
+    (deltaWatts: number) => {
+      const nextWatts = clampManualErgWatts(manualErgWattsRef.current + deltaWatts);
+      manualErgWattsRef.current = nextWatts;
+      setManualErgWatts(nextWatts);
+      if (trainingControlModeRef.current === 'erg') {
+        applyTrainingErgOutput(nextWatts, -1);
+      }
+    },
+    [applyTrainingErgOutput]
+  );
+
+  const handleAdjustBotErgTargetWatts = useCallback((deltaWatts: number) => {
+    const sess = activeCareerSessionRef.current;
+    if (!sess || sess.kind !== 'training') return;
+
+    if (
+      sess.structuredWorkout &&
+      careerWorkoutSampleRef.current &&
+      !careerWorkoutSampleRef.current.isComplete
+    ) {
+      const nextOffset = Math.max(-200, Math.min(200, botErgWorkoutOffsetWattsRef.current + deltaWatts));
+      botErgWorkoutOffsetWattsRef.current = nextOffset;
+      setBotErgWorkoutOffsetWatts(nextOffset);
+      const targetWatts = clampBotErgTargetWatts(
+        careerWorkoutSampleRef.current.targetWatts + nextOffset
+      );
+      const base =
+        careerBotErgStateRef.current ??
+        createBotErgState({
+          referenceCpWatts: sess.referenceCpWatts,
+          enabled: trainingControlModeRef.current === 'bot_erg',
+          targetWatts,
+        });
+      const updated = setBotErgTargetWatts(base, targetWatts);
+      careerBotErgStateRef.current = updated;
+      setCareerBotErgHudSnapshot(getBotErgHudSnapshot(updated));
       return;
     }
-    const elapsed = careerTrainingTrackerRef.current?.elapsedSeconds ?? 0;
-    const sample = sampleStructuredWorkoutAtTime(
-      sess.structuredWorkout,
-      elapsed,
-      sess.referenceCpWatts,
-      careerWorkoutBiasPctRef.current
-    );
-    careerWorkoutSampleRef.current = sample;
-    setCareerWorkoutHudSample(sample);
-    if (
-      bleStateRef.current.trainerStatus === 'connected' &&
-      bleStateRef.current.supportsSimControl
-    ) {
-      if (isStartCountdownBlocking(startCountdownRef.current)) {
-        pendingStartErgWattsRef.current = {
-          targetWatts: sample.targetWatts,
-          stepIdx: sample.activeStep?.index ?? -1,
-        };
-      } else {
-        careerWorkoutLastStepIdxRef.current = sample.activeStep?.index ?? -1;
-        careerWorkoutLastErgWattsRef.current = sample.targetWatts;
-        careerWorkoutLastErgSentMsRef.current = performance.now();
-        void bluetoothCyclingManager.sendTargetPower(sample.targetWatts);
-      }
-    }
+
+    const base =
+      careerBotErgStateRef.current ??
+      createBotErgState({
+        referenceCpWatts: sess.referenceCpWatts,
+        enabled: trainingControlModeRef.current === 'bot_erg',
+        targetWatts: getDefaultBotErgTargetWatts({
+          type: sess.type,
+          referenceCpWatts: sess.referenceCpWatts,
+        }),
+      });
+    const updated = adjustBotErgTargetWatts(base, deltaWatts);
+    careerBotErgStateRef.current = updated;
+    setCareerBotErgHudSnapshot(getBotErgHudSnapshot(updated));
   }, []);
 
-  const handleAdjustCareerWorkoutBias = useCallback((deltaPct: number) => {
-    const clamped = Math.max(
-      MIN_INTENSITY_BIAS_PCT,
-      Math.min(MAX_INTENSITY_BIAS_PCT, careerWorkoutBiasPctRef.current + deltaPct)
-    );
-    careerWorkoutBiasPctRef.current = clamped;
-    setCareerWorkoutBiasPct(clamped);
-    const sess = activeCareerSessionRef.current;
-    if (!sess || sess.kind !== 'training' || !sess.structuredWorkout) return;
-    const elapsed = careerTrainingTrackerRef.current?.elapsedSeconds ?? 0;
-    const sample = sampleStructuredWorkoutAtTime(
-      sess.structuredWorkout,
-      elapsed,
-      sess.referenceCpWatts,
-      clamped
-    );
-    careerWorkoutSampleRef.current = sample;
-    setCareerWorkoutHudSample(sample);
-    if (
-      careerWorkoutErgEnabledRef.current &&
-      bleStateRef.current.trainerStatus === 'connected' &&
-      bleStateRef.current.supportsSimControl
-    ) {
-      if (isStartCountdownBlocking(startCountdownRef.current)) {
-        pendingStartErgWattsRef.current = {
-          targetWatts: sample.targetWatts,
-          stepIdx: sample.activeStep?.index ?? -1,
-        };
-      } else {
-        careerWorkoutLastStepIdxRef.current = sample.activeStep?.index ?? -1;
-        careerWorkoutLastErgWattsRef.current = sample.targetWatts;
-        careerWorkoutLastErgSentMsRef.current = performance.now();
-        void bluetoothCyclingManager.sendTargetPower(sample.targetWatts);
+  const handleToggleCareerBotErg = useCallback(() => {
+    const nextMode: TrainingControlMode =
+      trainingControlModeRef.current === 'bot_erg' ? 'terrain' : 'bot_erg';
+    handleSetTrainingControlMode(nextMode);
+  }, [handleSetTrainingControlMode]);
+
+  const handleToggleCareerWorkoutErg = useCallback(() => {
+    const nextMode: TrainingControlMode =
+      trainingControlModeRef.current === 'erg' ? 'terrain' : 'erg';
+    handleSetTrainingControlMode(nextMode);
+  }, [handleSetTrainingControlMode]);
+
+  const handleAdjustCareerWorkoutBias = useCallback(
+    (deltaPct: number) => {
+      const clamped = Math.max(
+        MIN_INTENSITY_BIAS_PCT,
+        Math.min(MAX_INTENSITY_BIAS_PCT, careerWorkoutBiasPctRef.current + deltaPct)
+      );
+      careerWorkoutBiasPctRef.current = clamped;
+      setCareerWorkoutBiasPct(clamped);
+      const sess = activeCareerSessionRef.current;
+      if (!sess || sess.kind !== 'training' || !sess.structuredWorkout) return;
+      const elapsed = careerTrainingTrackerRef.current?.elapsedSeconds ?? 0;
+      const sample = sampleStructuredWorkoutAtTime(
+        sess.structuredWorkout,
+        elapsed,
+        sess.referenceCpWatts,
+        clamped
+      );
+      careerWorkoutSampleRef.current = sample;
+      setCareerWorkoutHudSample(sample);
+      if (trainingControlModeRef.current === 'erg' && !sample.isComplete) {
+        applyTrainingErgOutput(sample.targetWatts, sample.activeStep?.index ?? -1);
+      } else if (
+        trainingControlModeRef.current === 'bot_erg' &&
+        !sample.isComplete &&
+        careerBotErgStateRef.current
+      ) {
+        const nextBotW = clampBotErgTargetWatts(
+          sample.targetWatts + botErgWorkoutOffsetWattsRef.current
+        );
+        const updated = setBotErgTargetWatts(careerBotErgStateRef.current, nextBotW);
+        careerBotErgStateRef.current = updated;
+        setCareerBotErgHudSnapshot(getBotErgHudSnapshot(updated));
       }
-    }
-  }, []);
+    },
+    [applyTrainingErgOutput]
+  );
 
   const handleReturnToCareerHub = useCallback(() => {
     exitCareerContext({ keepActiveSlot: true });
@@ -4850,6 +5080,12 @@ export default function App() {
       if (cSess.kind === 'training' && cSess.standalone) {
         careerSettledForSessionRef.current = true;
         void bluetoothCyclingManager.exitErgMode();
+        trainingControlModeRef.current = 'terrain';
+        setTrainingControlMode('terrain');
+        manualErgWattsRef.current = MANUAL_ERG_DEFAULT_WATTS;
+        setManualErgWatts(MANUAL_ERG_DEFAULT_WATTS);
+        botErgWorkoutOffsetWattsRef.current = 0;
+        setBotErgWorkoutOffsetWatts(0);
         careerWorkoutErgEnabledRef.current = false;
         setCareerWorkoutErgEnabled(false);
         careerWorkoutLastStepIdxRef.current = -1;
@@ -4872,6 +5108,12 @@ export default function App() {
           careerSettledForSessionRef.current = true;
           const workoutCompletedFlag = Boolean(careerWorkoutSampleRef.current?.isComplete);
           void bluetoothCyclingManager.exitErgMode();
+          trainingControlModeRef.current = 'terrain';
+          setTrainingControlMode('terrain');
+          manualErgWattsRef.current = MANUAL_ERG_DEFAULT_WATTS;
+          setManualErgWatts(MANUAL_ERG_DEFAULT_WATTS);
+          botErgWorkoutOffsetWattsRef.current = 0;
+          setBotErgWorkoutOffsetWatts(0);
           careerWorkoutErgEnabledRef.current = false;
           setCareerWorkoutErgEnabled(false);
           careerWorkoutLastStepIdxRef.current = -1;
@@ -6351,6 +6593,10 @@ export default function App() {
           const initBotState = createBotErgState({
             referenceCpWatts: refCp,
             enabled: botErgEnabledDefault,
+            targetWatts: getDefaultBotErgTargetWatts({
+              type: params.trainingType,
+              referenceCpWatts: refCp,
+            }),
           });
           careerBotErgStateRef.current = initBotState;
           setCareerBotErgHudSnapshot(getBotErgHudSnapshot(initBotState));
@@ -6358,6 +6604,17 @@ export default function App() {
           careerBotErgStateRef.current = null;
           setCareerBotErgHudSnapshot(null);
         }
+        const initialControlMode: TrainingControlMode = canEnableErg
+          ? 'erg'
+          : useBotErg
+          ? 'bot_erg'
+          : 'terrain';
+        trainingControlModeRef.current = initialControlMode;
+        setTrainingControlMode(initialControlMode);
+        manualErgWattsRef.current = MANUAL_ERG_DEFAULT_WATTS;
+        setManualErgWatts(MANUAL_ERG_DEFAULT_WATTS);
+        botErgWorkoutOffsetWattsRef.current = 0;
+        setBotErgWorkoutOffsetWatts(0);
         careerWorkoutBiasPctRef.current = 100;
         setCareerWorkoutBiasPct(100);
         careerWorkoutSampleRef.current = initWorkoutSample;
@@ -7039,13 +7296,16 @@ export default function App() {
       } else if (
         !isStartCountdownBlocking(startCountdownRef.current) &&
         activeCareerSessionRef.current?.kind === 'training' &&
-        activeCareerSessionRef.current.structuredWorkout &&
         careerWorkoutErgEnabledRef.current &&
-        careerWorkoutSampleRef.current &&
         bleStateRef.current.trainerStatus === 'connected' &&
         bleStateRef.current.supportsSimControl
       ) {
-        const w = careerWorkoutSampleRef.current.targetWatts;
+        const w =
+          activeCareerSessionRef.current.structuredWorkout &&
+          careerWorkoutSampleRef.current &&
+          !careerWorkoutSampleRef.current.isComplete
+            ? careerWorkoutSampleRef.current.targetWatts
+            : manualErgWattsRef.current;
         careerWorkoutLastErgWattsRef.current = w;
         careerWorkoutLastErgSentMsRef.current = performance.now();
         void bluetoothCyclingManager.sendTargetPower(w);
@@ -7912,6 +8172,20 @@ export default function App() {
           manualBrakeStateRef.current.isHeld = true;
         }
       } else if (
+        e.code === 'KeyE' &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        gameState === 'playing' &&
+        !hasSecondaryRaceModalOpen &&
+        !briefingContext &&
+        activeCareerSessionRef.current?.kind === 'training'
+      ) {
+        e.preventDefault();
+        if (!e.repeat) {
+          handleCycleTrainingControlMode();
+        }
+      } else if (
         e.code === 'KeyT' &&
         !e.metaKey &&
         !e.ctrlKey &&
@@ -8105,6 +8379,7 @@ export default function App() {
     handleZoomIn,
     handleZoomOut,
     handleResetZoom,
+    handleCycleTrainingControlMode,
   ]);
 
   // Main 60 Hz Simulation & Canvas Animation Loop
@@ -8505,17 +8780,20 @@ export default function App() {
               isMountainTrainPulling: isMountainTrainPullingNow,
             });
           }
-          const isCareerEscortActive = Boolean(
-            isGroupRideNow &&
-              activeCareerSessionRef.current?.kind === 'training' &&
-              activeCareerSessionRef.current.useCompanionEscort &&
-              careerEscortStateRef.current
-          );
           const isBotErgRacePackActive = Boolean(
             isGroupRideNow &&
               activeCareerSessionRef.current?.kind === 'training' &&
               activeCareerSessionRef.current.useBotErgRacePack &&
-              careerBotErgStateRef.current
+              careerBotErgStateRef.current &&
+              (trainingControlModeRef.current === 'bot_erg' ||
+                activeCareerSessionRef.current.type === 'z2_group')
+          );
+          const isCareerEscortActive = Boolean(
+            isGroupRideNow &&
+              activeCareerSessionRef.current?.kind === 'training' &&
+              activeCareerSessionRef.current.useCompanionEscort &&
+              !isBotErgRacePackActive &&
+              careerEscortStateRef.current
           );
           const wasGroupRideRegroup =
             isGroupRideNow && Boolean(riders[0]?.groupRideRegroupActive);
@@ -8603,6 +8881,8 @@ export default function App() {
               careerWorkoutSampleRef.current = wSample;
               if (wSample) {
                 if (wSample.isComplete && careerWorkoutErgEnabledRef.current) {
+                  trainingControlModeRef.current = 'terrain';
+                  setTrainingControlMode('terrain');
                   careerWorkoutErgEnabledRef.current = false;
                   careerWorkoutLastStepIdxRef.current = -1;
                   careerWorkoutLastErgWattsRef.current = null;
@@ -8631,6 +8911,29 @@ export default function App() {
                     careerWorkoutLastErgSentMsRef.current = nowMs;
                     void bluetoothCyclingManager.sendTargetPower(wSample.targetWatts);
                   }
+                } else if (
+                  !wSample.isComplete &&
+                  trainingControlModeRef.current === 'bot_erg' &&
+                  careerBotErgStateRef.current
+                ) {
+                  const desiredBotW = clampBotErgTargetWatts(
+                    wSample.targetWatts + botErgWorkoutOffsetWattsRef.current
+                  );
+                  if (careerBotErgStateRef.current.targetWatts !== desiredBotW) {
+                    careerBotErgStateRef.current = setBotErgTargetWatts(
+                      careerBotErgStateRef.current,
+                      desiredBotW
+                    );
+                  }
+                }
+              }
+              if (careerWorkoutErgEnabledRef.current && !isTrainerConnectedNow) {
+                const desiredVirtualErgW =
+                  wSample && !wSample.isComplete
+                    ? wSample.targetWatts
+                    : manualErgWattsRef.current;
+                if (simTargetWattsRef.current !== desiredVirtualErgW) {
+                  simTargetWattsRef.current = desiredVirtualErgW;
                 }
               }
               const { powerWatts: liveRefWatts, targetPullWatts: liveTargetPullWatts } =
@@ -8956,10 +9259,10 @@ export default function App() {
             const basePctCp =
               botErgState.enabled && !careerWorkoutErgEnabledRef.current
                 ? botErgState.recommendedBotBasePctCp
-                : BOT_ERG_PLAYER_Z2_MIDPOINT / (1 - BOT_ERG_EXPECTED_DRAFT_SAVINGS);
+                : botErgState.targetPctCp / (1 - BOT_ERG_EXPECTED_DRAFT_SAVINGS);
             const effectiveBotErgPctCp = Math.max(
-              0.40,
-              Math.min(1.35, basePctCp * cpRatio)
+              0.28,
+              Math.min(1.65, basePctCp * cpRatio)
             );
             for (const r of riders) {
               r.botErgRacePackMode = true;
@@ -10311,12 +10614,28 @@ export default function App() {
               if (activeCareerSessionRef.current.structuredWorkout) {
                 setCareerWorkoutHudSample(careerWorkoutSampleRef.current);
               }
+              const isBotErgHudActiveNow = Boolean(
+                activeCareerSessionRef.current.useBotErgRacePack &&
+                  careerBotErgStateRef.current &&
+                  (trainingControlModeRef.current === 'bot_erg' ||
+                    activeCareerSessionRef.current.type === 'z2_group')
+              );
               setCareerBotErgHudSnapshot(
-                careerBotErgStateRef.current
+                isBotErgHudActiveNow && careerBotErgStateRef.current
                   ? getBotErgHudSnapshot(careerBotErgStateRef.current)
                   : null
               );
-              setCareerEscortHudMode(careerEscortModeRef.current);
+              setCareerEscortHudMode(
+                trainingControlModeRef.current === 'bot_erg'
+                  ? null
+                  : careerEscortModeRef.current
+              );
+              if (
+                careerWorkoutErgEnabledRef.current &&
+                bleStateRef.current.trainerStatus !== 'connected'
+              ) {
+                setSimTargetWatts(simTargetWattsRef.current);
+              }
             } else if (
               activeCareerSessionRef.current.kind === 'race' &&
               careerDsTrackerRef.current
@@ -10737,10 +11056,14 @@ export default function App() {
               const isCareerTrainingActive = activeCareerSession?.kind === 'training';
               const isCareerBotErgPackHud = Boolean(
                 isCareerTrainingActive &&
-                  (activeCareerSession.useBotErgRacePack || playerState.botErgRacePackMode)
+                  (trainingControlMode === 'bot_erg' ||
+                    activeCareerSession.useBotErgRacePack ||
+                    playerState.botErgRacePackMode)
               );
               const isCareerCompanionEscortHud = Boolean(
-                isCareerTrainingActive && activeCareerSession.useCompanionEscort
+                isCareerTrainingActive &&
+                  trainingControlMode !== 'bot_erg' &&
+                  activeCareerSession.useCompanionEscort
               );
               const isCareerAdaptiveTrainingHud = Boolean(
                 isCareerTrainingActive && (isCareerBotErgPackHud || isCareerCompanionEscortHud)
@@ -11510,6 +11833,12 @@ export default function App() {
                             referenceCpWatts={activeCareerSession.referenceCpWatts}
                             trainerConnected={bleState.trainerStatus === 'connected'}
                             supportsFtmsControl={bleState.supportsSimControl}
+                            controlMode={trainingControlMode}
+                            manualErgWatts={manualErgWatts}
+                            botErgWorkoutOffsetWatts={botErgWorkoutOffsetWatts}
+                            onSelectControlMode={(mode) => handleSetTrainingControlMode(mode)}
+                            onAdjustManualErgWatts={handleAdjustManualErgWatts}
+                            onAdjustBotErgTargetWatts={handleAdjustBotErgTargetWatts}
                             ergModeEnabled={careerWorkoutErgEnabled}
                             intensityBiasPct={careerWorkoutBiasPct}
                             botErgSnapshot={careerBotErgHudSnapshot}
