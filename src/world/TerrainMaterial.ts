@@ -22,7 +22,7 @@
 import * as THREE from 'three';
 import type { BiomePalette } from './BiomeAtlas.ts';
 
-export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v4';
+export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v5';
 
 /**
  * Shared uniform block updated once per route/weather/frame and bound across all
@@ -224,9 +224,13 @@ float v2CamDist = length(vV2WorldPos - cameraPosition);
 vec4 v2Splat = texture2D(uSplatMap, vV2ChunkUv);
 float v2SplatSum = v2Splat.r + v2Splat.g + v2Splat.b + v2Splat.a;
 v2Splat = v2SplatSum > 0.001 ? (v2Splat / v2SplatSum) : vec4(1.0, 0.0, 0.0, 0.0);
-vec2 v2Ctrl = texture2D(uControlMap, vV2ChunkUv).rg;
+vec4 v2Ctrl = texture2D(uControlMap, vV2ChunkUv);
 float v2RoadMask = v2Ctrl.r;
 float v2WaterMask = v2Ctrl.g;
+float v2OsmPaved = v2Ctrl.b;
+float v2OsmUnpaved = v2Ctrl.a;
+float v2OsmRoadFade = 1.0 - smoothstep(450.0, 1400.0, v2CamDist);
+float v2OsmPavedMask = 0.0;
 // 2-frequency analytic world-XZ noise (1.4m & 0.25m) breaks up roadside edge organically
 float v2VergeN1 = v2ValueNoise(vV2WorldPos.xz * 0.714 + vec2(3.7, 11.3)) - 0.5;
 float v2VergeN2 = v2ValueNoise(vV2WorldPos.xz * 4.0 + vec2(19.1, 5.9)) - 0.5;
@@ -384,6 +388,59 @@ float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
     baseRough = mix(baseRough, mix(0.97, 0.84, urbanShoulder), shoulderWeight);
   }
 
+  // Real OpenFreeMap road infrastructure (controlMap.B = paved, controlMap.A = unpaved)
+  // Smoothly faded out 450m -> 1400m into crisp satellite imagery; never overrides GPX race roadbed.
+  float osmNonGpx = (1.0 - smoothstep(0.84, 0.96, roadMask)) * (1.0 - smoothstep(0.22, 0.42, waterMask));
+  float osmFade = v2OsmRoadFade * osmNonGpx;
+  if (osmFade > 0.004 && (v2OsmUnpaved > 0.08 || v2OsmPaved > 0.08)) {
+    float rdGrainFine = v2ValueNoise(worldXZ * 3.8 + vec2(7.3, 19.1));
+    float rdGrainMid = v2ValueNoise(worldXZ * 0.95 + vec2(13.7, 3.3));
+    float rdGrain = 0.88 + (rdGrainMid - 0.5) * 0.16 + (rdGrainFine - 0.5) * 0.12;
+
+    // 1) Unpaved tracks / gravel lanes / farm paths (ctrl.a > 0.08)
+    if (v2OsmUnpaved > 0.08) {
+      float trackMask = smoothstep(0.08, 0.52, v2OsmUnpaved) * osmFade;
+      // Warm ochre-tan in Med/arid climates, earthy brown-grey in humid northern/forested regions
+      vec3 humidTrack = vec3(0.24, 0.20, 0.16);
+      vec3 aridTrack = mix(vec3(0.46, 0.37, 0.25), uFarmTint * 1.18, 0.35);
+      vec3 trackCol = mix(humidTrack, aridTrack, smoothstep(0.15, 0.78, aridity)) * rdGrain;
+      float trackEdge = 1.0 - smoothstep(0.18, 0.72, v2OsmUnpaved);
+      trackCol *= mix(1.0, 0.86, trackEdge * 0.5);
+      baseAlbedo = mix(baseAlbedo, trackCol, trackMask * 0.86);
+      baseRough = mix(baseRough, 0.95, trackMask);
+    }
+
+    // 2) Paved side roads & village streets (ctrl.b > 0.08)
+    if (v2OsmPaved > 0.08) {
+      float haloMask = smoothstep(0.08, 0.45, v2OsmPaved) * (1.0 - smoothstep(0.45, 0.62, v2OsmPaved)) * osmFade;
+      if (haloMask > 0.004) {
+        vec3 shoulderDust = mix(vec3(0.28, 0.26, 0.22), uVergeTint * 0.92, 0.45) * rdGrain;
+        baseAlbedo = mix(baseAlbedo, shoulderDust, haloMask * 0.62);
+        baseRough = mix(baseRough, 0.92, haloMask * 0.6);
+      }
+
+      float surfMask = smoothstep(0.42, 0.58, v2OsmPaved) * osmFade;
+      if (surfMask > 0.004) {
+        // Faint edge darkening along curbs/shoulders
+        float edgeShade = 1.0 - smoothstep(0.45, 0.82, v2OsmPaved);
+        // Outside towns: weathered dark-grey asphalt matching GPX tarmac tone
+        vec3 ruralAsphalt = vec3(0.115, 0.118, 0.122) * rdGrain * mix(1.0, 0.78, edgeShade);
+        // Inside villages/towns: lighter weathered tarmac blended with worn stone/cobble (BiomeAtlas layer 3)
+        float villageMix = smoothstep(0.35, 0.58, splat.a);
+        vec3 villageCol = ruralAsphalt;
+        if (villageMix > 0.01) {
+          vec4 cobble = sampleBiomeLayer(worldXZ, 3.0, 0.18, camDist < 120.0);
+          vec3 wornStone = mix(vec3(0.21, 0.205, 0.195), cobble.rgb * vec3(0.58, 0.57, 0.55), 0.72);
+          villageCol = mix(vec3(0.165, 0.166, 0.168) * rdGrain, wornStone, 0.58) * mix(1.0, 0.80, edgeShade);
+        }
+        vec3 finalPaved = mix(ruralAsphalt, villageCol, villageMix);
+        baseAlbedo = mix(baseAlbedo, finalPaved, surfMask * 0.96);
+        baseRough = mix(baseRough, mix(0.84, 0.78, villageMix), surfMask);
+        v2OsmPavedMask = surfMask;
+      }
+    }
+  }
+
   // Wet shoreline darkening & smooth specular sheen faded out 200-550m so distant shores stay crisp (no muddy brown bands)
   float shoreWetDistFade = 1.0 - smoothstep(200.0, 550.0, camDist);
   float shoreWet = smoothstep(0.02, 0.32, waterMask) * shoreWetDistFade;
@@ -412,6 +469,11 @@ roughnessFactor = v2ComputedRoughness;
 // Subtle grazing highlights on dry steep exposed rock facets under raking sun
 float v2DryRockMask = v2SlopeRockMask * (1.0 - smoothstep(0.02, 0.15, v2WaterMask));
 roughnessFactor = mix(roughnessFactor, 0.72, v2DryRockMask * 0.6);
+// Wet-weather sky reflection sheen on paved side roads & village streets (~0.38-0.48)
+if (v2OsmPavedMask > 0.01 && uAtmoStyle.z > 0.01) {
+  float wetRoadRough = mix(0.48, 0.38, clamp(uAtmoStyle.z, 0.0, 1.0));
+  roughnessFactor = mix(roughnessFactor, wetRoadRough, v2OsmPavedMask * clamp(uAtmoStyle.z, 0.0, 1.0));
+}
 `;
 
 const TERRAIN_FRAG_NORMAL_MAPS = /* glsl */ `
@@ -419,8 +481,9 @@ const TERRAIN_FRAG_NORMAL_MAPS = /* glsl */ `
 {
   vec3 geomWorldN = v2WorldN;
   vec2 worldXZ = vV2WorldPos.xz;
-  // Keep micro normal-map bump alive along crushed gravel shoulders & urban curbs
-  float surfaceCalmMask = (1.0 - smoothstep(0.82, 0.96, v2RoadMask)) * (1.0 - smoothstep(0.02, 0.12, v2WaterMask));
+  // Keep micro normal-map bump alive along crushed gravel shoulders & urban curbs, calm paved side roads
+  float osmPavedCalm = smoothstep(0.42, 0.60, v2OsmPaved) * v2OsmRoadFade;
+  float surfaceCalmMask = (1.0 - smoothstep(0.82, 0.96, v2RoadMask)) * (1.0 - smoothstep(0.02, 0.12, v2WaterMask)) * (1.0 - osmPavedCalm * 0.85);
   float shoulderBumpBoost = smoothstep(0.50, 0.82, v2WarpedRoad) * (1.0 - smoothstep(0.88, 0.98, v2RoadMask));
 
   // Planar orthonormal tangent basis aligned to world XZ (+u = East/+X, +v = South/+Z)
@@ -467,6 +530,15 @@ const TERRAIN_FRAG_NORMAL_MAPS = /* glsl */ `
       float pZ = v2ValueNoise((worldXZ + vec2(0.0, 0.12)) * 6.5);
       vec3 pGrad = vec3(pC - pX, 0.0, pC - pZ) * (1.8 * pebbleFade);
       perturbedWorldN = normalize(perturbedWorldN + pGrad);
+    }
+    // Subtle analytic compacted-gravel micro-normal variation on unpaved tracks (< 140m)
+    if (v2OsmUnpaved > 0.14 && v2OsmPaved < 0.35 && v2CamDist < 140.0) {
+      float trackNFade = (1.0 - smoothstep(45.0, 140.0, v2CamDist)) * smoothstep(0.14, 0.50, v2OsmUnpaved);
+      float tC = v2ValueNoise(worldXZ * 4.8 + vec2(3.1, 8.7));
+      float tX = v2ValueNoise((worldXZ + vec2(0.15, 0.0)) * 4.8 + vec2(3.1, 8.7));
+      float tZ = v2ValueNoise((worldXZ + vec2(0.0, 0.15)) * 4.8 + vec2(3.1, 8.7));
+      vec3 tGrad = vec3(tC - tX, 0.0, tC - tZ) * (1.25 * trackNFade);
+      perturbedWorldN = normalize(perturbedWorldN + tGrad);
     }
   }
 

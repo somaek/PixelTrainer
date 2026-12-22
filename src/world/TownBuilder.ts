@@ -33,6 +33,7 @@ import {
 
 export const TOWN_WATER_REJECT_THRESHOLD = 0.05;
 export const TOWN_ROAD_REJECT_THRESHOLD = 0.72;
+export const TOWN_OSM_PAVED_REJECT_THRESHOLD = 0.55;
 export const TOWN_BASEMENT_SINK_METERS = 1.5;
 export const TOWN_WALL_TILE_WIDTH_M = 3.2;
 export const TOWN_WALL_TILE_HEIGHT_M = 3.0;
@@ -47,8 +48,10 @@ export interface BuildChunkTownMeshParams {
   segments: number;
   /** Padded `(segments + 3) x (segments + 3)` carved elevation grid (local Y meters). */
   padHeights: Float32Array;
-  /** `256 * 256 * 2` RG control buffer (R=roadbed mask, G=water mask). */
-  controlRg: Uint8Array;
+  /** Control map edge resolution (`512` on LOD 0, `256` on LOD 1/2). */
+  controlSize?: number;
+  /** `controlSize * controlSize * 4` RGBA control buffer (R=GPX road, G=water, B=OSM paved, A=OSM unpaved). */
+  controlRgba: Uint8Array;
   buildings: readonly BuildingFootprint[];
   /** Optional preferred roof column palette `[c0, c1, c2, c3]` (0=slate,1=terracotta,2=metal,3=shingle). */
   preferredRoofCols?: readonly [number, number, number, number];
@@ -73,8 +76,13 @@ function hashBuilding(wx: number, wz: number, salt: number): number {
   return (h >>> 0) / 4294967296;
 }
 
-function sampleControlRg(controlRg: Uint8Array, u: number, v: number): { roadMask: number; waterMask: number } {
-  const res = CONTROL_TEXTURE_SIZE;
+function sampleControlRgba(
+  controlRgba: Uint8Array,
+  controlSize: number,
+  u: number,
+  v: number
+): { roadMask: number; waterMask: number; osmPaved: number } {
+  const res = controlSize;
   const fx = clamp(u, 0, 1) * (res - 1);
   const fz = clamp(v, 0, 1) * (res - 1);
   const x0 = Math.floor(fx);
@@ -84,19 +92,22 @@ function sampleControlRg(controlRg: Uint8Array, u: number, v: number): { roadMas
   const tx = fx - x0;
   const tz = fz - z0;
 
-  const i00 = (z0 * res + x0) * 2;
-  const i10 = (z0 * res + x1) * 2;
-  const i01 = (z1 * res + x0) * 2;
-  const i11 = (z1 * res + x1) * 2;
+  const i00 = (z0 * res + x0) * 4;
+  const i10 = (z0 * res + x1) * 4;
+  const i01 = (z1 * res + x0) * 4;
+  const i11 = (z1 * res + x1) * 4;
 
-  const rTop = controlRg[i00] + (controlRg[i10] - controlRg[i00]) * tx;
-  const rBot = controlRg[i01] + (controlRg[i11] - controlRg[i01]) * tx;
-  const wTop = controlRg[i00 + 1] + (controlRg[i10 + 1] - controlRg[i00 + 1]) * tx;
-  const wBot = controlRg[i01 + 1] + (controlRg[i11 + 1] - controlRg[i01 + 1]) * tx;
+  const rTop = controlRgba[i00] + (controlRgba[i10] - controlRgba[i00]) * tx;
+  const rBot = controlRgba[i01] + (controlRgba[i11] - controlRgba[i01]) * tx;
+  const wTop = controlRgba[i00 + 1] + (controlRgba[i10 + 1] - controlRgba[i00 + 1]) * tx;
+  const wBot = controlRgba[i01 + 1] + (controlRgba[i11 + 1] - controlRgba[i01 + 1]) * tx;
+  const pTop = controlRgba[i00 + 2] + (controlRgba[i10 + 2] - controlRgba[i00 + 2]) * tx;
+  const pBot = controlRgba[i01 + 2] + (controlRgba[i11 + 2] - controlRgba[i01 + 2]) * tx;
 
   return {
     roadMask: (rTop + (rBot - rTop) * tz) / 255,
     waterMask: (wTop + (wBot - wTop) * tz) / 255,
+    osmPaved: (pTop + (pBot - pTop) * tz) / 255,
   };
 }
 
@@ -550,7 +561,8 @@ export function computePitchedRidgeHeight(widthM: number, depthM: number): numbe
  * (`1 draw call per town chunk`) in world ENU coordinates.
  */
 export function buildChunkTownMesh(params: BuildChunkTownMeshParams): TownMeshPayload | null {
-  const { minX, minZ, sizeM, segments, padHeights, controlRg, buildings } = params;
+  const { minX, minZ, sizeM, segments, padHeights, controlRgba, buildings } = params;
+  const controlSize = params.controlSize ?? CONTROL_TEXTURE_SIZE;
   if (!buildings || buildings.length === 0 || sizeM <= 0) {
     return null;
   }
@@ -581,11 +593,15 @@ export function buildChunkTownMesh(params: BuildChunkTownMeshParams): TownMeshPa
     const cz = sumZ / ring.length;
     if (cx < 0 || cx > sizeM || cz < 0 || cz > sizeM) continue;
 
-    // Ecological mask rejection: reject footprints whose centroid falls in water (> 0.05) or road (> 0.72)
+    // Ecological mask rejection: reject footprints whose centroid falls in water (> 0.05), GPX road (> 0.72), or OSM paved road (> 0.55)
     const cu = cx / sizeM;
     const cv = cz / sizeM;
-    const ctrl = sampleControlRg(controlRg, cu, cv);
-    if (ctrl.waterMask > TOWN_WATER_REJECT_THRESHOLD || ctrl.roadMask > TOWN_ROAD_REJECT_THRESHOLD) {
+    const ctrl = sampleControlRgba(controlRgba, controlSize, cu, cv);
+    if (
+      ctrl.waterMask > TOWN_WATER_REJECT_THRESHOLD ||
+      ctrl.roadMask > TOWN_ROAD_REJECT_THRESHOLD ||
+      ctrl.osmPaved > TOWN_OSM_PAVED_REJECT_THRESHOLD
+    ) {
       continue;
     }
 

@@ -40,11 +40,14 @@ function makeUniformSplat(r: number, g: number, b: number, a: number): Uint8Arra
   return buf;
 }
 
-function makeUniformControl(roadByte: number, waterByte: number): Uint8Array {
-  const buf = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+function makeUniformControl(roadByte: number, waterByte: number, osmPavedByte = 0, osmUnpavedByte = 0): Uint8Array {
+  const buf = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
   for (let i = 0; i < CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE; i++) {
-    buf[i * 2] = roadByte;
-    buf[i * 2 + 1] = waterByte;
+    const o = i * 4;
+    buf[o] = roadByte;
+    buf[o + 1] = waterByte;
+    buf[o + 2] = osmPavedByte;
+    buf[o + 3] = osmUnpavedByte;
   }
   return buf;
 }
@@ -66,7 +69,7 @@ test('scatterChunkFoliage enforces hard rejections on water, roadbed, urban, and
     padHeights: flatHeights,
     baseElevationM: 100,
     splatRgba: forestSplat,
-    controlRg: waterCtrl,
+    controlRgba: waterCtrl,
     biomeAridity: 0.15,
     densityScale: 1.0,
   });
@@ -86,7 +89,7 @@ test('scatterChunkFoliage enforces hard rejections on water, roadbed, urban, and
     padHeights: flatHeights,
     baseElevationM: 100,
     splatRgba: forestSplat,
-    controlRg: roadCtrl,
+    controlRgba: roadCtrl,
     biomeAridity: 0.15,
     densityScale: 1.0,
   });
@@ -107,7 +110,7 @@ test('scatterChunkFoliage enforces hard rejections on water, roadbed, urban, and
     padHeights: flatHeights,
     baseElevationM: 100,
     splatRgba: urbanSplat,
-    controlRg: dryCtrl,
+    controlRgba: dryCtrl,
     biomeAridity: 0.15,
     densityScale: 1.0,
   });
@@ -136,7 +139,7 @@ test('scatterChunkFoliage enforces hard rejections on water, roadbed, urban, and
     padHeights: cliffHeights,
     baseElevationM: 100,
     splatRgba: forestSplat,
-    controlRg: dryCtrl,
+    controlRgba: dryCtrl,
     biomeAridity: 0.15,
     densityScale: 1.0,
   });
@@ -154,7 +157,7 @@ test('scatterChunkFoliage enforces hard rejections on water, roadbed, urban, and
     padHeights: hillsideHeights,
     baseElevationM: 100,
     splatRgba: forestSplat,
-    controlRg: dryCtrl,
+    controlRgba: dryCtrl,
     biomeAridity: 0.15,
     densityScale: 1.0,
   });
@@ -181,7 +184,7 @@ test('scatterChunkFoliage enforces open farmland rule (zero interior trees, bord
     padHeights: flatHeights,
     baseElevationM: 80,
     splatRgba: pureFarmSplat,
-    controlRg: dryCtrl,
+    controlRgba: dryCtrl,
     biomeAridity: 0.2,
     densityScale: 1.0,
   });
@@ -219,7 +222,7 @@ test('scatterChunkFoliage enforces open farmland rule (zero interior trees, bord
     padHeights: flatHeights,
     baseElevationM: 80,
     splatRgba: splitSplat,
-    controlRg: dryCtrl,
+    controlRgba: dryCtrl,
     biomeAridity: 0.2,
     densityScale: 1.0,
   });
@@ -260,7 +263,7 @@ test('scatterChunkFoliage boosts roadside shrub density in [0.18..0.75] band and
     padHeights: flatHeights,
     baseElevationM: 120,
     splatRgba: grassSplat,
-    controlRg: openGrassCtrl,
+    controlRgba: openGrassCtrl,
     biomeAridity: 0.2,
     densityScale: 1.0,
   });
@@ -273,7 +276,7 @@ test('scatterChunkFoliage boosts roadside shrub density in [0.18..0.75] band and
     padHeights: flatHeights,
     baseElevationM: 120,
     splatRgba: grassSplat,
-    controlRg: roadsideBandCtrl,
+    controlRgba: roadsideBandCtrl,
     biomeAridity: 0.2,
     densityScale: 1.0,
   });
@@ -293,7 +296,7 @@ test('scatterChunkFoliage boosts roadside shrub density in [0.18..0.75] band and
     padHeights: flatHeights,
     baseElevationM: 300,
     splatRgba: forestSplat,
-    controlRg: openGrassCtrl,
+    controlRgba: openGrassCtrl,
     biomeAridity: 0.05,
     densityScale: 1.0,
   });
@@ -306,7 +309,7 @@ test('scatterChunkFoliage boosts roadside shrub density in [0.18..0.75] band and
     padHeights: flatHeights,
     baseElevationM: 300,
     splatRgba: forestSplat,
-    controlRg: openGrassCtrl,
+    controlRgba: openGrassCtrl,
     biomeAridity: 0.95,
     densityScale: 1.0,
   });
@@ -332,7 +335,7 @@ test('scatterChunkFoliage boosts roadside shrub density in [0.18..0.75] band and
     padHeights: flatHeights,
     baseElevationM: 300,
     splatRgba: forestSplat,
-    controlRg: openGrassCtrl,
+    controlRgba: openGrassCtrl,
     biomeAridity: 0.05,
     densityScale: 1.0,
   });
@@ -348,7 +351,7 @@ test('scatterChunkFoliage boosts roadside shrub density in [0.18..0.75] band and
     padHeights: makeFlatHeights(16, 20),
     baseElevationM: 300,
     splatRgba: forestSplat,
-    controlRg: openGrassCtrl,
+    controlRgba: openGrassCtrl,
     biomeAridity: 0.05,
     densityScale: 1.0,
   });
@@ -451,7 +454,7 @@ test('buildTerrainChunkPayload populates transferable foliage scatter buffers', 
     },
     elevationSampler: { sampleLocalY: () => 12 },
     splatRgba: splat,
-    controlRg: ctrl,
+    controlRgba: ctrl,
     stats: {
       buildMs: 0,
       demTilesFetched: 0,

@@ -97,8 +97,8 @@ test('splat RGBA normalization guarantees R+G+B+A === 255 and OpenMapTiles class
 
 test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill blend, roadbed floor (-0.18m), and skips bridges/walls', () => {
   const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
-  packSplatAndWaterMasks(null, null, splatRgba, controlRg);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+  packSplatAndWaterMasks(null, null, splatRgba, controlRgba, CONTROL_TEXTURE_SIZE);
 
   // Two segments: x=64 normal road; x=192 bridge
   const roadSegments: RoadSegment2D[] = [
@@ -106,18 +106,18 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
     { x0: 192, z0: 0, y0: 10, x1: 192, z1: 256, y1: 10, halfWidth: 3.75, isBridgeOrTunnel: true },
   ];
 
-  rasterizeRoadDistanceMask(controlRg, 0, 0, 256, roadSegments);
+  rasterizeRoadDistanceMask(controlRgba, 0, 0, 256, roadSegments, CONTROL_TEXTURE_SIZE);
 
   // Control mask R should be 255 at x=64 (px=64), 0 at x=64+20m, and 0 at bridge x=192
-  const pxOnRoad = (128 * CONTROL_TEXTURE_SIZE + 64) * 2;
-  const pxShoulder = (128 * CONTROL_TEXTURE_SIZE + 74) * 2; // 10m from center (6.25m outside road edge)
-  const pxFar = (128 * CONTROL_TEXTURE_SIZE + 84) * 2; // 20m from center (> 3.75 + 12)
-  const pxBridge = (128 * CONTROL_TEXTURE_SIZE + 192) * 2;
+  const pxOnRoad = (128 * CONTROL_TEXTURE_SIZE + 64) * 4;
+  const pxShoulder = (128 * CONTROL_TEXTURE_SIZE + 74) * 4; // 10m from center (6.25m outside road edge)
+  const pxFar = (128 * CONTROL_TEXTURE_SIZE + 84) * 4; // 20m from center (> 3.75 + 12)
+  const pxBridge = (128 * CONTROL_TEXTURE_SIZE + 192) * 4;
 
-  assert.equal(controlRg[pxOnRoad], 255);
-  assert.ok(controlRg[pxShoulder] > 0 && controlRg[pxShoulder] < 255);
-  assert.equal(controlRg[pxFar], 0);
-  assert.equal(controlRg[pxBridge], 0);
+  assert.equal(controlRgba[pxOnRoad], 255);
+  assert.ok(controlRgba[pxShoulder] > 0 && controlRgba[pxShoulder] < 255);
+  assert.equal(controlRgba[pxFar], 0);
+  assert.equal(controlRgba[pxBridge], 0);
 
   const req: ChunkRequest = {
     requestId: 1,
@@ -137,7 +137,8 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
     request: req,
     elevationSampler: { sampleLocalY: () => 20 },
     splatRgba,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     stats: makeEmptyStats(),
   });
 
@@ -163,7 +164,8 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
     request: req,
     elevationSampler: { sampleLocalY: () => 2 }, // 8m below roadY=10
     splatRgba,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     stats: makeEmptyStats(),
   });
   const yValleyRoadCenter = valleyPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64
@@ -188,7 +190,8 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
     request: { ...req, roadSegments: [wallSeg] },
     elevationSampler: { sampleLocalY: () => 20 },
     splatRgba,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     stats: makeEmptyStats(),
   });
   // For segment going +Z (dx=0, dz=256), left=(+1, 0) (+X), right=(-1, 0) (-X)
@@ -219,15 +222,15 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
   assert.ok(transferables.length >= 7);
 });
 
-test('water depression lowers vertices inside controlRg.G > 12 smoothly by 1.2m below waterLevelY', () => {
+test('water depression lowers vertices inside controlRgba.G > 12 smoothly by 1.2m below waterLevelY', () => {
   const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
-  packSplatAndWaterMasks(null, null, splatRgba, controlRg);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+  packSplatAndWaterMasks(null, null, splatRgba, controlRgba, CONTROL_TEXTURE_SIZE);
 
   // Paint water (G=255) on right half of chunk (px >= 128)
   for (let pz = 0; pz < CONTROL_TEXTURE_SIZE; pz++) {
     for (let px = 128; px < CONTROL_TEXTURE_SIZE; px++) {
-      controlRg[(pz * CONTROL_TEXTURE_SIZE + px) * 2 + 1] = 255;
+      controlRgba[(pz * CONTROL_TEXTURE_SIZE + px) * 4 + 1] = 255;
     }
   }
 
@@ -249,7 +252,8 @@ test('water depression lowers vertices inside controlRg.G > 12 smoothly by 1.2m 
     request: req,
     elevationSampler: { sampleLocalY: () => 50 },
     splatRgba,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     stats: makeEmptyStats(),
   });
 
@@ -263,12 +267,12 @@ test('water depression lowers vertices inside controlRg.G > 12 smoothly by 1.2m 
 
 test('analytic central-difference normals match across shared border between adjacent chunks', () => {
   const splatA = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
-  const ctrlA = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
-  packSplatAndWaterMasks(null, null, splatA, ctrlA);
+  const ctrlA = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+  packSplatAndWaterMasks(null, null, splatA, ctrlA, CONTROL_TEXTURE_SIZE);
 
   const splatB = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
-  const ctrlB = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
-  packSplatAndWaterMasks(null, null, splatB, ctrlB);
+  const ctrlB = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+  packSplatAndWaterMasks(null, null, splatB, ctrlB, CONTROL_TEXTURE_SIZE);
 
   const smoothHill = {
     sampleLocalY: (x: number, z: number) => 12 * Math.sin(x * 0.015) + 8 * Math.cos(z * 0.012),
@@ -290,7 +294,8 @@ test('analytic central-difference normals match across shared border between adj
     },
     elevationSampler: smoothHill,
     splatRgba: splatA,
-    controlRg: ctrlA,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba: ctrlA,
     stats: makeEmptyStats(),
   });
 
@@ -310,7 +315,8 @@ test('analytic central-difference normals match across shared border between adj
     },
     elevationSampler: smoothHill,
     splatRgba: splatB,
-    controlRg: ctrlB,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba: ctrlB,
     stats: makeEmptyStats(),
   });
 
@@ -401,8 +407,8 @@ test('concave 0% -> +7% climb transition guarantees zero vertices or triangle mi
   }
 
   const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
-  packSplatAndWaterMasks(null, null, splatRgba, controlRg);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+  packSplatAndWaterMasks(null, null, splatRgba, controlRgba, CONTROL_TEXTURE_SIZE);
 
   const cases: Array<{ label: string; lod: 0 | 1; sizeM: number; segments: number }> = [
     { label: 'LOD 0 (48x48 @ 512m)', lod: 0, sizeM: 512, segments: 48 },
@@ -431,7 +437,8 @@ test('concave 0% -> +7% climb transition guarantees zero vertices or triangle mi
         sampleLocalY: (wx, wz) => roadYAtZ(wz) + 2.2 + (wx - roadXAtZ(wz)) * 0.25,
       },
       splatRgba,
-      controlRg,
+      controlSize: CONTROL_TEXTURE_SIZE,
+      controlRgba,
       stats: makeEmptyStats(),
     });
 
@@ -498,8 +505,8 @@ test('constant -6.6% descent seats terrain tightly at roadY - 0.10m with zero gr
   }
 
   const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
-  packSplatAndWaterMasks(null, null, splatRgba, controlRg);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+  packSplatAndWaterMasks(null, null, splatRgba, controlRgba, CONTROL_TEXTURE_SIZE);
 
   const payload = buildTerrainChunkPayload({
     request: {
@@ -519,7 +526,8 @@ test('constant -6.6% descent seats terrain tightly at roadY - 0.10m with zero gr
       sampleLocalY: (_wx, wz) => roadYAtZ(wz) - 1.5, // rolling fill below road
     },
     splatRgba,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     stats: makeEmptyStats(),
   });
 

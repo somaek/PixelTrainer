@@ -175,8 +175,8 @@ export class TerrainWorkerClient {
 
     let nonZeroRoadPixels = 0;
     let nonZeroWaterPixels = 0;
-    const ctrl = payload.controlRg;
-    for (let i = 0; i < ctrl.length; i += 2) {
+    const ctrl = payload.controlRgba;
+    for (let i = 0; i < ctrl.length; i += 4) {
       if (ctrl[i] > 0) nonZeroRoadPixels++;
       if (ctrl[i + 1] > 0) nonZeroWaterPixels++;
     }

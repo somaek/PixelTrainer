@@ -12,7 +12,7 @@
  *  - Resolve OpenFreeMap TileJSON once from `https://tiles.openfreemap.org/planet`
  *    and decode `.pbf` MVT tiles (z=14 for LOD 0/1, z=12 for LOD 2) via `@mapbox/vector-tile` + `pbf`
  *  - Cap concurrent network fetches to 4 in-flight requests
- *  - Rasterize `landcover`, `landuse`, `water`, and `roadSegments` into `splatRgba` and `controlRg`
+ *  - Rasterize `landcover`, `landuse`, `water`, `transportation`, and `roadSegments` into `splatRgba` and RGBA8 `controlRgba`
  *  - Extract chunk-local `building` footprints for LOD 0 & LOD 1
  *  - Build carved, water-depressed, skirted chunk geometry + `heightMapF16` and zero-copy transfer
  */
@@ -31,7 +31,9 @@ import {
   classifyCropKind,
   classifyDarkConiferCanopy,
   classifyOpenMapTilesSplat,
+  classifyOsmTransportationRoad,
   decodeTerrariumRgb,
+  mergeOsmRoadsIntoControlRgba,
   packSplatAndWaterMasks,
   promoteForestWeightInSplat,
   rasterizeRoadDistanceMask,
@@ -43,6 +45,7 @@ import {
   collectChunkPayloadTransferables,
   CONTROL_TEXTURE_SIZE,
   DEFAULT_CHUNK_SEGMENTS_BY_LOD,
+  getControlTextureSizeForLod,
   SAT_LUMA_TEXTURE_SIZE,
   SPLAT_TEXTURE_SIZE,
   type BuildingFootprint,
@@ -176,6 +179,13 @@ let urbanWaterCtx: OffscreenCanvasRenderingContext2D | null = null;
 let cropCanvas: OffscreenCanvas | null = null;
 let cropCtx: OffscreenCanvasRenderingContext2D | null = null;
 
+// Resized-on-demand opaque RGB canvases for OSM transportation roads (512 on LOD 0, 256 on LOD 1/2)
+let roadsCanvas: OffscreenCanvas | null = null;
+let roadsCtx: OffscreenCanvasRenderingContext2D | null = null;
+
+let roadsBridgeCanvas: OffscreenCanvas | null = null;
+let roadsBridgeCtx: OffscreenCanvasRenderingContext2D | null = null;
+
 function ensureDemDecodeContext(): OffscreenCanvasRenderingContext2D | null {
   if (typeof OffscreenCanvas === 'undefined') return null;
   if (!demDecodeCanvas) {
@@ -183,6 +193,28 @@ function ensureDemDecodeContext(): OffscreenCanvasRenderingContext2D | null {
     demDecodeCtx = demDecodeCanvas.getContext('2d', { willReadFrequently: true });
   }
   return demDecodeCtx;
+}
+
+function ensureRoadsContext(controlSize: number): OffscreenCanvasRenderingContext2D | null {
+  if (typeof OffscreenCanvas === 'undefined') return null;
+  if (!roadsCanvas || roadsCanvas.width !== controlSize || roadsCanvas.height !== controlSize) {
+    roadsCanvas = new OffscreenCanvas(controlSize, controlSize);
+    roadsCtx = roadsCanvas.getContext('2d', { willReadFrequently: true, alpha: false });
+  }
+  return roadsCtx;
+}
+
+function ensureRoadsBridgeContext(controlSize: number): OffscreenCanvasRenderingContext2D | null {
+  if (typeof OffscreenCanvas === 'undefined') return null;
+  if (
+    !roadsBridgeCanvas ||
+    roadsBridgeCanvas.width !== controlSize ||
+    roadsBridgeCanvas.height !== controlSize
+  ) {
+    roadsBridgeCanvas = new OffscreenCanvas(controlSize, controlSize);
+    roadsBridgeCtx = roadsBridgeCanvas.getContext('2d', { willReadFrequently: true, alpha: false });
+  }
+  return roadsBridgeCtx;
 }
 
 function ensureRasterContexts(): {
@@ -391,7 +423,8 @@ function inferForestFromSatellite(
   satZoom: number,
   request: ChunkRequest,
   splatRgba: Uint8Array,
-  controlRg: Uint8Array
+  controlRgba: Uint8Array,
+  controlSize: number
 ): number {
   if (satMap.size === 0) return 0;
   const res = SPLAT_TEXTURE_SIZE;
@@ -402,11 +435,15 @@ function inferForestFromSatellite(
   for (let pz = 0; pz < res; pz++) {
     const v = (pz + 0.5) / res;
     const wz = request.minZ + v * sizeM;
+    const cz = Math.min(controlSize - 1, Math.floor((pz * controlSize) / res));
     for (let px = 0; px < res; px++) {
       const idx = pz * res + px;
-      const cOff = idx * 2;
-      // Fast reject before geo projection: water > 0.02, road > 0.85
-      if (controlRg[cOff + 1] > 5 || controlRg[cOff] > 217) continue;
+      const cx = Math.min(controlSize - 1, Math.floor((px * controlSize) / res));
+      const cOff = (cz * controlSize + cx) * 4;
+      // Fast reject before geo projection: water > 0.02, GPX road > 0.85, OSM paved > 0.12
+      if (controlRgba[cOff + 1] > 5 || controlRgba[cOff] > 217 || controlRgba[cOff + 2] > 30) {
+        continue;
+      }
 
       const sOff = idx * 4;
       // Fast reject explicit urban > 0.50, farmland > 0.55, or already-full forest
@@ -436,7 +473,14 @@ function inferForestFromSatellite(
 
       const satCanopy = classifyDarkConiferCanopy(r, g, b);
       if (satCanopy > 0) {
-        totalShiftedBytes += promoteForestWeightInSplat(splatRgba, controlRg, idx, satCanopy, aridity);
+        totalShiftedBytes += promoteForestWeightInSplat(
+          splatRgba,
+          controlRgba,
+          idx,
+          satCanopy,
+          aridity,
+          controlSize
+        );
       }
     }
   }
@@ -649,15 +693,194 @@ function drawVectorPolygonOnCanvas(
   }
 }
 
+function drawVectorLineOnCanvas(
+  ctx: OffscreenCanvasRenderingContext2D,
+  lines: Array<Array<{ x: number; y: number }>>,
+  tx: number,
+  ty: number,
+  tz: number,
+  extent: number,
+  request: ChunkRequest,
+  canvasSize: number
+): void {
+  const invSize = canvasSize / request.sizeM;
+  ctx.beginPath();
+  let drewAny = false;
+
+  for (let l = 0; l < lines.length; l++) {
+    const line = lines[l];
+    if (line.length < 2) continue;
+    for (let i = 0; i < line.length; i++) {
+      const pt = line[i];
+      const geo = tilePixelToLatLon(tx, ty, tz, pt.x, pt.y, extent);
+      const local = latLonToLocalXZ(
+        geo.lat,
+        geo.lon,
+        request.originLat,
+        request.originLon,
+        request.cosRefLat
+      );
+      const px = (local.x - request.minX) * invSize;
+      const pz = (local.z - request.minZ) * invSize;
+      if (i === 0) {
+        ctx.moveTo(px, pz);
+      } else {
+        ctx.lineTo(px, pz);
+      }
+    }
+    drewAny = true;
+  }
+
+  if (drewAny) {
+    ctx.stroke();
+  }
+}
+
+interface OsmRoadDrawItem {
+  bucket: 'paved' | 'unpaved';
+  widthM: number;
+  isBridge: boolean;
+  lines: Array<Array<{ x: number; y: number }>>;
+  tx: number;
+  ty: number;
+  tz: number;
+  extent: number;
+}
+
+function rasterizeOsmTransportationRoads(
+  decodedTiles: DecodedMvtEntry[],
+  request: ChunkRequest,
+  controlRgba: Uint8Array,
+  controlSize: number
+): void {
+  if (decodedTiles.length === 0 || request.sizeM <= 0) return;
+
+  const nonBridgeUnpaved: OsmRoadDrawItem[] = [];
+  const nonBridgePaved: OsmRoadDrawItem[] = [];
+  const bridgeUnpaved: OsmRoadDrawItem[] = [];
+  const bridgePaved: OsmRoadDrawItem[] = [];
+
+  for (let t = 0; t < decodedTiles.length; t++) {
+    const entry = decodedTiles[t];
+    const layer = entry.tile.layers['transportation'];
+    if (!layer) continue;
+
+    for (let fi = 0; fi < layer.length; fi++) {
+      const feat = layer.feature(fi);
+      if (feat.type !== 2) continue; // LineString only
+      const cls = classifyOsmTransportationRoad(
+        feat.properties as Record<string, string | number | boolean | undefined> | undefined
+      );
+      if (!cls) continue;
+      const lines = feat.loadGeometry();
+      if (!lines || lines.length === 0) continue;
+      const item: OsmRoadDrawItem = {
+        bucket: cls.bucket,
+        widthM: cls.widthM,
+        isBridge: cls.isBridge,
+        lines,
+        tx: entry.x,
+        ty: entry.y,
+        tz: entry.z,
+        extent: feat.extent || layer.extent || 4096,
+      };
+      if (cls.isBridge) {
+        if (cls.bucket === 'paved') bridgePaved.push(item);
+        else bridgeUnpaved.push(item);
+      } else {
+        if (cls.bucket === 'paved') nonBridgePaved.push(item);
+        else nonBridgeUnpaved.push(item);
+      }
+    }
+  }
+
+  const hasNonBridge = nonBridgeUnpaved.length > 0 || nonBridgePaved.length > 0;
+  const hasBridge = bridgeUnpaved.length > 0 || bridgePaved.length > 0;
+  if (!hasNonBridge && !hasBridge) return;
+
+  const pxPerMeter = controlSize / request.sizeM;
+
+  const strokeRoadQueue = (
+    ctx: OffscreenCanvasRenderingContext2D,
+    unpaved: OsmRoadDrawItem[],
+    paved: OsmRoadDrawItem[]
+  ): Uint8ClampedArray => {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, controlSize, controlSize);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Stroke unpaved tracks first in pure Green (#00ff00)
+    if (unpaved.length > 0) {
+      ctx.strokeStyle = '#00ff00';
+      for (let i = 0; i < unpaved.length; i++) {
+        const item = unpaved[i];
+        ctx.lineWidth = Math.max(0.75, item.widthM * pxPerMeter);
+        drawVectorLineOnCanvas(
+          ctx,
+          item.lines,
+          item.tx,
+          item.ty,
+          item.tz,
+          item.extent,
+          request,
+          controlSize
+        );
+      }
+    }
+
+    // Stroke paved roads second in pure Red (#ff0000) so paved junctions win cleanly
+    if (paved.length > 0) {
+      ctx.strokeStyle = '#ff0000';
+      for (let i = 0; i < paved.length; i++) {
+        const item = paved[i];
+        ctx.lineWidth = Math.max(1.0, item.widthM * pxPerMeter);
+        drawVectorLineOnCanvas(
+          ctx,
+          item.lines,
+          item.tx,
+          item.ty,
+          item.tz,
+          item.extent,
+          request,
+          controlSize
+        );
+      }
+    }
+
+    return ctx.getImageData(0, 0, controlSize, controlSize).data;
+  };
+
+  let nonBridgeImg: Uint8ClampedArray | null = null;
+  if (hasNonBridge) {
+    const rCtx = ensureRoadsContext(controlSize);
+    if (rCtx) {
+      nonBridgeImg = strokeRoadQueue(rCtx, nonBridgeUnpaved, nonBridgePaved);
+    }
+  }
+
+  let bridgeImg: Uint8ClampedArray | null = null;
+  if (hasBridge) {
+    const bCtx = ensureRoadsBridgeContext(controlSize);
+    if (bCtx) {
+      bridgeImg = strokeRoadQueue(bCtx, bridgeUnpaved, bridgePaved);
+    }
+  }
+
+  mergeOsmRoadsIntoControlRgba(controlRgba, controlSize, nonBridgeImg, bridgeImg);
+}
+
 function rasterizeMvtToSplatAndWater(
   decodedTiles: DecodedMvtEntry[],
   request: ChunkRequest,
   splatRgba: Uint8Array,
-  controlRg: Uint8Array
+  controlRgba: Uint8Array,
+  controlSize: number
 ): { rasterized: boolean; cropMask?: Uint8Array } {
   const ctxs = ensureRasterContexts();
   if (!ctxs || decodedTiles.length === 0) {
-    packSplatAndWaterMasks(null, null, splatRgba, controlRg);
+    packSplatAndWaterMasks(null, null, splatRgba, controlRgba, controlSize);
     return { rasterized: false };
   }
 
@@ -808,7 +1031,8 @@ function rasterizeMvtToSplatAndWater(
 
   const biomeImg = biome.getImageData(0, 0, size, size).data;
   const maskImg = urbanWater.getImageData(0, 0, size, size).data;
-  packSplatAndWaterMasks(biomeImg, maskImg, splatRgba, controlRg);
+  packSplatAndWaterMasks(biomeImg, maskImg, splatRgba, controlRgba, controlSize);
+  rasterizeOsmTransportationRoads(decodedTiles, request, controlRgba, controlSize);
 
   // Worker-side orchard/vineyard mask (0 = none, 1 = orchard, 2 = vineyard) — no extra GPU texture
   let cropMask: Uint8Array | undefined;
@@ -1105,26 +1329,29 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
     },
   };
 
-  // Allocate transferable splat & control buffers
+  // Allocate transferable splat & RGBA8 control buffers (512x512 on LOD 0, 256x256 on LOD 1/2)
+  const controlSize = getControlTextureSizeForLod(request.lod);
   const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const controlRgba = new Uint8Array(controlSize * controlSize * 4);
 
-  // Rasterize MVT landcover/landuse/water + analytic roadbed distance mask
+  // Rasterize MVT landcover/landuse/water/transportation + analytic GPX roadbed distance mask
   const { rasterized: rasterizedMvt, cropMask } = rasterizeMvtToSplatAndWater(
     decodedMvts,
     request,
     splatRgba,
-    controlRg
+    controlRgba,
+    controlSize
   );
   if (!rasterizedMvt) {
     stats.usedFallbackMvt = true;
   }
   rasterizeRoadDistanceMask(
-    controlRg,
+    controlRgba,
     request.minX,
     request.minZ,
     request.sizeM,
-    request.roadSegments
+    request.roadSegments,
+    controlSize
   );
 
   // Reuse cached ESRI satellite imagery for both woodland inference and macro bare-hill luminance relief
@@ -1143,7 +1370,14 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
         })
       );
       if (needForestInference) {
-        inferForestFromSatellite(satMap, SAT_FOREST_INFER_ZOOM, request, splatRgba, controlRg);
+        inferForestFromSatellite(
+          satMap,
+          SAT_FOREST_INFER_ZOOM,
+          request,
+          splatRgba,
+          controlRgba,
+          controlSize
+        );
       }
       satLuma = buildSatLumaBuffer(satMap, SAT_FOREST_INFER_ZOOM, request);
     }
@@ -1157,7 +1391,8 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
     request,
     elevationSampler,
     splatRgba,
-    controlRg,
+    controlSize,
+    controlRgba,
     cropMask,
     buildings: rawBuildings,
     stats,

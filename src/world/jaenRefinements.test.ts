@@ -78,11 +78,11 @@ test('scatterChunkFoliage places compact olive-tinted orchard grids inside cropM
   const cropMask = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE);
   cropMask.fill(1); // orchard
 
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
   // Paint a horizontal road band through the middle of the chunk
   for (let x = 0; x < CONTROL_TEXTURE_SIZE; x++) {
     for (let z = 122; z <= 134; z++) {
-      controlRg[(z * CONTROL_TEXTURE_SIZE + x) * 2] = 255;
+      controlRgba[(z * CONTROL_TEXTURE_SIZE + x) * 4] = 255;
     }
   }
 
@@ -95,7 +95,7 @@ test('scatterChunkFoliage places compact olive-tinted orchard grids inside cropM
     padHeights: makeFlatPadHeights(16),
     baseElevationM: 400,
     splatRgba: makeFarmlandSplat(),
-    controlRg,
+    controlRgba,
     cropMask,
     biomeAridity: 0.68, // Mediterranean arid -> silvery olive-sage tint
     densityScale: 1.0,
@@ -132,7 +132,7 @@ test('scatterChunkFoliage places parallel vineyard rows inside cropMask=2', () =
     padHeights: makeFlatPadHeights(16),
     baseElevationM: 400,
     splatRgba: makeFarmlandSplat(),
-    controlRg: new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2),
+    controlRgba: new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4),
     cropMask,
     biomeAridity: 0.55,
     densityScale: 1.0,
@@ -150,7 +150,7 @@ test('scatterChunkFoliage places parallel vineyard rows inside cropMask=2', () =
 
 test('tree and billboard scales are clamped without double distantBoost stacking', () => {
   const splat = makeForestSplat();
-  const ctrl = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const ctrl = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
 
   const lod0 = scatterChunkFoliage({
     lod: 0,
@@ -161,7 +161,7 @@ test('tree and billboard scales are clamped without double distantBoost stacking
     padHeights: makeFlatPadHeights(16),
     baseElevationM: 100,
     splatRgba: splat,
-    controlRg: ctrl,
+    controlRgba: ctrl,
     biomeAridity: 0.05,
     treeHeightScale: 1.65,
     coniferRatio: 0.5,
@@ -185,7 +185,7 @@ test('tree and billboard scales are clamped without double distantBoost stacking
     padHeights: makeFlatPadHeights(16),
     baseElevationM: 100,
     splatRgba: splat,
-    controlRg: ctrl,
+    controlRgba: ctrl,
     biomeAridity: 0.05,
     treeHeightScale: 1.65,
     coniferRatio: 0.5,

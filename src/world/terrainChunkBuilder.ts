@@ -9,10 +9,10 @@
  *  - Terrarium RGB elevation decoding
  *  - IEEE-754 float16 heightmap encoding/decoding
  *  - Splat RGBA weight normalization (R+G+B+A === 255)
- *  - Analytic roadbed distance mask (`controlRg.R`: 255 on roadbed tapering to 0 at +12m)
+ *  - Analytic roadbed distance mask (`controlRgba.R`: 255 on roadbed tapering to 0 at +12m)
  *  - Padded `(segments + 3) x (segments + 3)` heightfield sampling, water depression, and road carving
  *  - Analytic central-difference normals + 4 downward `-25m` perimeter skirts
- *  - OpenMapTiles landcover/landuse classification & building height resolution
+ *  - OpenMapTiles landcover/landuse/transportation classification & building height resolution
  */
 
 import { scatterChunkFoliage } from './foliageScatterBuilder.ts';
@@ -21,6 +21,7 @@ import {
   CHUNK_SKIRT_DEPTH_METERS,
   CONTROL_TEXTURE_SIZE,
   DEFAULT_CHUNK_SEGMENTS_BY_LOD,
+  getControlTextureSizeForLod,
   HEIGHTMAP_F16_SIZE,
   ROAD_SHOULDER_TAPER_METERS,
   SPLAT_TEXTURE_SIZE,
@@ -182,6 +183,141 @@ export function classifyCropKind(
   return 0;
 }
 
+export interface OsmRoadClassification {
+  bucket: 'paved' | 'unpaved';
+  widthM: number;
+  isBridge: boolean;
+}
+
+/** Water-mask cutoff (~0.30 * 255) beyond which non-bridge OSM road markings are suppressed. */
+export const OSM_ROAD_WATER_GUARD_BYTE = 76;
+
+const NON_ROAD_TRANSPORT_CLASSES = new Set([
+  'rail',
+  'transit',
+  'ferry',
+  'aerialway',
+  'pier',
+  'steps',
+  'bus_guideway',
+  'tram',
+  'subway',
+  'light_rail',
+  'monorail',
+  'funicular',
+  'cable_car',
+  'gondola',
+  'chair_lift',
+  'drag_lift',
+  'platter',
+  't-bar',
+  'j-bar',
+  'zip_line',
+]);
+
+/**
+ * Classifies an OpenFreeMap/OpenMapTiles `transportation` feature into a rasterizable road bucket
+ * (`paved` -> `controlRgba.B`, `unpaved` -> `controlRgba.A`), physical width in meters, and bridge flag.
+ * Returns `null` for tunnels and non-road classes (`rail`, `transit`, `ferry`, `aerialway`, `pier`, `steps`).
+ */
+export function classifyOsmTransportationRoad(
+  properties: Record<string, string | number | boolean | undefined> | undefined
+): OsmRoadClassification | null {
+  if (!properties) return null;
+  const rawClass = typeof properties.class === 'string' ? properties.class.toLowerCase() : '';
+  if (!rawClass || NON_ROAD_TRANSPORT_CLASSES.has(rawClass)) return null;
+
+  const brunnel = typeof properties.brunnel === 'string' ? properties.brunnel.toLowerCase() : '';
+  if (brunnel === 'tunnel') return null;
+  const isBridge = brunnel === 'bridge';
+
+  const surface = typeof properties.surface === 'string' ? properties.surface.toLowerCase() : '';
+  const isExplicitlyUnpaved = surface === 'unpaved';
+
+  if (rawClass === 'track') {
+    return { bucket: 'unpaved', widthM: 3.2, isBridge };
+  }
+  if (rawClass === 'path') {
+    return { bucket: 'unpaved', widthM: 2.0, isBridge };
+  }
+  if (isExplicitlyUnpaved) {
+    if (rawClass === 'minor' || rawClass === 'service') {
+      return { bucket: 'unpaved', widthM: 4.2, isBridge };
+    }
+    if (rawClass === 'motorway' || rawClass === 'trunk') {
+      return { bucket: 'unpaved', widthM: 10.5, isBridge };
+    }
+    if (rawClass === 'primary' || rawClass === 'secondary' || rawClass === 'raceway') {
+      return { bucket: 'unpaved', widthM: 7.8, isBridge };
+    }
+    if (rawClass === 'tertiary') {
+      return { bucket: 'unpaved', widthM: 6.4, isBridge };
+    }
+    return null;
+  }
+
+  switch (rawClass) {
+    case 'motorway':
+    case 'trunk':
+      return { bucket: 'paved', widthM: 10.5, isBridge };
+    case 'primary':
+    case 'secondary':
+    case 'raceway':
+      return { bucket: 'paved', widthM: 7.8, isBridge };
+    case 'tertiary':
+      return { bucket: 'paved', widthM: 6.4, isBridge };
+    case 'minor':
+      return { bucket: 'paved', widthM: 5.2, isBridge };
+    case 'service':
+      return { bucket: 'paved', widthM: 3.6, isBridge };
+    default:
+      return null;
+  }
+}
+
+/**
+ * Copies pure-RGB road canvas bytes (`R=paved`, `G=unpaved` on opaque black) directly into
+ * `controlRgba.B` and `controlRgba.A`, avoiding Canvas alpha premultiplication bugs.
+ *
+ * - Non-bridge pixels inside `waterMask > 0.30` are skipped so road paint never enters lakes/rivers.
+ * - Bridge pixels (optional second buffer) bypass the water guard cleanly.
+ * - Clears `A` (unpaved) wherever `B` (paved) is stronger so paved junctions win over dirt tracks.
+ */
+export function mergeOsmRoadsIntoControlRgba(
+  controlRgba: Uint8Array,
+  controlSize: number,
+  nonBridgeRoadsRgba: Uint8ClampedArray | Uint8Array | null,
+  bridgeRoadsRgba?: Uint8ClampedArray | Uint8Array | null
+): void {
+  const pixelCount = controlSize * controlSize;
+  for (let i = 0; i < pixelCount; i++) {
+    const o4 = i * 4;
+    const waterByte = controlRgba[o4 + 1];
+    let paved = 0;
+    let unpaved = 0;
+
+    if (nonBridgeRoadsRgba && waterByte <= OSM_ROAD_WATER_GUARD_BYTE) {
+      paved = nonBridgeRoadsRgba[o4];
+      unpaved = nonBridgeRoadsRgba[o4 + 1];
+    }
+
+    if (bridgeRoadsRgba) {
+      const bp = bridgeRoadsRgba[o4];
+      const bu = bridgeRoadsRgba[o4 + 1];
+      if (bp > paved) paved = bp;
+      if (bu > unpaved) unpaved = bu;
+    }
+
+    // Clear unpaved track channel wherever paved road is stronger so junctions stay crisp
+    if (paved > 0 && (paved >= unpaved || paved >= 128)) {
+      unpaved = 0;
+    }
+
+    controlRgba[o4 + 2] = paved;
+    controlRgba[o4 + 3] = unpaved;
+  }
+}
+
 /**
  * Resolves a building height from OpenMapTiles properties (`render_height` or `height`),
  * defaulting deterministically to `6..9 m` when absent.
@@ -310,38 +446,75 @@ export function normalizeSplatPixel(
 
 /**
  * Combines Canvas A (`R=grass, G=forest, B=farmland`) and Canvas B (`R=urban, G=water`) RGBA buffers
- * into normalized `splatRgba` (`256*256*4`, sum=255) and writes water mask into `controlRg.G`.
+ * (`SPLAT_TEXTURE_SIZE x SPLAT_TEXTURE_SIZE`) into normalized `splatRgba` (sum=255) and writes the
+ * water mask into `controlRgba.G` (bilinearly upsampled when `controlSize > SPLAT_TEXTURE_SIZE`).
  */
 export function packSplatAndWaterMasks(
   biomeRgbRgba: Uint8ClampedArray | Uint8Array | null,
   urbanWaterRgba: Uint8ClampedArray | Uint8Array | null,
   splatRgba: Uint8Array,
-  controlRg: Uint8Array
+  controlRgba: Uint8Array,
+  controlSize: number = CONTROL_TEXTURE_SIZE
 ): void {
-  const pixelCount = SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE;
+  const splatCount = SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE;
+  const ctrlCount = controlSize * controlSize;
+
   if (!biomeRgbRgba || !urbanWaterRgba) {
     // Graceful fallback: 100% grass, zero water
-    for (let i = 0; i < pixelCount; i++) {
+    for (let i = 0; i < splatCount; i++) {
       const o4 = i * 4;
       splatRgba[o4] = 255;
       splatRgba[o4 + 1] = 0;
       splatRgba[o4 + 2] = 0;
       splatRgba[o4 + 3] = 0;
-      controlRg[i * 2 + 1] = 0;
+    }
+    for (let i = 0; i < ctrlCount; i++) {
+      controlRgba[i * 4 + 1] = 0;
     }
     return;
   }
 
-  for (let i = 0; i < pixelCount; i++) {
+  for (let i = 0; i < splatCount; i++) {
     const o4 = i * 4;
     const rawGrass = biomeRgbRgba[o4];
     const rawForest = biomeRgbRgba[o4 + 1];
     const rawFarmland = biomeRgbRgba[o4 + 2];
     const rawUrban = urbanWaterRgba[o4];
-    const rawWater = urbanWaterRgba[o4 + 1];
-
     normalizeSplatPixel(rawGrass, rawForest, rawFarmland, rawUrban, splatRgba, o4);
-    controlRg[i * 2 + 1] = rawWater;
+  }
+
+  if (controlSize === SPLAT_TEXTURE_SIZE) {
+    for (let i = 0; i < ctrlCount; i++) {
+      controlRgba[i * 4 + 1] = urbanWaterRgba[i * 4 + 1];
+    }
+    return;
+  }
+
+  // Bilinear upsample of 256x256 water mask into higher-res controlRgba (e.g. 512x512 on LOD 0)
+  const srcRes = SPLAT_TEXTURE_SIZE;
+  const srcMax = srcRes - 1;
+  const invDstMax = controlSize > 1 ? 1 / (controlSize - 1) : 0;
+  for (let z = 0; z < controlSize; z++) {
+    const fz = z * invDstMax * srcMax;
+    const z0 = Math.floor(fz);
+    const z1 = Math.min(srcMax, z0 + 1);
+    const tz = fz - z0;
+    const rowOut = z * controlSize;
+    for (let x = 0; x < controlSize; x++) {
+      const fx = x * invDstMax * srcMax;
+      const x0 = Math.floor(fx);
+      const x1 = Math.min(srcMax, x0 + 1);
+      const tx = fx - x0;
+
+      const g00 = urbanWaterRgba[(z0 * srcRes + x0) * 4 + 1];
+      const g10 = urbanWaterRgba[(z0 * srcRes + x1) * 4 + 1];
+      const g01 = urbanWaterRgba[(z1 * srcRes + x0) * 4 + 1];
+      const g11 = urbanWaterRgba[(z1 * srcRes + x1) * 4 + 1];
+
+      const top = g00 + (g10 - g00) * tx;
+      const bot = g01 + (g11 - g01) * tx;
+      controlRgba[(rowOut + x) * 4 + 1] = Math.round(top + (bot - top) * tz);
+    }
   }
 }
 
@@ -374,21 +547,22 @@ function pointToSegmentDistAndY(
 }
 
 /**
- * Rasterizes roadbed distance mask into `controlRg.R` (`256 * 256 * 2`):
+ * Rasterizes roadbed distance mask into `controlRgba.R` (`controlSize * controlSize * 4`):
  * `255` on the roadbed (`dist <= halfWidth`) smoothly tapering to `0` at `halfWidth + 12 m`.
  * Skips bridge/tunnel segments so terrain beneath bridges stays unmasked.
  */
 export function rasterizeRoadDistanceMask(
-  controlRg: Uint8Array,
+  controlRgba: Uint8Array,
   minX: number,
   minZ: number,
   sizeM: number,
-  roadSegments: readonly RoadSegment2D[]
+  roadSegments: readonly RoadSegment2D[],
+  controlSize: number = CONTROL_TEXTURE_SIZE
 ): void {
-  const res = CONTROL_TEXTURE_SIZE;
+  const res = controlSize;
   // Clear R channel first
   for (let i = 0; i < res * res; i++) {
-    controlRg[i * 2] = 0;
+    controlRgba[i * 4] = 0;
   }
 
   if (roadSegments.length === 0 || sizeM <= 0) return;
@@ -444,9 +618,9 @@ export function rasterizeRoadDistanceMask(
           const shoulderT = (dist - halfW) / ROAD_SHOULDER_TAPER_METERS;
           weight = Math.round((1 - smoothstep(shoulderT)) * 255);
         }
-        const idx = (rowOffset + px) * 2;
-        if (weight > controlRg[idx]) {
-          controlRg[idx] = weight;
+        const idx = (rowOffset + px) * 4;
+        if (weight > controlRgba[idx]) {
+          controlRgba[idx] = weight;
         }
       }
     }
@@ -462,7 +636,8 @@ export interface BuildTerrainChunkMeshParams {
   request: ChunkRequest;
   elevationSampler: ChunkElevationSampler;
   splatRgba: Uint8Array;
-  controlRg: Uint8Array;
+  controlSize?: number;
+  controlRgba: Uint8Array;
   /** Optional worker-side `256*256` crop mask (`0=none`, `1=orchard`, `2=vineyard`). Zero extra GPU textures. */
   cropMask?: Uint8Array;
   buildings?: BuildingFootprint[];
@@ -470,10 +645,15 @@ export interface BuildTerrainChunkMeshParams {
 }
 
 /**
- * Samples `controlRg.G` (water mask) at normalized chunk UV `(u, v)` using bilinear interpolation.
+ * Samples `controlRgba.G` (water mask) at normalized chunk UV `(u, v)` using bilinear interpolation.
  */
-function sampleWaterMaskAtUv(controlRg: Uint8Array, u: number, v: number): number {
-  const res = CONTROL_TEXTURE_SIZE;
+function sampleWaterMaskAtUv(
+  controlRgba: Uint8Array,
+  controlSize: number,
+  u: number,
+  v: number
+): number {
+  const res = controlSize;
   const fx = clamp(u, 0, 1) * (res - 1);
   const fz = clamp(v, 0, 1) * (res - 1);
   const x0 = Math.floor(fx);
@@ -483,10 +663,10 @@ function sampleWaterMaskAtUv(controlRg: Uint8Array, u: number, v: number): numbe
   const tx = fx - x0;
   const tz = fz - z0;
 
-  const g00 = controlRg[(z0 * res + x0) * 2 + 1];
-  const g10 = controlRg[(z0 * res + x1) * 2 + 1];
-  const g01 = controlRg[(z1 * res + x0) * 2 + 1];
-  const g11 = controlRg[(z1 * res + x1) * 2 + 1];
+  const g00 = controlRgba[(z0 * res + x0) * 4 + 1];
+  const g10 = controlRgba[(z0 * res + x1) * 4 + 1];
+  const g01 = controlRgba[(z1 * res + x0) * 4 + 1];
+  const g11 = controlRgba[(z1 * res + x1) * 4 + 1];
 
   const top = g00 + (g10 - g00) * tx;
   const bot = g01 + (g11 - g01) * tx;
@@ -532,17 +712,26 @@ export function classifyDarkConiferCanopy(r: number, g: number, b: number): numb
  */
 export function promoteForestWeightInSplat(
   splatRgba: Uint8Array,
-  controlRg: Uint8Array,
+  controlRgba: Uint8Array,
   pixelIdx: number,
   satCanopy01: number,
-  aridity01: number
+  aridity01: number,
+  controlSize: number = CONTROL_TEXTURE_SIZE
 ): number {
   if (!(satCanopy01 > 0.001)) return 0;
 
-  const cOff = pixelIdx * 2;
-  const roadMask = controlRg[cOff] / 255;
-  const waterMask = controlRg[cOff + 1] / 255;
-  if (waterMask > 0.02 || roadMask > 0.85) return 0;
+  let cOff = pixelIdx * 4;
+  if (controlSize !== SPLAT_TEXTURE_SIZE) {
+    const px = pixelIdx % SPLAT_TEXTURE_SIZE;
+    const pz = (pixelIdx - px) / SPLAT_TEXTURE_SIZE;
+    const cx = Math.min(controlSize - 1, Math.floor((px * controlSize) / SPLAT_TEXTURE_SIZE));
+    const cz = Math.min(controlSize - 1, Math.floor((pz * controlSize) / SPLAT_TEXTURE_SIZE));
+    cOff = (cz * controlSize + cx) * 4;
+  }
+  const roadMask = controlRgba[cOff] / 255;
+  const waterMask = controlRgba[cOff + 1] / 255;
+  const osmPaved = controlRgba[cOff + 2] / 255;
+  if (waterMask > 0.02 || roadMask > 0.85 || osmPaved > 0.12) return 0;
 
   const sOff = pixelIdx * 4;
   const curR = splatRgba[sOff];
@@ -575,7 +764,8 @@ export function promoteForestWeightInSplat(
 }
 
 export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): ChunkPayload {
-  const { request, elevationSampler, splatRgba, controlRg, stats } = params;
+  const { request, elevationSampler, splatRgba, controlRgba, stats } = params;
+  const controlSize = params.controlSize ?? getControlTextureSizeForLod(request.lod);
   const segments = Math.max(
     4,
     Math.floor(request.segments ?? DEFAULT_CHUNK_SEGMENTS_BY_LOD[request.lod])
@@ -648,7 +838,7 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
       }
 
       padHeights[idx] = y;
-      const wMask = sampleWaterMaskAtUv(controlRg, u, v);
+      const wMask = sampleWaterMaskAtUv(controlRgba, controlSize, u, v);
       waterMasks[idx] = wMask;
       if (wMask > 12 && gx >= 1 && gx <= segments + 1 && gz >= 1 && gz <= segments + 1) {
         waterSamplesY.push(y);
@@ -1016,7 +1206,8 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
           sizeM,
           segments,
           padHeights,
-          controlRg,
+          controlSize,
+          controlRgba,
           buildings: groundedBuildings,
           preferredRoofCols: request.preferredRoofCols,
         })
@@ -1032,7 +1223,8 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     padHeights,
     baseElevationM: request.baseElevationM,
     splatRgba,
-    controlRg,
+    controlSize,
+    controlRgba,
     cropMask: params.cropMask,
     biomeAridity: request.biomeAridity ?? 0.25,
     meanTempC: request.meanTempC,
@@ -1057,7 +1249,8 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     uvs,
     indices,
     splatRgba,
-    controlRg,
+    controlSize,
+    controlRgba,
     heightMapF16,
     waterLevelY,
     buildings: groundedBuildings,

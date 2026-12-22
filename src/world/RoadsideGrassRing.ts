@@ -216,10 +216,10 @@ function createDummySplatTexture(): THREE.DataTexture {
 
 function createDummyControlTexture(): THREE.DataTexture {
   const tex = new THREE.DataTexture(
-    new Uint8Array([0, 0]),
+    new Uint8Array([0, 0, 0, 0]),
     1,
     1,
-    THREE.RGFormat,
+    THREE.RGBAFormat,
     THREE.UnsignedByteType
   );
   tex.minFilter = THREE.LinearFilter;
@@ -282,7 +282,7 @@ bool grassHasChunk = false;
 float grassGroundY = 0.0;
 float grassShoulderLiftY = 0.0;
 vec4 grassSplatVal = vec4(1.0, 0.0, 0.0, 0.0);
-vec2 grassCtrlVal = vec2(0.0, 0.0);
+vec4 grassCtrlVal = vec4(0.0, 0.0, 0.0, 0.0);
 vec2 grassRelXZ = vec2(0.0);
 vec2 grassWorldXZ = vec2(0.0);
 {
@@ -306,7 +306,7 @@ vec2 grassWorldXZ = vec2(0.0);
       grassGroundY = hC;
       grassShoulderLiftY = max(hC, max(hX, hZ));
       grassSplatVal = texture2D(uSplatMaps[0], muv);
-      grassCtrlVal = texture2D(uControlMaps[0], muv).rg;
+      grassCtrlVal = texture2D(uControlMaps[0], cuv);
       grassHasChunk = true;
     }
   }
@@ -323,7 +323,7 @@ vec2 grassWorldXZ = vec2(0.0);
       grassGroundY = hC;
       grassShoulderLiftY = max(hC, max(hX, hZ));
       grassSplatVal = texture2D(uSplatMaps[1], muv);
-      grassCtrlVal = texture2D(uControlMaps[1], muv).rg;
+      grassCtrlVal = texture2D(uControlMaps[1], cuv);
       grassHasChunk = true;
     }
   }
@@ -340,7 +340,7 @@ vec2 grassWorldXZ = vec2(0.0);
       grassGroundY = hC;
       grassShoulderLiftY = max(hC, max(hX, hZ));
       grassSplatVal = texture2D(uSplatMaps[2], muv);
-      grassCtrlVal = texture2D(uControlMaps[2], muv).rg;
+      grassCtrlVal = texture2D(uControlMaps[2], cuv);
       grassHasChunk = true;
     }
   }
@@ -357,7 +357,7 @@ vec2 grassWorldXZ = vec2(0.0);
       grassGroundY = hC;
       grassShoulderLiftY = max(hC, max(hX, hZ));
       grassSplatVal = texture2D(uSplatMaps[3], muv);
-      grassCtrlVal = texture2D(uControlMaps[3], muv).rg;
+      grassCtrlVal = texture2D(uControlMaps[3], cuv);
       grassHasChunk = true;
     }
   }
@@ -408,7 +408,11 @@ const GRASS_VERT_BEGIN = /* glsl */ `
   float aridWeedScale = 0.80 + fract(seed * 23.71) * 1.10;
   float randScale = mix(lushScale, aridWeedScale, aridBlend);
   float biomeHeight = mix(1.02, 1.0, aridBlend) * (0.88 + 0.22 * splatN.r);
-  float tuftScale = validMask * slopeMask * edgeFade * shoulderTaper * aridClumpMask * vergeLushness * randScale * biomeHeight;
+  // Suppress grass smoothly on OSM paved side streets (ctrl.b) and unpaved farm tracks (ctrl.a)
+  float osmRoadGrassMask =
+    (1.0 - smoothstep(0.10, 0.32, grassCtrlVal.b)) *
+    (1.0 - smoothstep(0.15, 0.48, grassCtrlVal.a));
+  float tuftScale = validMask * slopeMask * edgeFade * shoulderTaper * osmRoadGrassMask * aridClumpMask * vergeLushness * randScale * biomeHeight;
 
   // Per-tuft deterministic yaw + varied pitch splay so clumps never look like vertical needles
   float yaw = seed * 6.2831853;
@@ -630,7 +634,7 @@ export class RoadsideGrassRing {
       side: THREE.DoubleSide,
       fog: false,
     });
-    this.material.customProgramCacheKey = () => 'v2-toroidal-grass-ring-v3';
+    this.material.customProgramCacheKey = () => 'v2-toroidal-grass-ring-v4';
     this.material.onBeforeCompile = (shader) => {
       shader.uniforms.uCameraPos = this.uniforms.uCameraPos;
       shader.uniforms.uGrassCenterXZ = this.uniforms.uGrassCenterXZ;

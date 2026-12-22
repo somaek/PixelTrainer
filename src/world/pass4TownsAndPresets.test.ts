@@ -117,17 +117,17 @@ test('FacadeAtlas defines 1024x1024 4x4 regional specs and flips UV row to Canva
 test('TownBuilder rejects footprints in water (> 0.05) or roadbed (> 0.72)', () => {
   const segments = 16;
   const padHeights = makeFlatPadHeights(segments, 50);
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
 
   // Paint water on the left half (u < 0.45) and roadbed on the right half (u > 0.55)
   for (let z = 0; z < CONTROL_TEXTURE_SIZE; z++) {
     for (let x = 0; x < CONTROL_TEXTURE_SIZE; x++) {
-      const idx = (z * CONTROL_TEXTURE_SIZE + x) * 2;
+      const idx = (z * CONTROL_TEXTURE_SIZE + x) * 4;
       const u = x / (CONTROL_TEXTURE_SIZE - 1);
       if (u < 0.45) {
-        controlRg[idx + 1] = 200; // waterMask ~ 0.78 > 0.05
+        controlRgba[idx + 1] = 200; // waterMask ~ 0.78 > 0.05
       } else if (u > 0.55) {
-        controlRg[idx] = 220; // roadMask ~ 0.86 > 0.72
+        controlRgba[idx] = 220; // roadMask ~ 0.86 > 0.72
       }
     }
   }
@@ -142,7 +142,8 @@ test('TownBuilder rejects footprints in water (> 0.05) or roadbed (> 0.72)', () 
     sizeM: 100,
     segments,
     padHeights,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     buildings: [inWater, onRoad],
   });
   assert.equal(rejectedOnly, null);
@@ -153,7 +154,8 @@ test('TownBuilder rejects footprints in water (> 0.05) or roadbed (> 0.72)', () 
     sizeM: 100,
     segments,
     padHeights,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     buildings: [inWater, onRoad, dryClear],
   });
   assert.ok(mixed);
@@ -166,7 +168,7 @@ test('TownBuilder builds OBB pitched-gable roofs, sinks hillside basements 1.5m,
   const sizeM = 100;
   // 20% grade along +X: y = 100 + 0.2 * x
   const padHeights = makeSlopedPadHeights(segments, minX, sizeM, 0.2, 100);
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
 
   // 16m x 10m house centered at (50, 50): x spans [42..58] -> terrain Y spans [108.4..111.6]
   const house = makeRectBuilding(50, 50, 16, 10, 9, 0);
@@ -190,7 +192,8 @@ test('TownBuilder builds OBB pitched-gable roofs, sinks hillside basements 1.5m,
     sizeM,
     segments,
     padHeights,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     buildings: [house],
     preferredRoofCols: [1, 1, 1, 1],
   });
@@ -260,7 +263,7 @@ test('TownBuilder builds OBB pitched-gable roofs, sinks hillside basements 1.5m,
 test('TownBuilder handles complex >6-vertex concave polygons with inset +0.4m parapet roof', () => {
   const segments = 16;
   const padHeights = makeFlatPadHeights(segments, 40);
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
 
   // 8-vertex U-shaped courtyard building
   const uCourtyard: BuildingFootprint = {
@@ -285,7 +288,8 @@ test('TownBuilder handles complex >6-vertex concave polygons with inset +0.4m pa
     sizeM: 100,
     segments,
     padHeights,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     buildings: [uCourtyard],
   });
   assert.ok(mesh);
@@ -337,7 +341,7 @@ test('buildTerrainChunkPayload merges buildings into 1 transferable townMesh and
 
   const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
   for (let i = 0; i < splatRgba.length; i += 4) splatRgba[i] = 255;
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
   const stats = {
     buildMs: 0,
     demTilesFetched: 0,
@@ -352,7 +356,8 @@ test('buildTerrainChunkPayload merges buildings into 1 transferable townMesh and
     request: baseReq,
     elevationSampler: { sampleLocalY: () => 200 },
     splatRgba,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     stats,
     buildings,
   });
@@ -368,7 +373,8 @@ test('buildTerrainChunkPayload merges buildings into 1 transferable townMesh and
     request: { ...baseReq, includeBuildings: false },
     elevationSampler: { sampleLocalY: () => 200 },
     splatRgba,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     stats,
     buildings,
   });

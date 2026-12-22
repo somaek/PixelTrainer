@@ -11,7 +11,13 @@ export type ChunkLod = 0 | 1 | 2;
 
 export const SPLAT_TEXTURE_SIZE = 256;
 export const CONTROL_TEXTURE_SIZE = 256;
+export const LOD0_CONTROL_TEXTURE_SIZE = 512;
 export const HEIGHTMAP_F16_SIZE = 64;
+
+/** Returns controlMap resolution for a chunk LOD: 512x512 on LOD 0 (~0.5-1.0m/texel), 256x256 on LOD 1/2. */
+export function getControlTextureSizeForLod(lod: ChunkLod): number {
+  return lod === 0 ? LOD0_CONTROL_TEXTURE_SIZE : CONTROL_TEXTURE_SIZE;
+}
 export const SAT_LUMA_TEXTURE_SIZE = 128;
 export const CHUNK_SKIRT_DEPTH_METERS = 25.0;
 export const ROAD_SHOULDER_TAPER_METERS = 12.0;
@@ -169,8 +175,10 @@ export interface ChunkPayload {
   indices: Uint32Array;
   /** `256 * 256 * 4`: R=grass, G=forest, B=farmland, A=urban (normalized so R+G+B+A === 255). */
   splatRgba: Uint8Array;
-  /** `256 * 256 * 2`: R=roadbed distance mask (255 on roadbed tapering to 0 at +12m), G=water mask (>0 in water). */
-  controlRg: Uint8Array;
+  /** Control texture edge resolution in texels (`512` on LOD 0, `256` on LOD 1 & 2). */
+  controlSize: number;
+  /** `controlSize * controlSize * 4`: R=GPX roadbed mask, G=water mask, B=OSM paved roads, A=OSM unpaved tracks. */
+  controlRgba: Uint8Array;
   /** IEEE-754 half-float `64 * 64` chunk height grid for Pass 3 GPU grass snapping. */
   heightMapF16: Uint16Array;
   /** Local Y elevation of water surface in this chunk, or `null` if no water is present. */
@@ -216,7 +224,7 @@ export function collectChunkPayloadTransferables(payload: ChunkPayload): Transfe
   add(payload.uvs);
   add(payload.indices);
   add(payload.splatRgba);
-  add(payload.controlRg);
+  add(payload.controlRgba);
   add(payload.heightMapF16);
   add(payload.satLuma);
 

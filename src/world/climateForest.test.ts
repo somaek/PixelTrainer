@@ -102,35 +102,35 @@ test('classifyDarkConiferCanopy & promoteForestWeightInSplat promote redwood can
 
   // Build synthetic 16x16 region: 75% grass pixels with dark-conifer satellite color, 25% masked
   const splat = new Uint8Array(4 * 4);
-  const control = new Uint8Array(4 * 2);
+  const control = new Uint8Array(4 * 4);
 
   // Pixel 0: open grass eligible for promotion
   splat.set([255, 0, 0, 0], 0);
-  control.set([0, 0], 0);
-  const shifted0 = promoteForestWeightInSplat(splat, control, 0, redwoodConf, 0.02);
+  control.set([0, 0, 0, 0], 0);
+  const shifted0 = promoteForestWeightInSplat(splat, control, 0, redwoodConf, 0.02, CONTROL_TEXTURE_SIZE);
   assert.ok(shifted0 > 180, `expected major shift into G forest floor, got ${shifted0}`);
   assert.equal(splat[0] + splat[1] + splat[2] + splat[3], 255);
   assert.equal(splat[1], shifted0);
 
   // Pixel 1: water masked -> reject
   splat.set([255, 0, 0, 0], 4);
-  control.set([0, 30], 2);
-  assert.equal(promoteForestWeightInSplat(splat, control, 1, redwoodConf, 0.02), 0);
+  control.set([0, 30, 0, 0], 4);
+  assert.equal(promoteForestWeightInSplat(splat, control, 1, redwoodConf, 0.02, CONTROL_TEXTURE_SIZE), 0);
 
   // Pixel 2: road masked -> reject
   splat.set([255, 0, 0, 0], 8);
-  control.set([235, 0], 4);
-  assert.equal(promoteForestWeightInSplat(splat, control, 2, redwoodConf, 0.02), 0);
+  control.set([235, 0, 0, 0], 8);
+  assert.equal(promoteForestWeightInSplat(splat, control, 2, redwoodConf, 0.02, CONTROL_TEXTURE_SIZE), 0);
 
   // Pixel 3: urban & farmland masked -> reject
   splat.set([80, 0, 0, 175], 12);
-  control.set([0, 0], 6);
-  assert.equal(promoteForestWeightInSplat(splat, control, 3, redwoodConf, 0.02), 0);
+  control.set([0, 0, 0, 0], 12);
+  assert.equal(promoteForestWeightInSplat(splat, control, 3, redwoodConf, 0.02, CONTROL_TEXTURE_SIZE), 0);
 
   // High aridity dampens promotion dramatically (`1 - aridity * 0.75`)
   const splatArid = new Uint8Array([255, 0, 0, 0]);
-  const controlArid = new Uint8Array([0, 0]);
-  const shiftedArid = promoteForestWeightInSplat(splatArid, controlArid, 0, redwoodConf, 0.95);
+  const controlArid = new Uint8Array([0, 0, 0, 0]);
+  const shiftedArid = promoteForestWeightInSplat(splatArid, controlArid, 0, redwoodConf, 0.95, CONTROL_TEXTURE_SIZE);
   assert.ok(shiftedArid < shifted0 * 0.4, `expected arid shift (${shiftedArid}) << humid shift (${shifted0})`);
 });
 
@@ -138,7 +138,7 @@ test('foliageScatterBuilder tightens forested roadside setback and thins far woo
   const segs = 24;
   const padHeights = new Float32Array((segs + 3) * (segs + 3)).fill(0);
   const splat = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
-  const control = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const control = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
 
   // Fill entire chunk as dense forest floor (G = 230, R = 25)
   for (let i = 0; i < SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE; i++) {
@@ -171,7 +171,7 @@ test('foliageScatterBuilder tightens forested roadside setback and thins far woo
     for (let px = 0; px < CONTROL_TEXTURE_SIZE; px++) {
       const wx = (px / (CONTROL_TEXTURE_SIZE - 1)) * 512;
       const d = Math.abs(wx - 256);
-      const o = (pz * CONTROL_TEXTURE_SIZE + px) * 2;
+      const o = (pz * CONTROL_TEXTURE_SIZE + px) * 4;
       if (d <= halfWidth) control[o] = 255;
       else if (d <= halfWidth + 6) control[o] = Math.round((1 - (d - halfWidth) / 6) * 200);
     }
@@ -187,7 +187,7 @@ test('foliageScatterBuilder tightens forested roadside setback and thins far woo
     padHeights,
     baseElevationM: 220,
     splatRgba: splat,
-    controlRg: control,
+    controlRgba: control,
     biomeAridity: 0.02,
     coniferRatio: profile.coniferRatio,
     treeHeightScale: profile.treeHeightScale,
@@ -321,7 +321,7 @@ test('scatterChunkFoliage enforces Arctic treeline cutoff, Jaen warm lowland bro
   const segs = 24;
   const padHeights = new Float32Array((segs + 3) * (segs + 3)).fill(0);
   const splat = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
-  const control = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const control = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
 
   for (let i = 0; i < SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE; i++) {
     const o = i * 4;
@@ -341,7 +341,7 @@ test('scatterChunkFoliage enforces Arctic treeline cutoff, Jaen warm lowland bro
     padHeights,
     baseElevationM: 450,
     splatRgba: splat,
-    controlRg: control,
+    controlRgba: control,
     biomeAridity: 0.20,
     meanTempC: 4.5,
     originLat: 68.7,
@@ -371,7 +371,7 @@ test('scatterChunkFoliage enforces Arctic treeline cutoff, Jaen warm lowland bro
     padHeights,
     baseElevationM: 450,
     splatRgba: orchardSplat,
-    controlRg: control,
+    controlRgba: control,
     cropMask,
     biomeAridity: 0.65,
     meanTempC: 16.5,
@@ -393,7 +393,7 @@ test('scatterChunkFoliage enforces Arctic treeline cutoff, Jaen warm lowland bro
     padHeights,
     baseElevationM: 450,
     splatRgba: splat,
-    controlRg: control,
+    controlRgba: control,
     biomeAridity: 0.65,
     meanTempC: 16.5,
     originLat: 37.78,

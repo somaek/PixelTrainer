@@ -71,12 +71,13 @@ function makeFlatChunkInput(baseDemY: number, roadY: number) {
   for (let i = 0; i < SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE; i++) {
     splatRgba[i * 4] = 255;
   }
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
   return {
     request: req,
     elevationSampler: { sampleLocalY: () => baseDemY },
     splatRgba,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     stats: makeEmptyStats(),
   };
 }
@@ -174,7 +175,7 @@ test('compact ditch scrub bushes spawn in 1.6-4.0m unguarded band and stay suppr
     splatRgba[i * 4] = 255; // pure grass
   }
 
-  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
   const halfWidth = 4.0;
   for (let pz = 0; pz < CONTROL_TEXTURE_SIZE; pz++) {
     for (let px = 0; px < CONTROL_TEXTURE_SIZE; px++) {
@@ -183,7 +184,7 @@ test('compact ditch scrub bushes spawn in 1.6-4.0m unguarded band and stay suppr
       const t = Math.max(0, Math.min(1, (d - halfWidth) / 12.0));
       const smooth = t * t * (3 - 2 * t);
       const roadMask = d <= halfWidth ? 1.0 : 1.0 - smooth;
-      controlRg[(pz * CONTROL_TEXTURE_SIZE + px) * 2] = Math.round(roadMask * 255);
+      controlRgba[(pz * CONTROL_TEXTURE_SIZE + px) * 4] = Math.round(roadMask * 255);
     }
   }
 
@@ -212,7 +213,8 @@ test('compact ditch scrub bushes spawn in 1.6-4.0m unguarded band and stay suppr
     padHeights,
     baseElevationM: 200,
     splatRgba,
-    controlRg,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
     biomeAridity: 0.6,
     densityScale: 1.0,
     roadSegments: [

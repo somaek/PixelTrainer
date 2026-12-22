@@ -1233,19 +1233,22 @@ export class TerrainChunkManager {
     splatTexture.flipY = false;
     splatTexture.needsUpdate = true;
 
-    // Per-chunk RG8 road/water control mask
+    // Per-chunk RGBA8 control mask (512x512 on LOD 0, 256x256 on LOD 1/2):
+    // R=GPX road mask, G=water mask, B=OSM paved roads, A=OSM unpaved tracks
+    const controlSize = payload.controlSize || CONTROL_TEXTURE_SIZE;
     const controlTexture = new THREE.DataTexture(
-      payload.controlRg,
-      CONTROL_TEXTURE_SIZE,
-      CONTROL_TEXTURE_SIZE,
-      THREE.RGFormat,
+      payload.controlRgba,
+      controlSize,
+      controlSize,
+      THREE.RGBAFormat,
       THREE.UnsignedByteType
     );
     controlTexture.wrapS = THREE.ClampToEdgeWrapping;
     controlTexture.wrapT = THREE.ClampToEdgeWrapping;
-    controlTexture.minFilter = THREE.LinearFilter;
+    controlTexture.minFilter = THREE.LinearMipmapLinearFilter;
     controlTexture.magFilter = THREE.LinearFilter;
-    controlTexture.generateMipmaps = false;
+    controlTexture.generateMipmaps = true;
+    controlTexture.anisotropy = Math.min(8, Math.max(1, this.biomeAtlas.anisotropy));
     controlTexture.flipY = false;
     controlTexture.needsUpdate = true;
 

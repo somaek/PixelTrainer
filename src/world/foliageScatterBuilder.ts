@@ -48,8 +48,10 @@ export interface ScatterChunkFoliageParams {
   baseElevationM: number;
   /** Normalized `256*256*4` RGBA biome splat buffer (R=grass, G=forest, B=farmland, A=urban). */
   splatRgba: Uint8Array;
-  /** `256*256*2` RG control buffer (R=roadbed mask, G=water mask). */
-  controlRg: Uint8Array;
+  /** Control map edge resolution (`512` on LOD 0, `256` on LOD 1/2). */
+  controlSize?: number;
+  /** `controlSize*controlSize*4` RGBA control buffer (R=GPX road, G=water, B=OSM paved, A=OSM unpaved). */
+  controlRgba: Uint8Array;
   /** Regional biome aridity (`0` = wet/lush, `1` = arid/scrub). */
   biomeAridity: number;
   /** Optional regional mean annual temperature (°C) for climate/elevation conifer rules. */
@@ -90,6 +92,8 @@ const COS_MAX_SLOPE = Math.cos((MAX_SLOPE_DEG * Math.PI) / 180);
 const WATER_REJECT_THRESHOLD = 0.02;
 const ROAD_REJECT_THRESHOLD = 0.85;
 const TREE_ROAD_REJECT_THRESHOLD = 0.72;
+export const OSM_PAVED_REJECT_THRESHOLD = 0.10;
+export const OSM_UNPAVED_REJECT_THRESHOLD = 0.14;
 const URBAN_REJECT_THRESHOLD = 0.55;
 const OPEN_FARMLAND_THRESHOLD = 0.6;
 const FARMLAND_BORDER_GRADIENT_THRESHOLD = 0.16;
@@ -175,14 +179,25 @@ function sampleSplatAndFarmGrad(splatRgba: Uint8Array, u: number, v: number): Sp
 interface ControlSample {
   roadMask: number;
   waterMask: number;
+  osmPaved: number;
+  osmUnpaved: number;
   /** Maximum water mask across a 1-texel safety halo so trunks/canopies never overhang water. */
   waterHaloMax: number;
   /** Maximum road mask across a 1-texel safety halo so wide tree trunks stay off asphalt. */
   roadHaloMax: number;
+  /** Maximum OSM paved/unpaved mask across a ~2m radius so tall tree trunks stay off alleys/tracks. */
+  osmPavedTreeHaloMax: number;
+  osmUnpavedTreeHaloMax: number;
 }
 
-function sampleControlWithHalo(controlRg: Uint8Array, u: number, v: number): ControlSample {
-  const res = CONTROL_TEXTURE_SIZE;
+function sampleControlWithHalo(
+  controlRgba: Uint8Array,
+  controlSize: number,
+  sizeM: number,
+  u: number,
+  v: number
+): ControlSample {
+  const res = controlSize;
   const fx = clamp(u, 0, 1) * (res - 1);
   const fz = clamp(v, 0, 1) * (res - 1);
   const x0 = Math.floor(fx);
@@ -192,18 +207,26 @@ function sampleControlWithHalo(controlRg: Uint8Array, u: number, v: number): Con
   const tx = fx - x0;
   const tz = fz - z0;
 
-  const i00 = (z0 * res + x0) * 2;
-  const i10 = (z0 * res + x1) * 2;
-  const i01 = (z1 * res + x0) * 2;
-  const i11 = (z1 * res + x1) * 2;
+  const i00 = (z0 * res + x0) * 4;
+  const i10 = (z0 * res + x1) * 4;
+  const i01 = (z1 * res + x0) * 4;
+  const i11 = (z1 * res + x1) * 4;
 
-  const rTop = controlRg[i00] + (controlRg[i10] - controlRg[i00]) * tx;
-  const rBot = controlRg[i01] + (controlRg[i11] - controlRg[i01]) * tx;
+  const rTop = controlRgba[i00] + (controlRgba[i10] - controlRgba[i00]) * tx;
+  const rBot = controlRgba[i01] + (controlRgba[i11] - controlRgba[i01]) * tx;
   const roadMask = (rTop + (rBot - rTop) * tz) / 255;
 
-  const wTop = controlRg[i00 + 1] + (controlRg[i10 + 1] - controlRg[i00 + 1]) * tx;
-  const wBot = controlRg[i01 + 1] + (controlRg[i11 + 1] - controlRg[i01 + 1]) * tx;
+  const wTop = controlRgba[i00 + 1] + (controlRgba[i10 + 1] - controlRgba[i00 + 1]) * tx;
+  const wBot = controlRgba[i01 + 1] + (controlRgba[i11 + 1] - controlRgba[i01 + 1]) * tx;
   const waterMask = (wTop + (wBot - wTop) * tz) / 255;
+
+  const bTop = controlRgba[i00 + 2] + (controlRgba[i10 + 2] - controlRgba[i00 + 2]) * tx;
+  const bBot = controlRgba[i01 + 2] + (controlRgba[i11 + 2] - controlRgba[i01 + 2]) * tx;
+  const osmPaved = (bTop + (bBot - bTop) * tz) / 255;
+
+  const aTop = controlRgba[i00 + 3] + (controlRgba[i10 + 3] - controlRgba[i00 + 3]) * tx;
+  const aBot = controlRgba[i01 + 3] + (controlRgba[i11 + 3] - controlRgba[i01 + 3]) * tx;
+  const osmUnpaved = (aTop + (aBot - aTop) * tz) / 255;
 
   // 1-texel safety halo prevents edge-straddling trees/bushes from encroaching on rivers or tarmac
   const px = Math.round(fx);
@@ -213,21 +236,61 @@ function sampleControlWithHalo(controlRg: Uint8Array, u: number, v: number): Con
   const pzU = Math.max(0, pz - 1);
   const pzD = Math.min(res - 1, pz + 1);
 
-  const wCenter = controlRg[(pz * res + px) * 2 + 1];
-  const wL = controlRg[(pz * res + pxL) * 2 + 1];
-  const wR = controlRg[(pz * res + pxR) * 2 + 1];
-  const wU = controlRg[(pzU * res + px) * 2 + 1];
-  const wD = controlRg[(pzD * res + px) * 2 + 1];
+  const wCenter = controlRgba[(pz * res + px) * 4 + 1];
+  const wL = controlRgba[(pz * res + pxL) * 4 + 1];
+  const wR = controlRgba[(pz * res + pxR) * 4 + 1];
+  const wU = controlRgba[(pzU * res + px) * 4 + 1];
+  const wD = controlRgba[(pzD * res + px) * 4 + 1];
   const waterHaloMax = Math.max(waterMask, Math.max(wCenter, wL, wR, wU, wD) / 255);
 
-  const rCenter = controlRg[(pz * res + px) * 2];
-  const rL = controlRg[(pz * res + pxL) * 2];
-  const rR = controlRg[(pz * res + pxR) * 2];
-  const rU = controlRg[(pzU * res + px) * 2];
-  const rD = controlRg[(pzD * res + px) * 2];
+  const rCenter = controlRgba[(pz * res + px) * 4];
+  const rL = controlRgba[(pz * res + pxL) * 4];
+  const rR = controlRgba[(pz * res + pxR) * 4];
+  const rU = controlRgba[(pzU * res + px) * 4];
+  const rD = controlRgba[(pzD * res + px) * 4];
   const roadHaloMax = Math.max(roadMask, Math.max(rCenter, rL, rR, rU, rD) / 255);
 
-  return { roadMask, waterMask, waterHaloMax, roadHaloMax };
+  // ~2 m neighborhood radius check for tall trees so trunks never clip into village alleys or farm tracks
+  const treeRad = sizeM > 0 ? Math.max(1, Math.min(6, Math.round((2.0 * res) / sizeM))) : 1;
+  const txL = Math.max(0, px - treeRad);
+  const txR = Math.min(res - 1, px + treeRad);
+  const tzU = Math.max(0, pz - treeRad);
+  const tzD = Math.min(res - 1, pz + treeRad);
+  const dRad = Math.max(1, Math.round(treeRad * 0.7071));
+  const dxL = Math.max(0, px - dRad);
+  const dxR = Math.min(res - 1, px + dRad);
+  const dzU = Math.max(0, pz - dRad);
+  const dzD = Math.min(res - 1, pz + dRad);
+
+  const sampleOffsets = [
+    (pz * res + px) * 4,
+    (pz * res + txL) * 4,
+    (pz * res + txR) * 4,
+    (tzU * res + px) * 4,
+    (tzD * res + px) * 4,
+    (dzU * res + dxL) * 4,
+    (dzU * res + dxR) * 4,
+    (dzD * res + dxL) * 4,
+    (dzD * res + dxR) * 4,
+  ];
+  let maxPavedByte = 0;
+  let maxUnpavedByte = 0;
+  for (let i = 0; i < sampleOffsets.length; i++) {
+    const o = sampleOffsets[i];
+    if (controlRgba[o + 2] > maxPavedByte) maxPavedByte = controlRgba[o + 2];
+    if (controlRgba[o + 3] > maxUnpavedByte) maxUnpavedByte = controlRgba[o + 3];
+  }
+
+  return {
+    roadMask,
+    waterMask,
+    osmPaved,
+    osmUnpaved,
+    waterHaloMax,
+    roadHaloMax,
+    osmPavedTreeHaloMax: Math.max(osmPaved, maxPavedByte / 255),
+    osmUnpavedTreeHaloMax: Math.max(osmUnpaved, maxUnpavedByte / 255),
+  };
 }
 
 function sampleHeightAndSlopeCos(
@@ -322,9 +385,10 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
     padHeights,
     baseElevationM,
     splatRgba,
-    controlRg,
+    controlRgba,
     roadSegments,
   } = params;
+  const controlSize = params.controlSize ?? CONTROL_TEXTURE_SIZE;
 
   if (lod === 2 || sizeM <= 0) {
     return createEmptyChunkFoliageBuffers();
@@ -428,9 +492,14 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
       const u = (wx - minX) / sizeM;
       const v = (wz - minZ) / sizeM;
 
-      const ctrl = sampleControlWithHalo(controlRg, u, v);
-      // Hard Rule 1: Asset-free water & asphalt/gravel lip
-      if (ctrl.waterMask > WATER_REJECT_THRESHOLD || ctrl.waterHaloMax > WATER_REJECT_THRESHOLD) {
+      const ctrl = sampleControlWithHalo(controlRgba, controlSize, sizeM, u, v);
+      // Hard Rule 1: Asset-free water, OSM paved/unpaved road network, & asphalt/gravel lip
+      if (
+        ctrl.waterMask > WATER_REJECT_THRESHOLD ||
+        ctrl.waterHaloMax > WATER_REJECT_THRESHOLD ||
+        ctrl.osmPaved > OSM_PAVED_REJECT_THRESHOLD ||
+        ctrl.osmUnpaved > OSM_UNPAVED_REJECT_THRESHOLD
+      ) {
         continue;
       }
       if (ctrl.roadMask > ROAD_REJECT_THRESHOLD) {
@@ -551,6 +620,13 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
         } else if (ctrl.roadMask > ROAD_REJECT_THRESHOLD) {
           treeProb = 0;
         }
+        // Keep tall tree trunks ~2m clear of OSM village alleys, side roads, and farm tracks
+        if (
+          ctrl.osmPavedTreeHaloMax > OSM_PAVED_REJECT_THRESHOLD ||
+          ctrl.osmUnpavedTreeHaloMax > OSM_UNPAVED_REJECT_THRESHOLD
+        ) {
+          treeProb = 0;
+        }
 
         // Base shrub/bush probability (open forest keeps aridShrubs > wetShrubs)
         const rawShrubBase =
@@ -657,8 +733,13 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
               if (fx >= minX && fx < minX + sizeM && fz >= minZ && fz < minZ + sizeM) {
                 const fu = (fx - minX) / sizeM;
                 const fv = (fz - minZ) / sizeM;
-                const fCtrl = sampleControlWithHalo(controlRg, fu, fv);
-                if (fCtrl.waterMask <= WATER_REJECT_THRESHOLD && fCtrl.roadMask <= ROAD_REJECT_THRESHOLD) {
+                const fCtrl = sampleControlWithHalo(controlRgba, controlSize, sizeM, fu, fv);
+                if (
+                  fCtrl.waterMask <= WATER_REJECT_THRESHOLD &&
+                  fCtrl.roadMask <= ROAD_REJECT_THRESHOLD &&
+                  fCtrl.osmPaved <= OSM_PAVED_REJECT_THRESHOLD &&
+                  fCtrl.osmUnpaved <= OSM_UNPAVED_REJECT_THRESHOLD
+                ) {
                   const fScale = 1.25 + hash2D(cx, cz, 443 + seedOffset) * 1.55; // ~1.4-3.2m
                   pushInstance(shrub, maxShrub, fx, y - 0.08, fz, fScale, ang, 0.35 + tintRoll * 0.45);
                 }
@@ -708,10 +789,12 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
           if (sx < minX || sx >= minX + sizeM || sz < minZ || sz >= minZ + sizeM) continue;
           const su = (sx - minX) / sizeM;
           const sv = (sz - minZ) / sizeM;
-          const sCtrl = sampleControlWithHalo(controlRg, su, sv);
+          const sCtrl = sampleControlWithHalo(controlRgba, controlSize, sizeM, su, sv);
           if (
             sCtrl.waterMask <= WATER_REJECT_THRESHOLD &&
             sCtrl.waterHaloMax <= WATER_REJECT_THRESHOLD &&
+            sCtrl.osmPaved <= OSM_PAVED_REJECT_THRESHOLD &&
+            sCtrl.osmUnpaved <= OSM_UNPAVED_REJECT_THRESHOLD &&
             sCtrl.roadMask >= ROADSIDE_BAND_MIN &&
             sCtrl.roadMask <= ROADSIDE_BAND_MAX
           ) {
@@ -750,10 +833,12 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
           if (sx >= minX && sx < minX + sizeM && sz >= minZ && sz < minZ + sizeM) {
             const su = (sx - minX) / sizeM;
             const sv = (sz - minZ) / sizeM;
-            const sCtrl = sampleControlWithHalo(controlRg, su, sv);
+            const sCtrl = sampleControlWithHalo(controlRgba, controlSize, sizeM, su, sv);
             if (
               sCtrl.waterMask <= WATER_REJECT_THRESHOLD &&
               sCtrl.waterHaloMax <= WATER_REJECT_THRESHOLD &&
+              sCtrl.osmPaved <= OSM_PAVED_REJECT_THRESHOLD &&
+              sCtrl.osmUnpaved <= OSM_UNPAVED_REJECT_THRESHOLD &&
               sCtrl.roadMask <= 0.96
             ) {
               const sSplat = sampleSplatAndFarmGrad(splatRgba, su, sv);
@@ -832,9 +917,15 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
         const v = (wz - minZ) / sizeM;
         if (sampleCropMask(cropMask, u, v) !== 1) continue;
 
-        const ctrl = sampleControlWithHalo(controlRg, u, v);
+        const ctrl = sampleControlWithHalo(controlRgba, controlSize, sizeM, u, v);
         if (ctrl.waterMask > WATER_REJECT_THRESHOLD || ctrl.waterHaloMax > WATER_REJECT_THRESHOLD) continue;
         if (ctrl.roadMask > TREE_ROAD_REJECT_THRESHOLD || ctrl.roadHaloMax > ROAD_REJECT_THRESHOLD) continue;
+        if (
+          ctrl.osmPavedTreeHaloMax > OSM_PAVED_REJECT_THRESHOLD ||
+          ctrl.osmUnpavedTreeHaloMax > OSM_UNPAVED_REJECT_THRESHOLD
+        ) {
+          continue;
+        }
 
         const splat = sampleSplatAndFarmGrad(splatRgba, u, v);
         if (splat.urban > URBAN_REJECT_THRESHOLD) continue;
@@ -883,9 +974,10 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
           const v = (wz - minZ) / sizeM;
           if (sampleCropMask(cropMask, u, v) !== 2) continue;
 
-          const ctrl = sampleControlWithHalo(controlRg, u, v);
+          const ctrl = sampleControlWithHalo(controlRgba, controlSize, sizeM, u, v);
           if (ctrl.waterMask > WATER_REJECT_THRESHOLD || ctrl.waterHaloMax > WATER_REJECT_THRESHOLD) continue;
           if (ctrl.roadMask > ROAD_REJECT_THRESHOLD) continue;
+          if (ctrl.osmPaved > OSM_PAVED_REJECT_THRESHOLD || ctrl.osmUnpaved > OSM_UNPAVED_REJECT_THRESHOLD) continue;
 
           const splat = sampleSplatAndFarmGrad(splatRgba, u, v);
           if (splat.urban > URBAN_REJECT_THRESHOLD) continue;
