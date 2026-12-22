@@ -22,6 +22,10 @@ import type { TrainingSessionType } from '../career/careerProgression.ts';
 import type { CareerScheduleItem } from '../career/careerState.ts';
 import type { CareerSlotIndex } from '../career/careerStorage.ts';
 import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.ts';
+import {
+  formatStandaloneTrainingSummary,
+  type StandaloneTrainingConfig,
+} from '../career/trainingOptions.ts';
 
 export type PendingLaunchReturnTarget =
   | 'single-rider'
@@ -72,6 +76,7 @@ export type PendingRideLaunch =
       difficulty: DifficultyLevel;
       division: TourDivision;
       groupRideSelection: GroupRideSelection;
+      trainingConfig?: StandaloneTrainingConfig;
       returnTo: 'briefing';
     }
   | {
@@ -251,16 +256,24 @@ export function resolvePendingLaunchSummary(
         fieldSummary: `${launch.pelotonSize} riders · ${launch.difficulty.toUpperCase()}`,
       };
 
-    case 'group-ride':
+    case 'group-ride': {
+      const trainingCfg = launch.trainingConfig;
+      const modeLabel = trainingCfg
+        ? `Training Ride · ${formatStandaloneTrainingSummary(trainingCfg)}`
+        : `Training Ride · ${launch.groupRideSelection.teamName}`;
+      const fieldSummary = trainingCfg
+        ? `${launch.pelotonSize} ${launch.pelotonSize === 1 ? 'rider' : 'riders'} · ${launch.groupRideSelection.trainingStyle === 'chaingang' ? 'Chaingang' : 'Paceline'}`
+        : `${launch.pelotonSize} ${launch.pelotonSize === 1 ? 'rider' : 'riders'} · Paceline`;
       return {
         stepBadgeLabel: '★ FINAL STEP · START LINE & BLUETOOTH PAIRING ★',
-        modeLabel: `Training Ride · ${launch.groupRideSelection.teamName}`,
+        modeLabel,
         isResume: false,
         playerRiderId: launch.playerRiderId,
         division: launch.division,
         route: launch.route,
-        fieldSummary: `${launch.pelotonSize} ${launch.pelotonSize === 1 ? 'rider' : 'riders'} · Paceline`,
+        fieldSummary,
       };
+    }
 
     case 'stage-race-stage': {
       const stageNum = Math.min(

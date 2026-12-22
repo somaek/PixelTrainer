@@ -37,6 +37,7 @@ interface CareerTrainingHudProps {
   onAdjustIntensityBias?: (deltaPct: number) => void;
   onFinishTrainingEarly?: () => void;
   onExitTrainingWithoutSaving?: () => void;
+  isStandalone?: boolean;
 }
 
 const SESSION_LABELS: Record<TrainingSessionType, string> = {
@@ -105,6 +106,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
   onAdjustIntensityBias,
   onFinishTrainingEarly,
   onExitTrainingWithoutSaving,
+  isStandalone = false,
 }) => {
   const [confirmEarlyExit, setConfirmEarlyExit] = useState(false);
 
@@ -398,12 +400,27 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
           data-testid="career-workout-complete-banner"
           className="mt-2 px-2 py-1 bg-emerald-500/20 border border-emerald-400 text-emerald-200 text-[10px] font-bold text-center"
         >
-          Workout complete! Keep spinning to cool down or click below to bank XP.
+          {isStandalone
+            ? 'Workout complete! Keep spinning to cool down or finish whenever you are ready.'
+            : 'Workout complete! Keep spinning to cool down or click below to bank XP.'}
         </div>
       )}
 
       {(onFinishTrainingEarly || onExitTrainingWithoutSaving) && (
-        canBank ? (
+        isStandalone ? (
+          <button
+            type="button"
+            data-testid="standalone-training-finish-btn"
+            onClick={() => {
+              setConfirmEarlyExit(false);
+              onFinishTrainingEarly?.();
+            }}
+            className="mt-1.5 w-full py-1 bg-gradient-to-b from-[#00E5FF] to-[#0891B2] hover:from-[#33ecff] hover:to-[#06b6d4] border border-[#7DF9FF] text-[10px] font-bold text-[#121824] flex items-center justify-center gap-1 cursor-pointer shadow-sm"
+          >
+            <Flag className="w-3 h-3" />
+            {hasWorkout && workoutSample?.isComplete ? 'FINISH WORKOUT' : 'END RIDE'}
+          </button>
+        ) : canBank ? (
           <button
             type="button"
             data-testid="career-training-bank-btn"

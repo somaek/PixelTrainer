@@ -12,6 +12,11 @@ import {
   shouldOpenStartLinePairing,
 } from './preRideFlow.ts';
 import { CLASSIC_ROUTE } from './track.ts';
+import {
+  formatStandaloneTrainingSummary,
+  getDefaultTrainingStyleForType,
+  getTrainingTypeDisplayLabel,
+} from '../career/trainingOptions.ts';
 
 const SAMPLE_ROUTE = CLASSIC_ROUTE;
 
@@ -243,4 +248,146 @@ test('resolvePendingLaunchSummary formats Career single-day races across classic
   });
   assert.equal(worldsSummary.modeLabel, 'Career World Championships');
 });
+
+test('trainingOptions helpers format standalone training types, styles, and durations', () => {
+  assert.equal(getDefaultTrainingStyleForType('chaingang'), 'chaingang');
+  assert.equal(getDefaultTrainingStyleForType('z2_group'), 'paceline');
+  assert.equal(getDefaultTrainingStyleForType('recon'), 'paceline');
+  assert.equal(getDefaultTrainingStyleForType('intervals_vo2'), 'paceline');
+
+  assert.equal(getTrainingTypeDisplayLabel('z2_group'), 'Team Z2 Base');
+  assert.equal(getTrainingTypeDisplayLabel('chaingang'), 'Team Chaingang');
+  assert.equal(getTrainingTypeDisplayLabel('recon'), 'Course Recon Preview');
+  assert.equal(getTrainingTypeDisplayLabel('intervals_threshold'), 'Threshold Workout');
+  assert.equal(getTrainingTypeDisplayLabel('intervals_vo2'), 'VO2 Max Workout');
+  assert.equal(getTrainingTypeDisplayLabel('intervals_sprint'), 'Sprint Workout');
+
+  const customWorkout = {
+    source: 'intervals_calendar' as const,
+    name: '  Sweet Spot 2x20  ',
+    totalDurationSec: 3600,
+    estimatedIf: 0.85,
+    steps: [],
+    classifiedType: 'intervals_threshold' as const,
+    specificStatSplit: {},
+  };
+  assert.equal(getTrainingTypeDisplayLabel('intervals_threshold', customWorkout), 'Sweet Spot 2x20');
+
+  assert.equal(
+    formatStandaloneTrainingSummary({
+      trainingType: 'z2_group',
+      durationMinutes: 45,
+      botErgEnabled: true,
+    }),
+    'Team Z2 Base · Bot ERG · 45m'
+  );
+  assert.equal(
+    formatStandaloneTrainingSummary({
+      trainingType: 'z2_group',
+      durationMinutes: 30,
+      botErgEnabled: false,
+    }),
+    'Team Z2 Base · Fixed Pack · 30m'
+  );
+  assert.equal(
+    formatStandaloneTrainingSummary({
+      trainingType: 'recon',
+      durationMinutes: 60,
+      botErgEnabled: true,
+    }),
+    'Course Recon Preview · 60m'
+  );
+  assert.equal(
+    formatStandaloneTrainingSummary({
+      trainingType: 'intervals_threshold',
+      durationMinutes: 60,
+      botErgEnabled: false,
+      structuredWorkout: customWorkout,
+    }),
+    'Sweet Spot 2x20 · 60m'
+  );
+});
+
+test('resolvePendingLaunchSummary formats standalone group-ride with trainingConfig', () => {
+  const baseGroupRide: Extract<PendingRideLaunch, { kind: 'group-ride' }> = {
+    kind: 'group-ride',
+    playerRiderId: 'pogacar',
+    route: SAMPLE_ROUTE,
+    pelotonSize: 6,
+    difficulty: 'normal',
+    division: 'mens',
+    groupRideSelection: {
+      division: 'mens',
+      teamName: 'UAE Team Emirates',
+      playerRiderId: 'pogacar',
+      riderIds: ['pogacar', 'a1', 'a2', 'a3', 'a4', 'a5'],
+      trainingStyle: 'paceline',
+    },
+    returnTo: 'briefing',
+  };
+
+  const z2Summary = resolvePendingLaunchSummary({
+    ...baseGroupRide,
+    trainingConfig: {
+      trainingType: 'z2_group',
+      durationMinutes: 45,
+      botErgEnabled: true,
+    },
+  });
+  assert.equal(z2Summary.modeLabel, 'Training Ride · Team Z2 Base · Bot ERG · 45m');
+  assert.equal(z2Summary.fieldSummary, '6 riders · Paceline');
+
+  const chaingangSummary = resolvePendingLaunchSummary({
+    ...baseGroupRide,
+    groupRideSelection: {
+      ...baseGroupRide.groupRideSelection,
+      trainingStyle: 'chaingang',
+    },
+    trainingConfig: {
+      trainingType: 'chaingang',
+      durationMinutes: 30,
+      botErgEnabled: false,
+    },
+  });
+  assert.equal(chaingangSummary.modeLabel, 'Training Ride · Team Chaingang · 30m');
+  assert.equal(chaingangSummary.fieldSummary, '6 riders · Chaingang');
+
+  const reconSummary = resolvePendingLaunchSummary({
+    ...baseGroupRide,
+    trainingConfig: {
+      trainingType: 'recon',
+      durationMinutes: 20,
+      botErgEnabled: false,
+    },
+  });
+  assert.equal(reconSummary.modeLabel, 'Training Ride · Course Recon Preview · 20m');
+  assert.equal(reconSummary.fieldSummary, '6 riders · Paceline');
+
+  const structuredSummary = resolvePendingLaunchSummary({
+    ...baseGroupRide,
+    pelotonSize: 1,
+    groupRideSelection: {
+      ...baseGroupRide.groupRideSelection,
+      riderIds: ['pogacar'],
+      trainingStyle: 'paceline',
+    },
+    trainingConfig: {
+      trainingType: 'intervals_vo2',
+      durationMinutes: 45,
+      botErgEnabled: false,
+      structuredWorkout: {
+        source: 'intervals_library',
+        name: '4x4 VO2 Max',
+        totalDurationSec: 2700,
+        estimatedIf: 0.94,
+        steps: [],
+        classifiedType: 'intervals_vo2',
+        specificStatSplit: {},
+      },
+    },
+  });
+  assert.equal(structuredSummary.modeLabel, 'Training Ride · 4x4 VO2 Max · 45m');
+  assert.equal(structuredSummary.fieldSummary, '1 rider · Paceline');
+});
+
 

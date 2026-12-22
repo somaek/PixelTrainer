@@ -254,6 +254,7 @@ import {
   stepTeamTacticsContext,
 } from './game/teamTactics.ts';
 import { InteractiveElevationMap } from './components/InteractiveElevationMap.tsx';
+import { TrainingSetupModal } from './components/TrainingSetupModal.tsx';
 import { HudGroupGapsPanel, RaceHudOverlays } from './components/RaceHudOverlays.tsx';
 import { TargetWattageMeterHud } from './components/TargetWattageMeterHud.tsx';
 import { ChassePatateMeterHud } from './components/ChassePatateMeterHud.tsx';
@@ -389,6 +390,12 @@ import {
   type TrainingHudSnapshot,
   type TrainingTrackerState,
 } from './career/trainingDisciplineTracker.ts';
+import {
+  DEFAULT_STANDALONE_TRAINING_CONFIG,
+  formatStandaloneTrainingSummary,
+  getDefaultTrainingStyleForType,
+  type StandaloneTrainingConfig,
+} from './career/trainingOptions.ts';
 import {
   createWorkoutEscortState,
   stepWorkoutEscort,
@@ -604,6 +611,7 @@ type GameState = 'title' | 'playing' | 'paused' | 'gameover';
 type WizardFlow = 'none' | 'single-race' | 'stage-race' | 'training-ride';
 type WizardStep =
   | 'none'
+  | 'training-type'
   | 'rider'
   | 'route'
   | 'conditions'
@@ -863,6 +871,8 @@ export default function App() {
   });
   const [wizardFlow, setWizardFlow] = useState<WizardFlow>('none');
   const [wizardStep, setWizardStep] = useState<WizardStep>('none');
+  const [standaloneTrainingConfig, setStandaloneTrainingConfig] =
+    useState<StandaloneTrainingConfig>(() => ({ ...DEFAULT_STANDALONE_TRAINING_CONFIG }));
   const [graphicsPreset, setGraphicsPreset] = useState<GraphicsPresetTier>(() =>
     loadGraphicsPresetPreference()
   );
@@ -1682,7 +1692,8 @@ export default function App() {
     | null
     | {
         kind: 'training';
-        slotIndex: CareerSlotIndex;
+        standalone?: boolean;
+        slotIndex: CareerSlotIndex | null;
         eventId: string;
         type: TrainingSessionType;
         targetDurationMin: number;
@@ -2991,7 +3002,7 @@ export default function App() {
       careerHudTimerRef.current = 0;
       setLatestCareerTrainingDebrief(null);
       setLatestCareerRaceDebrief(null);
-      if (activeCareerSessionRef.current) {
+      if (activeCareerSessionRef.current && activeCareerSessionRef.current.slotIndex !== null) {
         const cSlot = careerSlotsRef.current[activeCareerSessionRef.current.slotIndex];
         const pInit = initial.find((r) => r.isPlayer);
         if (cSlot && pInit && cSlot.activeJerseys.length > 0 && activeCareerSessionRef.current.kind === 'race') {
@@ -4833,12 +4844,31 @@ export default function App() {
       }
     }
 
-    // Settle Career Mode Training Ride or 1-day Race
+    // Settle Career Mode Training Ride, standalone Training Ride, or Career 1-day Race
     if (activeCareerSessionRef.current && !careerSettledForSessionRef.current) {
       const cSess = activeCareerSessionRef.current;
-      const cState = careerSlotsRef.current[cSess.slotIndex];
-      if (cState) {
-        if (cSess.kind === 'training' && careerTrainingTrackerRef.current) {
+      if (cSess.kind === 'training' && cSess.standalone) {
+        careerSettledForSessionRef.current = true;
+        void bluetoothCyclingManager.exitErgMode();
+        careerWorkoutErgEnabledRef.current = false;
+        setCareerWorkoutErgEnabled(false);
+        careerWorkoutLastStepIdxRef.current = -1;
+        careerWorkoutLastErgWattsRef.current = null;
+        careerWorkoutLastErgSentMsRef.current = 0;
+        careerWorkoutSampleRef.current = null;
+        setCareerWorkoutHudSample(null);
+        careerEscortStateRef.current = null;
+        careerEscortModeRef.current = null;
+        setCareerEscortHudMode(null);
+        careerBotErgStateRef.current = null;
+        setCareerBotErgHudSnapshot(null);
+        careerTrainingTrackerRef.current = null;
+        setCareerTrainingHudSnapshot(null);
+        setLatestCareerTrainingDebrief(null);
+      } else {
+        const cState = cSess.slotIndex !== null ? careerSlotsRef.current[cSess.slotIndex] : null;
+        if (cState && cSess.slotIndex !== null) {
+          if (cSess.kind === 'training' && careerTrainingTrackerRef.current) {
           careerSettledForSessionRef.current = true;
           const workoutCompletedFlag = Boolean(careerWorkoutSampleRef.current?.isComplete);
           void bluetoothCyclingManager.exitErgMode();
@@ -5153,6 +5183,7 @@ export default function App() {
             newJerseyEarned,
             offSeasonReady: allDone,
           });
+          }
         }
       }
     }
@@ -6250,6 +6281,126 @@ export default function App() {
     async (launch: PendingRideLaunch) => {
       setPendingRideLaunch(null);
       pendingBriefingSnapshotRef.current = null;
+      const initializeLiveTrainingSession = (params: {
+        standalone: boolean;
+        slotIndex: CareerSlotIndex | null;
+        eventId: string;
+        trainingType: TrainingSessionType;
+        durationMinutes: number;
+        rodeWithTeamLeader: boolean;
+        riderCriticalPower: number;
+        structuredWorkout?: ParsedStructuredWorkout;
+        grantReconBuff?: boolean;
+        botErgEnabled?: boolean;
+      }) => {
+        // Re-read live Bluetooth trainer state after Start-Line Pairing so ERG mode,
+        // reference CP, workout watt bands, and bot-ERG reflect any newly paired trainer.
+        const isTrainerConnected = bleStateRef.current.trainerStatus === 'connected';
+        const refCp = resolveReferenceCpWatts({
+          smartTrainerMode: isTrainerConnected,
+          userPowerProfile: userPowerProfileRef.current,
+          riderCriticalPower: params.riderCriticalPower,
+        });
+        const initWorkoutSample = params.structuredWorkout
+          ? sampleStructuredWorkoutAtTime(params.structuredWorkout, 0, refCp, 100)
+          : null;
+        const band = getTrainingZoneBand(params.trainingType);
+        const targetMinW = initWorkoutSample
+          ? Math.round(refCp * initWorkoutSample.bandMinPctCp)
+          : Math.round(refCp * band.minPctCp);
+        const targetMaxW = initWorkoutSample
+          ? Math.round(refCp * initWorkoutSample.bandMaxPctCp)
+          : Math.round(refCp * band.maxPctCp);
+
+        const useCompanionEscort = isCareerStructuredWorkoutSession(
+          params.trainingType,
+          params.structuredWorkout
+        );
+        const canEnableErg = Boolean(
+          params.structuredWorkout &&
+            isTrainerConnected &&
+            bleStateRef.current.supportsSimControl
+        );
+        const useBotErg =
+          params.trainingType === 'z2_group' &&
+          !params.structuredWorkout &&
+          !canEnableErg &&
+          (params.botErgEnabled ?? true);
+        const botErgEnabledDefault = useBotErg;
+
+        const targetDurationSec = params.structuredWorkout
+          ? params.structuredWorkout.totalDurationSec
+          : Math.max(300, Math.round(params.durationMinutes * 60));
+        careerTrainingTrackerRef.current = createTrainingTrackerState({
+          type: params.trainingType,
+          referenceCpWatts: refCp,
+          targetDurationSec,
+          goalMode: useCompanionEscort ? 'workout' : useBotErg ? 'bot_erg' : 'paceline',
+        });
+        careerDsTrackerRef.current = null;
+        if (useCompanionEscort) {
+          careerEscortStateRef.current = createWorkoutEscortState();
+          careerEscortModeRef.current = 'camp-escort';
+          setCareerEscortHudMode('camp-escort');
+        } else {
+          careerEscortStateRef.current = null;
+          careerEscortModeRef.current = null;
+          setCareerEscortHudMode(null);
+        }
+        if (useBotErg) {
+          const initBotState = createBotErgState({
+            referenceCpWatts: refCp,
+            enabled: botErgEnabledDefault,
+          });
+          careerBotErgStateRef.current = initBotState;
+          setCareerBotErgHudSnapshot(getBotErgHudSnapshot(initBotState));
+        } else {
+          careerBotErgStateRef.current = null;
+          setCareerBotErgHudSnapshot(null);
+        }
+        careerWorkoutBiasPctRef.current = 100;
+        setCareerWorkoutBiasPct(100);
+        careerWorkoutSampleRef.current = initWorkoutSample;
+        setCareerWorkoutHudSample(initWorkoutSample);
+        careerWorkoutErgEnabledRef.current = canEnableErg;
+        setCareerWorkoutErgEnabled(canEnableErg);
+        if (canEnableErg && initWorkoutSample) {
+          careerWorkoutLastStepIdxRef.current = -1;
+          careerWorkoutLastErgWattsRef.current = null;
+          careerWorkoutLastErgSentMsRef.current = 0;
+          pendingStartErgWattsRef.current = {
+            targetWatts: initWorkoutSample.targetWatts,
+            stepIdx: initWorkoutSample.activeStep?.index ?? -1,
+          };
+          void bluetoothCyclingManager.exitErgMode();
+        } else {
+          careerWorkoutLastStepIdxRef.current = -1;
+          careerWorkoutLastErgWattsRef.current = null;
+          careerWorkoutLastErgSentMsRef.current = 0;
+          pendingStartErgWattsRef.current = null;
+          void bluetoothCyclingManager.exitErgMode();
+        }
+        activeCareerSessionRef.current = {
+          kind: 'training',
+          standalone: params.standalone,
+          slotIndex: params.slotIndex,
+          eventId: params.eventId,
+          type: params.trainingType,
+          targetDurationMin: params.durationMinutes,
+          rodeWithTeamLeader: params.rodeWithTeamLeader,
+          referenceCpWatts: refCp,
+          targetMinW,
+          targetMaxW,
+          structuredWorkout: params.structuredWorkout,
+          grantReconBuff: params.grantReconBuff,
+          useCompanionEscort,
+          botErgEnabledDefault,
+          useBotErgRacePack: useBotErg,
+        };
+        setCareerTrainingHudSnapshot(getTrainingHudSnapshot(careerTrainingTrackerRef.current));
+        setCareerDsHudSnapshot(null);
+      };
+
       switch (launch.kind) {
         case 'single-individual': {
           const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
@@ -6294,6 +6445,36 @@ export default function App() {
         case 'group-ride': {
           const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
           if (stale) return;
+          if (launch.trainingConfig) {
+            const rosterRider = getDefaultRosterForDivision(launch.division).find(
+              (r) => r.id === launch.playerRiderId
+            );
+            initializeLiveTrainingSession({
+              standalone: true,
+              slotIndex: null,
+              eventId: '',
+              trainingType: launch.trainingConfig.trainingType,
+              durationMinutes: launch.trainingConfig.durationMinutes,
+              rodeWithTeamLeader: false,
+              riderCriticalPower: rosterRider?.criticalPower ?? 350,
+              structuredWorkout: launch.trainingConfig.structuredWorkout,
+              grantReconBuff: false,
+              botErgEnabled: launch.trainingConfig.botErgEnabled,
+            });
+          } else {
+            activeCareerSessionRef.current = null;
+            careerTrainingTrackerRef.current = null;
+            careerBotErgStateRef.current = null;
+            careerEscortStateRef.current = null;
+            careerEscortModeRef.current = null;
+            careerWorkoutSampleRef.current = null;
+            careerWorkoutErgEnabledRef.current = false;
+            setCareerTrainingHudSnapshot(null);
+            setCareerBotErgHudSnapshot(null);
+            setCareerEscortHudMode(null);
+            setCareerWorkoutHudSample(null);
+            setCareerWorkoutErgEnabled(false);
+          }
           startGame({
             playerRiderId: launch.playerRiderId,
             route: alignedRoute,
@@ -6348,111 +6529,18 @@ export default function App() {
           const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
           if (stale) return;
 
-          // Re-read live Bluetooth trainer state after Start-Line Pairing so ERG mode,
-          // reference CP, workout watt bands, and bot-ERG reflect any newly paired trainer.
-          const isTrainerConnected = bleStateRef.current.trainerStatus === 'connected';
-          const refCp = resolveReferenceCpWatts({
-            smartTrainerMode: isTrainerConnected,
-            userPowerProfile: userPowerProfileRef.current,
-            riderCriticalPower: launch.riderCriticalPower,
-          });
-          const initWorkoutSample = launch.structuredWorkout
-            ? sampleStructuredWorkoutAtTime(launch.structuredWorkout, 0, refCp, 100)
-            : null;
-          const band = getTrainingZoneBand(launch.trainingType);
-          const targetMinW = initWorkoutSample
-            ? Math.round(refCp * initWorkoutSample.bandMinPctCp)
-            : Math.round(refCp * band.minPctCp);
-          const targetMaxW = initWorkoutSample
-            ? Math.round(refCp * initWorkoutSample.bandMaxPctCp)
-            : Math.round(refCp * band.maxPctCp);
-
-          const useCompanionEscort = isCareerStructuredWorkoutSession(
-            launch.trainingType,
-            launch.structuredWorkout
-          );
-          const canEnableErg = Boolean(
-            launch.structuredWorkout &&
-              isTrainerConnected &&
-              bleStateRef.current.supportsSimControl
-          );
-          const useBotErg =
-            launch.trainingType === 'z2_group' &&
-            !launch.structuredWorkout &&
-            !canEnableErg &&
-            (launch.botErgEnabled ?? true);
-          const botErgEnabledDefault = useBotErg;
-
-          const targetDurationSec = launch.structuredWorkout
-            ? launch.structuredWorkout.totalDurationSec
-            : Math.max(300, Math.round(launch.durationMinutes * 60));
-          careerTrainingTrackerRef.current = createTrainingTrackerState({
-            type: launch.trainingType,
-            referenceCpWatts: refCp,
-            targetDurationSec,
-            goalMode: useCompanionEscort ? 'workout' : useBotErg ? 'bot_erg' : 'paceline',
-          });
-          careerDsTrackerRef.current = null;
-          if (useCompanionEscort) {
-            careerEscortStateRef.current = createWorkoutEscortState();
-            careerEscortModeRef.current = 'camp-escort';
-            setCareerEscortHudMode('camp-escort');
-          } else {
-            careerEscortStateRef.current = null;
-            careerEscortModeRef.current = null;
-            setCareerEscortHudMode(null);
-          }
-          if (useBotErg) {
-            const initBotState = createBotErgState({
-              referenceCpWatts: refCp,
-              enabled: botErgEnabledDefault,
-            });
-            careerBotErgStateRef.current = initBotState;
-            setCareerBotErgHudSnapshot(getBotErgHudSnapshot(initBotState));
-          } else {
-            careerBotErgStateRef.current = null;
-            setCareerBotErgHudSnapshot(null);
-          }
-          careerWorkoutBiasPctRef.current = 100;
-          setCareerWorkoutBiasPct(100);
-          careerWorkoutSampleRef.current = initWorkoutSample;
-          setCareerWorkoutHudSample(initWorkoutSample);
-          careerWorkoutErgEnabledRef.current = canEnableErg;
-          setCareerWorkoutErgEnabled(canEnableErg);
-          if (canEnableErg && initWorkoutSample) {
-            careerWorkoutLastStepIdxRef.current = -1;
-            careerWorkoutLastErgWattsRef.current = null;
-            careerWorkoutLastErgSentMsRef.current = 0;
-            pendingStartErgWattsRef.current = {
-              targetWatts: initWorkoutSample.targetWatts,
-              stepIdx: initWorkoutSample.activeStep?.index ?? -1,
-            };
-            void bluetoothCyclingManager.exitErgMode();
-          } else {
-            careerWorkoutLastStepIdxRef.current = -1;
-            careerWorkoutLastErgWattsRef.current = null;
-            careerWorkoutLastErgSentMsRef.current = 0;
-            pendingStartErgWattsRef.current = null;
-            void bluetoothCyclingManager.exitErgMode();
-          }
-          activeCareerSessionRef.current = {
-            kind: 'training',
+          initializeLiveTrainingSession({
+            standalone: false,
             slotIndex: launch.slotIndex,
             eventId: launch.targetEventId,
-            type: launch.trainingType,
-            targetDurationMin: launch.durationMinutes,
+            trainingType: launch.trainingType,
+            durationMinutes: launch.durationMinutes,
             rodeWithTeamLeader: launch.rodeWithTeamLeader,
-            referenceCpWatts: refCp,
-            targetMinW,
-            targetMaxW,
+            riderCriticalPower: launch.riderCriticalPower,
             structuredWorkout: launch.structuredWorkout,
             grantReconBuff: launch.grantReconBuff,
-            useCompanionEscort,
-            botErgEnabledDefault,
-            useBotErgRacePack: useBotErg,
-          };
-          setCareerTrainingHudSnapshot(getTrainingHudSnapshot(careerTrainingTrackerRef.current));
-          setCareerDsHudSnapshot(null);
+            botErgEnabled: launch.botErgEnabled,
+          });
 
           startGame({
             playerRiderId: launch.playerRiderId,
@@ -11431,6 +11519,7 @@ export default function App() {
                             onAdjustIntensityBias={handleAdjustCareerWorkoutBias}
                             onFinishTrainingEarly={handleFinalizeCurrentSingleRace}
                             onExitTrainingWithoutSaving={handleExitCareerTrainingWithoutSaving}
+                            isStandalone={Boolean(activeCareerSession.standalone)}
                           />
                         )}
 
@@ -11703,7 +11792,7 @@ export default function App() {
                 exitCareerContext({ keepActiveSlot: false });
                 setLatestSeasonResultLog(null);
                 setWizardFlow('training-ride');
-                setWizardStep('route');
+                setWizardStep('training-type');
               }}
               onOpenSavedRides={() => {
                 exitCareerContext({ keepActiveSlot: false });
@@ -11993,14 +12082,37 @@ export default function App() {
         onCancel={() => setPendingSlotReplacement(null)}
       />
 
-      {/* Single Race Step 1 & Training Ride Step 1: Select Course */}
+      {/* Training Ride Step 1 of 3: Dedicated 4-Option Workout Picker */}
+      {wizardFlow === 'training-ride' && wizardStep === 'training-type' && (
+        <TrainingSetupModal
+          isOpen={true}
+          initialConfig={standaloneTrainingConfig}
+          intervalsStatus={intervalsStatus}
+          onConnectIntervals={handleConnectIntervals}
+          referenceCpWatts={resolveReferenceCpWatts({
+            smartTrainerMode: bleState.trainerStatus === 'connected',
+            userPowerProfile,
+            riderCriticalPower: selectedPlayerRider.criticalPower,
+          })}
+          onBack={() => {
+            setWizardStep('none');
+            setWizardFlow('none');
+          }}
+          onSelectTraining={(config) => {
+            setStandaloneTrainingConfig(config);
+            setWizardStep('route');
+          }}
+        />
+      )}
+
+      {/* Single Race Step 1 & Training Ride Step 2: Select Course */}
       {(wizardFlow === 'single-race' || wizardFlow === 'training-ride') && wizardStep === 'route' && (
         <RouteSelectStepModal
           isOpen={true}
           isWizard={true}
           wizardBadgeLabel={
             wizardFlow === 'training-ride'
-              ? '★ TRAINING RIDE · STEP 1 OF 2: SELECT COURSE ★'
+              ? `★ TRAINING RIDE · STEP 2 OF 3: SELECT COURSE · ${formatStandaloneTrainingSummary(standaloneTrainingConfig).toUpperCase()} ★`
               : '★ SINGLE RACE · STEP 1: SELECT COURSE ★'
           }
           wizardNextLabel={
@@ -12008,7 +12120,7 @@ export default function App() {
               ? 'NEXT: SELECT TEAM & RIDERS'
               : 'NEXT: RACE TYPE & DIFFICULTY'
           }
-          backLabel="TITLE MENU"
+          backLabel={wizardFlow === 'training-ride' ? 'TRAINING OPTIONS' : 'TITLE MENU'}
           selectedRoute={activeRoute}
           savedRoutes={savedRoutes}
           onSelectRoute={(newRoute) => {
@@ -12029,6 +12141,10 @@ export default function App() {
           }}
           onDeleteSavedRoute={handleDeleteSavedRoute}
           onBack={() => {
+            if (wizardFlow === 'training-ride') {
+              setWizardStep('training-type');
+              return;
+            }
             setWizardStep('none');
             setWizardFlow('none');
           }}
@@ -12037,11 +12153,17 @@ export default function App() {
               let nextGroupSel = groupRideSelection;
               if (groupRideSelection.division !== tourDivision) {
                 nextGroupSel = buildDefaultGroupRideSelection(selectedPlayerRiderId, tourDivision);
-                setGroupRideSelection(nextGroupSel);
-                try {
-                  localStorage.setItem(GROUP_RIDE_KEYS[tourDivision], JSON.stringify(nextGroupSel));
-                } catch {}
               }
+              const desiredStyle = getDefaultTrainingStyleForType(
+                standaloneTrainingConfig.trainingType
+              );
+              if (nextGroupSel.trainingStyle !== desiredStyle) {
+                nextGroupSel = { ...nextGroupSel, trainingStyle: desiredStyle };
+              }
+              setGroupRideSelection(nextGroupSel);
+              try {
+                localStorage.setItem(GROUP_RIDE_KEYS[tourDivision], JSON.stringify(nextGroupSel));
+              } catch {}
               setWizardStep('none');
               setBriefingContext({
                 mode: 'group-ride',
@@ -12411,7 +12533,7 @@ export default function App() {
               : briefingContext.mode === 'world-championships'
               ? '★ WORLD CHAMPIONSHIPS · STEP 3: NATIONAL SQUAD & TACTICS ★'
               : briefingContext.mode === 'group-ride'
-              ? '★ TRAINING RIDE · STEP 2 OF 2: SELECT TEAM & RIDERS ★'
+              ? `★ TRAINING RIDE · STEP 3 OF 3: SELECT TEAM & RIDERS · ${formatStandaloneTrainingSummary(standaloneTrainingConfig).toUpperCase()} ★`
               : undefined
           }
           backLabel={
@@ -12589,6 +12711,7 @@ export default function App() {
                 difficulty: ctx.mode === 'stage-race' ? difficulty : ctx.difficulty,
                 division: tourDivision,
                 groupRideSelection: withDiv,
+                trainingConfig: standaloneTrainingConfig,
                 returnTo: 'briefing',
               },
               ctx

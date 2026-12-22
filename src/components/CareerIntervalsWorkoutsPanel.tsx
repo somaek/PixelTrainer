@@ -42,6 +42,7 @@ interface CareerIntervalsWorkoutsPanelProps {
   nextEventReconRoute?: CourseRoute;
   squadLeaderName: string;
   disabled: boolean;
+  standalone?: boolean;
   onLaunchStructuredWorkout: (params: {
     workout: ParsedStructuredWorkout;
     rideAsRecon: boolean;
@@ -160,6 +161,7 @@ export const CareerIntervalsWorkoutsPanel: React.FC<CareerIntervalsWorkoutsPanel
   nextEventReconRoute,
   squadLeaderName,
   disabled,
+  standalone = false,
   onLaunchStructuredWorkout,
 }) => {
   const [subTab, setSubTab] = useState<SyncSubTab>('calendar');
@@ -333,8 +335,8 @@ export const CareerIntervalsWorkoutsPanel: React.FC<CareerIntervalsWorkoutsPanel
 
     onLaunchStructuredWorkout({
       workout: workoutToRun,
-      rideAsRecon: rideAsRecon && Boolean(nextEventReconRoute),
-      rodeWithTeamLeader: rideWithLeader,
+      rideAsRecon: !standalone && rideAsRecon && Boolean(nextEventReconRoute),
+      rodeWithTeamLeader: !standalone && rideWithLeader,
     });
   };
 
@@ -450,29 +452,31 @@ export const CareerIntervalsWorkoutsPanel: React.FC<CareerIntervalsWorkoutsPanel
         </div>
       </div>
 
-      {/* Launch toggles */}
-      <div className="flex flex-wrap items-center gap-4 px-2.5 py-2 bg-[#121824] border border-[#2C3B59] text-[11px]">
-        <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={rideAsRecon && Boolean(nextEventReconRoute)}
-            disabled={!nextEventReconRoute}
-            onChange={(e) => setRideAsRecon(e.target.checked)}
-          />
-          <span>
-            Ride on <b>{nextEventName}</b> course (Course Recon{' '}
-            <b className="text-[#FFD700]">-0.002 m² CdA</b> if ≥15m &amp; ≥75% in-zone)
-          </span>
-        </label>
-        <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={rideWithLeader}
-            onChange={(e) => setRideWithLeader(e.target.checked)}
-          />
-          <span>Ride w/ {squadLeaderName} (+Trust)</span>
-        </label>
-      </div>
+      {/* Launch toggles (Career Mode only) */}
+      {!standalone && (
+        <div className="flex flex-wrap items-center gap-4 px-2.5 py-2 bg-[#121824] border border-[#2C3B59] text-[11px]">
+          <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={rideAsRecon && Boolean(nextEventReconRoute)}
+              disabled={!nextEventReconRoute}
+              onChange={(e) => setRideAsRecon(e.target.checked)}
+            />
+            <span>
+              Ride on <b>{nextEventName}</b> course (Course Recon{' '}
+              <b className="text-[#FFD700]">-0.002 m² CdA</b> if ≥15m &amp; ≥75% in-zone)
+            </span>
+          </label>
+          <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={rideWithLeader}
+              onChange={(e) => setRideWithLeader(e.target.checked)}
+            />
+            <span>Ride w/ {squadLeaderName} (+Trust)</span>
+          </label>
+        </div>
+      )}
 
       {/* Imported local file preview */}
       {importedWorkout && (
@@ -496,8 +500,8 @@ export const CareerIntervalsWorkoutsPanel: React.FC<CareerIntervalsWorkoutsPanel
                 soundManager.playClick();
                 onLaunchStructuredWorkout({
                   workout: importedWorkout,
-                  rideAsRecon: rideAsRecon && Boolean(nextEventReconRoute),
-                  rodeWithTeamLeader: rideWithLeader,
+                  rideAsRecon: !standalone && rideAsRecon && Boolean(nextEventReconRoute),
+                  rodeWithTeamLeader: !standalone && rideWithLeader,
                 });
               },
             })}
@@ -516,7 +520,9 @@ export const CareerIntervalsWorkoutsPanel: React.FC<CareerIntervalsWorkoutsPanel
         <div className="p-3 bg-[#121824] border border-dashed border-[#3A4D73] flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-300">
             {isAvailable
-              ? 'Connect Intervals.icu to sync your planned 7-day calendar and shared workout folders into Career Mode with live FTMS ERG control.'
+              ? standalone
+                ? 'Connect Intervals.icu to sync your planned 7-day calendar and shared workout folders into Training Rides with live FTMS ERG control.'
+                : 'Connect Intervals.icu to sync your planned 7-day calendar and shared workout folders into Career Mode with live FTMS ERG control.'
               : 'Intervals.icu server sync is offline right now — use Load .ZWO / .MRC / .ERG above to run local workouts.'}
           </div>
           {isAvailable && onConnectIntervals && (
@@ -642,8 +648,8 @@ export const CareerIntervalsWorkoutsPanel: React.FC<CareerIntervalsWorkoutsPanel
                       soundManager.playClick();
                       onLaunchStructuredWorkout({
                         workout: parsed,
-                        rideAsRecon: rideAsRecon && Boolean(nextEventReconRoute),
-                        rodeWithTeamLeader: rideWithLeader,
+                        rideAsRecon: !standalone && rideAsRecon && Boolean(nextEventReconRoute),
+                        rodeWithTeamLeader: !standalone && rideWithLeader,
                       });
                     },
                   })
