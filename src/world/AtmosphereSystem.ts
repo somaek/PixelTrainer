@@ -12,7 +12,7 @@
 
 import * as THREE from 'three';
 import type { GraphicsPresetTier } from '../game/render3d/graphicsPresets.ts';
-import { getGraphicsPresetConfig } from '../game/render3d/graphicsPresets.ts';
+import { getWorldEngineV2PresetConfig } from '../game/render3d/graphicsPresets.ts';
 import type { DaytimeWeatherState, WeatherPresetId } from '../game/render3d/weatherService3d.ts';
 import type { BiomePalette } from './BiomeAtlas.ts';
 
@@ -691,10 +691,11 @@ export class AtmosphereSystem {
   public updateFollowShadow(
     sunLight: THREE.DirectionalLight,
     focusPosition: THREE.Vector3,
-    presetTier: GraphicsPresetTier
+    presetTier: GraphicsPresetTier,
+    disableShadows = false
   ): void {
-    const cfg = getGraphicsPresetConfig(presetTier);
-    if (!cfg.shadowsEnabled) {
+    const cfg = getWorldEngineV2PresetConfig(presetTier);
+    if (disableShadows || !cfg.shadowsEnabled) {
       sunLight.castShadow = false;
       sunLight.position.copy(this.sunDir).multiplyScalar(2400);
       return;

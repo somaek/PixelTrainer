@@ -2507,8 +2507,10 @@ export default function App() {
       return true;
     }
   });
-  const [showPerfProfiler, setShowPerfProfiler] = useState<boolean>(false);
-  const showPerfProfilerRef = useRef<boolean>(false);
+  const [showPerfProfiler, setShowPerfProfiler] = useState<boolean>(
+    () => parseWorldEngineV2QueryOverride() === true
+  );
+  const showPerfProfilerRef = useRef<boolean>(showPerfProfiler);
   showPerfProfilerRef.current = showPerfProfiler;
   const getPerfProfilerSnapshot = useCallback(
     () => threeRendererRef.current?.getProfilerSnapshot() ?? null,

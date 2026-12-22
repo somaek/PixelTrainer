@@ -64,8 +64,12 @@ export interface ChunkRequest {
   roadSegments: RoadSegment2D[];
   /** Regional biome aridity factor (`0` = wet Flanders/Alps, `1` = arid Spain/Colorado). */
   biomeAridity?: number;
-  /** Graphics preset density scale multiplier for foliage scatter (`~0.35..1.15`). */
+  /** Graphics preset density scale multiplier for foliage scatter (`~0.55..1.0`). */
   densityScale?: number;
+  /** Whether to extract & merge town building meshes in this chunk (Low preset: LOD 0 only; Med/High/Ultra: LOD 0+1). */
+  includeBuildings?: boolean;
+  /** Preferred regional roof atlas column palette `[c0, c1, c2, c3]` (0=slate,1=terracotta,2=metal,3=shingle). */
+  preferredRoofCols?: readonly [number, number, number, number];
   /** Optional flag to force offline/fallback path (useful for deterministic tests). */
   offlineOnly?: boolean;
 }
@@ -112,6 +116,20 @@ export interface BuildingFootprint {
   height: number;
 }
 
+/**
+ * Single-draw-call merged town mesh payload built in the worker (`1 draw call per town chunk`).
+ */
+export interface TownMeshPayload {
+  positions: Float32Array;
+  normals: Float32Array;
+  uvs: Float32Array;
+  colors: Float32Array;
+  /** Per-vertex `(col * 0.25, row * 0.25)` atlas cell origin (`vec2 aAtlasCell`). */
+  atlasCells: Float32Array;
+  indices: Uint32Array;
+  buildingCount: number;
+}
+
 export interface ChunkBuildStats {
   buildMs: number;
   demTilesFetched: number;
@@ -146,6 +164,8 @@ export interface ChunkPayload {
   buildings: BuildingFootprint[];
   /** Deterministic worker-scattered foliage & boulder instance buffers (LOD 0 & LOD 1 only). */
   foliage: ChunkFoliageBuffers;
+  /** Merged single-draw-call pitched-roof town geometry for this chunk (or `null` when empty/disabled). */
+  townMesh: TownMeshPayload | null;
   stats: ChunkBuildStats;
 }
 
@@ -188,6 +208,15 @@ export function collectChunkPayloadTransferables(payload: ChunkPayload): Transfe
     add(payload.foliage.shrub);
     add(payload.foliage.rock);
     add(payload.foliage.farmProp);
+  }
+
+  if (payload.townMesh) {
+    add(payload.townMesh.positions);
+    add(payload.townMesh.normals);
+    add(payload.townMesh.uvs);
+    add(payload.townMesh.colors);
+    add(payload.townMesh.atlasCells);
+    add(payload.townMesh.indices);
   }
 
   for (let i = 0; i < payload.buildings.length; i++) {

@@ -58,14 +58,23 @@ export const PerfProfiler3DOverlay: React.FC<PerfProfiler3DOverlayProps> = ({
       ? 'text-amber-300'
       : 'text-rose-300';
 
+  const drawCallsColor =
+    !snap || snap.drawCalls < 100
+      ? 'text-emerald-300'
+      : snap.drawCalls <= 130
+      ? 'text-amber-300'
+      : 'text-rose-300';
+
   return (
     <div
       data-testid="perf-profiler-3d"
       aria-label="3D performance profiler"
-      className="pointer-events-none fixed bottom-9 right-2.5 z-[60] w-56 rounded-md bg-slate-950/88 border border-white/15 px-2.5 py-2 font-mono text-[10px] leading-tight text-slate-200 tabular-nums shadow-md select-none"
+      className="pointer-events-none fixed bottom-9 right-2.5 z-[60] w-60 rounded-md bg-slate-950/88 border border-white/15 px-2.5 py-2 font-mono text-[10px] leading-tight text-slate-200 tabular-nums shadow-md select-none"
     >
       <div className="flex items-center justify-between border-b border-white/10 pb-1 mb-1.5">
-        <span className="font-bold tracking-wide text-cyan-300 uppercase">3D Profiler</span>
+        <span className="font-bold tracking-wide text-cyan-300 uppercase">
+          {snap?.worldEngineV2 ? 'World V2 Perf' : '3D Profiler'}
+        </span>
         <span className="text-[9px] text-slate-400">
           {snap
             ? `${snap.graphicsPreset.toUpperCase()} · ${snap.pixelRatio.toFixed(2)}x · ${snap.cameraMode}`
@@ -78,7 +87,7 @@ export const PerfProfiler3DOverlay: React.FC<PerfProfiler3DOverlayProps> = ({
       ) : (
         <div className="space-y-1">
           <div className="flex items-center justify-between">
-            <span className="text-slate-400">FPS / avg / p95</span>
+            <span className="text-slate-400">FPS / JS / p95</span>
             <span>
               <span className={`font-bold ${fpsColor}`}>{fps}</span>
               <span className="text-slate-500"> · </span>
@@ -91,18 +100,61 @@ export const PerfProfiler3DOverlay: React.FC<PerfProfiler3DOverlayProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-slate-400">Calls / Tris</span>
             <span className="text-slate-100">
-              <span className="font-bold text-amber-200">{snap.drawCalls}</span>
+              <span className={`font-bold ${drawCallsColor}`}>{snap.drawCalls}</span>
+              {snap.worldEngineV2 && <span className="text-slate-500 text-[9px]">/100</span>}
               <span className="text-slate-500"> · </span>
               <span>{formatTris(snap.triangles)}</span>
             </span>
           </div>
 
           <div className="flex items-center justify-between">
-            <span className="text-slate-400">Geo / Tex</span>
+            <span className="text-slate-400">Tex / Geo Mem</span>
             <span className="text-slate-200">
-              {snap.geometries} <span className="text-slate-500">/</span> {snap.textures}
+              {snap.textures} <span className="text-slate-500">/</span> {snap.geometries}
             </span>
           </div>
+
+          {snap.worldEngineV2 && (
+            <div
+              data-testid="v2-perf-telemetry"
+              className="border-t border-cyan-500/20 pt-1 mt-1 space-y-0.5 text-[9.5px]"
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">LOD 0 / 1 / 2</span>
+                <span className="text-cyan-200 font-semibold">
+                  {snap.v2Lod0Chunks} / {snap.v2Lod1Chunks} / {snap.v2Lod2Chunks}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Worker Q / Run</span>
+                <span>
+                  <span className={snap.v2QueuedChunks > 0 ? 'text-amber-200' : 'text-emerald-300'}>
+                    {snap.v2QueuedChunks}
+                  </span>
+                  <span className="text-slate-500"> / </span>
+                  <span>{snap.v2InFlightChunks}</span>
+                  <span className="text-slate-500 text-[9px]">
+                    {' '}({snap.v2TotalBuilt}↑ {snap.v2TotalEvicted}↓)
+                  </span>
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Towns / Bldgs</span>
+                <span className="text-slate-100">
+                  {snap.v2TownChunks} ch · {snap.v2BuildingCount}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Fol / Grass DC</span>
+                <span className="text-slate-200">
+                  {snap.v2FoliageDrawCalls}+{snap.v2GrassDrawCalls}
+                  <span className="text-slate-500 text-[9px]">
+                    {' '}({formatTris(snap.v2FoliageInstances)} / {formatTris(snap.v2GrassTufts)})
+                  </span>
+                </span>
+              </div>
+            </div>
+          )}
 
           <div className="border-t border-white/10 pt-1 mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[9.5px]">
             <div className="flex justify-between">

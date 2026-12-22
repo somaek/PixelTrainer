@@ -375,3 +375,88 @@ export function saveWorldEngineV2Preference(
   }
 }
 
+/**
+ * Unified World Engine V2 subsystem preset specification:
+ *  - Low:          DPR cap 1.0, shadow 1024, Ring 0+1 (3 km), 4,000 grass, foliage 0.55, buildings LOD 0 only
+ *  - Medium:       DPR cap 1.5, shadow 1024, Ring 0+1+2 (9 km), 9,000 grass, foliage 0.80, buildings LOD 0+1
+ *  - High / Ultra: DPR cap 2.0, shadow 2048, Ring 0+1+2 (15 km), 16,000 grass, foliage 1.00, buildings LOD 0+1
+ */
+export interface WorldEngineV2PresetConfig {
+  readonly tier: GraphicsPresetTier;
+  readonly maxPixelRatio: number;
+  readonly shadowsEnabled: boolean;
+  readonly shadowMapSize: number;
+  readonly vistaKm: number;
+  readonly ring2Enabled: boolean;
+  readonly grassTuftCount: number;
+  readonly foliageDensityScale: number;
+  readonly buildingsMaxLod: 0 | 1;
+}
+
+export const WORLD_ENGINE_V2_PRESETS: Readonly<Record<GraphicsPresetTier, WorldEngineV2PresetConfig>> = {
+  low: {
+    tier: 'low',
+    maxPixelRatio: 1.0,
+    shadowsEnabled: true,
+    shadowMapSize: 1024,
+    vistaKm: 3,
+    ring2Enabled: false,
+    grassTuftCount: 4000,
+    foliageDensityScale: 0.55,
+    buildingsMaxLod: 0,
+  },
+  medium: {
+    tier: 'medium',
+    maxPixelRatio: 1.5,
+    shadowsEnabled: true,
+    shadowMapSize: 1024,
+    vistaKm: 9,
+    ring2Enabled: true,
+    grassTuftCount: 9000,
+    foliageDensityScale: 0.8,
+    buildingsMaxLod: 1,
+  },
+  high: {
+    tier: 'high',
+    maxPixelRatio: 2.0,
+    shadowsEnabled: true,
+    shadowMapSize: 2048,
+    vistaKm: 15,
+    ring2Enabled: true,
+    grassTuftCount: 16000,
+    foliageDensityScale: 1.0,
+    buildingsMaxLod: 1,
+  },
+  ultra: {
+    tier: 'ultra',
+    maxPixelRatio: 2.0,
+    shadowsEnabled: true,
+    shadowMapSize: 2048,
+    vistaKm: 15,
+    ring2Enabled: true,
+    grassTuftCount: 16000,
+    foliageDensityScale: 1.0,
+    buildingsMaxLod: 1,
+  },
+};
+
+export function getWorldEngineV2PresetConfig(
+  tier: GraphicsPresetTier
+): WorldEngineV2PresetConfig {
+  return WORLD_ENGINE_V2_PRESETS[tier] ?? WORLD_ENGINE_V2_PRESETS.high;
+}
+
+export function computeV2PresetPixelRatio(
+  tier: GraphicsPresetTier,
+  devicePixelRatio: number
+): number {
+  const safeDpr =
+    typeof devicePixelRatio === 'number' &&
+    Number.isFinite(devicePixelRatio) &&
+    devicePixelRatio > 0
+      ? devicePixelRatio
+      : 1;
+  return Math.min(safeDpr, getWorldEngineV2PresetConfig(tier).maxPixelRatio);
+}
+
+

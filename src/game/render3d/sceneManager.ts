@@ -81,7 +81,9 @@ import { PaceCarRenderer3D } from './paceCar3d.ts';
 import { DustPlumeSystem3D } from './dustPlumeSystem3d.ts';
 import {
   computePresetPixelRatio,
+  computeV2PresetPixelRatio,
   getGraphicsPresetConfig,
+  getWorldEngineV2PresetConfig,
   loadGraphicsPresetPreference,
   loadWorldEngineV2Preference,
   normalizeGraphicsPresetTier,
@@ -89,7 +91,7 @@ import {
 } from './graphicsPresets.ts';
 import { TerrainWorkerClient } from '../../world/terrainWorkerClient.ts';
 import { BIOME_PALETTES, selectBiomePalette, type BiomePalette } from '../../world/BiomeAtlas.ts';
-import { AtmosphereSystem } from '../../world/AtmosphereSystem.ts';
+import { AtmosphereSystem, V2_SHADOW_FRUSTUM_HALF_EXTENT_M } from '../../world/AtmosphereSystem.ts';
 import { TerrainChunkManager } from '../../world/TerrainChunkManager.ts';
 import { FarHorizonLayer } from '../../world/FarHorizonLayer.ts';
 import { FoliageScatter } from '../../world/FoliageScatter.ts';
@@ -190,6 +192,20 @@ export interface Scene3DProfilerSnapshot {
   pass4bCapHits: number;
   maxLatJumpM: number;
   maxLongJumpM: number;
+  worldEngineV2: boolean;
+  v2Lod0Chunks: number;
+  v2Lod1Chunks: number;
+  v2Lod2Chunks: number;
+  v2QueuedChunks: number;
+  v2InFlightChunks: number;
+  v2TotalBuilt: number;
+  v2TotalEvicted: number;
+  v2TownChunks: number;
+  v2BuildingCount: number;
+  v2FoliageDrawCalls: number;
+  v2FoliageInstances: number;
+  v2GrassDrawCalls: number;
+  v2GrassTufts: number;
 }
 
 const HELICOPTER_FOG_SCALE = 1.15;
@@ -807,7 +823,12 @@ export class ThreeSceneRenderer {
     const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
     const pixelRatio = this.renderer
       ? this.renderer.getPixelRatio()
-      : computePresetPixelRatio(this.graphicsPreset, rawDpr);
+      : this.worldEngineV2
+        ? computeV2PresetPixelRatio(this.graphicsPreset, rawDpr)
+        : computePresetPixelRatio(this.graphicsPreset, rawDpr);
+    const v2Chunks = this.worldEngineV2 ? this.v2ChunkManager?.getStats() ?? null : null;
+    const v2Foliage = this.worldEngineV2 ? this.v2Foliage?.getStats() ?? null : null;
+    const v2Grass = this.worldEngineV2 ? this.v2GrassRing?.getStats() ?? null : null;
     return {
       fps,
       avgFrameMs,
@@ -830,6 +851,20 @@ export class ThreeSceneRenderer {
       pass4bCapHits: this.profPass4bCapHits,
       maxLatJumpM: this.profMaxLatJumpM,
       maxLongJumpM: this.profMaxLongJumpM,
+      worldEngineV2: this.worldEngineV2,
+      v2Lod0Chunks: v2Chunks?.lod0Count ?? 0,
+      v2Lod1Chunks: v2Chunks?.lod1Count ?? 0,
+      v2Lod2Chunks: v2Chunks?.lod2Count ?? 0,
+      v2QueuedChunks: v2Chunks?.queuedCount ?? 0,
+      v2InFlightChunks: v2Chunks?.inFlightCount ?? 0,
+      v2TotalBuilt: v2Chunks?.totalBuilt ?? 0,
+      v2TotalEvicted: v2Chunks?.totalEvicted ?? 0,
+      v2TownChunks: v2Chunks?.townChunks ?? 0,
+      v2BuildingCount: v2Chunks?.buildingCount ?? 0,
+      v2FoliageDrawCalls: v2Foliage?.drawCalls ?? 0,
+      v2FoliageInstances: v2Foliage?.totalInstances ?? 0,
+      v2GrassDrawCalls: v2Grass?.drawCalls ?? 0,
+      v2GrassTufts: v2Grass?.tuftCount ?? 0,
     };
   }
 
@@ -1050,11 +1085,22 @@ export class ThreeSceneRenderer {
       this.worldEngineV2Client = null;
       this.lastV2SmokeCourseId = null;
       this.applyPresetSettings();
-      this.refreshCameraPreviewIfPaused();
+      if (!this.terrainReady && this.activeCourse) {
+        const course = this.activeCourse;
+        this.activeCourseId = '';
+        this.setCourse(course, course.theme);
+      } else {
+        this.refreshCameraPreviewIfPaused();
+      }
       return;
     }
     this.lastV2SmokeCourseId = null;
+    if (this.courseMeshes) {
+      this.courseMeshes.groundMesh.visible = false;
+      this.scene.remove(this.courseMeshes.groundMesh);
+    }
     this.enableWorldEngineV2Subsystems();
+    this.applyPresetSettings();
     this.syncV2CourseIfReady();
     this.refreshCameraPreviewIfPaused();
   }
@@ -1256,6 +1302,13 @@ export class ThreeSceneRenderer {
       wu.uSunDir.value.copy(sunDir);
       wu.uSunColor.value.copy(sunColor);
       wu.uHazeParams.value.set(params.hazeDensity, this.valleyBaseY, 260.0, 0.95);
+
+      const townU = this.v2ChunkManager.townUniforms;
+      townU.uHazeColor.value.copy(hazeColor);
+      townU.uSunDir.value.copy(sunDir);
+      townU.uSunColor.value.copy(sunColor);
+      townU.uHazeAndBiome.value.set(params.hazeDensity, this.valleyBaseY, 260.0, aridity);
+      townU.uAtmoStyle.value.set(params.mieStrength, 0.95, params.wetness01, 0.0);
     }
 
     if (this.v2Foliage) {
@@ -1357,9 +1410,13 @@ export class ThreeSceneRenderer {
       }
     }
     this.scene.add(this.courseMeshes.root);
-    // Keep fallback biome ground plane visible ONLY during the brief initial async DEM build
-    this.courseMeshes.groundMesh.visible = true;
-    this.scene.add(this.courseMeshes.groundMesh);
+    // Keep fallback biome ground plane visible ONLY during V1's brief initial async DEM build
+    if (!this.worldEngineV2) {
+      this.courseMeshes.groundMesh.visible = true;
+      this.scene.add(this.courseMeshes.groundMesh);
+    } else {
+      this.courseMeshes.groundMesh.visible = false;
+    }
 
     this.activeCourse = course;
     this.activeCourseId = course.id;
@@ -1378,13 +1435,6 @@ export class ThreeSceneRenderer {
     this.applyPresetSettings();
     this.launchLiveWeatherFetch(spline);
 
-    // Launch race-guarded async two-tier Terrain3D build (sync-fast for cached or synthetic courses)
-    const buildToken = ++this.terrainBuildToken;
-    const nextTerrain = new Terrain3D();
-    nextTerrain.setGraphicsPreset(this.graphicsPreset);
-    const isCancelled = () => this.disposed || this.terrainBuildToken !== buildToken;
-    const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
-
     spline.sampleRoadFrame(0, 0, this.tmpFrameA);
     this.tmpInitCamPos.set(
       this.tmpFrameA.position.x,
@@ -1394,9 +1444,6 @@ export class ThreeSceneRenderer {
     this.valleyBaseY = this.tmpFrameA.position.y - 45;
     this.hasInitValleyBaseY = false;
     this.applyResolvedAtmosphere();
-    if (this.worldEngineV2) {
-      this.syncV2CourseIfReady();
-    }
     this.courseMeshes.updateVisibility(
       this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos,
       this.computeRoadCullDistM(),
@@ -1408,6 +1455,20 @@ export class ThreeSceneRenderer {
     this.roadCullFrameCounter = 0;
     this.lastRoadCullCamX = Number.NaN;
     this.lastRoadCullPropDistM = -1;
+
+    if (this.worldEngineV2) {
+      // Cancel any in-flight V1 terrain build and run exclusively on World Engine V2 workers
+      ++this.terrainBuildToken;
+      this.syncV2CourseIfReady();
+      return;
+    }
+
+    // Launch race-guarded async two-tier Terrain3D build (sync-fast for cached or synthetic courses)
+    const buildToken = ++this.terrainBuildToken;
+    const nextTerrain = new Terrain3D();
+    nextTerrain.setGraphicsPreset(this.graphicsPreset);
+    const isCancelled = () => this.disposed || this.terrainBuildToken !== buildToken;
+    const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
 
     const immediateClimate = getImmediateRouteClimateProfile(course, theme ?? course.theme);
 
@@ -2250,10 +2311,18 @@ export class ThreeSceneRenderer {
 
   private publishV2MetricsHook(): void {
     if (typeof window === 'undefined' || !this.renderer) return;
+    const v2Cfg = getWorldEngineV2PresetConfig(this.graphicsPreset);
     (window as unknown as Record<string, unknown>).__cpV2Metrics = {
       worldEngineV2: this.worldEngineV2,
+      preset: this.graphicsPreset,
+      pixelRatio: this.renderer.getPixelRatio(),
+      shadowMapSize: v2Cfg.shadowMapSize,
       renderCalls: this.renderer.info.render.calls,
       renderTriangles: this.renderer.info.render.triangles,
+      memory: {
+        textures: this.renderer.info.memory.textures,
+        geometries: this.renderer.info.memory.geometries,
+      },
       chunks: this.v2ChunkManager?.getStats() ?? null,
       foliage: this.v2Foliage?.getStats() ?? null,
       grass: this.v2GrassRing?.getStats() ?? null,
@@ -2396,12 +2465,17 @@ export class ThreeSceneRenderer {
 
   private applyShadowQualitySettings(): void {
     const cfg = getGraphicsPresetConfig(this.graphicsPreset);
-    const shadowsEnabled = cfg.shadowsEnabled;
+    const v2Cfg = getWorldEngineV2PresetConfig(this.graphicsPreset);
+    const shadowsEnabled = this.worldEngineV2
+      ? !this.isSoftwareGl && v2Cfg.shadowsEnabled
+      : cfg.shadowsEnabled;
     this.sunLight.castShadow = shadowsEnabled;
 
     if (shadowsEnabled) {
-      const mapSize = cfg.shadowMapSize;
-      const halfExtent = cfg.shadowFrustumHalfExtentM;
+      const mapSize = this.worldEngineV2 ? v2Cfg.shadowMapSize : cfg.shadowMapSize;
+      const halfExtent = this.worldEngineV2
+        ? V2_SHADOW_FRUSTUM_HALF_EXTENT_M
+        : cfg.shadowFrustumHalfExtentM;
       if (this.lastShadowMapSize !== mapSize) {
         this.sunLight.shadow.map?.dispose();
         this.sunLight.shadow.map = null;
@@ -2415,7 +2489,7 @@ export class ThreeSceneRenderer {
         cam.top = halfExtent;
         cam.bottom = -halfExtent;
         cam.near = 10;
-        cam.far = 260;
+        cam.far = this.worldEngineV2 ? 360 : 260;
         cam.updateProjectionMatrix();
         this.lastShadowHalfExtent = halfExtent;
       }
@@ -2456,7 +2530,8 @@ export class ThreeSceneRenderer {
       this.v2Atmosphere.updateFollowShadow(
         this.sunLight,
         this.tmpV2ShadowFocus,
-        this.graphicsPreset
+        this.graphicsPreset,
+        this.isSoftwareGl
       );
       return;
     }
@@ -2617,7 +2692,9 @@ export class ThreeSceneRenderer {
       this.renderer.setPixelRatio(0.5);
       this.renderer.setSize(this.cssWidth, this.cssHeight, false);
     } else {
-      const webglDpr = computePresetPixelRatio(this.graphicsPreset, rawDpr);
+      const webglDpr = this.worldEngineV2
+        ? computeV2PresetPixelRatio(this.graphicsPreset, rawDpr)
+        : computePresetPixelRatio(this.graphicsPreset, rawDpr);
       this.renderer.setPixelRatio(webglDpr);
       this.renderer.setSize(this.cssWidth, this.cssHeight, false);
     }

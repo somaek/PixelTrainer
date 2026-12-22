@@ -830,8 +830,9 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
     request.roadSegments
   );
 
-  // Extract buildings (LOD 0 & LOD 1 only)
-  const rawBuildings = extractBuildingsFromMvt(decodedMvts, request);
+  // Extract buildings (gated by graphics preset: Low = LOD 0 only, Med/High/Ultra = LOD 0+1)
+  const wantBuildings = request.includeBuildings ?? (request.lod === 0 || request.lod === 1);
+  const rawBuildings = wantBuildings ? extractBuildingsFromMvt(decodedMvts, request) : [];
 
   const payload = buildTerrainChunkPayload({
     request,

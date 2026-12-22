@@ -16,6 +16,7 @@
  */
 
 import { scatterChunkFoliage } from './foliageScatterBuilder.ts';
+import { buildChunkTownMesh } from './TownBuilder.ts';
 import {
   CHUNK_SKIRT_DEPTH_METERS,
   CONTROL_TEXTURE_SIZE,
@@ -770,9 +771,10 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     }
   }
 
-  // Step 6: Ground extracted buildings (LOD 0 & LOD 1 only) onto the final terrain heightfield
+  // Step 6: Ground extracted buildings & build single-draw-call merged pitched-roof town geometry
+  const includeBuildings = request.includeBuildings ?? (request.lod === 0 || request.lod === 1);
   const groundedBuildings: BuildingFootprint[] = [];
-  if ((request.lod === 0 || request.lod === 1) && params.buildings && params.buildings.length > 0) {
+  if (includeBuildings && (request.lod === 0 || request.lod === 1) && params.buildings && params.buildings.length > 0) {
     for (let i = 0; i < params.buildings.length; i++) {
       const b = params.buildings[i];
       if (b.rings.length < 6 || b.ringLengths.length === 0) continue;
@@ -795,6 +797,20 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
       });
     }
   }
+
+  const townMesh =
+    includeBuildings && groundedBuildings.length > 0
+      ? buildChunkTownMesh({
+          minX: request.minX,
+          minZ: request.minZ,
+          sizeM,
+          segments,
+          padHeights,
+          controlRg,
+          buildings: groundedBuildings,
+          preferredRoofCols: request.preferredRoofCols,
+        })
+      : null;
 
   // Step 7: Deterministic ecological foliage & boulder scatter (LOD 0 & LOD 1 only)
   const foliage = scatterChunkFoliage({
@@ -829,6 +845,7 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     waterLevelY,
     buildings: groundedBuildings,
     foliage,
+    townMesh,
     stats,
   };
 }

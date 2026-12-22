@@ -14,13 +14,24 @@
 
 import * as THREE from 'three';
 import type { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
-import type { GraphicsPresetTier } from '../game/render3d/graphicsPresets.ts';
+import {
+  getWorldEngineV2PresetConfig,
+  type GraphicsPresetTier,
+} from '../game/render3d/graphicsPresets.ts';
 import type { CourseRoute } from '../game/types.ts';
 import {
   BIOME_PALETTES,
   createBiomeAtlasTexture,
   type BiomePalette,
+  type BiomePaletteId,
 } from './BiomeAtlas.ts';
+import { FacadeAtlasCache, getRegionalFacadeSpec } from './FacadeAtlas.ts';
+import {
+  applyPaletteToTownUniforms,
+  createTownAtlasMaterial,
+  createTownSharedUniforms,
+  type TownSharedUniforms,
+} from './TownMaterial.ts';
 import { getCosRefLat } from './geoProjection.ts';
 import { extractRoadSegmentsFromSpline } from './roadSegmentExtractor.ts';
 import { decodeFloat16 } from './terrainChunkBuilder.ts';
@@ -90,8 +101,8 @@ export function getStreamingRingsForPreset(tier: GraphicsPresetTier): StreamingP
     case 'ultra':
       return {
         ring0: { lod: 0, radiusM: 2000, chunkSizeM: 512, segments: 64 },
-        ring1: { lod: 1, radiusM: 6000, chunkSizeM: 1024, segments: 32 },
-        ring2: { lod: 2, radiusM: 15000, chunkSizeM: 2048, segments: 16 },
+        ring1: { lod: 1, radiusM: 6000, chunkSizeM: 2048, segments: 32 },
+        ring2: { lod: 2, radiusM: 15000, chunkSizeM: 4096, segments: 16 },
       };
   }
 }
@@ -169,7 +180,10 @@ export function computeDesiredRingChunks(
     const maxCx = Math.floor((camX + spec.radiusM) / size);
     const minCz = Math.floor((camZ - spec.radiusM) / size);
     const maxCz = Math.floor((camZ + spec.radiusM) / size);
-    const radiusPadSq = (spec.radiusM + size * 0.72) ** 2;
+    const radiusPadSq = (spec.radiusM + size * 0.48) ** 2;
+    // Avoid building coarse chunks whose entire footprint lies strictly inside the finer ring
+    const innerSkipR = r > 0 ? Math.max(0, specs[r - 1].radiusM - size * 0.65) : 0;
+    const innerSkipSq = innerSkipR * innerSkipR;
 
     for (let cz = minCz; cz <= maxCz; cz++) {
       const minZ = cz * size;
@@ -179,7 +193,9 @@ export function computeDesiredRingChunks(
         const minX = cx * size;
         const centerX = minX + size * 0.5;
         const dx = centerX - camX;
-        if (dx * dx + dz * dz > radiusPadSq) continue;
+        const distSq = dx * dx + dz * dz;
+        if (distSq > radiusPadSq) continue;
+        if (innerSkipSq > 0 && distSq < innerSkipSq) continue;
 
         const { distM, priority } = computeChunkPriorityScore(
           spec.lod,
@@ -211,39 +227,36 @@ export function computeDesiredRingChunks(
 }
 
 /**
- * Returns `true` when a coarse Ring 1 (`1024m`) or Ring 2 (`2048m`) chunk is completely
- * covered by 4 loaded finer child chunks (`2x2` power-of-2 grid alignment).
+ * Returns `true` when a coarse Ring 1 or Ring 2 chunk is completely
+ * covered by loaded finer child chunks (`childRatio x childRatio` power-of-2 grid alignment).
  */
 export function isCoarseChunkFullyCovered(
   lod: ChunkLod,
   cx: number,
   cz: number,
-  loadedKeys: ReadonlySet<string>
+  loadedKeys: ReadonlySet<string>,
+  childRatio = 2,
+  ring1ChildRatio = 2
 ): boolean {
   if (lod === 0) return false;
+  const ratio = Math.max(1, Math.round(childRatio));
   const childLod = (lod - 1) as ChunkLod;
-  const baseX = cx * 2;
-  const baseZ = cz * 2;
-  const k00 = makeRingChunkKey(childLod, baseX, baseZ);
-  const k10 = makeRingChunkKey(childLod, baseX + 1, baseZ);
-  const k01 = makeRingChunkKey(childLod, baseX, baseZ + 1);
-  const k11 = makeRingChunkKey(childLod, baseX + 1, baseZ + 1);
+  const baseX = cx * ratio;
+  const baseZ = cz * ratio;
 
-  const hasChild = (key: string, subX: number, subZ: number): boolean => {
-    if (loadedKeys.has(key)) return true;
-    // A Ring 2 quadrant is also covered if all 4 of its Ring 0 grandchildren are loaded
-    if (childLod === 1) {
-      return isCoarseChunkFullyCovered(1, subX, subZ, loadedKeys);
+  for (let dz = 0; dz < ratio; dz++) {
+    for (let dx = 0; dx < ratio; dx++) {
+      const subX = baseX + dx;
+      const subZ = baseZ + dz;
+      const key = makeRingChunkKey(childLod, subX, subZ);
+      if (loadedKeys.has(key)) continue;
+      if (childLod === 1 && isCoarseChunkFullyCovered(1, subX, subZ, loadedKeys, ring1ChildRatio, ring1ChildRatio)) {
+        continue;
+      }
+      return false;
     }
-    return false;
-  };
-
-  return (
-    hasChild(k00, baseX, baseZ) &&
-    hasChild(k10, baseX + 1, baseZ) &&
-    hasChild(k01, baseX, baseZ + 1) &&
-    hasChild(k11, baseX + 1, baseZ + 1)
-  );
+  }
+  return true;
 }
 
 /**
@@ -287,6 +300,9 @@ export interface LoadedTerrainChunk {
   readonly heightMapTexture: THREE.DataTexture | null;
   readonly waterLevelY: number | null;
   readonly water: ChunkWaterHandle | null;
+  readonly townMesh: THREE.Mesh | null;
+  readonly townGeometry: THREE.BufferGeometry | null;
+  readonly buildingCount: number;
   readonly buildings: BuildingFootprint[];
   readonly foliage: ChunkFoliageBuffers;
 }
@@ -297,6 +313,8 @@ export interface TerrainChunkManagerStats {
   lod1Count: number;
   lod2Count: number;
   waterChunks: number;
+  townChunks: number;
+  buildingCount: number;
   queuedCount: number;
   inFlightCount: number;
   totalBuilt: number;
@@ -371,7 +389,10 @@ export class TerrainChunkManager {
   public readonly biomeAtlas: THREE.DataArrayTexture;
   public readonly terrainUniforms: TerrainSharedUniforms;
   public readonly waterUniforms: WaterSharedUniforms;
+  public readonly townUniforms: TownSharedUniforms;
 
+  private readonly facadeAtlasCache: FacadeAtlasCache;
+  private readonly townMaterial: THREE.MeshStandardMaterial;
   private readonly sharedWaterGeometry: THREE.BufferGeometry;
   private readonly chunks = new Map<string, LoadedTerrainChunk>();
   private readonly loadedKeys = new Set<string>();
@@ -392,6 +413,7 @@ export class TerrainChunkManager {
 
   private presetTier: GraphicsPresetTier;
   private rings: StreamingPresetRings;
+  private activeBiomeId: BiomePaletteId;
   private biomeAridity: number;
   private generation = 1;
   private nextRequestId = 1;
@@ -433,20 +455,35 @@ export class TerrainChunkManager {
     const maxAniso = Math.max(1, options.maxAnisotropy ?? 4);
     this.biomeAtlas = createBiomeAtlasTexture(maxAniso);
     const palette = options.initialPalette ?? BIOME_PALETTES.alps_alpine;
+    this.activeBiomeId = palette.id;
     this.biomeAridity = palette.aridity;
     this.terrainUniforms = createTerrainSharedUniforms(this.biomeAtlas, palette);
     this.waterUniforms = createWaterSharedUniforms();
+    this.townUniforms = createTownSharedUniforms(palette);
+    this.facadeAtlasCache = new FacadeAtlasCache(maxAniso);
+    this.townMaterial = createTownAtlasMaterial(
+      this.facadeAtlasCache.getTexture(palette.id),
+      this.townUniforms
+    );
     this.sharedWaterGeometry = createSharedWaterPlaneGeometry(8);
   }
 
   public setPalette(palette: BiomePalette): void {
+    this.activeBiomeId = palette.id;
     this.biomeAridity = palette.aridity;
     applyPaletteToTerrainUniforms(this.terrainUniforms, palette);
+    applyPaletteToTownUniforms(this.townUniforms, palette);
+    const nextAtlas = this.facadeAtlasCache.getTexture(palette.id);
+    if (this.townMaterial.map !== nextAtlas) {
+      this.townMaterial.map = nextAtlas;
+      this.townMaterial.needsUpdate = true;
+    }
   }
 
   public setMaxAnisotropy(maxAnisotropy: number): void {
     this.biomeAtlas.anisotropy = Math.max(1, Math.min(16, Math.floor(maxAnisotropy)));
     this.biomeAtlas.needsUpdate = true;
+    this.facadeAtlasCache.setMaxAnisotropy(maxAnisotropy);
   }
 
   public setMaxWorkers(count: number): void {
@@ -576,16 +613,32 @@ export class TerrainChunkManager {
     return null;
   }
 
+  private getChildRatioForLod(lod: ChunkLod): number {
+    if (lod === 1) {
+      return Math.max(1, Math.round(this.rings.ring1.chunkSizeM / this.rings.ring0.chunkSizeM));
+    }
+    if (lod === 2 && this.rings.ring2) {
+      return Math.max(1, Math.round(this.rings.ring2.chunkSizeM / this.rings.ring1.chunkSizeM));
+    }
+    return 2;
+  }
+
   public getStats(): TerrainChunkManagerStats {
     let lod0Count = 0;
     let lod1Count = 0;
     let lod2Count = 0;
     let waterChunks = 0;
+    let townChunks = 0;
+    let buildingCount = 0;
     for (const chunk of this.chunks.values()) {
       if (chunk.lod === 0) lod0Count++;
       else if (chunk.lod === 1) lod1Count++;
       else lod2Count++;
       if (chunk.water) waterChunks++;
+      if (chunk.townMesh) {
+        townChunks++;
+        buildingCount += chunk.buildingCount;
+      }
     }
     return {
       activeChunks: this.chunks.size,
@@ -593,6 +646,8 @@ export class TerrainChunkManager {
       lod1Count,
       lod2Count,
       waterChunks,
+      townChunks,
+      buildingCount,
       queuedCount: this.queue.length,
       inFlightCount: this.inFlightKeys.size,
       totalBuilt: this.totalBuilt,
@@ -647,7 +702,17 @@ export class TerrainChunkManager {
     for (let i = 0; i < desired.length; i++) {
       const c = desired[i];
       if (this.chunks.has(c.key) || this.inFlightKeys.has(c.key)) continue;
-      if (c.lod > 0 && isCoarseChunkFullyCovered(c.lod, c.cx, c.cz, this.loadedKeys)) {
+      if (
+        c.lod > 0 &&
+        isCoarseChunkFullyCovered(
+          c.lod,
+          c.cx,
+          c.cz,
+          this.loadedKeys,
+          this.getChildRatioForLod(c.lod),
+          this.getChildRatioForLod(1)
+        )
+      ) {
         continue;
       }
       nextQueue.push({
@@ -723,7 +788,16 @@ export class TerrainChunkManager {
         const job = this.queue.shift()!;
         if (job.generation !== this.generation) continue;
         if (this.chunks.has(job.key) || this.inFlightKeys.has(job.key)) continue;
-        if (job.lod > 0 && isCoarseChunkFullyCovered(job.lod, job.cx, job.cz, this.loadedKeys)) {
+        if (
+          job.lod > 0 &&
+          isCoarseChunkFullyCovered(
+            job.lod,
+            job.cx,
+            job.cz,
+            this.loadedKeys,
+            this.getChildRatioForLod(job.lod)
+          )
+        ) {
           continue;
         }
 
@@ -737,6 +811,8 @@ export class TerrainChunkManager {
         );
 
         const foliageCaps = getFoliagePresetCapacities(this.presetTier);
+        const v2PresetCfg = getWorldEngineV2PresetConfig(this.presetTier);
+        const facadeSpec = getRegionalFacadeSpec(this.activeBiomeId);
         const request: ChunkRequest = {
           requestId,
           chunkKey: job.key,
@@ -753,6 +829,8 @@ export class TerrainChunkManager {
           roadSegments,
           biomeAridity: this.biomeAridity,
           densityScale: foliageCaps.densityScale,
+          includeBuildings: job.lod <= v2PresetCfg.buildingsMaxLod,
+          preferredRoofCols: facadeSpec.preferredRoofCols,
           offlineOnly: !this.hasRealGeo,
         };
 
@@ -881,8 +959,9 @@ export class TerrainChunkManager {
     mesh.receiveShadow = lod === 0;
     mesh.frustumCulled = true;
 
+    // Planar Fresnel water on LOD 0 near field; LOD 1 & LOD 2 water shades inside TerrainMaterial (0 extra draw calls)
     let water: ChunkWaterHandle | null = null;
-    if (payload.waterLevelY !== null && Number.isFinite(payload.waterLevelY)) {
+    if (lod === 0 && payload.waterLevelY !== null && Number.isFinite(payload.waterLevelY)) {
       water = createChunkWaterMesh(
         this.sharedWaterGeometry,
         this.waterUniforms,
@@ -893,6 +972,29 @@ export class TerrainChunkManager {
         payload.waterLevelY
       );
       this.root.add(water.mesh);
+    }
+
+    // Single-draw-call merged pitched-roof town mesh built in the worker
+    let townGeometry: THREE.BufferGeometry | null = null;
+    let townMesh: THREE.Mesh | null = null;
+    const buildingCount = payload.townMesh ? payload.townMesh.buildingCount : 0;
+    if (payload.townMesh && payload.townMesh.indices.length > 0 && buildingCount > 0) {
+      townGeometry = new THREE.BufferGeometry();
+      townGeometry.setAttribute('position', new THREE.BufferAttribute(payload.townMesh.positions, 3));
+      townGeometry.setAttribute('normal', new THREE.BufferAttribute(payload.townMesh.normals, 3));
+      townGeometry.setAttribute('uv', new THREE.BufferAttribute(payload.townMesh.uvs, 2));
+      townGeometry.setAttribute('color', new THREE.BufferAttribute(payload.townMesh.colors, 3));
+      townGeometry.setAttribute('aAtlasCell', new THREE.BufferAttribute(payload.townMesh.atlasCells, 2));
+      townGeometry.setIndex(new THREE.BufferAttribute(payload.townMesh.indices, 1));
+      townGeometry.computeBoundingBox();
+      townGeometry.computeBoundingSphere();
+
+      townMesh = new THREE.Mesh(townGeometry, this.townMaterial);
+      townMesh.name = `v2-town-${key}`;
+      townMesh.castShadow = lod === 0;
+      townMesh.receiveShadow = lod === 0;
+      townMesh.frustumCulled = true;
+      this.root.add(townMesh);
     }
 
     this.root.add(mesh);
@@ -915,6 +1017,9 @@ export class TerrainChunkManager {
       heightMapTexture,
       waterLevelY: payload.waterLevelY,
       water,
+      townMesh,
+      townGeometry,
+      buildingCount,
       buildings: payload.buildings,
       foliage: payload.foliage,
     };
@@ -931,15 +1036,41 @@ export class TerrainChunkManager {
    * so coarse and fine rings never overlap or double-draw.
    */
   private updateCoarseOverlapVisibility(): void {
+    const hasCam = Number.isFinite(this.lastStreamCamX) && Number.isFinite(this.lastStreamCamZ);
+    const ring1Ratio = this.getChildRatioForLod(1);
+    const townLod1VisibleRadiusM = this.presetTier === 'medium' ? 2400 : 2800;
+    const townLod1VisibleRadiusSq = townLod1VisibleRadiusM * townLod1VisibleRadiusM;
+    // Planar Fresnel water renders on near LOD 0 chunks; beyond 780m TerrainMaterial shades ocean/rivers
+    const planarWaterRadiusSq = 780 * 780;
+
     for (const chunk of this.chunks.values()) {
       const covered =
         chunk.lod > 0 &&
-        isCoarseChunkFullyCovered(chunk.lod, chunk.cx, chunk.cz, this.loadedKeys);
+        isCoarseChunkFullyCovered(
+          chunk.lod,
+          chunk.cx,
+          chunk.cz,
+          this.loadedKeys,
+          this.getChildRatioForLod(chunk.lod),
+          ring1Ratio
+        );
       const nextVisible = !covered;
       const changed = chunk.mesh.visible !== nextVisible;
       chunk.mesh.visible = nextVisible;
+
+      let distSq = 0;
+      if (hasCam && (chunk.water || (chunk.townMesh && chunk.lod > 0))) {
+        const dx = chunk.minX + chunk.sizeM * 0.5 - this.lastStreamCamX;
+        const dz = chunk.minZ + chunk.sizeM * 0.5 - this.lastStreamCamZ;
+        distSq = dx * dx + dz * dz;
+      }
+
       if (chunk.water) {
-        chunk.water.mesh.visible = nextVisible;
+        chunk.water.mesh.visible = nextVisible && (!hasCam || distSq <= planarWaterRadiusSq);
+      }
+      if (chunk.townMesh) {
+        chunk.townMesh.visible =
+          nextVisible && (chunk.lod === 0 || !hasCam || distSq <= townLod1VisibleRadiusSq);
       }
       if (changed) {
         this.onChunkVisibilityChanged?.(chunk.key, chunk.lod, nextVisible);
@@ -959,6 +1090,10 @@ export class TerrainChunkManager {
       this.root.remove(chunk.water.mesh);
       chunk.water.dispose();
     }
+    if (chunk.townMesh) {
+      this.root.remove(chunk.townMesh);
+    }
+    chunk.townGeometry?.dispose();
     chunk.geometry.dispose();
     chunk.splatTexture.dispose();
     chunk.controlTexture.dispose();
@@ -990,6 +1125,8 @@ export class TerrainChunkManager {
     this.workers.length = 0;
 
     this.sharedWaterGeometry.dispose();
+    this.townMaterial.dispose();
+    this.facadeAtlasCache.dispose();
     this.biomeAtlas.dispose();
   }
 }

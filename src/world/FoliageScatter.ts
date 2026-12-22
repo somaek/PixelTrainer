@@ -188,7 +188,7 @@ export function getFoliagePresetCapacities(tier: GraphicsPresetTier): FoliagePre
   switch (tier) {
     case 'low':
       return {
-        densityScale: 0.42,
+        densityScale: 0.55,
         broadleafMax: 4000,
         coniferMax: 4000,
         shrubMax: 3500,
@@ -198,7 +198,7 @@ export function getFoliagePresetCapacities(tier: GraphicsPresetTier): FoliagePre
       };
     case 'medium':
       return {
-        densityScale: 0.72,
+        densityScale: 0.8,
         broadleafMax: 8500,
         coniferMax: 8500,
         shrubMax: 7500,
@@ -218,7 +218,7 @@ export function getFoliagePresetCapacities(tier: GraphicsPresetTier): FoliagePre
       };
     case 'ultra':
       return {
-        densityScale: 1.15,
+        densityScale: 1.0,
         broadleafMax: 18000,
         coniferMax: 18000,
         shrubMax: 15000,

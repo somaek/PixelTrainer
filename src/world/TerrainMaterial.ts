@@ -268,6 +268,15 @@ float v2ComputedRoughness = 0.88;
   baseAlbedo *= mix(1.0, 0.56, shoreWet);
   baseRough = mix(baseRough, 0.28, clamp(totalWet, 0.0, 1.0));
 
+  // Mid/far water (> 480-740 m) shades directly in terrain shader (0 extra draw calls)
+  float farWaterMask = smoothstep(0.08, 0.35, waterMask) * smoothstep(480.0, 740.0, camDist);
+  if (farWaterMask > 0.001) {
+    float seaDepthMix = smoothstep(0.16, 0.78, waterMask);
+    vec3 distantSea = mix(vec3(0.08, 0.30, 0.36), vec3(0.03, 0.14, 0.24), seaDepthMix);
+    baseAlbedo = mix(baseAlbedo, distantSea, farWaterMask);
+    baseRough = mix(baseRough, 0.08, farWaterMask);
+  }
+
   diffuseColor.rgb = baseAlbedo;
   v2ComputedRoughness = baseRough;
 }
