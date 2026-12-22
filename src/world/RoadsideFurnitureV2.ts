@@ -38,10 +38,14 @@ export type TerrainHeightSampler = (worldX: number, worldZ: number) => number | 
 export const GUARDRAIL_SAMPLE_STEP_M = 2.0;
 export const GUARDRAIL_CURVE_STEP_M = 1.2;
 export const GUARDRAIL_CURVE_THRESHOLD_RAD_PER_M = 0.012;
-export const GUARDRAIL_DROP_OFF_M = 2.2;
-export const GUARDRAIL_DROP_SAMPLE_OFFSET_M = 7.0;
-export const GUARDRAIL_GAP_BRIDGE_M = 14.0;
-export const GUARDRAIL_MIN_RUN_LENGTH_M = 10.0;
+export const GUARDRAIL_DROP_OFF_NEAR_M = 4.8;
+export const GUARDRAIL_DROP_SAMPLE_NEAR_M = 8.0;
+export const GUARDRAIL_DROP_OFF_FAR_M = 8.5;
+export const GUARDRAIL_DROP_SAMPLE_FAR_M = 14.0;
+export const GUARDRAIL_WALL_MIN_DROP_M = 4.0;
+export const GUARDRAIL_GAP_BRIDGE_M = 16.0;
+export const GUARDRAIL_GAP_MIN_DROP_M = 3.5;
+export const GUARDRAIL_MIN_RUN_LENGTH_M = 24.0;
 export const GUARDRAIL_POST_SPACING_M = 4.0;
 export const GUARDRAIL_OFFSET_FROM_EDGE_M = 0.42;
 export const GUARDRAIL_WALL_INSET_M = 0.08;
@@ -302,33 +306,55 @@ export function detectGuardrailRuns(
       const isBridge =
         isInsideStructureSpan(course, distM, 'bridge') || lift > 0.35;
 
-      let trigger = hasWall || isBridge;
+      let trigger = isBridge;
 
-      if (!trigger && allowDropOffTrigger) {
+      // Sample lateral terrain drops at 8 m and 14 m outside halfWidth
+      let drop8: number | null = null;
+      let drop14: number | null = null;
+      let maxDrop = -Infinity;
+
+      if (!trigger && (allowDropOffTrigger || hasWall)) {
         spline.sampleRoadFrame(distM, 0, frame);
         sampleRoadProfileAtDistance(distM, course, profile);
         const roadY = frame.position.y + ROAD_SURFACE_ELEV_M + lift;
 
-        let terrainY: number | null = null;
         if (terrainHeightSampler) {
-          const sampleOut = profile.halfWidthM + GUARDRAIL_DROP_SAMPLE_OFFSET_M;
-          const sx = frame.position.x + frame.right.x * side * sampleOut;
-          const sz = frame.position.z + frame.right.z * side * sampleOut;
-          terrainY = terrainHeightSampler(sx, sz);
+          const nearOut = profile.halfWidthM + GUARDRAIL_DROP_SAMPLE_NEAR_M;
+          const nx = frame.position.x + frame.right.x * side * nearOut;
+          const nz = frame.position.z + frame.right.z * side * nearOut;
+          const y8 = terrainHeightSampler(nx, nz);
+          if (y8 !== null && Number.isFinite(y8)) {
+            drop8 = roadY - y8;
+            if (drop8 > maxDrop) maxDrop = drop8;
+          }
+
+          const farOut = profile.halfWidthM + GUARDRAIL_DROP_SAMPLE_FAR_M;
+          const fx = frame.position.x + frame.right.x * side * farOut;
+          const fz = frame.position.z + frame.right.z * side * farOut;
+          const y14 = terrainHeightSampler(fx, fz);
+          if (y14 !== null && Number.isFinite(y14)) {
+            drop14 = roadY - y14;
+            if (drop14 > maxDrop) maxDrop = drop14;
+          }
         }
 
-        if (terrainY !== null && Number.isFinite(terrainY)) {
-          if (roadY - terrainY > GUARDRAIL_DROP_OFF_M) {
-            trigger = true;
-          }
-        } else if (spline.sampleSwitchbackSideAtDistance) {
+        if (!Number.isFinite(maxDrop) && spline.sampleSwitchbackSideAtDistance) {
           spline.sampleSwitchbackSideAtDistance(distM, side, switchback);
-          if (
-            Number.isFinite(switchback.lowerRoadY) &&
-            roadY - switchback.lowerRoadY > GUARDRAIL_DROP_OFF_M
-          ) {
-            trigger = true;
+          if (Number.isFinite(switchback.lowerRoadY)) {
+            const lowerDrop = roadY - switchback.lowerRoadY;
+            drop8 = lowerDrop;
+            maxDrop = lowerDrop;
           }
+        }
+
+        if (hasWall && maxDrop > GUARDRAIL_WALL_MIN_DROP_M) {
+          trigger = true;
+        } else if (
+          allowDropOffTrigger &&
+          ((drop8 !== null && drop8 > GUARDRAIL_DROP_OFF_NEAR_M) ||
+            (drop14 !== null && drop14 > GUARDRAIL_DROP_OFF_FAR_M))
+        ) {
+          trigger = true;
         }
       }
 
@@ -380,7 +406,39 @@ export function detectGuardrailRuns(
       });
     }
 
-    // Bridge short gaps (< 14 m) unless separated by a tunnel or junction
+    // Helper: checks whether terrain drop at `distM` stays > GUARDRAIL_GAP_MIN_DROP_M
+    const sampleGapDropOk = (distM: number): boolean => {
+      spline.sampleRoadFrame(distM, 0, frame);
+      sampleRoadProfileAtDistance(distM, course, profile);
+      const lift = spline.getCrossingSecondaryLiftAtDistance
+        ? spline.getCrossingSecondaryLiftAtDistance(distM)
+        : 0;
+      const roadY = frame.position.y + ROAD_SURFACE_ELEV_M + lift;
+      if (terrainHeightSampler) {
+        const nearOut = profile.halfWidthM + GUARDRAIL_DROP_SAMPLE_NEAR_M;
+        const y8 = terrainHeightSampler(
+          frame.position.x + frame.right.x * side * nearOut,
+          frame.position.z + frame.right.z * side * nearOut
+        );
+        const farOut = profile.halfWidthM + GUARDRAIL_DROP_SAMPLE_FAR_M;
+        const y14 = terrainHeightSampler(
+          frame.position.x + frame.right.x * side * farOut,
+          frame.position.z + frame.right.z * side * farOut
+        );
+        const d8 = y8 !== null && Number.isFinite(y8) ? roadY - y8 : -Infinity;
+        const d14 = y14 !== null && Number.isFinite(y14) ? roadY - y14 : -Infinity;
+        return Math.max(d8, d14) > GUARDRAIL_GAP_MIN_DROP_M;
+      }
+      if (spline.sampleSwitchbackSideAtDistance) {
+        spline.sampleSwitchbackSideAtDistance(distM, side, switchback);
+        if (Number.isFinite(switchback.lowerRoadY)) {
+          return roadY - switchback.lowerRoadY > GUARDRAIL_GAP_MIN_DROP_M;
+        }
+      }
+      return false;
+    };
+
+    // Bridge short gaps (< 16 m) ONLY when not blocked by tunnel/junction AND drop stays > 3.5 m
     const merged: RawRun[] = [];
     for (let i = 0; i < rawRuns.length; i++) {
       const curr = rawRuns[i];
@@ -397,6 +455,15 @@ export function detectGuardrailRuns(
             isInsideRoadJunction(spline, midM)
           ) {
             blocked = true;
+          }
+          if (!blocked && !(prev.isBridge && curr.isBridge)) {
+            const dropStaysDeep =
+              sampleGapDropOk(midM) &&
+              sampleGapDropOk(gapStart + gapM * 0.25) &&
+              sampleGapDropOk(gapStart + gapM * 0.75);
+            if (!dropStaysDeep) {
+              blocked = true;
+            }
           }
           if (!blocked) {
             prev.endIdx = curr.endIdx;

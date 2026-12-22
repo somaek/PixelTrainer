@@ -22,7 +22,7 @@
 import * as THREE from 'three';
 import type { BiomePalette } from './BiomeAtlas.ts';
 
-export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v2';
+export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v3';
 
 /**
  * Shared uniform block updated once per route/weather/frame and bound across all
@@ -237,7 +237,7 @@ float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
   // Dark cool mossy pine-needle loam under humid conifer forests
   vec3 forestFloorTint = mix(vec3(0.055, 0.115, 0.052), uForestTint, smoothstep(0.05, 0.55, aridity));
 
-  // Macro biome colors (used at far distances >= 750m so ridges never alias)
+  // Macro biome colors (gentle baseline beyond 350-600m so coarse 256x256 splat blobs never smear distant hills)
   vec3 dryGrass = mix(uGrassTint, uFarmTint * vec3(1.08, 1.0, 0.88), aridity * 0.42);
   vec3 macroAlbedo = (
     dryGrass * splat.r +
@@ -246,8 +246,22 @@ float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
     uUrbanTint * splat.a
   ) * macroTone;
 
-  // Near-field PBR detail (dual-tap < 120m, single-tap 120m..620m, macro >= 620m)
-  float farBlend = smoothstep(160.0, 620.0, camDist);
+  // Beyond 350-600m (LOD 1 & 2), blend away coarse splat patches toward clean neutral terrain + crisp uSatMap (bias 0.0)
+  float distCleanBlend = smoothstep(350.0, 600.0, camDist);
+  if (distCleanBlend > 0.001) {
+    vec3 neutralFarBase = mix(dryGrass, uRockTint * vec3(0.96, 0.98, 0.95), 0.24 + (1.0 - aridity) * 0.14);
+    vec3 farSatMod = neutralFarBase * (0.92 + (macroPatch - 0.5) * 0.16);
+    if (uHasSatMap > 0.5) {
+      float satCrisp = texture(uSatMap, vV2ChunkUv, 0.0).r;
+      // Modulate clean base strictly around neutral luma without painting coarse dark olive/brown splat blobs
+      float satContrast = clamp(0.68 + satCrisp * 0.82, 0.52, 1.28);
+      farSatMod = neutralFarBase * satContrast;
+    }
+    macroAlbedo = mix(macroAlbedo, farSatMod, distCleanBlend);
+  }
+
+  // Near-field PBR detail (dual-tap < 120m, single-tap 120m..600m, crisp far base >= 600m)
+  float farBlend = smoothstep(220.0, 600.0, camDist);
   bool useDualTap = camDist < 120.0;
   vec3 nearAlbedo = macroAlbedo;
   float nearRough = 0.86;
@@ -275,7 +289,7 @@ float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
       accRough += pTex.a * splat.b;
       accW += splat.b;
     }
-    if (splat.a > 0.01) {
+    if (splat.a > 0.45) {
       vec4 uTex = sampleBiomeLayer(worldXZ, 3.0, 0.095, useDualTap);
       urbanPavingLuma = dot(uTex.rgb, vec3(0.299, 0.587, 0.114));
       accCol += (uTex.rgb * uUrbanTint * 1.38) * splat.a;
@@ -296,14 +310,15 @@ float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
   vec3 baseAlbedo = mix(nearAlbedo, macroAlbedo, farBlend);
   float baseRough = mix(nearRough, 0.92, farBlend);
 
-  // Slope-based triplanar cliff rock on faces steeper than ~44 degrees
+  // Slope-based triplanar cliff rock on faces steeper than ~44 degrees (subtle high-freq analytic grain at range)
   float slopeRockMask = v2SlopeRockMask;
   if (slopeRockMask > 0.001) {
-    vec3 rockMacro = uRockTint * (0.85 + 0.25 * macroPatch);
+    float farRockGrain = 0.90 + 0.20 * v2ValueNoise(worldXZ * 0.085 + vec2(vV2WorldPos.y * 0.06, 4.7));
+    vec3 rockMacro = uRockTint * (0.88 + 0.16 * macroPatch) * farRockGrain;
     if (farBlend < 0.98) {
       vec4 rockSample = sampleTriplanarRock(vV2WorldPos, worldN, 0.048);
       vec3 rockDetail = rockSample.rgb * uRockTint * 1.48;
-      vec3 rockCol = mix(rockDetail, rockMacro, farBlend * 0.72);
+      vec3 rockCol = mix(rockDetail, rockMacro, farBlend * 0.82);
       baseAlbedo = mix(baseAlbedo, rockCol, slopeRockMask);
       baseRough = mix(baseRough, mix(rockSample.a, 0.88, farBlend), slopeRockMask);
     } else {
@@ -312,41 +327,39 @@ float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
     }
   }
 
-  // Context-aware, noise-warped roadside shoulders (zero synthetic green tint override)
-  float urbanShoulder = smoothstep(0.28, 0.42, splat.a);
-  float ruralGravelBand = smoothstep(0.56, 0.88, v2WarpedRoad);
+  // Context-aware, noise-warped roadside shoulders (strictly no urban cobbles outside real urban splat.a > 0.45)
+  float urbanShoulder = smoothstep(0.45, 0.62, splat.a);
+  float ruralGravelBand = smoothstep(0.84, 0.985, v2WarpedRoad);
   float urbanApronBand = smoothstep(0.30, 0.58, v2WarpedRoad);
   float shoulderWeight = mix(ruralGravelBand, urbanApronBand, urbanShoulder);
 
   if (shoulderWeight > 0.001) {
-    float underRoadShadow = smoothstep(0.76, 0.98, roadMask);
-    // Rural: warm dusty grey-tan crushed gravel / compacted earth transitioning straight into baseAlbedo
-    float pebbleFine = v2Hash21(floor(worldXZ * 14.0));
-    float pebbleMid = v2ValueNoise(worldXZ * 3.2);
-    float gravelGrain = 0.78 + pebbleMid * 0.24 + (pebbleFine - 0.5) * 0.16;
-    vec3 ruralGravelBase = mix(uVergeTint, vec3(0.47, 0.44, 0.39), 0.58);
-    // Subtle neutral warm shift so wet/teal palettes never paint green dirt on the shoulder
-    float rLuma = dot(ruralGravelBase, vec3(0.299, 0.587, 0.114));
-    ruralGravelBase = mix(ruralGravelBase, vec3(rLuma * 1.04, rLuma * 0.99, rLuma * 0.89), 0.45);
-    vec3 ruralShoulderCol = ruralGravelBase * gravelGrain * mix(1.0, 0.78, underRoadShadow);
+    float underRoadShadow = smoothstep(0.86, 0.99, roadMask);
+    // Rural / sterrato: subtle feathered dust right at the gravel lip, yielding immediately to local biome/sat color
+    float pebbleFine = v2ValueNoise(worldXZ * 5.2 + vec2(3.1, 7.7));
+    float pebbleMid = v2ValueNoise(worldXZ * 1.9 + vec2(11.4, 2.3));
+    float dustMacro = v2ValueNoise(worldXZ * 0.42 + vec2(5.9, 13.8));
+    float gravelGrain = 0.88 + (dustMacro - 0.5) * 0.12 + (pebbleMid - 0.5) * 0.14 + (pebbleFine - 0.5) * 0.10;
+    vec3 warmEarthRef = mix(baseAlbedo, uFarmTint * vec3(1.04, 0.98, 0.88), 0.25 + aridity * 0.30);
+    vec3 ruralShoulderCol = warmEarthRef * gravelGrain * mix(1.0, 0.88, underRoadShadow);
 
-    // Urban / Villages (splat.a >= 0.35): weathered grey stone curb (#8b8982-#9e9a90) + dusty cobble apron
+    // Urban / Villages (splat.a > 0.45): weathered grey stone curb + dusty cobble apron
     float curbToneMix = clamp(0.45 + v2VergeN1 * 0.7 + (pebbleMid - 0.5) * 0.35, 0.0, 1.0);
     vec3 stoneSidewalk = mix(vec3(0.26, 0.25, 0.23), vec3(0.34, 0.32, 0.28), curbToneMix);
     stoneSidewalk *= mix(0.84, 1.14, clamp(urbanPavingLuma, 0.25, 1.0));
-    // Crisp dark curb joint reveal line separating roadbed from village stone sidewalk
     float curbJoint = exp(-pow((v2WarpedRoad - 0.80) / 0.032, 2.0));
     stoneSidewalk *= mix(1.0, 0.64, curbJoint);
     stoneSidewalk *= mix(1.0, 0.82, underRoadShadow);
 
     vec3 finalShoulderCol = mix(ruralShoulderCol, stoneSidewalk, urbanShoulder);
-    float blendStrength = mix(0.82, 0.94, urbanShoulder);
+    float blendStrength = mix(0.42, 0.94, urbanShoulder);
     baseAlbedo = mix(baseAlbedo, finalShoulderCol, shoulderWeight * blendStrength);
-    baseRough = mix(baseRough, mix(0.92, 0.84, urbanShoulder), shoulderWeight);
+    baseRough = mix(baseRough, mix(0.97, 0.84, urbanShoulder), shoulderWeight);
   }
 
-  // Wet shoreline darkening & smooth specular sheen driven by controlMap.g
-  float shoreWet = smoothstep(0.02, 0.32, waterMask);
+  // Wet shoreline darkening & smooth specular sheen faded out 200-550m so distant shores stay crisp (no muddy brown bands)
+  float shoreWetDistFade = 1.0 - smoothstep(200.0, 550.0, camDist);
+  float shoreWet = smoothstep(0.02, 0.32, waterMask) * shoreWetDistFade;
   float rainWet = uAtmoStyle.z;
   float totalWet = max(shoreWet, rainWet * 0.35);
   baseAlbedo *= mix(1.0, 0.56, shoreWet);
@@ -408,20 +421,20 @@ const TERRAIN_FRAG_NORMAL_MAPS = /* glsl */ `
       accTn += sampleBiomeNormalLayer(worldXZ, 2.0, 0.036, useDualTapN) * v2Splat.b;
       accW += v2Splat.b;
     }
-    if (v2Splat.a > 0.01) {
+    if (v2Splat.a > 0.45) {
       accTn += sampleBiomeNormalLayer(worldXZ, 3.0, 0.095, useDualTapN) * v2Splat.a;
       accW += v2Splat.a;
     }
     if (accW > 0.001) {
       vec3 blendedTn = normalize(accTn / accW);
-      float bumpAmt = microFade * mix(0.92, 1.38, shoulderBumpBoost);
+      float bumpAmt = microFade * mix(0.92, 1.24, shoulderBumpBoost);
       blendedTn.xy *= bumpAmt;
       blendedTn = normalize(blendedTn);
       perturbedWorldN = normalize(T * blendedTn.x + B * blendedTn.y + geomWorldN * max(0.001, blendedTn.z));
     }
     // Zero-fetch analytic crushed-pebble micro-bump along immediate rural shoulder for raking sun relief
     if (shoulderBumpBoost > 0.01 && v2CamDist < 95.0) {
-      float pebbleFade = (1.0 - smoothstep(35.0, 95.0, v2CamDist)) * shoulderBumpBoost * (1.0 - smoothstep(0.28, 0.42, v2Splat.a));
+      float pebbleFade = (1.0 - smoothstep(35.0, 95.0, v2CamDist)) * shoulderBumpBoost * (1.0 - smoothstep(0.45, 0.62, v2Splat.a));
       float pC = v2ValueNoise(worldXZ * 6.5);
       float pX = v2ValueNoise((worldXZ + vec2(0.12, 0.0)) * 6.5);
       float pZ = v2ValueNoise((worldXZ + vec2(0.0, 0.12)) * 6.5);
@@ -437,31 +450,43 @@ const TERRAIN_FRAG_NORMAL_MAPS = /* glsl */ `
     perturbedWorldN = normalize(mix(perturbedWorldN, rockWorldN, v2SlopeRockMask * rockNormFade));
   }
 
-  // 3) Cheap 3-tap macro bare-hill relief (50 m - 4 km) from uSatMap luminance (mip bias +1.5)
-  //    or procedural ridge-noise fallback when imagery is absent (offline / LOD 2)
-  float macroDistMask = smoothstep(35.0, 90.0, v2CamDist) * (1.0 - smoothstep(2600.0, 4400.0, v2CamDist));
+  // 3) Gentle 3-tap macro bare-hill relief ONLY inside 60-350m at bias 0.0 (never positive mip bias!)
+  //    Fades completely to 0 beyond 350m so LOD 1/2 mountains rely strictly on crisp DEM analytic normals.
+  float macroDistMask = smoothstep(60.0, 120.0, v2CamDist) * (1.0 - smoothstep(240.0, 350.0, v2CamDist));
   float macroRoadWaterMask = (1.0 - smoothstep(0.32, 0.50, v2RoadMask)) * (1.0 - smoothstep(0.02, 0.05, v2WaterMask));
   float macroReliefMask = macroDistMask * macroRoadWaterMask;
-  if (macroReliefMask > 0.004) {
+  if (macroReliefMask > 0.004 && v2CamDist < 350.0) {
     vec3 macroGrad = vec3(0.0);
     float bumpStrength = 0.0;
     if (uHasSatMap > 0.5) {
       float uvStep = 1.0 / 128.0;
-      float sC = texture(uSatMap, vV2ChunkUv, 1.5).r;
-      float sX = texture(uSatMap, vV2ChunkUv + vec2(uvStep, 0.0), 1.5).r;
-      float sZ = texture(uSatMap, vV2ChunkUv + vec2(0.0, uvStep), 1.5).r;
+      float sC = texture(uSatMap, vV2ChunkUv, 0.0).r;
+      float sX = texture(uSatMap, vV2ChunkUv + vec2(uvStep, 0.0), 0.0).r;
+      float sZ = texture(uSatMap, vV2ChunkUv + vec2(0.0, uvStep), 0.0).r;
       macroGrad = vec3(sC - sX, 0.0, sC - sZ);
-      bumpStrength = 2.8 * macroReliefMask;
+      bumpStrength = 0.85 * macroReliefMask;
     } else {
       float mStep = 7.0;
       float hC = v2ValueNoise(worldXZ * 0.015) * 0.6 + v2ValueNoise(worldXZ * 0.0052 + 7.1) * 0.4;
       float hX = v2ValueNoise((worldXZ + vec2(mStep, 0.0)) * 0.015) * 0.6 + v2ValueNoise((worldXZ + vec2(mStep, 0.0)) * 0.0052 + 7.1) * 0.4;
       float hZ = v2ValueNoise((worldXZ + vec2(0.0, mStep)) * 0.015) * 0.6 + v2ValueNoise((worldXZ + vec2(0.0, mStep)) * 0.0052 + 7.1) * 0.4;
       macroGrad = vec3(hC - hX, 0.0, hC - hZ);
-      bumpStrength = 1.55 * macroReliefMask;
+      bumpStrength = 0.70 * macroReliefMask;
     }
     vec3 tangGrad = macroGrad - dot(macroGrad, perturbedWorldN) * perturbedWorldN;
     perturbedWorldN = normalize(perturbedWorldN + tangGrad * bumpStrength);
+  }
+  // Subtle high-frequency analytic rock grain strictly on genuinely steep faces beyond 240m
+  if (v2SlopeRockMask > 0.05 && v2CamDist > 240.0) {
+    float farRockFade = smoothstep(240.0, 520.0, v2CamDist) * (1.0 - smoothstep(2600.0, 6000.0, v2CamDist));
+    if (farRockFade > 0.005) {
+      float rC = v2ValueNoise(worldXZ * 0.095 + vec2(vV2WorldPos.y * 0.05, 2.3));
+      float rX = v2ValueNoise((worldXZ + vec2(3.5, 0.0)) * 0.095 + vec2(vV2WorldPos.y * 0.05, 2.3));
+      float rZ = v2ValueNoise((worldXZ + vec2(0.0, 3.5)) * 0.095 + vec2(vV2WorldPos.y * 0.05, 2.3));
+      vec3 rGrad = vec3(rC - rX, 0.0, rC - rZ);
+      vec3 rTang = rGrad - dot(rGrad, perturbedWorldN) * perturbedWorldN;
+      perturbedWorldN = normalize(perturbedWorldN + rTang * (0.48 * v2SlopeRockMask * farRockFade));
+    }
   }
 
   // Critical: transform final world-space normal into Three.js view space

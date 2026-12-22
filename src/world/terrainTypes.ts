@@ -71,6 +71,8 @@ export interface ChunkRequest {
   roadSegments: RoadSegment2D[];
   /** Regional biome aridity factor (`0` = wet coastal/conifer, `1` = arid Spain/Colorado). */
   biomeAridity?: number;
+  /** Regional mean annual temperature (°C) for per-instance conifer vs. broadleaf rules. */
+  meanTempC?: number;
   /** Climate-driven fraction of trees that spawn as conifers (`0..1`). */
   coniferRatio?: number;
   /** Climate-driven tree height multiplier (`~0.78..1.60`). */

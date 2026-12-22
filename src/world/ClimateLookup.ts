@@ -139,27 +139,96 @@ export function computeDeMartonneClimate(
 }
 
 /**
- * Maps `(aridity, meanTempC, avgElevationM)` directly to conifer share,
+ * Estimates regional alpine/arctic treeline elevation (m ASL) from latitude.
+ * Examples:
+ *  - Southern Spain / Jaén (37.8°N): ~2,949 m
+ *  - Alps (46.0°N): ~2,250 m
+ *  - Arctic Norway (68.7°N): ~320 m
+ */
+export function computeTreelineElevationM(originLatRaw: number): number {
+  const absLat = Math.abs(Number.isFinite(originLatRaw) ? originLatRaw : 46);
+  return Math.round(clamp(3100 - Math.max(absLat - 36, 0) * 85, 220, 3100));
+}
+
+/**
+ * Computes climate-, latitude-, and elevation-aware conifer fraction (`0..1`)
+ * so warm lowlands (e.g. Jaén olive hills) never sprout alpine pines while
+ * humid coastal belts (Humboldt) and boreal/alpine regions (Norway, Alps) remain conifer-rich.
+ */
+export function computeElevationConiferRatio(params: {
+  aridity: number;
+  meanTempC: number;
+  lat: number;
+  elevationM: number;
+}): number {
+  const aridity = clamp(Number.isFinite(params.aridity) ? params.aridity : 0.35, 0, 1);
+  const meanTempC = Number.isFinite(params.meanTempC) ? params.meanTempC : 12;
+  const absLat = Math.abs(Number.isFinite(params.lat) ? params.lat : 46);
+  const elevationM = Number.isFinite(params.elevationM) ? params.elevationM : 200;
+
+  // 1. Humid coastal conifer belts (e.g. Humboldt / Pacific NW) stay conifer-rich down to sea level
+  if (aridity < 0.25 && absLat < 52 && meanTempC >= 8.5) {
+    const t = aridity / 0.25;
+    const elevBoost = clamp((elevationM - 300) / 1000, 0, 0.06);
+    return clamp(lerp(0.88, 0.75, t) + elevBoost, 0.75, 0.88);
+  }
+
+  // 2. Cool temperate / boreal / sub-arctic (e.g. Norway, Alps): 0.55-0.80 below treeline,
+  //    mixing hardy broadleaves/birch near low coastal valleys
+  if (meanTempC < 10.0 || absLat >= 52) {
+    const treelineM = computeTreelineElevationM(absLat);
+    const valleyMix = clamp(elevationM / Math.max(180, treelineM * 0.55), 0, 1);
+    const coolFactor = clamp((10.0 - meanTempC) / 10.0, 0, 1) * 0.08;
+    const humFactor = clamp((0.5 - aridity) / 0.5, 0, 1) * 0.05;
+    return clamp(lerp(0.55, 0.78, valleyMix) + coolFactor + humFactor, 0.55, 0.80);
+  }
+
+  // 3. Warm Mediterranean / dry regions (meanTempC >= 13.5°C):
+  //    Lowlands (<900m) stay 0.00-0.06; mountain ramp 900m->1500m climbs 0.06->0.55
+  if (meanTempC >= 13.5) {
+    if (elevationM < 900) {
+      const lowFrac = clamp(elevationM / 900, 0, 1);
+      // Slight cooling relief near 900m, near-zero pines on lowland olive hills
+      return clamp(lerp(0.0, 0.06, lowFrac * lowFrac), 0.0, 0.06);
+    }
+    const mtnFrac = clamp((elevationM - 900) / 600, 0, 1);
+    return clamp(lerp(0.06, 0.55, mtnFrac), 0.06, 0.55);
+  }
+
+  // 4. Moderate temperate (10.0 <= meanTempC < 13.5°C, aridity >= 0.25, absLat < 52)
+  const warmT = (meanTempC - 10.0) / 3.5; // 0 = cool, 1 = warm
+  const elevBoost = clamp((elevationM - 500) / 1000, 0, 0.30);
+  const aridPenalty = clamp((aridity - 0.25) / 0.65, 0, 0.20);
+  return clamp(lerp(0.54, 0.28, warmT) + elevBoost - aridPenalty, 0.06, 0.68);
+}
+
+/**
+ * Maps `(aridity, meanTempC, avgElevationM, lat)` directly to conifer share,
  * tree height scaling, and forest density factor for worker scatter.
  */
 export function deriveClimateForestProfile(
   aridityRaw: number,
   meanTempCRaw = 12,
-  avgElevationMRaw = 200
+  avgElevationMRaw = 200,
+  latRaw = 46
 ): ClimateForestProfile {
   const aridity = clamp(Number.isFinite(aridityRaw) ? aridityRaw : 0.35, 0, 1);
   const meanTempC = Number.isFinite(meanTempCRaw) ? meanTempCRaw : 12;
   const avgElevationM = Number.isFinite(avgElevationMRaw) ? avgElevationMRaw : 200;
+  const lat = Number.isFinite(latRaw) ? latRaw : 46;
 
-  // Cooler temperatures & higher elevations naturally favor conifers slightly
-  const coolBoost = clamp((13 - meanTempC) / 18, -0.05, 0.14);
-  const elevBoost = clamp((avgElevationM - 700) / 1400, 0, 0.24);
+  const coniferRatio = computeElevationConiferRatio({
+    aridity,
+    meanTempC,
+    lat,
+    elevationM: avgElevationM,
+  });
 
   if (aridity < 0.25) {
     const t = aridity / 0.25; // 0 = rainiest redwood/coastal, 1 = edge of humid temperate
     return {
       aridity,
-      coniferRatio: clamp(lerp(0.88, 0.78, t) + coolBoost * 0.25 + elevBoost * 0.15, 0.78, 0.88),
+      coniferRatio,
       treeHeightScale: clamp(lerp(1.60, 1.35, t), 1.35, 1.60),
       forestDensityScale: clamp(lerp(1.32, 1.18, t), 1.15, 1.35),
       band: 'humid_conifer',
@@ -170,7 +239,7 @@ export function deriveClimateForestProfile(
     const t = (aridity - 0.25) / 0.20;
     return {
       aridity,
-      coniferRatio: clamp(lerp(0.48, 0.36, t) + coolBoost * 0.45 + elevBoost * 0.35, 0.35, 0.65),
+      coniferRatio,
       treeHeightScale: lerp(1.22, 1.06, t),
       forestDensityScale: lerp(1.08, 0.96, t),
       band: 'humid_temperate',
@@ -181,7 +250,7 @@ export function deriveClimateForestProfile(
     const t = (aridity - 0.45) / 0.23;
     return {
       aridity,
-      coniferRatio: clamp(lerp(0.34, 0.28, t) + elevBoost * 0.5, 0.24, 0.58),
+      coniferRatio,
       treeHeightScale: lerp(1.15, 0.95, t),
       forestDensityScale: lerp(0.92, 0.72, t),
       band: 'mediterranean',
@@ -191,7 +260,7 @@ export function deriveClimateForestProfile(
   const t = (aridity - 0.68) / 0.32;
   return {
     aridity,
-    coniferRatio: clamp(lerp(0.24, 0.12, t) + elevBoost * 0.65, 0.10, 0.55),
+    coniferRatio,
     treeHeightScale: lerp(0.96, 0.78, t),
     forestDensityScale: lerp(0.68, 0.42, t),
     band: 'arid',

@@ -1229,11 +1229,21 @@ function writePackedInstancesToPool(
     pool.mesh.setMatrixAt(start + i, SCRATCH_MAT4);
 
     if (tintMode === 'foliage') {
-      // Natural warm/cool sunlit variation across individual trees
-      const r = 0.84 + tint * 0.28;
-      const g = 0.88 + (1.0 - Math.abs(tint - 0.5) * 1.2) * 0.22;
-      const b = 0.82 + (1.0 - tint) * 0.22;
-      SCRATCH_COLOR.setRGB(r, g, b);
+      if (tint >= 4.0) {
+        // Humid orchard-green crown tint
+        const t = Math.max(0, Math.min(1, tint - 4.0));
+        SCRATCH_COLOR.setRGB(0.76 + t * 0.18, 0.90 + t * 0.16, 0.68 + (1.0 - t) * 0.16);
+      } else if (tint >= 2.0) {
+        // Mediterranean silvery olive-sage tint (Jaén / Tuscany olive groves)
+        const t = Math.max(0, Math.min(1, tint - 2.0));
+        SCRATCH_COLOR.setRGB(0.76 + t * 0.14, 0.88 + t * 0.10, 0.72 + (1.0 - t) * 0.12);
+      } else {
+        // Natural warm/cool sunlit variation across individual trees
+        const r = 0.84 + tint * 0.28;
+        const g = 0.88 + (1.0 - Math.abs(tint - 0.5) * 1.2) * 0.22;
+        const b = 0.82 + (1.0 - tint) * 0.22;
+        SCRATCH_COLOR.setRGB(r, g, b);
+      }
     } else if (tintMode === 'shrub') {
       // Roadside shrubs lean subtly brighter/warmer for rich speed cues
       const r = 0.86 + tint * 0.3;
@@ -1331,7 +1341,15 @@ export class FoliageScatter {
   private farmPropPool: ArchetypePool;
 
   /** Cache of LOD 1 chunk payloads so overlap suppression can toggle billboards cleanly. */
-  private readonly lod1Cache = new Map<string, { combinedTrees: Float32Array; rock: Float32Array; visible: boolean }>();
+  private readonly lod1Cache = new Map<
+    string,
+    {
+      combinedTrees: Float32Array;
+      rock: Float32Array;
+      visible: boolean;
+      bounds?: { minX: number; maxX: number; minZ: number; maxZ: number };
+    }
+  >();
   private presetTier: GraphicsPresetTier;
   private disposed = false;
 
@@ -1492,6 +1510,55 @@ export class FoliageScatter {
     this.farmPropPool = this.mountPool('v2-farmland-props', this.farmPropGeo, this.farmPropMat, caps.farmPropMax, shadowsOn, shadowsOn);
   }
 
+  private readonly lod0Bounds = new Map<string, { minX: number; maxX: number; minZ: number; maxZ: number }>();
+
+  private filterBillboardsOutsideLod0(raw: Float32Array): Float32Array {
+    if (raw.length === 0 || this.lod0Bounds.size === 0) return raw;
+    const count = Math.floor(raw.length / FOLIAGE_INSTANCE_STRIDE);
+    const bounds = Array.from(this.lod0Bounds.values());
+    let kept = 0;
+    const out = new Float32Array(raw.length);
+    for (let i = 0; i < count; i++) {
+      const o = i * FOLIAGE_INSTANCE_STRIDE;
+      const x = raw[o];
+      const z = raw[o + 2];
+      let insideLod0 = false;
+      for (let b = 0; b < bounds.length; b++) {
+        const ab = bounds[b];
+        if (x >= ab.minX && x <= ab.maxX && z >= ab.minZ && z <= ab.maxZ) {
+          insideLod0 = true;
+          break;
+        }
+      }
+      if (!insideLod0) {
+        const dst = kept * FOLIAGE_INSTANCE_STRIDE;
+        out[dst] = raw[o];
+        out[dst + 1] = raw[o + 1];
+        out[dst + 2] = raw[o + 2];
+        out[dst + 3] = raw[o + 3];
+        out[dst + 4] = raw[o + 4];
+        out[dst + 5] = raw[o + 5];
+        kept++;
+      }
+    }
+    return kept === count ? raw : out.subarray(0, kept * FOLIAGE_INSTANCE_STRIDE);
+  }
+
+  private refreshOverlappingLod1Chunks(target: { minX: number; maxX: number; minZ: number; maxZ: number }): void {
+    for (const [k, cached] of this.lod1Cache.entries()) {
+      if (!cached.visible) continue;
+      const b = cached.bounds;
+      if (
+        b &&
+        (b.maxX < target.minX || b.minX > target.maxX || b.maxZ < target.minZ || b.minZ > target.maxZ)
+      ) {
+        continue;
+      }
+      const filtered = this.filterBillboardsOutsideLod0(cached.combinedTrees);
+      writePackedInstancesToPool(this.billboardPool, k, filtered, 'foliage');
+    }
+  }
+
   /**
    * Registers a newly mounted terrain chunk's worker-scattered foliage buffers into the pools.
    */
@@ -1499,11 +1566,22 @@ export class FoliageScatter {
     chunkKey: string,
     lod: ChunkLod,
     foliage: ChunkFoliageBuffers,
-    visible = true
+    visible = true,
+    chunkBounds?: { minX: number; minZ: number; sizeM: number }
   ): void {
     if (this.disposed || lod === 2) return;
 
     if (lod === 0) {
+      if (chunkBounds) {
+        const bounds = {
+          minX: chunkBounds.minX,
+          maxX: chunkBounds.minX + chunkBounds.sizeM,
+          minZ: chunkBounds.minZ,
+          maxZ: chunkBounds.minZ + chunkBounds.sizeM,
+        };
+        this.lod0Bounds.set(chunkKey, bounds);
+        this.refreshOverlappingLod1Chunks(bounds);
+      }
       writePackedInstancesToPool(this.broadleafPool, chunkKey, foliage.broadleaf, 'foliage');
       writePackedInstancesToPool(this.coniferPool, chunkKey, foliage.conifer, 'foliage');
       writePackedInstancesToPool(this.shrubPool, chunkKey, foliage.shrub, 'shrub');
@@ -1526,10 +1604,19 @@ export class FoliageScatter {
       combinedTrees,
       rock: foliage.rock,
       visible,
+      bounds: chunkBounds
+        ? {
+            minX: chunkBounds.minX,
+            maxX: chunkBounds.minX + chunkBounds.sizeM,
+            minZ: chunkBounds.minZ,
+            maxZ: chunkBounds.minZ + chunkBounds.sizeM,
+          }
+        : undefined,
     });
 
     if (visible) {
-      writePackedInstancesToPool(this.billboardPool, chunkKey, combinedTrees, 'foliage');
+      const filtered = this.filterBillboardsOutsideLod0(combinedTrees);
+      writePackedInstancesToPool(this.billboardPool, chunkKey, filtered, 'foliage');
       writePackedInstancesToPool(this.rockPool, chunkKey, foliage.rock, 'rock');
     } else {
       removeChunkFromPool(this.billboardPool, chunkKey);
@@ -1548,7 +1635,8 @@ export class FoliageScatter {
     cached.visible = visible;
 
     if (visible) {
-      writePackedInstancesToPool(this.billboardPool, chunkKey, cached.combinedTrees, 'foliage');
+      const filtered = this.filterBillboardsOutsideLod0(cached.combinedTrees);
+      writePackedInstancesToPool(this.billboardPool, chunkKey, filtered, 'foliage');
       writePackedInstancesToPool(this.rockPool, chunkKey, cached.rock, 'rock');
     } else {
       removeChunkFromPool(this.billboardPool, chunkKey);
@@ -1558,6 +1646,8 @@ export class FoliageScatter {
 
   public removeChunk(chunkKey: string): void {
     if (this.disposed) return;
+    const prevLod0 = this.lod0Bounds.get(chunkKey);
+    this.lod0Bounds.delete(chunkKey);
     this.lod1Cache.delete(chunkKey);
     removeChunkFromPool(this.broadleafPool, chunkKey);
     removeChunkFromPool(this.coniferPool, chunkKey);
@@ -1565,10 +1655,14 @@ export class FoliageScatter {
     removeChunkFromPool(this.rockPool, chunkKey);
     removeChunkFromPool(this.billboardPool, chunkKey);
     removeChunkFromPool(this.farmPropPool, chunkKey);
+    if (prevLod0) {
+      this.refreshOverlappingLod1Chunks(prevLod0);
+    }
   }
 
   public clearAll(): void {
     if (this.disposed) return;
+    this.lod0Bounds.clear();
     this.lod1Cache.clear();
     clearPool(this.broadleafPool);
     clearPool(this.coniferPool);

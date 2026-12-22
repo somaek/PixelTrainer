@@ -1213,7 +1213,11 @@ export class ThreeSceneRenderer {
         initialPalette: initPalette,
         onChunkMounted: (chunk) => {
           if (this.disposed || !this.worldEngineV2) return;
-          this.v2Foliage?.setChunkFoliage(chunk.key, chunk.lod, chunk.foliage, chunk.mesh.visible);
+          this.v2Foliage?.setChunkFoliage(chunk.key, chunk.lod, chunk.foliage, chunk.mesh.visible, {
+            minX: chunk.minX,
+            minZ: chunk.minZ,
+            sizeM: chunk.sizeM,
+          });
           if (chunk.lod === 0 && this.v2GrassRing && this.v2ChunkManager) {
             const pos = this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos;
             this.v2GrassRing.update(

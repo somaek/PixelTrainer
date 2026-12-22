@@ -31,8 +31,10 @@ import {
 import {
   computeHorizonInnerDepressionMeters,
   computePaddedHorizonBounds,
+  FAR_HORIZON_DEPRESS_INSET_M,
   FAR_HORIZON_DEPRESS_METERS,
   FAR_HORIZON_PAD_METERS,
+  FAR_HORIZON_SAT_CANVAS_SIZE,
   isFarHorizonEnabledForPreset,
 } from './FarHorizonLayer.ts';
 
@@ -193,11 +195,12 @@ test('TerrainChunkManager prioritizes forward LOD0 chunks, suppresses covered co
   ]);
 });
 
-test('FarHorizonLayer preset gating, 100km padding, and Ring 2 inner 85m depression math', () => {
+test('FarHorizonLayer preset gating, 2048px atlas, 100km padding, and Ring 2 inner 3000m depression math', () => {
   assert.equal(isFarHorizonEnabledForPreset('low'), false);
   assert.equal(isFarHorizonEnabledForPreset('medium'), true);
   assert.equal(isFarHorizonEnabledForPreset('high'), true);
   assert.equal(isFarHorizonEnabledForPreset('ultra'), true);
+  assert.equal(FAR_HORIZON_SAT_CANVAS_SIZE, 2048);
 
   const bounds = computePaddedHorizonBounds(-1000, 3000, -2000, 4000);
   assert.equal(bounds.minX, -1000 - FAR_HORIZON_PAD_METERS);
@@ -205,10 +208,12 @@ test('FarHorizonLayer preset gating, 100km padding, and Ring 2 inner 85m depress
   assert.equal(bounds.widthM, 4000 + FAR_HORIZON_PAD_METERS * 2);
   assert.equal(bounds.depthM, 6000 + FAR_HORIZON_PAD_METERS * 2);
 
-  // Outside Ring 2 -> 0m depression; inside Ring 2 - 2500m -> 85m depression; midpoint -> ~42.5m
+  // Outside Ring 2 - 1200m inset -> 0m depression; inside edge1 (10800m) -> 3000m; midpoint (12050m) -> 1500m
   assert.equal(computeHorizonInnerDepressionMeters(18000, 14500), 0);
+  assert.equal(computeHorizonInnerDepressionMeters(14000, 14500), 0);
   assert.equal(computeHorizonInnerDepressionMeters(10000, 14500), FAR_HORIZON_DEPRESS_METERS);
-  const mid = computeHorizonInnerDepressionMeters(13250, 14500);
+  const midDist = 14500 - FAR_HORIZON_DEPRESS_INSET_M - 1250;
+  const mid = computeHorizonInnerDepressionMeters(midDist, 14500);
   assert.ok(Math.abs(mid - FAR_HORIZON_DEPRESS_METERS * 0.5) < 0.01);
 });
 

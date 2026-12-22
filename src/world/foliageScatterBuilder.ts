@@ -24,6 +24,10 @@
  */
 
 import {
+  computeElevationConiferRatio,
+  computeTreelineElevationM,
+} from './ClimateLookup.ts';
+import {
   CONTROL_TEXTURE_SIZE,
   createEmptyChunkFoliageBuffers,
   SPLAT_TEXTURE_SIZE,
@@ -48,6 +52,10 @@ export interface ScatterChunkFoliageParams {
   controlRg: Uint8Array;
   /** Regional biome aridity (`0` = wet/lush, `1` = arid/scrub). */
   biomeAridity: number;
+  /** Optional regional mean annual temperature (°C) for climate/elevation conifer rules. */
+  meanTempC?: number;
+  /** Optional geographic latitude (°) for latitude-aware treeline cutoff & boreal conifer rules. */
+  originLat?: number;
   /** Optional climate-driven fraction of trees that spawn as conifers (`0..1`). */
   coniferRatio?: number;
   /** Optional climate-driven tree height multiplier (`~0.78..1.60`). */
@@ -56,10 +64,25 @@ export interface ScatterChunkFoliageParams {
   forestDensityScale?: number;
   /** Preset density multiplier (`~0.35..1.15`). */
   densityScale: number;
+  /** Optional worker-side `256*256` crop mask (`0=none`, `1=orchard`, `2=vineyard`). Zero extra GPU textures. */
+  cropMask?: Uint8Array;
   /** Optional chunk-local/near road segments for exact 5m-70m corridor & setback math. */
   roadSegments?: readonly RoadSegment2D[];
   /** Optional deterministic chunk seed offset (defaults to 0). */
   seedOffset?: number;
+}
+
+/** Encodes Mediterranean silvery olive-sage foliage tint in `colorTint` without changing stride 6. */
+export const FOLIAGE_TINT_OLIVE_BASE = 2.0;
+/** Encodes humid orchard-green foliage tint in `colorTint` without changing stride 6. */
+export const FOLIAGE_TINT_ORCHARD_BASE = 4.0;
+
+export function sampleCropMask(cropMask: Uint8Array | undefined, u: number, v: number): 0 | 1 | 2 {
+  if (!cropMask || cropMask.length !== SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE) return 0;
+  const px = clamp(Math.floor(u * SPLAT_TEXTURE_SIZE), 0, SPLAT_TEXTURE_SIZE - 1);
+  const pz = clamp(Math.floor(v * SPLAT_TEXTURE_SIZE), 0, SPLAT_TEXTURE_SIZE - 1);
+  const val = cropMask[pz * SPLAT_TEXTURE_SIZE + px];
+  return val === 1 ? 1 : val === 2 ? 2 : 0;
 }
 
 const MAX_SLOPE_DEG = 48.0;
@@ -329,7 +352,14 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
   );
   const explicitConiferRatio =
     typeof params.coniferRatio === 'number' && Number.isFinite(params.coniferRatio)
-      ? clamp(params.coniferRatio, 0.05, 0.95)
+      ? clamp(params.coniferRatio, 0.0, 0.95)
+      : null;
+  const hasClimateElevRules =
+    typeof params.meanTempC === 'number' && Number.isFinite(params.meanTempC) &&
+    typeof params.originLat === 'number' && Number.isFinite(params.originLat);
+  const treelineM =
+    typeof params.originLat === 'number' && Number.isFinite(params.originLat)
+      ? computeTreelineElevationM(params.originLat)
       : null;
   const seedOffset = params.seedOffset ?? 0;
   const hasRoadGeometry = Boolean(roadSegments && roadSegments.length > 0);
@@ -399,11 +429,30 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
       const v = (wz - minZ) / sizeM;
 
       const ctrl = sampleControlWithHalo(controlRg, u, v);
-      // Hard Rule 1: Asset-free water & road
+      // Hard Rule 1: Asset-free water & asphalt/gravel lip
       if (ctrl.waterMask > WATER_REJECT_THRESHOLD || ctrl.waterHaloMax > WATER_REJECT_THRESHOLD) {
         continue;
       }
       if (ctrl.roadMask > ROAD_REJECT_THRESHOLD) {
+        // Still allow sparse compact ditch scrub bushes (0.6-1.3m) in the 1.6-4.0m unguarded verge band
+        if (lod === 0 && hasRoadGeometry && ctrl.roadMask <= 0.96 && shrub.length / 6 < maxShrub) {
+          const dSplat = sampleSplatAndFarmGrad(splatRgba, u, v);
+          if (dSplat.urban <= URBAN_REJECT_THRESHOLD && dSplat.farmland <= OPEN_FARMLAND_THRESHOLD) {
+            const dEdge = sampleRoadEdgeClearance(wx, wz, roadSegments);
+            if (!dEdge.hasGuardrail && dEdge.clearanceM >= 1.6 && dEdge.clearanceM <= 4.0) {
+              const dElev = sampleHeightAndSlopeCos(padHeights, segments, sizeM, u, v);
+              if (Number.isFinite(dElev.y) && dElev.cosSlope >= COS_MAX_SLOPE) {
+                const ditchProb = Math.min(0.48, (0.28 + aridity * 0.16) * densityScale);
+                if (hash2D(cx, cz, 311 + seedOffset) < ditchProb) {
+                  const scrubScale = 0.55 + hash2D(cx, cz, 337 + seedOffset) * 0.63;
+                  const sRot = hash2D(cx, cz, 347 + seedOffset) * TWO_PI;
+                  const sTint = 0.42 + hash2D(cx, cz, 353 + seedOffset) * 0.48;
+                  pushInstance(shrub, maxShrub, wx, dElev.y - 0.06, wz, scrubScale, sRot, sTint);
+                }
+              }
+            }
+          }
+        }
         continue;
       }
 
@@ -414,6 +463,12 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
 
       const { y, cosSlope } = sampleHeightAndSlopeCos(padHeights, segments, sizeM, u, v);
       if (!Number.isFinite(y) || cosSlope < COS_MAX_SLOPE) {
+        continue;
+      }
+
+      const cropKind = sampleCropMask(params.cropMask, u, v);
+      if (cropKind !== 0) {
+        // Orchards and vineyards are populated in the dedicated aligned agricultural pass below
         continue;
       }
 
@@ -504,6 +559,29 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
           splat.farmland * 0.04;
         shrubProb = rawShrubBase * scrubAridityFactor * densityScale;
 
+        // Boulders favor steeper slopes (> 15 deg), rocky cuts, and arid biomes
+        const slopeSteepness = clamp((1.0 - cosSlope) / (1.0 - COS_MAX_SLOPE), 0, 1);
+        const rawRockBase =
+          (0.012 + slopeSteepness * 0.24) * rockAridityFactor +
+          (isRoadsideBand ? 0.025 * (0.5 + aridity) : 0);
+        rockProb = rawRockBase * densityScale;
+
+        // Latitude-aware alpine/arctic treeline cutoff: taper trees to 0 across [treelineM-120, treelineM+60]
+        // while shifting upper ridges naturally into low tundra/shrubs and bare alpine rock
+        if (treelineM !== null) {
+          const worldElevM = baseElevationM + y;
+          const aboveLo = worldElevM - (treelineM - 120);
+          if (aboveLo > 0) {
+            const tLine = clamp(aboveLo / 180, 0, 1);
+            const smoothLine = tLine * tLine * (3 - 2 * tLine);
+            treeProb *= 1 - smoothLine;
+            // Boost tundra/low-shrub transition slightly, then fade rock ridges bare well above treeline
+            const tundraFade = 1 - clamp((worldElevM - (treelineM + 160)) / 240, 0, 1);
+            shrubProb = Math.min(0.65, shrubProb * (1 + smoothLine * 0.55) * tundraFade);
+            rockProb = Math.min(0.75, rockProb + smoothLine * 0.18);
+          }
+        }
+
         // Hard Rule 2: Busy roadside band boosts shrub/bush/wildflower probability by 2.5x
         if (isRoadsideBand) {
           shrubProb = Math.min(0.88, shrubProb * ROADSIDE_SHRUB_BOOST + 0.16 * densityScale);
@@ -512,13 +590,10 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
         if (inForestCorridor && splat.forest > 0.40) {
           shrubProb = Math.min(0.90, shrubProb * 1.85 + 0.12 * densityScale);
         }
-
-        // Boulders favor steeper slopes (> 15 deg), rocky cuts, and arid biomes
-        const slopeSteepness = clamp((1.0 - cosSlope) / (1.0 - COS_MAX_SLOPE), 0, 1);
-        const rawRockBase =
-          (0.012 + slopeSteepness * 0.24) * rockAridityFactor +
-          (isRoadsideBand ? 0.025 * (0.5 + aridity) : 0);
-        rockProb = rawRockBase * densityScale;
+        // Keep guardrail shoulders clear of shrubs (< 4.0m)
+        if (hasRoadGeometry && roadEdge.hasGuardrail && roadEdge.clearanceM < 4.0) {
+          shrubProb = 0;
+        }
       }
 
       // Normalize combined probability so archetypes never exceed 1.0
@@ -529,23 +604,39 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
       const pRock = rockProb * probScale;
 
       if (roll < pTree) {
-        // Choose conifer vs broadleaf from climate profile + altitude + coherent species patch noise
+        // Choose conifer vs broadleaf from climate + latitude + actual vertex elevation
         const worldElevM = baseElevationM + y;
-        const altConiferBias = clamp((worldElevM - 550) / 950, 0, 0.72);
-        const speciesNoise = valueNoise2D(wx, wz, 0.005, 197);
-        const coniferThreshold =
-          explicitConiferRatio !== null
-            ? clamp(explicitConiferRatio + altConiferBias * 0.25, 0.10, 0.92)
-            : clamp(0.24 + altConiferBias - aridity * 0.14, 0.12, 0.85);
-        const isConifer = speciesNoise < coniferThreshold;
+        let isConifer: boolean;
+        if (hasClimateElevRules) {
+          const elevConiferRatio = computeElevationConiferRatio({
+            aridity,
+            meanTempC: params.meanTempC!,
+            lat: params.originLat!,
+            elevationM: worldElevM,
+          });
+          // Strictly 0% conifers when ratio === 0; avoid forcing pines on warm lowland hills
+          const speciesNoise = valueNoise2D(wx, wz, 0.005, 197);
+          isConifer = elevConiferRatio > 0.001 && speciesNoise < elevConiferRatio;
+        } else {
+          const altConiferBias = clamp((worldElevM - 550) / 950, 0, 0.72);
+          const speciesNoise = valueNoise2D(wx, wz, 0.005, 197);
+          const coniferThreshold =
+            explicitConiferRatio !== null
+              ? clamp(explicitConiferRatio + altConiferBias * 0.25, 0.0, 0.92)
+              : clamp(0.24 + altConiferBias - aridity * 0.14, 0.0, 0.85);
+          isConifer = coniferThreshold > 0.001 && speciesNoise < coniferThreshold;
+        }
 
-        // Tall 15-26m humid conifers (13.2m base * 1.35..1.60 height scale); wider distant silhouettes
+        // Realistic clamped tree heights so treeHeightScale & distantBoost never create giant blobs
         const canPlaceTree =
           totalTreesPlaced < maxTotalTrees &&
           (!isDistantTreeZone || distantTreesPlaced < maxDistantTrees);
         if (canPlaceTree) {
-          const distantBoost = isDistantTreeZone ? 1.24 + scaleRoll * 0.18 : 1.0;
-          const baseScale = (0.86 + scaleRoll * 0.46) * treeHeightScale * distantBoost;
+          const baseScale = isDistantTreeZone && lod === 1
+            ? clamp(0.78 + scaleRoll * 0.44, 0.75, 1.28)
+            : isConifer
+              ? clamp((0.78 + scaleRoll * 0.48) * clamp(treeHeightScale, 0.85, 1.38), 0.75, 1.48)
+              : clamp((0.72 + scaleRoll * 0.40) * clamp(treeHeightScale, 0.85, 1.18), 0.65, 1.25);
           const rotY = rotRoll * TWO_PI;
           let placed = false;
           if (isConifer) {
@@ -626,12 +717,62 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
           ) {
             const sSplat = sampleSplatAndFarmGrad(splatRgba, su, sv);
             if (sSplat.urban <= URBAN_REJECT_THRESHOLD && sSplat.farmland <= OPEN_FARMLAND_THRESHOLD) {
+              const sEdge = hasRoadGeometry
+                ? sampleRoadEdgeClearance(sx, sz, roadSegments)
+                : { clearanceM: Infinity, hasGuardrail: false };
+              if (sEdge.hasGuardrail && sEdge.clearanceM < 4.0) continue;
               const sElev = sampleHeightAndSlopeCos(padHeights, segments, sizeM, su, sv);
               if (Number.isFinite(sElev.y) && sElev.cosSlope >= COS_MAX_SLOPE) {
                 const sScale = 1.15 + hash2D(cx, cz, 251 + kSalt + seedOffset) * 1.15;
                 const sRot = hash2D(cx, cz, 263 + kSalt + seedOffset) * TWO_PI;
                 const sTint = 0.5 + hash2D(cx, cz, 277 + kSalt + seedOffset) * 0.5;
                 pushInstance(shrub, maxShrub, sx, sElev.y - 0.08, sz, sScale, sRot, sTint);
+              }
+            }
+          }
+        }
+      }
+
+      // Sparse compact ditch scrub bushes (0.6-1.3m tall) in halfWidth+1.6m..halfWidth+4.0m band
+      // outside urban zones and guardrails (reuses existing shrub InstancedMesh: +0 draw calls)
+      if (
+        lod === 0 &&
+        hasRoadGeometry &&
+        !isOpenFarmland &&
+        shrub.length / 6 < maxShrub &&
+        roadEdge.clearanceM <= 14.0
+      ) {
+        const ditchProb = Math.min(0.48, (0.28 + aridity * 0.16) * densityScale);
+        const ditchRoll = hash2D(cx, cz, 311 + seedOffset);
+        if (ditchRoll < ditchProb) {
+          const sx = (cx + 0.10 + hash2D(cx, cz, 317 + seedOffset) * 0.80) * gridStepM;
+          const sz = (cz + 0.10 + hash2D(cx, cz, 331 + seedOffset) * 0.80) * gridStepM;
+          if (sx >= minX && sx < minX + sizeM && sz >= minZ && sz < minZ + sizeM) {
+            const su = (sx - minX) / sizeM;
+            const sv = (sz - minZ) / sizeM;
+            const sCtrl = sampleControlWithHalo(controlRg, su, sv);
+            if (
+              sCtrl.waterMask <= WATER_REJECT_THRESHOLD &&
+              sCtrl.waterHaloMax <= WATER_REJECT_THRESHOLD &&
+              sCtrl.roadMask <= 0.96
+            ) {
+              const sSplat = sampleSplatAndFarmGrad(splatRgba, su, sv);
+              if (sSplat.urban <= URBAN_REJECT_THRESHOLD && sSplat.farmland <= OPEN_FARMLAND_THRESHOLD) {
+                const sEdge = sampleRoadEdgeClearance(sx, sz, roadSegments);
+                if (
+                  !sEdge.hasGuardrail &&
+                  sEdge.clearanceM >= 1.6 &&
+                  sEdge.clearanceM <= 4.0
+                ) {
+                  const sElev = sampleHeightAndSlopeCos(padHeights, segments, sizeM, su, sv);
+                  if (Number.isFinite(sElev.y) && sElev.cosSlope >= COS_MAX_SLOPE) {
+                    // ~0.60-1.30m tall on ~1.1m base shrub geometry
+                    const scrubScale = 0.55 + hash2D(cx, cz, 337 + seedOffset) * 0.63;
+                    const sRot = hash2D(cx, cz, 347 + seedOffset) * TWO_PI;
+                    const sTint = 0.42 + hash2D(cx, cz, 353 + seedOffset) * 0.48;
+                    pushInstance(shrub, maxShrub, sx, sElev.y - 0.06, sz, scrubScale, sRot, sTint);
+                  }
+                }
               }
             }
           }
@@ -657,6 +798,106 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
         farmRot,
         farmTint
       );
+    }
+  }
+
+  // Dedicated aligned agricultural pass: real OSM/OpenFreeMap olive orchards & vineyards
+  const cropMask = params.cropMask;
+  if (cropMask && cropMask.length === SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE) {
+    const chunkCenterX = minX + sizeM * 0.5;
+    const chunkCenterZ = minZ + sizeM * 0.5;
+    const chunkOrientAngle =
+      hash2D(Math.round(minX * 0.01), Math.round(minZ * 0.01), 503 + seedOffset) * Math.PI;
+    const cosA = Math.cos(chunkOrientAngle);
+    const sinA = Math.sin(chunkOrientAngle);
+    const halfDiag = sizeM * 0.72;
+    const orchardTintBase = aridity >= 0.40 ? FOLIAGE_TINT_OLIVE_BASE : FOLIAGE_TINT_ORCHARD_BASE;
+
+    // 1. Orchards (cropMask === 1): regular 9.5m x 9.5m grid, +/-1.2m jitter, 12% gap skips, 3.5-5.8m crowns
+    const orchardSpacing = lod === 0 ? 9.5 : 19.0;
+    const orchardMaxIdx = Math.ceil(halfDiag / orchardSpacing);
+    for (let rz = -orchardMaxIdx; rz <= orchardMaxIdx && totalTreesPlaced < maxTotalTrees; rz++) {
+      for (let rx = -orchardMaxIdx; rx <= orchardMaxIdx && totalTreesPlaced < maxTotalTrees; rx++) {
+        if (broadleaf.length / 6 >= maxBroadleaf) break;
+        const skipRoll = hash2D(rx, rz, 607 + seedOffset);
+        if (skipRoll < 0.12) continue;
+
+        const lx = rx * orchardSpacing + (hash2D(rx, rz, 613 + seedOffset) - 0.5) * 2.4;
+        const lz = rz * orchardSpacing + (hash2D(rx, rz, 617 + seedOffset) - 0.5) * 2.4;
+        const wx = chunkCenterX + lx * cosA - lz * sinA;
+        const wz = chunkCenterZ + lx * sinA + lz * cosA;
+        if (wx < minX || wx >= minX + sizeM || wz < minZ || wz >= minZ + sizeM) continue;
+
+        const u = (wx - minX) / sizeM;
+        const v = (wz - minZ) / sizeM;
+        if (sampleCropMask(cropMask, u, v) !== 1) continue;
+
+        const ctrl = sampleControlWithHalo(controlRg, u, v);
+        if (ctrl.waterMask > WATER_REJECT_THRESHOLD || ctrl.waterHaloMax > WATER_REJECT_THRESHOLD) continue;
+        if (ctrl.roadMask > TREE_ROAD_REJECT_THRESHOLD || ctrl.roadHaloMax > ROAD_REJECT_THRESHOLD) continue;
+
+        const splat = sampleSplatAndFarmGrad(splatRgba, u, v);
+        if (splat.urban > URBAN_REJECT_THRESHOLD) continue;
+
+        const { y, cosSlope } = sampleHeightAndSlopeCos(padHeights, segments, sizeM, u, v);
+        if (!Number.isFinite(y) || cosSlope < COS_MAX_SLOPE) continue;
+
+        const scaleRoll = hash2D(rx, rz, 631 + seedOffset);
+        const rotY = hash2D(rx, rz, 641 + seedOffset) * TWO_PI;
+        const tintRoll = hash2D(rx, rz, 647 + seedOffset);
+        // Compact rounded orchard crowns: 0.34..0.54 on ~10.5m base broadleaf -> ~3.6-5.7m tall
+        const orchardScale = lod === 0 ? 0.34 + scaleRoll * 0.20 : 0.42 + scaleRoll * 0.18;
+        if (
+          pushInstance(
+            broadleaf,
+            maxBroadleaf,
+            wx,
+            y - 0.12,
+            wz,
+            orchardScale,
+            rotY,
+            orchardTintBase + tintRoll
+          )
+        ) {
+          totalTreesPlaced++;
+        }
+      }
+    }
+
+    // 2. Vineyards (cropMask === 2, LOD 0): parallel 3.5m rows, 4.5m along-row spacing, 1.1-1.5m shrub clusters
+    if (lod === 0 && maxShrub > 0) {
+      const vineRowSpacing = 3.5;
+      const vineAlongSpacing = 4.5;
+      const maxRowIdx = Math.ceil(halfDiag / vineRowSpacing);
+      const maxAlongIdx = Math.ceil(halfDiag / vineAlongSpacing);
+      for (let rz = -maxRowIdx; rz <= maxRowIdx && shrub.length / 6 < maxShrub; rz++) {
+        for (let rx = -maxAlongIdx; rx <= maxAlongIdx && shrub.length / 6 < maxShrub; rx++) {
+          if (hash2D(rx, rz, 701 + seedOffset) < 0.06) continue;
+          const lx = rx * vineAlongSpacing + (hash2D(rx, rz, 709 + seedOffset) - 0.5) * 0.5;
+          const lz = rz * vineRowSpacing + (hash2D(rx, rz, 719 + seedOffset) - 0.5) * 0.22;
+          const wx = chunkCenterX + lx * cosA - lz * sinA;
+          const wz = chunkCenterZ + lx * sinA + lz * cosA;
+          if (wx < minX || wx >= minX + sizeM || wz < minZ || wz >= minZ + sizeM) continue;
+
+          const u = (wx - minX) / sizeM;
+          const v = (wz - minZ) / sizeM;
+          if (sampleCropMask(cropMask, u, v) !== 2) continue;
+
+          const ctrl = sampleControlWithHalo(controlRg, u, v);
+          if (ctrl.waterMask > WATER_REJECT_THRESHOLD || ctrl.waterHaloMax > WATER_REJECT_THRESHOLD) continue;
+          if (ctrl.roadMask > ROAD_REJECT_THRESHOLD) continue;
+
+          const splat = sampleSplatAndFarmGrad(splatRgba, u, v);
+          if (splat.urban > URBAN_REJECT_THRESHOLD) continue;
+
+          const { y, cosSlope } = sampleHeightAndSlopeCos(padHeights, segments, sizeM, u, v);
+          if (!Number.isFinite(y) || cosSlope < COS_MAX_SLOPE) continue;
+
+          const vineScale = 0.96 + hash2D(rx, rz, 727 + seedOffset) * 0.34; // ~1.1-1.5m on ~1.1m base shrub
+          const tint = 0.18 + hash2D(rx, rz, 733 + seedOffset) * 0.32;
+          pushInstance(shrub, maxShrub, wx, y - 0.08, wz, vineScale, chunkOrientAngle, tint);
+        }
+      }
     }
   }
 

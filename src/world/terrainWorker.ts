@@ -28,6 +28,7 @@ import {
 } from './geoProjection.ts';
 import {
   buildTerrainChunkPayload,
+  classifyCropKind,
   classifyDarkConiferCanopy,
   classifyOpenMapTilesSplat,
   decodeTerrariumRgb,
@@ -36,6 +37,7 @@ import {
   rasterizeRoadDistanceMask,
   resolveBuildingHeightMeters,
   type ChunkElevationSampler,
+  type CropKind,
 } from './terrainChunkBuilder.ts';
 import {
   collectChunkPayloadTransferables,
@@ -171,6 +173,9 @@ let biomeCtx: OffscreenCanvasRenderingContext2D | null = null;
 let urbanWaterCanvas: OffscreenCanvas | null = null;
 let urbanWaterCtx: OffscreenCanvasRenderingContext2D | null = null;
 
+let cropCanvas: OffscreenCanvas | null = null;
+let cropCtx: OffscreenCanvasRenderingContext2D | null = null;
+
 function ensureDemDecodeContext(): OffscreenCanvasRenderingContext2D | null {
   if (typeof OffscreenCanvas === 'undefined') return null;
   if (!demDecodeCanvas) {
@@ -183,6 +188,7 @@ function ensureDemDecodeContext(): OffscreenCanvasRenderingContext2D | null {
 function ensureRasterContexts(): {
   biome: OffscreenCanvasRenderingContext2D;
   urbanWater: OffscreenCanvasRenderingContext2D;
+  crop: OffscreenCanvasRenderingContext2D;
 } | null {
   if (typeof OffscreenCanvas === 'undefined') return null;
   if (!biomeCanvas) {
@@ -193,8 +199,12 @@ function ensureRasterContexts(): {
     urbanWaterCanvas = new OffscreenCanvas(CONTROL_TEXTURE_SIZE, CONTROL_TEXTURE_SIZE);
     urbanWaterCtx = urbanWaterCanvas.getContext('2d', { willReadFrequently: true, alpha: false });
   }
-  if (!biomeCtx || !urbanWaterCtx) return null;
-  return { biome: biomeCtx, urbanWater: urbanWaterCtx };
+  if (!cropCanvas) {
+    cropCanvas = new OffscreenCanvas(SPLAT_TEXTURE_SIZE, SPLAT_TEXTURE_SIZE);
+    cropCtx = cropCanvas.getContext('2d', { willReadFrequently: true, alpha: false });
+  }
+  if (!biomeCtx || !urbanWaterCtx || !cropCtx) return null;
+  return { biome: biomeCtx, urbanWater: urbanWaterCtx, crop: cropCtx };
 }
 
 // ---------------------------------------------------------------------------
@@ -644,14 +654,14 @@ function rasterizeMvtToSplatAndWater(
   request: ChunkRequest,
   splatRgba: Uint8Array,
   controlRg: Uint8Array
-): boolean {
+): { rasterized: boolean; cropMask?: Uint8Array } {
   const ctxs = ensureRasterContexts();
   if (!ctxs || decodedTiles.length === 0) {
     packSplatAndWaterMasks(null, null, splatRgba, controlRg);
-    return false;
+    return { rasterized: false };
   }
 
-  const { biome, urbanWater } = ctxs;
+  const { biome, urbanWater, crop } = ctxs;
   const size = SPLAT_TEXTURE_SIZE;
 
   // Canvas A: Base 100% Grass (#ff0000), then farmland (#0000ff), grass (#ff0000), forest (#00ff00)
@@ -665,8 +675,17 @@ function rasterizeMvtToSplatAndWater(
   urbanWater.fillRect(0, 0, size, size);
 
   // Pass 1: Landuse & Landcover biomes (ordered farmland -> grass -> forest; urban on mask canvas)
+  // Plus worker-side orchard (1) / vineyard (2) mask derived from class + subclass
   const biomeDrawQueue: Array<{
     channel: 'farmland' | 'grass' | 'forest' | 'urban';
+    rings: Array<Array<{ x: number; y: number }>>;
+    tx: number;
+    ty: number;
+    tz: number;
+    extent: number;
+  }> = [];
+  const cropDrawQueue: Array<{
+    kind: CropKind;
     rings: Array<Array<{ x: number; y: number }>>;
     tx: number;
     ty: number;
@@ -685,18 +704,33 @@ function rasterizeMvtToSplatAndWater(
       for (let fi = 0; fi < layer.length; fi++) {
         const feat = layer.feature(fi);
         if (feat.type !== 3) continue; // Polygon only
-        const channel = classifyOpenMapTilesSplat(layerName, feat.properties?.class);
-        if (!channel) continue;
+        const props = feat.properties;
+        const channel = classifyOpenMapTilesSplat(layerName, props?.class);
+        const cropKind = classifyCropKind(layerName, props?.class, props?.subclass);
+        if (!channel && cropKind === 0) continue;
         const rings = feat.loadGeometry();
         if (!rings || rings.length === 0) continue;
-        biomeDrawQueue.push({
-          channel,
-          rings,
-          tx: entry.x,
-          ty: entry.y,
-          tz: entry.z,
-          extent: feat.extent || layer.extent || 4096,
-        });
+        const extent = feat.extent || layer.extent || 4096;
+        if (channel) {
+          biomeDrawQueue.push({
+            channel,
+            rings,
+            tx: entry.x,
+            ty: entry.y,
+            tz: entry.z,
+            extent,
+          });
+        }
+        if (cropKind !== 0) {
+          cropDrawQueue.push({
+            kind: cropKind,
+            rings,
+            tx: entry.x,
+            ty: entry.y,
+            tz: entry.z,
+            extent,
+          });
+        }
       }
     }
   }
@@ -775,7 +809,52 @@ function rasterizeMvtToSplatAndWater(
   const biomeImg = biome.getImageData(0, 0, size, size).data;
   const maskImg = urbanWater.getImageData(0, 0, size, size).data;
   packSplatAndWaterMasks(biomeImg, maskImg, splatRgba, controlRg);
-  return true;
+
+  // Worker-side orchard/vineyard mask (0 = none, 1 = orchard, 2 = vineyard) — no extra GPU texture
+  let cropMask: Uint8Array | undefined;
+  if (cropDrawQueue.length > 0 && request.lod <= 1) {
+    crop.globalCompositeOperation = 'source-over';
+    crop.fillStyle = '#000000';
+    crop.fillRect(0, 0, size, size);
+
+    // Draw vineyards first (G), then orchards (R)
+    for (let pass = 2; pass >= 1; pass--) {
+      crop.fillStyle = pass === 1 ? '#ff0000' : '#00ff00';
+      for (let i = 0; i < cropDrawQueue.length; i++) {
+        const item = cropDrawQueue[i];
+        if (item.kind !== pass) continue;
+        drawVectorPolygonOnCanvas(
+          crop,
+          item.rings,
+          item.tx,
+          item.ty,
+          item.tz,
+          item.extent,
+          request,
+          size
+        );
+      }
+    }
+
+    const cropImg = crop.getImageData(0, 0, size, size).data;
+    const out = new Uint8Array(size * size);
+    let anyCrop = false;
+    for (let i = 0; i < size * size; i++) {
+      const o4 = i * 4;
+      if (cropImg[o4] > 127) {
+        out[i] = 1;
+        anyCrop = true;
+      } else if (cropImg[o4 + 1] > 127) {
+        out[i] = 2;
+        anyCrop = true;
+      }
+    }
+    if (anyCrop) {
+      cropMask = out;
+    }
+  }
+
+  return { rasterized: true, cropMask };
 }
 
 function extractBuildingsFromMvt(
@@ -1031,7 +1110,12 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
   const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
 
   // Rasterize MVT landcover/landuse/water + analytic roadbed distance mask
-  const rasterizedMvt = rasterizeMvtToSplatAndWater(decodedMvts, request, splatRgba, controlRg);
+  const { rasterized: rasterizedMvt, cropMask } = rasterizeMvtToSplatAndWater(
+    decodedMvts,
+    request,
+    splatRgba,
+    controlRg
+  );
   if (!rasterizedMvt) {
     stats.usedFallbackMvt = true;
   }
@@ -1074,6 +1158,7 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
     elevationSampler,
     splatRgba,
     controlRg,
+    cropMask,
     buildings: rawBuildings,
     stats,
   });

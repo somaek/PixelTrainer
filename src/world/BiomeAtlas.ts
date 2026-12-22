@@ -35,7 +35,7 @@ export const BIOME_ATLAS_LAYERS = 5;
 export const BIOME_LAYER_NORMAL_STRENGTHS: readonly [number, number, number, number, number] = [
   1.8,
   2.4,
-  3.0,
+  2.5,
   2.0,
   4.6,
 ];
@@ -519,22 +519,28 @@ export function generateBiomeAtlasAndNormals(size = BIOME_ATLAS_SIZE): BiomeAtla
       }
 
       // -----------------------------------------------------------------------
-      // Layer 2: Plowed farmland / crop row texture
+      // Layer 2: Softened farmland / subtle tilled soil & organic texture
       // -----------------------------------------------------------------------
       {
-        const warp = (periodicFbm(u, v, 4, 2, 211) - 0.5) * 0.018;
+        const warp = (periodicFbm(u, v, 4, 2, 211) - 0.5) * 0.028;
         const furrowPhase = (u + warp) * Math.PI * 2 * 24; // 24 periodic rows per tile
         const furrow = 0.5 + 0.5 * Math.sin(furrowPhase);
         const clod = periodicFbm(u, v, 32, 3, 229);
+        const soilMid = periodicFbm(u, v, 12, 3, 241);
         const macroField = periodicFbm(u, v, 4, 3, 251);
-        const rowTone = 0.74 + (furrow - 0.5) * 0.26 + (clod - 0.5) * 0.18 + (macroField - 0.5) * 0.16;
-        const cropTip = smoothstepRange(0.62, 0.95, furrow) * 0.14;
+        const rowTone =
+          0.76 +
+          (furrow - 0.5) * 0.10 +
+          (clod - 0.5) * 0.22 +
+          (soilMid - 0.5) * 0.16 +
+          (macroField - 0.5) * 0.18;
+        const cropTip = smoothstepRange(0.62, 0.95, furrow) * 0.05;
         const off = 2 * layerStride + pOff;
-        albedo[off] = toByte(clamp(rowTone * (1.00 - cropTip * 0.35), 0, 1));
-        albedo[off + 1] = toByte(clamp(rowTone * (0.96 + cropTip * 0.55), 0, 1));
-        albedo[off + 2] = toByte(clamp(rowTone * (0.80 - cropTip * 0.20), 0, 1));
-        albedo[off + 3] = toByte(clamp(0.82 + (0.5 - furrow) * 0.12, 0.55, 0.98));
-        heightFields[2][cellIdx] = furrow * 0.64 + clod * 0.24 + macroField * 0.12;
+        albedo[off] = toByte(clamp(rowTone * (1.00 - cropTip * 0.30), 0, 1));
+        albedo[off + 1] = toByte(clamp(rowTone * (0.96 + cropTip * 0.48), 0, 1));
+        albedo[off + 2] = toByte(clamp(rowTone * (0.80 - cropTip * 0.18), 0, 1));
+        albedo[off + 3] = toByte(clamp(0.84 + (0.5 - furrow) * 0.05, 0.55, 0.98));
+        heightFields[2][cellIdx] = furrow * 0.24 + clod * 0.38 + soilMid * 0.22 + macroField * 0.16;
       }
 
       // -----------------------------------------------------------------------

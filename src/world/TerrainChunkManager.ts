@@ -38,6 +38,7 @@ import {
   type TownSharedUniforms,
 } from './TownMaterial.ts';
 import {
+  buildFallbackClimateSummary,
   deriveClimateForestProfile,
   fetchRouteClimateSummary,
   type ClimateForestProfile,
@@ -449,6 +450,7 @@ export class TerrainChunkManager {
   private rings: StreamingPresetRings;
   private activeBiomeId: BiomePaletteId;
   private biomeAridity: number;
+  private meanTempC = 12;
   private climateSummary: ClimateSummary | null = null;
   private forestProfile: ClimateForestProfile = deriveClimateForestProfile(0.28, 12, 200);
   private generation = 1;
@@ -773,7 +775,18 @@ export class TerrainChunkManager {
     this.lastStreamCamZ = Number.NaN;
     this.lastPresetChanged = true;
     this.climateSummary = null;
-    this.forestProfile = deriveClimateForestProfile(this.biomeAridity, 12, spline.baseElevationM);
+    const fallbackClimate = buildFallbackClimateSummary(
+      spline.meanLat,
+      spline.originLon,
+      spline.baseElevationM
+    );
+    this.meanTempC = fallbackClimate.meanTempC;
+    this.forestProfile = deriveClimateForestProfile(
+      this.biomeAridity,
+      this.meanTempC,
+      spline.baseElevationM,
+      spline.meanLat
+    );
 
     // Query Open-Meteo trailing 365-day De Martonne climate at route midpoint (never blocks load)
     if (spline.hasRealGeo) {
@@ -790,17 +803,21 @@ export class TerrainChunkManager {
         (summary) => {
           if (this.disposed || this.generation !== myGen) return;
           const prevAridity = this.biomeAridity;
+          const prevTemp = this.meanTempC;
           this.climateSummary = summary;
           this.biomeAridity = summary.aridity;
+          this.meanTempC = summary.meanTempC;
           this.forestProfile = deriveClimateForestProfile(
             summary.aridity,
             summary.meanTempC,
-            spline.baseElevationM
+            spline.baseElevationM,
+            spline.meanLat
           );
-          // Re-stream chunks only if live climate shifted aridity materially after chunks mounted
+          // Re-stream chunks only if live climate shifted aridity or temperature materially after chunks mounted
           if (
             this.demDatumCalibrated &&
-            Math.abs(prevAridity - summary.aridity) > 0.12 &&
+            (Math.abs(prevAridity - summary.aridity) > 0.12 ||
+              Math.abs(prevTemp - summary.meanTempC) > 2.0) &&
             this.chunks.size > 0
           ) {
             this.evictAllChunks();
@@ -1130,6 +1147,7 @@ export class TerrainChunkManager {
           fallbackLocalY: this.fallbackLocalY,
           roadSegments,
           biomeAridity: this.biomeAridity,
+          meanTempC: this.meanTempC,
           coniferRatio: this.forestProfile.coniferRatio,
           treeHeightScale: this.forestProfile.treeHeightScale,
           forestDensityScale: this.forestProfile.forestDensityScale,

@@ -8,6 +8,8 @@ import test from 'node:test';
 import {
   buildOpenMeteoArchiveUrl,
   computeDeMartonneClimate,
+  computeElevationConiferRatio,
+  computeTreelineElevationM,
   deriveClimateForestProfile,
   formatClimateTelemetry,
 } from './ClimateLookup.ts';
@@ -243,4 +245,168 @@ test('Ultra foliage instance capacity budget stays strictly <= 26,000', () => {
     ultra.farmPropMax;
   assert.ok(totalUltra <= 26_000, `Ultra total foliage capacity ${totalUltra} exceeds 26,000 cap`);
   assert.ok(totalUltra > 20_000, `Ultra total foliage capacity ${totalUltra} unexpectedly low`);
+});
+
+test('computeTreelineElevationM and computeElevationConiferRatio match Jaen, Alps, Trinity Hwy, and Arctic Norway', () => {
+  const jaenTreeline = computeTreelineElevationM(37.78);
+  const alpsTreeline = computeTreelineElevationM(46.0);
+  const trinityTreeline = computeTreelineElevationM(40.88);
+  const norwayTreeline = computeTreelineElevationM(68.7);
+
+  assert.equal(jaenTreeline, 2949);
+  assert.equal(alpsTreeline, 2250);
+  assert.equal(trinityTreeline, 2685);
+  assert.equal(norwayTreeline, 320);
+
+  // Jaen warm lowlands (<900m): 0.00..0.06 conifers
+  const jaenLow = computeElevationConiferRatio({
+    aridity: 0.65,
+    meanTempC: 16.5,
+    lat: 37.78,
+    elevationM: 550,
+  });
+  assert.ok(jaenLow >= 0.0 && jaenLow <= 0.06, `expected Jaen lowland <= 0.06, got ${jaenLow}`);
+
+  // Jaen warm mountain ramp: 0.06 at 900m -> 0.55 at 1500m
+  const jaen900 = computeElevationConiferRatio({
+    aridity: 0.65,
+    meanTempC: 16.5,
+    lat: 37.78,
+    elevationM: 900,
+  });
+  const jaen1200 = computeElevationConiferRatio({
+    aridity: 0.65,
+    meanTempC: 16.5,
+    lat: 37.78,
+    elevationM: 1200,
+  });
+  const jaen1500 = computeElevationConiferRatio({
+    aridity: 0.65,
+    meanTempC: 16.5,
+    lat: 37.78,
+    elevationM: 1500,
+  });
+  assert.ok(Math.abs(jaen900 - 0.06) < 1e-6);
+  assert.ok(Math.abs(jaen1200 - 0.305) < 1e-3);
+  assert.ok(Math.abs(jaen1500 - 0.55) < 1e-6);
+
+  // Trinity Hwy / Humboldt humid coastal conifer belt: 0.75..0.88 down to sea level
+  const trinityLow = computeElevationConiferRatio({
+    aridity: 0.05,
+    meanTempC: 12.2,
+    lat: 40.88,
+    elevationM: 200,
+  });
+  assert.ok(trinityLow >= 0.75 && trinityLow <= 0.88, `expected Trinity 0.75..0.88, got ${trinityLow}`);
+
+  // Arctic Norway (68.7N): 0.55..0.80 below treeline with broadleaf mix in low valleys
+  const norwayLow = computeElevationConiferRatio({
+    aridity: 0.20,
+    meanTempC: 4.5,
+    lat: 68.7,
+    elevationM: 80,
+  });
+  const norwayMid = computeElevationConiferRatio({
+    aridity: 0.20,
+    meanTempC: 4.5,
+    lat: 68.7,
+    elevationM: 220,
+  });
+  assert.ok(norwayLow >= 0.55 && norwayLow <= 0.80, `norwayLow=${norwayLow}`);
+  assert.ok(norwayMid >= 0.55 && norwayMid <= 0.80, `norwayMid=${norwayMid}`);
+  assert.ok(norwayMid > norwayLow, 'Arctic valley should mix more broadleaves than upper slope');
+});
+
+test('scatterChunkFoliage enforces Arctic treeline cutoff, Jaen warm lowland broadleafs, and broadleaf-only orchards', () => {
+  const segs = 24;
+  const padHeights = new Float32Array((segs + 3) * (segs + 3)).fill(0);
+  const splat = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const control = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+
+  for (let i = 0; i < SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE; i++) {
+    const o = i * 4;
+    splat[o] = 40;
+    splat[o + 1] = 215;
+    splat[o + 2] = 0;
+    splat[o + 3] = 0;
+  }
+
+  // 1. Arctic Norway above treeline (321m + 60m = 381m; test at 450m -> zero trees, shrubs/rocks allowed)
+  const arcticAbove = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM: 512,
+    segments: segs,
+    padHeights,
+    baseElevationM: 450,
+    splatRgba: splat,
+    controlRg: control,
+    biomeAridity: 0.20,
+    meanTempC: 4.5,
+    originLat: 68.7,
+    densityScale: 1.0,
+    roadSegments: [],
+    seedOffset: 11,
+  });
+  assert.equal(arcticAbove.conifer.length, 0, 'no conifers allowed above Arctic treeline');
+  assert.equal(arcticAbove.broadleaf.length, 0, 'no broadleaves allowed above Arctic treeline');
+
+  // 2. Jaen warm lowland orchard (cropMask === 1, baseElevationM: 450m, meanTempC: 16.5C)
+  const orchardSplat = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const cropMask = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE).fill(1);
+  for (let i = 0; i < SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE; i++) {
+    const o = i * 4;
+    orchardSplat[o] = 0;
+    orchardSplat[o + 1] = 0;
+    orchardSplat[o + 2] = 255;
+    orchardSplat[o + 3] = 0;
+  }
+  const jaenOrchard = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM: 512,
+    segments: segs,
+    padHeights,
+    baseElevationM: 450,
+    splatRgba: orchardSplat,
+    controlRg: control,
+    cropMask,
+    biomeAridity: 0.65,
+    meanTempC: 16.5,
+    originLat: 37.78,
+    densityScale: 1.0,
+    roadSegments: [],
+    seedOffset: 13,
+  });
+  assert.equal(jaenOrchard.conifer.length, 0, 'orchard grids must never spawn conifers');
+  assert.ok(jaenOrchard.broadleaf.length > 0, 'orchard grid must spawn rounded broadleaf/olive trees');
+
+  // 3. Jaen warm lowland forest/scrub (even with forest floor, sea-level/450m stays virtually pine-free)
+  const jaenLowForest = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM: 512,
+    segments: segs,
+    padHeights,
+    baseElevationM: 450,
+    splatRgba: splat,
+    controlRg: control,
+    biomeAridity: 0.65,
+    meanTempC: 16.5,
+    originLat: 37.78,
+    densityScale: 1.0,
+    roadSegments: [],
+    seedOffset: 17,
+  });
+  const totalJaenTrees =
+    (jaenLowForest.conifer.length + jaenLowForest.broadleaf.length) / FOLIAGE_INSTANCE_STRIDE;
+  const jaenConifers = jaenLowForest.conifer.length / FOLIAGE_INSTANCE_STRIDE;
+  assert.ok(totalJaenTrees > 0, 'expected broadleaf trees in warm lowland test patch');
+  assert.ok(
+    jaenConifers / totalJaenTrees <= 0.06,
+    `expected Jaen lowland conifer share <= 6%, got ${jaenConifers}/${totalJaenTrees}`
+  );
 });

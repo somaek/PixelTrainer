@@ -34,9 +34,12 @@ import { makeDemTileKey, makeSatTileKey, sharedTileCache } from './tileCache.ts'
 
 export const FAR_HORIZON_PAD_METERS = 100000;
 export const FAR_HORIZON_GRID_SEGMENTS = 160;
-export const FAR_HORIZON_DEPRESS_METERS = 85.0;
+export const FAR_HORIZON_DEPRESS_METERS = 3000.0;
+export const FAR_HORIZON_DISCARD_INSET_M = 750.0;
+export const FAR_HORIZON_DEPRESS_INSET_M = 1200.0;
 export const FAR_HORIZON_TRANSITION_WIDTH_M = 2500.0;
-export const FAR_HORIZON_CACHE_KEY = 'world-engine-v2-far-horizon-v2';
+export const FAR_HORIZON_CACHE_KEY = 'world-engine-v2-far-horizon-v3';
+export const FAR_HORIZON_SAT_CANVAS_SIZE = 2048;
 
 const TERRARIUM_URL_TEMPLATE =
   'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
@@ -44,7 +47,7 @@ const ESRI_SAT_URL_TEMPLATE =
   'https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const HORIZON_FETCH_TIMEOUT_MS = 10000;
 const HORIZON_MAX_CONCURRENCY = 6;
-const SAT_CANVAS_SIZE = 1024;
+const SAT_CANVAS_SIZE = FAR_HORIZON_SAT_CANVAS_SIZE;
 
 export interface HorizonBoundsXZ {
   minX: number;
@@ -87,8 +90,8 @@ export function computePaddedHorizonBounds(
 }
 
 /**
- * Pure mirror of the Far Horizon vertex depression formula (`85 m` smoothly depressed
- * inside `uRing2Radius` across a `2,500 m` feather zone).
+ * Pure mirror of the Far Horizon vertex depression formula (`3000 m` smoothly depressed
+ * strictly inside `uRing2Radius - 1200 m` across a `2,500 m` transition zone).
  */
 export function computeHorizonInnerDepressionMeters(
   distXZ: number,
@@ -96,8 +99,8 @@ export function computeHorizonInnerDepressionMeters(
   depressM = FAR_HORIZON_DEPRESS_METERS,
   transitionM = FAR_HORIZON_TRANSITION_WIDTH_M
 ): number {
-  const edge0 = ring2RadiusM;
-  const edge1 = Math.max(0, ring2RadiusM - transitionM);
+  const edge0 = Math.max(0, ring2RadiusM - FAR_HORIZON_DEPRESS_INSET_M);
+  const edge1 = Math.max(0, edge0 - transitionM);
   if (edge0 <= edge1) return distXZ <= edge0 ? depressM : 0;
   // GLSL smoothstep(edge0, edge1, x) where edge0 > edge1:
   const t = Math.max(0, Math.min(1, (distXZ - edge0) / (edge1 - edge0)));
@@ -123,26 +126,29 @@ uniform float uRing2Radius;
 varying vec3 vFhWorldPos;
 varying vec3 vFhWorldNormal;
 varying vec2 vFhUv;
+varying float vFhDistXZ;
 `;
 
 const FAR_HORIZON_VERT_BEGIN = /* glsl */ `
 #include <begin_vertex>
 vec4 fhWorldRaw = modelMatrix * vec4(transformed, 1.0);
 float fhDistXZ = length(fhWorldRaw.xz - uStreamCenter);
-float fhInnerLo = max(0.0, uRing2Radius - 2500.0);
-float fhInnerHi = max(fhInnerLo + 1.0, uRing2Radius);
+float fhInnerHi = max(1.0, uRing2Radius - 1200.0);
+float fhInnerLo = max(0.0, fhInnerHi - 2500.0);
 float fhInnerMask = 1.0 - smoothstep(fhInnerLo, fhInnerHi, fhDistXZ);
-float fhInnerDrop = fhInnerMask * 85.0;
+float fhInnerDrop = fhInnerMask * 3000.0;
 vec2 fhCamDelta = fhWorldRaw.xz - cameraPosition.xz;
 float fhCurvDrop = dot(fhCamDelta, fhCamDelta) / 14880000.0;
 transformed.y -= (fhInnerDrop + fhCurvDrop);
 vFhWorldPos = vec3(fhWorldRaw.x, fhWorldRaw.y - fhInnerDrop - fhCurvDrop, fhWorldRaw.z);
 vFhWorldNormal = normalize(mat3(modelMatrix) * objectNormal);
 vFhUv = uv;
+vFhDistXZ = fhDistXZ;
 `;
 
 const FAR_HORIZON_FRAG_PARS = /* glsl */ `
 #include <common>
+uniform float uRing2Radius;
 uniform vec3 uHazeColor;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
@@ -151,34 +157,17 @@ uniform float uMieStrength;
 varying vec3 vFhWorldPos;
 varying vec3 vFhWorldNormal;
 varying vec2 vFhUv;
+varying float vFhDistXZ;
 `;
 
-const FAR_HORIZON_FRAG_NORMAL_MAPS = /* glsl */ `
-#include <normal_fragment_maps>
-#ifdef USE_MAP
-{
-  vec3 fhViewVec = vFhWorldPos - cameraPosition;
-  float fhDist = length(fhViewVec);
-  float fhHeightFalloff = max(60.0, uHazeParams.z);
-  float fhAvgHeight = max(0.0, 0.5 * (vFhWorldPos.y + cameraPosition.y) - uHazeParams.y);
-  float fhHeightScale = 0.42 + 0.58 * exp(-fhAvgHeight / fhHeightFalloff);
-  float fhEffDist = max(0.0, fhDist - 300.0);
-  float fhHaze = clamp(1.0 - exp(-fhEffDist * uHazeParams.x * fhHeightScale), 0.0, uHazeParams.w);
-  float fhReliefFade = (1.0 - fhHaze) * 0.9;
-  if (fhReliefFade > 0.04) {
-    float fhStep = 1.0 / 512.0;
-    vec3 fhLumaW = vec3(0.2126, 0.7152, 0.0722);
-    float sC = dot(texture2D(map, vFhUv, 1.5).rgb, fhLumaW);
-    float sX = dot(texture2D(map, vFhUv + vec2(fhStep, 0.0), 1.5).rgb, fhLumaW);
-    float sZ = dot(texture2D(map, vFhUv + vec2(0.0, fhStep), 1.5).rgb, fhLumaW);
-    vec3 geomN = normalize(vFhWorldNormal);
-    vec3 grad = vec3(sC - sX, 0.0, sC - sZ);
-    vec3 tangGrad = grad - dot(grad, geomN) * geomN;
-    vec3 perturbedWorldN = normalize(geomN + tangGrad * (1.75 * fhReliefFade));
-    normal = normalize(mat3(viewMatrix) * perturbedWorldN);
-  }
+// Crisp inner cutout strictly inside uRing2Radius - 750m so coarse horizon triangles
+// never poke through steep Ring 1/2 fjord walls or alpine peaks.
+// No satellite luminance macro-bump: relies strictly on true DEM analytic normals + crisp 2048x2048 sat color.
+const FAR_HORIZON_FRAG_CLIP = /* glsl */ `
+#include <clipping_planes_fragment>
+if (vFhDistXZ < uRing2Radius - 750.0) {
+  discard;
 }
-#endif
 `;
 
 const FAR_HORIZON_FRAG_HAZE = /* glsl */ `
@@ -638,7 +627,7 @@ export class FarHorizonLayer {
 
       shader.fragmentShader = shader.fragmentShader
         .replace('#include <common>', FAR_HORIZON_FRAG_PARS)
-        .replace('#include <normal_fragment_maps>', FAR_HORIZON_FRAG_NORMAL_MAPS)
+        .replace('#include <clipping_planes_fragment>', FAR_HORIZON_FRAG_CLIP)
         .replace('#include <opaque_fragment>', FAR_HORIZON_FRAG_HAZE);
     };
 

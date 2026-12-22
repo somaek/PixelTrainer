@@ -179,80 +179,121 @@ function makeCourse(overrides: Partial<CourseRoute> = {}): CourseRoute {
   } as unknown as CourseRoute;
 }
 
-test('detectGuardrailRuns triggers on retaining wall, bridge, and >2.2m DEM drop-off', () => {
-  const spline = makeStraightSpline(220, {
-    wallFn: (d, side) => side === 1 && d >= 20 && d <= 60,
+test('detectGuardrailRuns triggers only on bridges, >4.0m drop walls, >4.8m @ 8m or >8.5m @ 14m drop-offs', () => {
+  const spline = makeStraightSpline(300, {
+    wallFn: (d, side) =>
+      (side === 1 && d >= 20 && d <= 60) || // wall with 4.5m drop -> triggers
+      (side === 1 && d >= 70 && d <= 105), // wall with 0m drop -> must NOT trigger
   });
   const course = makeCourse({
     structureSpans: [
       { type: 'bridge', startM: 120, endM: 155 },
-      { type: 'tunnel', startM: 170, endM: 205 },
+      { type: 'tunnel', startM: 170, endM: 215 },
     ] as CourseRoute['structureSpans'],
   });
 
-  // Left side drops 4.0m between 40..90m and also inside the tunnel (which must be skipped)
+  // Left side:
+  //   10..55m: 4.0m drop (too shallow -> must NOT trigger)
+  //   65..115m: 5.2m drop @ 8m -> triggers
+  //   225..280m: 2.0m @ 8m, 9.2m @ 14m -> triggers via 14m rule
+  //   170..215m: 8.0m drop inside tunnel -> must be skipped
   const sampler = (x: number, z: number) => {
     const dist = -z;
-    if (x < 0 && dist >= 40 && dist <= 90) return -4.0;
-    if (x < 0 && dist >= 170 && dist <= 205) return -6.0;
+    if (x > 0 && dist >= 20 && dist <= 60) return -4.5;
+    if (x > 0 && dist >= 70 && dist <= 105) return -1.5;
+    if (x < 0 && dist >= 10 && dist <= 55) return -4.0;
+    if (x < 0 && dist >= 65 && dist <= 115) return -5.2;
+    if (x < 0 && dist >= 225 && dist <= 280) return x < -13 ? -9.2 : -2.0;
+    if (x < 0 && dist >= 170 && dist <= 215) return -8.0;
     return 0;
   };
 
   const runsUltra = detectGuardrailRuns(spline, course, 'ultra', sampler);
   assert.ok(
     runsUltra.some((r) => r.side === 1 && r.hasRetainingWall && r.startM <= 22 && r.endM >= 58),
-    'right retaining wall should produce a guardrail run'
+    'right retaining wall with >4.0m drop should produce a guardrail run'
+  );
+  assert.ok(
+    !runsUltra.some((r) => r.side === 1 && r.startM >= 68 && r.endM <= 107),
+    'retaining wall with only 1.5m drop must NOT auto-trigger guardrails'
   );
   assert.ok(
     runsUltra.some((r) => r.side === 1 && r.isBridge && r.startM <= 122 && r.endM >= 153),
     'bridge span should produce a guardrail run'
   );
   assert.ok(
-    runsUltra.some((r) => r.side === -1 && r.startM >= 38 && r.endM <= 92),
-    'left steep drop-off >2.2m should produce a guardrail run'
+    !runsUltra.some((r) => r.side === -1 && r.startM >= 8 && r.endM <= 57),
+    'shallow 4.0m drop must NOT trigger guardrails'
   );
   assert.ok(
-    !runsUltra.some((r) => r.startM >= 168 && r.endM <= 208),
+    runsUltra.some((r) => r.side === -1 && r.startM >= 63 && r.endM <= 117),
+    'left steep drop-off >4.8m @ 8m should produce a guardrail run'
+  );
+  assert.ok(
+    runsUltra.some((r) => r.side === -1 && r.startM >= 223 && r.endM <= 282),
+    'left deep drop-off >8.5m @ 14m should produce a guardrail run'
+  );
+  assert.ok(
+    !runsUltra.some((r) => r.startM >= 168 && r.endM <= 218),
     'tunnel span must be skipped'
   );
 
-  // Low preset: guardrails ONLY on bridges & retaining walls (not bare DEM drop-off)
+  // Low preset: guardrails ONLY on bridges & retaining walls with >4.0m drop (not bare DEM drop-off)
   const runsLow = detectGuardrailRuns(spline, course, 'low', sampler);
   assert.ok(
-    !runsLow.some((r) => r.side === -1 && r.startM >= 38 && r.endM <= 92),
+    !runsLow.some((r) => r.side === -1 && r.startM >= 63 && r.endM <= 117),
     'low preset must skip pure DEM drop-off outside bridge/retaining wall'
   );
   assert.ok(runsLow.some((r) => r.hasRetainingWall));
   assert.ok(runsLow.some((r) => r.isBridge));
 });
 
-test('detectGuardrailRuns bridges short gaps (<14m), drops tiny orphans (<10m), and skips junctions', () => {
-  const spline = makeStraightSpline(200, {
+test('detectGuardrailRuns bridges <16m gaps only when drop >3.5m, drops <24m orphans, and skips junctions', () => {
+  const spline = makeStraightSpline(260, {
     wallFn: (d, side) => {
       if (side !== 1) return false;
-      // Two segments separated by an 8m gap -> should bridge into ONE run
-      if ((d >= 10 && d <= 32) || (d >= 40 && d <= 65)) return true;
-      // Tiny 6m orphan -> should be discarded
-      if (d >= 100 && d <= 106) return true;
-      // Segment crossing a road junction at 150m -> should be cut out
-      if (d >= 130 && d <= 170) return true;
+      // Two segments separated by a 10m gap (34..44m) where drop stays 3.8m -> bridges into ONE run
+      if ((d >= 10 && d <= 34) || (d >= 44 && d <= 72)) return true;
+      // Two segments separated by a 10m gap (96..106m) where drop recovers to 1.0m -> stays separate (both <24m -> dropped)
+      if ((d >= 80 && d <= 96) || (d >= 106 && d <= 122)) return true;
+      // Orphan 18m run (< 24m min) -> must be discarded
+      if (d >= 135 && d <= 153) return true;
+      // Segment crossing a road junction at 210m -> must be cut out
+      if (d >= 180 && d <= 240) return true;
       return false;
     },
-    junctions: [{ pass1DistM: 150, pass2DistM: 500, radiusM: 10 }],
+    junctions: [{ pass1DistM: 210, pass2DistM: 500, radiusM: 10 }],
   });
 
-  const runs = detectGuardrailRuns(spline, makeCourse(), 'high', null);
+  const sampler = (x: number, z: number) => {
+    const dist = -z;
+    if (x <= 0) return 0;
+    if (dist >= 10 && dist <= 34) return -5.5;
+    if (dist > 34 && dist < 44) return -3.8; // > 3.5m -> gap bridges
+    if (dist >= 44 && dist <= 72) return -5.5;
+    if (dist >= 80 && dist <= 96) return -5.5;
+    if (dist > 96 && dist < 106) return -1.0; // <= 3.5m -> gap must NOT bridge
+    if (dist >= 106 && dist <= 122) return -5.5;
+    if (dist >= 135 && dist <= 240) return -5.5;
+    return 0;
+  };
+
+  const runs = detectGuardrailRuns(spline, makeCourse(), 'high', sampler);
   const rightRuns = runs.filter((r) => r.side === 1);
   assert.ok(
-    rightRuns.some((r) => r.startM <= 11 && r.endM >= 64),
-    '8m gap between wall spans should merge into one continuous run'
+    rightRuns.some((r) => r.startM <= 11 && r.endM >= 71),
+    '10m gap with >3.5m drop should merge into one continuous run'
   );
   assert.ok(
-    !rightRuns.some((r) => r.startM >= 98 && r.endM <= 108),
-    '6m orphan run must be discarded'
+    !rightRuns.some((r) => r.startM >= 78 && r.endM <= 124),
+    '10m gap with shallow 1.0m drop must not bridge, and resulting <24m halves must drop'
   );
   assert.ok(
-    !rightRuns.some((r) => r.startM < 150 && r.endM > 150),
+    !rightRuns.some((r) => r.startM >= 133 && r.endM <= 155),
+    '18m orphan run (<24m) must be discarded'
+  );
+  assert.ok(
+    !rightRuns.some((r) => r.startM < 210 && r.endM > 210),
     'junction footprint must suppress guardrails across pass1DistM'
   );
 });
@@ -262,7 +303,11 @@ test('buildWBeamGuardrailGeometry builds valid corrugated strip, flared terminal
     wallFn: (d, side) => side === 1 && d >= 10 && d <= 70,
   });
   const course = makeCourse();
-  const runs = detectGuardrailRuns(spline, course, 'ultra', null);
+  const steepSampler = (x: number, z: number) => {
+    const dist = -z;
+    return x > 0 && dist >= 10 && dist <= 70 ? -5.5 : 0;
+  };
+  const runs = detectGuardrailRuns(spline, course, 'ultra', steepSampler);
   const built = buildWBeamGuardrailGeometry(runs, spline, course);
 
   assert.equal(runs.length, 1);
@@ -334,8 +379,9 @@ test('detectSwitchbackCurves & computeChevronPlacements handle hairpins, outside
   assert.equal(curvesLow.length, 1, 'low preset must only place chevrons on R < 35m hairpins');
   assert.ok(curvesLow[0].minRadiusM < 35);
 
-  const runs = detectGuardrailRuns(climb, course, 'high', null);
-  const placements = computeChevronPlacements(curvesHigh, runs, climb, course, null);
+  const steepSampler = () => -10.0;
+  const runs = detectGuardrailRuns(climb, course, 'high', steepSampler);
+  const placements = computeChevronPlacements(curvesHigh, runs, climb, course, steepSampler);
   const leftCurveSigns = placements.filter((p) => p.arrowDirection === 'right');
   const rightCurveSigns = placements.filter((p) => p.arrowDirection === 'left');
 
@@ -367,7 +413,7 @@ test('detectSwitchbackCurves & computeChevronPlacements handle hairpins, outside
 
   // Verify RoadsideFurnitureV2 stays <= 4 draw calls and reports realistic metrics
   const furniture = new RoadsideFurnitureV2('ultra', 4);
-  const stats = furniture.buildForCourse(climb as never, course, null);
+  const stats = furniture.buildForCourse(climb as never, course, steepSampler);
   assert.ok(stats.drawCalls <= 4, `draw call budget exceeded: ${stats.drawCalls}`);
   assert.equal(stats.drawCalls, 4, 'full climb with rails+posts+both chevrons uses 4 draw calls');
   console.log('[furniture-v2-test-climb]', JSON.stringify(stats));

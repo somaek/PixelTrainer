@@ -105,6 +105,8 @@ export function decodeFloat16(half: number): number {
 
 export type SplatBiomeChannel = 'grass' | 'forest' | 'farmland' | 'urban' | null;
 
+export type CropKind = 0 | 1 | 2; // 0 = none, 1 = orchard, 2 = vineyard
+
 /**
  * Classifies an OpenMapTiles `landcover` or `landuse` feature class into one of the 4 splat channels.
  */
@@ -127,14 +129,7 @@ export function classifyOpenMapTilesSplat(
       cls === 'residential' ||
       cls === 'commercial' ||
       cls === 'industrial' ||
-      cls === 'retail' ||
-      cls === 'suburb' ||
-      cls === 'neighbourhood' ||
-      cls === 'railway' ||
-      cls === 'hospital' ||
-      cls === 'school' ||
-      cls === 'stadium' ||
-      cls === 'cemetery'
+      cls === 'retail'
     ) {
       return 'urban';
     }
@@ -150,6 +145,32 @@ export function classifyOpenMapTilesSplat(
   }
 
   return null;
+}
+
+/**
+ * Detects real orchard (`1`) and vineyard (`2`) polygons from OpenFreeMap/OpenMapTiles
+ * `landcover` (`class='farmland'`, `subclass='orchard'|'vineyard'`) and `landuse` (`class='orchard'|'vineyard'`).
+ */
+export function classifyCropKind(
+  layerName: string,
+  featureClass: string | number | boolean | undefined,
+  featureSubclass?: string | number | boolean | undefined
+): CropKind {
+  const cls = typeof featureClass === 'string' ? featureClass.toLowerCase() : '';
+  const sub = typeof featureSubclass === 'string' ? featureSubclass.toLowerCase() : '';
+
+  if (layerName === 'landcover') {
+    if (sub === 'orchard' || (cls === 'farmland' && sub === 'orchard')) return 1;
+    if (sub === 'vineyard' || (cls === 'farmland' && sub === 'vineyard')) return 2;
+    return 0;
+  }
+
+  if (layerName === 'landuse') {
+    if (cls === 'orchard' || sub === 'orchard') return 1;
+    if (cls === 'vineyard' || sub === 'vineyard') return 2;
+  }
+
+  return 0;
 }
 
 /**
@@ -431,6 +452,8 @@ export interface BuildTerrainChunkMeshParams {
   elevationSampler: ChunkElevationSampler;
   splatRgba: Uint8Array;
   controlRg: Uint8Array;
+  /** Optional worker-side `256*256` crop mask (`0=none`, `1=orchard`, `2=vineyard`). Zero extra GPU textures. */
+  cropMask?: Uint8Array;
   buildings?: BuildingFootprint[];
   stats: ChunkBuildStats;
 }
@@ -646,13 +669,16 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     }
   }
 
-  // Step 3: One-way cell-aware ceiling clamp + smooth uphill blend + roadbed floor raise
-  //  - Within halfWidth + cellM * 1.15: one-way ceiling clamp height = min(height, roadY - 0.35)
-  //    so no uphill quad diagonal can slice through curved asphalt while lower valleys stay untouched.
-  //  - Outside that shelf over 28m: blend uphill cut slopes via min(height, mix(roadY - 0.35, height, t))
-  //    (skipped on retaining-wall sides so exposed walls/cliffs remain intact).
-  //  - Directly under roadbed (dist <= halfWidth + 0.8) when NOT on a retaining-wall side:
-  //    raise terrain up to roadY - 0.18 so the asphalt never floats over low depressions.
+  // Step 3: One-way cell-aware ceiling clamp + smooth uphill blend + gentle rolling fill-blending
+  //  - Uphill (roadY < baseDemY): within halfWidth + cellM * 1.15 clamp down to min(height, roadY - 0.35),
+  //    blending back over 28m (skipped on retaining-wall sides).
+  //  - Rolling fills (0 < roadY - baseDemY < 4.5m, non-retaining-wall side): gently raise roadbed
+  //    within halfWidth + 1.4m up to roadY - 0.12m and blend back down to rawDEM across an 18m
+  //    cubic smoothstep taper so small mismatches never form vertical walls.
+  //  - Genuine ravines/cliffs (roadY - baseDemY >= 4.5m): leave downhill drop untouched outside roadbed.
+  const FILL_MAX_DELTA_M = 4.5;
+  const FILL_SHELF_MARGIN_M = 1.4;
+  const FILL_TAPER_DIST_M = 18.0;
   if (carveSegments.length > 0) {
     for (let gz = 0; gz < padDim; gz++) {
       const wz = request.minZ + (gz - 1) * cellM;
@@ -665,12 +691,15 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
         let minCeilingY = Infinity;
         let hasRoadbedFloor = false;
         let bestRoadbedFloorY = Infinity;
+        let hasGentleFill = false;
+        let bestGentleFillY = -Infinity;
 
         for (let s = 0; s < carveSegments.length; s++) {
           const seg = carveSegments[s];
           const halfW = Math.max(0.5, seg.halfWidth);
           const shelfR = halfW + shelfMargin;
-          const outerR = shelfR + blendDistanceM;
+          const fillShelfR = halfW + FILL_SHELF_MARGIN_M;
+          const outerR = Math.max(shelfR + blendDistanceM, fillShelfR + FILL_TAPER_DIST_M);
           if (
             wx < Math.min(seg.x0, seg.x1) - outerR ||
             wx > Math.max(seg.x0, seg.x1) + outerR ||
@@ -693,12 +722,26 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
             if (shelfCeilingY < minCeilingY) {
               minCeilingY = shelfCeilingY;
             }
-          } else if (!isRetainingWallSide) {
+          } else if (!isRetainingWallSide && dist < shelfR + blendDistanceM) {
             const t = smoothstep((dist - shelfR) / blendDistanceM);
             const blendedCeilingY = shelfCeilingY + (baseDemY - shelfCeilingY) * t;
             hasCeilingClamp = true;
             if (blendedCeilingY < minCeilingY) {
               minCeilingY = blendedCeilingY;
+            }
+          }
+
+          const fillDelta = roadY - baseDemY;
+          if (!isRetainingWallSide && fillDelta > 0 && fillDelta < FILL_MAX_DELTA_M) {
+            const fillTopY = roadY - 0.12;
+            if (dist <= fillShelfR) {
+              hasGentleFill = true;
+              if (fillTopY > bestGentleFillY) bestGentleFillY = fillTopY;
+            } else if (dist < fillShelfR + FILL_TAPER_DIST_M) {
+              const t = smoothstep((dist - fillShelfR) / FILL_TAPER_DIST_M);
+              const taperedY = fillTopY + (baseDemY - fillTopY) * t;
+              hasGentleFill = true;
+              if (taperedY > bestGentleFillY) bestGentleFillY = taperedY;
             }
           }
 
@@ -714,6 +757,9 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
         let nextY = baseDemY;
         if (hasCeilingClamp) {
           nextY = Math.min(nextY, minCeilingY);
+        }
+        if (hasGentleFill) {
+          nextY = Math.max(nextY, bestGentleFillY);
         }
         if (hasRoadbedFloor) {
           nextY = Math.max(nextY, bestRoadbedFloorY);
@@ -936,7 +982,10 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     baseElevationM: request.baseElevationM,
     splatRgba,
     controlRg,
+    cropMask: params.cropMask,
     biomeAridity: request.biomeAridity ?? 0.25,
+    meanTempC: request.meanTempC,
+    originLat: request.originLat,
     coniferRatio: request.coniferRatio,
     treeHeightScale: request.treeHeightScale,
     forestDensityScale: request.forestDensityScale,
