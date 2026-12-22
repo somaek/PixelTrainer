@@ -551,8 +551,8 @@ const TERRAIN_FRAG_HAZE = /* glsl */ `
 export function createTerrainChunkMaterial(
   options: CreateTerrainChunkMaterialOptions
 ): THREE.MeshStandardMaterial {
-  const polyFactor = Math.max(1, options.lodPolygonOffsetFactor ?? 1);
-  const polyUnits = Math.max(1, options.lodPolygonOffsetUnits ?? 1);
+  const polyFactor = Math.max(2, options.lodPolygonOffsetFactor ?? 2);
+  const polyUnits = Math.max(2, options.lodPolygonOffsetUnits ?? 2);
   const mat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.9,

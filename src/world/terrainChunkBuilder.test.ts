@@ -150,11 +150,11 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
   const yFar = payload.positions[(midRow * gridW + 26) * 3 + 1]; // x=104 (dist=40m > outerR 36.35m)
   const yUnderBridge = payload.positions[(midRow * gridW + 48) * 3 + 1]; // x=192
 
-  // Strict final ceiling clamp (flat absGrade=0 -> clearance = 0.32m -> 9.68m)
-  assert.ok(Math.abs(yAtRoadCenter - 9.68) < 1e-4, `expected 9.68m ceiling clamp at center, got ${yAtRoadCenter}`);
-  assert.ok(Math.abs(yAtRoadEdge - 9.68) < 1e-4, `expected 9.68m ceiling clamp at +4m edge, got ${yAtRoadEdge}`);
-  assert.ok(Math.abs(yAtShelf - 9.68) < 1e-4, `expected 9.68m ceiling shelf at +8m, got ${yAtShelf}`);
-  assert.ok(yMidBlend > 9.68 && yMidBlend < 20, `expected smooth 24m quintic uphill blend at 24m, got ${yMidBlend}`);
+  // Strict final ceiling clamp (flat absGrade=0 -> clearance = 0.10m -> 9.90m)
+  assert.ok(Math.abs(yAtRoadCenter - 9.90) < 1e-4, `expected 9.90m ceiling clamp at center, got ${yAtRoadCenter}`);
+  assert.ok(Math.abs(yAtRoadEdge - 9.90) < 1e-4, `expected 9.90m ceiling clamp at +4m edge, got ${yAtRoadEdge}`);
+  assert.ok(Math.abs(yAtShelf - 9.90) < 1e-4, `expected 9.90m ceiling shelf at +8m, got ${yAtShelf}`);
+  assert.ok(yMidBlend > 9.90 && yMidBlend < 20, `expected smooth 24m quintic uphill blend at 24m, got ${yMidBlend}`);
   assert.ok(Math.abs(yFar - 20) < 1e-4, `expected raw DEM 20m far from road, got ${yFar}`);
   assert.ok(Math.abs(yUnderBridge - 20) < 1e-4, `bridge must not carve terrain, got ${yUnderBridge}`);
 
@@ -194,12 +194,12 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
   // For segment going +Z (dx=0, dz=256), left=(+1, 0) (+X), right=(-1, 0) (-X)
   const yWallOuter = wallPayload.positions[(midRow * gridW + 19) * 3 + 1]; // x=76 (left wall side, dist=12m > shelfR)
   const yNonWallOuter = wallPayload.positions[(midRow * gridW + 13) * 3 + 1]; // x=52 (right no-wall side, dist=12m)
-  const yWallRoadEdge = wallPayload.positions[(midRow * gridW + 17) * 3 + 1]; // x=68 (left retaining wall side, clamped <= 9.68m)
-  const yWallRoadCenter = wallPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64 (centerline, clamped <= 9.68m)
+  const yWallRoadEdge = wallPayload.positions[(midRow * gridW + 17) * 3 + 1]; // x=68 (left retaining wall side, clamped <= 9.90m)
+  const yWallRoadCenter = wallPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64 (centerline, clamped <= 9.90m)
   assert.ok(Math.abs(yWallOuter - 20) < 1e-4, `retaining-wall outer slope must preserve DEM 20m, got ${yWallOuter}`);
-  assert.ok(yNonWallOuter > 9.68 && yNonWallOuter < 20, `non-wall side should blend smoothly, got ${yNonWallOuter}`);
-  assert.ok(Math.abs(yWallRoadEdge - 9.68) < 1e-4, `expected retaining-wall edge clamped to 9.68m, got ${yWallRoadEdge}`);
-  assert.ok(Math.abs(yWallRoadCenter - 9.68) < 1e-4, `expected centerline clamped to 9.68m, got ${yWallRoadCenter}`);
+  assert.ok(yNonWallOuter > 9.90 && yNonWallOuter < 20, `non-wall side should blend smoothly, got ${yNonWallOuter}`);
+  assert.ok(Math.abs(yWallRoadEdge - 9.90) < 1e-4, `expected retaining-wall edge clamped to 9.90m, got ${yWallRoadEdge}`);
+  assert.ok(Math.abs(yWallRoadCenter - 9.90) < 1e-4, `expected centerline clamped to 9.90m, got ${yWallRoadCenter}`);
 
   // Verify 4 downward -25m perimeter skirts and valid transferables
   const mainVerts = 65 * 65;
@@ -375,7 +375,7 @@ test('extractRoadSegmentsFromSpline preserves smoothed elevations, sector widths
   assert.ok(cobbleSegs.length >= 50, `expected narrow cobble halfWidth segments, got ${cobbleSegs.length}`);
 });
 
-test('concave 0% -> +7% climb transition guarantees zero vertices or triangle midpoints above roadY - 0.15m on LOD 0 (48x48 @ 512m) and LOD 1 (24x24 @ 1024m)', () => {
+test('concave 0% -> +7% climb transition guarantees zero vertices or triangle midpoints above roadY - 0.04m on LOD 0 (48x48 @ 512m) and LOD 1 (24x24 @ 1024m)', () => {
   const halfWidth = 3.75;
   // Road runs gently curving along Z from 0..1024m with a concave sag transition from 0% to +7%
   const roadYAtZ = (z: number): number => {
@@ -439,19 +439,19 @@ test('concave 0% -> +7% climb transition guarantees zero vertices or triangle mi
     let maxVertExcess = -Infinity;
     let maxMidExcess = -Infinity;
 
-    // 1. Every terrain vertex inside halfWidth stays <= roadY - 0.15m
+    // 1. Every terrain vertex inside halfWidth stays <= roadY - 0.04m
     for (let i = 0; i < mainVerts; i++) {
       const vx = payload.positions[i * 3];
       const vy = payload.positions[i * 3 + 1];
       const vz = payload.positions[i * 3 + 2];
       if (vz < 0 || vz > tc.sizeM) continue;
       if (Math.abs(vx - roadXAtZ(vz)) <= halfWidth) {
-        const excess = vy - (roadYAtZ(vz) - 0.15);
+        const excess = vy - (roadYAtZ(vz) - 0.04);
         if (excess > maxVertExcess) maxVertExcess = excess;
       }
     }
 
-    // 2. Every terrain triangle midpoint inside halfWidth stays <= roadY - 0.15m
+    // 2. Every terrain triangle midpoint inside halfWidth stays <= roadY - 0.04m
     const mainTriCount = tc.segments * tc.segments * 2;
     for (let t = 0; t < mainTriCount; t++) {
       const i0 = payload.indices[t * 3];
@@ -464,18 +464,71 @@ test('concave 0% -> +7% climb transition guarantees zero vertices or triangle mi
         (payload.positions[i0 * 3 + 2] + payload.positions[i1 * 3 + 2] + payload.positions[i2 * 3 + 2]) / 3;
       if (mz < 0 || mz > tc.sizeM) continue;
       if (Math.abs(mx - roadXAtZ(mz)) <= halfWidth) {
-        const excess = my - (roadYAtZ(mz) - 0.15);
+        const excess = my - (roadYAtZ(mz) - 0.04);
         if (excess > maxMidExcess) maxMidExcess = excess;
       }
     }
 
     assert.ok(
       maxVertExcess <= 0,
-      `${tc.label}: found terrain vertex poking above roadY-0.15m (excess=${maxVertExcess.toFixed(3)}m)`
+      `${tc.label}: found terrain vertex poking above roadY-0.04m (excess=${maxVertExcess.toFixed(3)}m)`
     );
     assert.ok(
       maxMidExcess <= 0,
-      `${tc.label}: found terrain triangle midpoint poking above roadY-0.15m (excess=${maxMidExcess.toFixed(3)}m)`
+      `${tc.label}: found terrain triangle midpoint poking above roadY-0.04m (excess=${maxMidExcess.toFixed(3)}m)`
     );
   }
+});
+
+test('constant -6.6% descent seats terrain tightly at roadY - 0.10m with zero grade trench penalty', () => {
+  const halfWidth = 3.75;
+  const roadYAtZ = (z: number): number => 100 - z * 0.066;
+  const roadSegments: RoadSegment2D[] = [];
+  for (let z = 0; z < 256; z += 16) {
+    roadSegments.push({
+      x0: 128,
+      z0: z,
+      y0: roadYAtZ(z),
+      x1: 128,
+      z1: z + 16,
+      y1: roadYAtZ(z + 16),
+      halfWidth,
+      isBridgeOrTunnel: false,
+    });
+  }
+
+  const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const controlRg = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 2);
+  packSplatAndWaterMasks(null, null, splatRgba, controlRg);
+
+  const payload = buildTerrainChunkPayload({
+    request: {
+      requestId: 202,
+      chunkKey: 'jaen-descent-seat',
+      lod: 0,
+      minX: 0,
+      minZ: 0,
+      sizeM: 256,
+      segments: 64,
+      originLat: 37.78,
+      originLon: -3.78,
+      baseElevationM: 0,
+      roadSegments,
+    },
+    elevationSampler: {
+      sampleLocalY: (_wx, wz) => roadYAtZ(wz) - 1.5, // rolling fill below road
+    },
+    splatRgba,
+    controlRg,
+    stats: makeEmptyStats(),
+  });
+
+  const gridW = 65;
+  const midRow = 32; // z=128
+  const yCenter = payload.positions[(midRow * gridW + 32) * 3 + 1]; // x=128
+  const expectedY = roadYAtZ(128) - 0.10;
+  assert.ok(
+    Math.abs(yCenter - expectedY) < 1e-4,
+    `expected constant -6.6% descent seated tightly at roadY-0.10m (${expectedY.toFixed(3)}), got ${yCenter.toFixed(3)}`
+  );
 });

@@ -1291,8 +1291,8 @@ export class TerrainChunkManager {
       satLumaTexture.needsUpdate = true;
     }
 
-    // Offset terrain back in depth so road ribbons and finer LOD rings win cleanly at 2x speed
-    const polyOffset = lod === 0 ? 1 : lod === 1 ? 4.0 : 6.0;
+    // Offset terrain back in depth (+2 LOD 0, +4 LOD 1, +6 LOD 2) opposing V2 road ribbon (-2/-2)
+    const polyOffset = lod === 0 ? 2 : lod === 1 ? 4.0 : 6.0;
     const material = createTerrainChunkMaterial({
       sharedUniforms: this.terrainUniforms,
       splatMap: splatTexture,

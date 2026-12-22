@@ -588,7 +588,7 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
 
   // Filter non-bridge/tunnel road segments that can possibly affect this padded chunk (>= 60m margin)
   const carveSegments: RoadSegment2D[] = [];
-  const shelfMargin = cellM * 1.25;
+  const shelfMargin = cellM * 1.15;
   const blendDistanceM = 24.0;
   const padMargin = Math.max(60.0, cellM + shelfMargin + blendDistanceM);
   const padMinX = request.minX - padMargin;
@@ -680,17 +680,58 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     }
   }
 
-  // Step 3: Gentle rolling fill-blending FIRST, then strict grade-aware one-way ceiling clamp LAST.
+  // Step 3: Gentle rolling fill-blending FIRST, then strict one-way ceiling clamp LAST.
   //  - Rolling fills (0 < roadY - baseDemY < 4.5m, non-retaining-wall side): gently raise roadbed
-  //    within halfWidth + 1.4m and blend back to rawDEM across a C2-continuous 20m quintic smootherstep ramp.
+  //    within halfWidth + 1.2m to roadY - 0.10m and blend back to rawDEM across a C2-continuous
+  //    20m quintic smootherstep ramp.
   //  - Genuine ravines/cliffs (roadY - baseDemY >= 4.5m): leave downhill drop untouched outside roadbed.
-  //  - FINAL STRICT CEILING CLAMP: for every non-tunnel vertex within halfWidth + cellM * 1.25,
-  //    clamp height <= roadY - (0.32 + min(absGrade * 3.5, 0.45)), tracking the lowest ceiling
-  //    across all nearby segments so concave climb transitions, curves, and crests never bury asphalt.
+  //  - FINAL STRICT CEILING CLAMP: for every non-tunnel vertex within halfWidth + cellM * 1.15,
+  //    clamp height <= roadY - (0.10 + concaveSagExtra), where concaveSagExtra (0..0.06m) applies
+  //    strictly to concave upward grade transitions (zero extra trench penalty on steady grades).
   const FILL_MAX_DELTA_M = 4.5;
-  const FILL_SHELF_MARGIN_M = 1.4;
+  const FILL_SHELF_MARGIN_M = 1.2;
   const FILL_TAPER_DIST_M = 20.0;
+  const ROADBED_CLEARANCE_M = 0.10;
+  const MAX_CONCAVE_SAG_EXTRA_M = 0.06;
   if (carveSegments.length > 0) {
+    // Precompute per-segment concave sag allowance (strictly 0 on steady grades and convex crests)
+    const segSagExtra = new Float32Array(carveSegments.length);
+    const segGrades = new Float32Array(carveSegments.length);
+    const segLens = new Float32Array(carveSegments.length);
+    for (let s = 0; s < carveSegments.length; s++) {
+      const seg = carveSegments[s];
+      const len = Math.hypot(seg.x1 - seg.x0, seg.z1 - seg.z0);
+      segLens[s] = len;
+      segGrades[s] = len > 1e-3 ? (seg.y1 - seg.y0) / len : 0;
+    }
+    for (let s = 0; s < carveSegments.length; s++) {
+      let sag = 0;
+      const cur = carveSegments[s];
+      if (s > 0) {
+        const prev = carveSegments[s - 1];
+        if (Math.hypot(prev.x1 - cur.x0, prev.z1 - cur.z0) < 1.5) {
+          const dGrade = segGrades[s] - segGrades[s - 1];
+          const avgLen = 0.5 * (segLens[s - 1] + segLens[s]);
+          if (dGrade > 0 && avgLen > 1e-3) {
+            const est = 0.125 * (dGrade / avgLen) * cellM * cellM;
+            if (est > sag) sag = est;
+          }
+        }
+      }
+      if (s + 1 < carveSegments.length) {
+        const next = carveSegments[s + 1];
+        if (Math.hypot(cur.x1 - next.x0, cur.z1 - next.z0) < 1.5) {
+          const dGrade = segGrades[s + 1] - segGrades[s];
+          const avgLen = 0.5 * (segLens[s] + segLens[s + 1]);
+          if (dGrade > 0 && avgLen > 1e-3) {
+            const est = 0.125 * (dGrade / avgLen) * cellM * cellM;
+            if (est > sag) sag = est;
+          }
+        }
+      }
+      segSagExtra[s] = Math.min(MAX_CONCAVE_SAG_EXTRA_M, sag);
+    }
+
     for (let gz = 0; gz < padDim; gz++) {
       const wz = request.minZ + (gz - 1) * cellM;
       for (let gx = 0; gx < padDim; gx++) {
@@ -698,8 +739,10 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
         const idx = gz * padDim + gx;
         const baseDemY = padHeights[idx];
 
-        let hasCeilingClamp = false;
-        let minCeilingY = Infinity;
+        let hasShelfClamp = false;
+        let minShelfCeilingY = Infinity;
+        let hasBlendCeilingClamp = false;
+        let minBlendCeilingY = Infinity;
         let hasGentleFill = false;
         let bestGentleFillY = -Infinity;
 
@@ -718,20 +761,20 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
             continue;
           }
 
-          const { dist, roadY, sideDot, absGrade } = pointToSegmentDistAndY(wx, wz, seg);
+          const { dist, roadY, sideDot } = pointToSegmentDistAndY(wx, wz, seg);
           if (dist >= outerR) continue;
 
           const isRetainingWallSide =
             (sideDot < 0 && seg.hasLeftRetainingWall) ||
             (sideDot > 0 && seg.hasRightRetainingWall);
 
-          // Grade-aware sag clearance (~0.32m flat, ~0.55m on a 6.7% climb, capped at 0.77m)
-          const clearanceM = 0.32 + Math.min(absGrade * 3.5, 0.45);
+          // Tight 0.10m seating under steady grades/climbs/descents (+0..0.06m strictly on steep concave sags)
+          const clearanceM = ROADBED_CLEARANCE_M + segSagExtra[s];
           const shelfCeilingY = roadY - clearanceM;
 
           const fillDelta = roadY - baseDemY;
           if (!isRetainingWallSide && fillDelta > 0 && fillDelta < FILL_MAX_DELTA_M) {
-            const fillTopY = roadY - Math.max(0.18, clearanceM);
+            const fillTopY = roadY - ROADBED_CLEARANCE_M;
             if (dist <= fillShelfR) {
               hasGentleFill = true;
               if (fillTopY > bestGentleFillY) bestGentleFillY = fillTopY;
@@ -744,16 +787,20 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
           }
 
           if (dist <= shelfR) {
-            hasCeilingClamp = true;
-            if (shelfCeilingY < minCeilingY) {
-              minCeilingY = shelfCeilingY;
+            hasShelfClamp = true;
+            if (shelfCeilingY < minShelfCeilingY) {
+              minShelfCeilingY = shelfCeilingY;
             }
-          } else if (!isRetainingWallSide && dist < shelfR + blendDistanceM) {
+          } else if (
+            !isRetainingWallSide &&
+            baseDemY > shelfCeilingY &&
+            dist < shelfR + blendDistanceM
+          ) {
             const t = smootherstep((dist - shelfR) / blendDistanceM);
             const blendedCeilingY = shelfCeilingY + (baseDemY - shelfCeilingY) * t;
-            hasCeilingClamp = true;
-            if (blendedCeilingY < minCeilingY) {
-              minCeilingY = blendedCeilingY;
+            hasBlendCeilingClamp = true;
+            if (blendedCeilingY < minBlendCeilingY) {
+              minBlendCeilingY = blendedCeilingY;
             }
           }
         }
@@ -763,8 +810,10 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
         if (hasGentleFill) {
           nextY = Math.max(nextY, bestGentleFillY);
         }
-        if (hasCeilingClamp) {
-          nextY = Math.min(nextY, minCeilingY);
+        if (hasShelfClamp) {
+          nextY = Math.min(nextY, minShelfCeilingY);
+        } else if (hasBlendCeilingClamp) {
+          nextY = Math.min(nextY, minBlendCeilingY);
         }
         padHeights[idx] = nextY;
       }

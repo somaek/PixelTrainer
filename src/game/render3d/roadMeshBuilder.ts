@@ -1872,18 +1872,34 @@ function buildRoadRibbonChunkGeometry(
 }
 
 export const V2_GRAVEL_LIP_WIDTH_M = 0.55;
-export const V2_GRAVEL_LIP_DROP_M = 0.03;
-export const V2_EARTH_TAPER_OUT_M = 1.80;
-export const V2_EARTH_TAPER_DROP_M = 0.24;
-export const V2_SAFETY_TUCK_DROP_M = 2.60;
-export const V2_STEEP_FILL_THRESHOLD_M = 0.75;
+export const V2_GRAVEL_LIP_DROP_M = 0.05;
+export const V2_EARTH_TAPER_MID_OUT_M = 0.90;
+export const V2_EARTH_TAPER_MID_DROP_M = 0.18;
+export const V2_EARTH_TAPER_OUT_M = 1.25;
+export const V2_EARTH_TAPER_DROP_M = 0.45;
+export const V2_SAFETY_TUCK_OUT_M = 1.45;
+export const V2_SAFETY_TUCK_DROP_M = 1.80;
+
+function isCourseTunnelAtDistance(course: CourseRoute, distM: number): boolean {
+  const spans = course.structureSpans;
+  if (!spans || spans.length === 0) return false;
+  for (let i = 0; i < spans.length; i++) {
+    const s = spans[i];
+    if (s.type === 'tunnel' && distM >= s.startM && distM <= s.endM) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
- * Builds V2-only smooth, alpha-feathered road shoulders off both outer edges of the road ribbon:
- *   1. Opaque crushed-gravel lip (0.0 -> 0.55 m outside edge, -0.03 m crown, alpha 1.0)
- *   2. Feathered outer verge (0.55 -> 1.80 m outside edge, -0.24 m drop, alpha 1.0 -> 0.0)
- * Uses shared downward-curving vertex normals (zero sharp bend crease!) so the skirt melts
- * seamlessly into the terrain with zero hard intersection line.
+ * Builds one continuous, opaque V2-only compact ground-plunging shoulder profile off both edges
+ * of the road ribbon (skipping bridges and tunnels):
+ *   1. Tight matte crushed-gravel lip (0.0 -> 0.55 m outside white line, -0.05 m drop)
+ *   2. Smooth ground-plunging tuck (0.55 -> 1.25 m, curving -0.05 -> -0.18 -> -0.45 m,
+ *      entering tightly seated -0.10 m terrain around ~0.68 m out)
+ *   3. Buried steep safety curtain (1.25 -> 1.45 m, dropping -0.45 -> -1.80 m underground)
+ * Uses smoothly curving outward normals so there is zero specular highlight seam.
  */
 export function buildV2EmbankmentSkirtChunkGeometry(
   spline: CourseSpline3D,
@@ -1897,12 +1913,13 @@ export function buildV2EmbankmentSkirtChunkGeometry(
   const localRows = endRow - startRow + 1;
   if (localRows < 2) return null;
 
-  // Per side per row: 3 shared-normal vertices = [edgeIn (0m), lipOut (0.55m), vergeOut (1.80m)]
-  const vertsPerSide = 3;
+  // Per side per row: 5 vertices = [edgeIn(0m), lipOut(0.55m), tuckMid(0.90m), tuckOut(1.25m), curtainBot(1.45m)]
+  const vertsPerSide = 5;
   const vertsPerRow = vertsPerSide * 2;
+  const quadsPerSide = vertsPerSide - 1;
   const segCount = localRows - 1;
-  // 2 quads per side * 2 sides * 6 indices = 24 indices per segment
-  const maxIndices = new Uint32Array(segCount * 24);
+  // 4 quads per side * 2 sides * 6 indices = 48 indices per segment
+  const maxIndices = new Uint32Array(segCount * quadsPerSide * 2 * 6);
   let out = 0;
 
   for (let localSeg = 0; localSeg < segCount; localSeg++) {
@@ -1914,12 +1931,13 @@ export function buildV2EmbankmentSkirtChunkGeometry(
         ? spline.mapToCanonicalCircuitDistance(midD)
         : midD;
     if (bridgeSpanChecker && bridgeSpanChecker(canonicalD)) continue;
+    if (isCourseTunnelAtDistance(course, canonicalD)) continue;
 
     const r0 = localSeg * vertsPerRow;
     const r1 = (localSeg + 1) * vertsPerRow;
 
-    // Left side: quads (0,1), (1,2) facing outward-left & up
-    for (let q = 0; q < 2; q++) {
+    // Left side: quads facing outward-left & up
+    for (let q = 0; q < quadsPerSide; q++) {
       const a = q;
       maxIndices[out++] = r0 + a;
       maxIndices[out++] = r1 + a;
@@ -1929,8 +1947,8 @@ export function buildV2EmbankmentSkirtChunkGeometry(
       maxIndices[out++] = r0 + a + 1;
     }
 
-    // Right side: quads (3,4), (4,5) facing outward-right & up
-    for (let q = 0; q < 2; q++) {
+    // Right side: quads facing outward-right & up
+    for (let q = 0; q < quadsPerSide; q++) {
       const a = vertsPerSide + q;
       maxIndices[out++] = r0 + a;
       maxIndices[out++] = r0 + a + 1;
@@ -1948,20 +1966,20 @@ export function buildV2EmbankmentSkirtChunkGeometry(
   const colors = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
   const surfaceMix = new Float32Array(vertCount); // 1.0 on sterrato/gravel sectors, 0.0 on tarmac
-  const alphas = new Float32Array(vertCount);
 
   const profile = createRoadProfileSample3D();
   const hairpinLimits = createHairpinCrossSectionLimits();
 
-  // Smoothly curving outward normals (no split-normal kink between lip and feathered verge)
-  const edgeNLat = 0.02;
-  const edgeNUp = 0.9998;
-  const lipNLen = Math.hypot(0.11, 0.994);
-  const lipNLat = 0.11 / lipNLen;
-  const lipNUp = 0.994 / lipNLen;
-  const outerNLen = Math.hypot(0.32, 0.947);
-  const outerNLat = 0.32 / outerNLen;
-  const outerNUp = 0.947 / outerNLen;
+  // Smoothly curving outward normals across the lip -> tuck -> buried curtain (zero highlight seam)
+  const makeNormPair = (lat: number, up: number): [number, number] => {
+    const l = Math.hypot(lat, up) || 1;
+    return [lat / l, up / l];
+  };
+  const n0 = makeNormPair(0.04, 0.999);
+  const n1 = makeNormPair(0.16, 0.987);
+  const n2 = makeNormPair(0.38, 0.925);
+  const n3 = makeNormPair(0.68, 0.733);
+  const n4 = makeNormPair(0.95, 0.312);
 
   for (let localRow = 0; localRow < localRows; localRow++) {
     const gRow = startRow + localRow;
@@ -1987,26 +2005,20 @@ export function buildV2EmbankmentSkirtChunkGeometry(
     );
 
     const crossingLift = spline.getCrossingSecondaryLiftAtDistance(distM);
-    const topY = py + ROAD_SURFACE_ELEV_M + crossingLift - 0.015;
+    const topY = py + ROAD_SURFACE_ELEV_M + crossingLift - 0.01;
     const lipOutY = topY - V2_GRAVEL_LIP_DROP_M;
-    const outerY = topY - V2_EARTH_TAPER_DROP_M;
+    const tuckMidY = topY - V2_EARTH_TAPER_MID_DROP_M;
+    const tuckOutY = topY - V2_EARTH_TAPER_DROP_M;
+    const curtainBotY = topY - V2_SAFETY_TUCK_DROP_M;
     const vCoord = stations.arcLengthM[gRow] / ROAD_TILE_LENGTH_METERS;
 
-    const makeNormal = (sideSign: -1 | 1, nLat: number, nUp: number): [number, number, number] => {
-      const nx = sideSign * rx * nLat + ux * nUp;
-      const ny = uy * nUp;
-      const nz = sideSign * rz * nLat + uz * nUp;
+    const makeNormal = (sideSign: -1 | 1, pair: [number, number]): [number, number, number] => {
+      const nx = sideSign * rx * pair[0] + ux * pair[1];
+      const ny = uy * pair[1];
+      const nz = sideSign * rz * pair[0] + uz * pair[1];
       const len = Math.hypot(nx, ny, nz) || 1;
       return [nx / len, ny / len, nz / len];
     };
-
-    const leftEdgeN = makeNormal(-1, edgeNLat, edgeNUp);
-    const leftLipN = makeNormal(-1, lipNLat, lipNUp);
-    const leftOuterN = makeNormal(-1, outerNLat, outerNUp);
-
-    const rightEdgeN = makeNormal(1, edgeNLat, edgeNUp);
-    const rightLipN = makeNormal(1, lipNLat, lipNUp);
-    const rightOuterN = makeNormal(1, outerNLat, outerNUp);
 
     const baseV = localRow * vertsPerRow;
     const setV = (
@@ -2015,8 +2027,7 @@ export function buildV2EmbankmentSkirtChunkGeometry(
       y: number,
       n: [number, number, number],
       shade: number,
-      uDistM: number,
-      alpha: number
+      uDistM: number
     ) => {
       const p3 = idx * 3;
       positions[p3] = px + rx * lat;
@@ -2032,21 +2043,24 @@ export function buildV2EmbankmentSkirtChunkGeometry(
       uvs[u2] = uDistM;
       uvs[u2 + 1] = vCoord;
       surfaceMix[idx] = isSterrato;
-      alphas[idx] = alpha;
     };
 
     const leftEdgeLat = -Math.max(0.5, hairpinLimits.leftRoadHalfW - 0.10);
     const rightEdgeLat = Math.max(0.5, hairpinLimits.rightRoadHalfW - 0.10);
 
-    // Left smooth feathered shoulder: 0.0 -> 0.55m opaque lip, 0.55 -> 1.80m alpha fade 1.0 -> 0.0
-    setV(baseV + 0, leftEdgeLat, topY, leftEdgeN, 0.94, 0.0, 1.0);
-    setV(baseV + 1, leftEdgeLat - V2_GRAVEL_LIP_WIDTH_M, lipOutY, leftLipN, 0.98, V2_GRAVEL_LIP_WIDTH_M, 1.0);
-    setV(baseV + 2, leftEdgeLat - V2_EARTH_TAPER_OUT_M, outerY, leftOuterN, 1.0, V2_EARTH_TAPER_OUT_M, 0.0);
+    // Left opaque ground-plunging shoulder
+    setV(baseV + 0, leftEdgeLat, topY, makeNormal(-1, n0), 0.95, 0.0);
+    setV(baseV + 1, leftEdgeLat - V2_GRAVEL_LIP_WIDTH_M, lipOutY, makeNormal(-1, n1), 0.98, V2_GRAVEL_LIP_WIDTH_M);
+    setV(baseV + 2, leftEdgeLat - V2_EARTH_TAPER_MID_OUT_M, tuckMidY, makeNormal(-1, n2), 0.96, V2_EARTH_TAPER_MID_OUT_M);
+    setV(baseV + 3, leftEdgeLat - V2_EARTH_TAPER_OUT_M, tuckOutY, makeNormal(-1, n3), 0.90, V2_EARTH_TAPER_OUT_M);
+    setV(baseV + 4, leftEdgeLat - V2_SAFETY_TUCK_OUT_M, curtainBotY, makeNormal(-1, n4), 0.78, V2_SAFETY_TUCK_OUT_M);
 
-    // Right smooth feathered shoulder: 0.0 -> 0.55m opaque lip, 0.55 -> 1.80m alpha fade 1.0 -> 0.0
-    setV(baseV + 3, rightEdgeLat, topY, rightEdgeN, 0.94, 0.0, 1.0);
-    setV(baseV + 4, rightEdgeLat + V2_GRAVEL_LIP_WIDTH_M, lipOutY, rightLipN, 0.98, V2_GRAVEL_LIP_WIDTH_M, 1.0);
-    setV(baseV + 5, rightEdgeLat + V2_EARTH_TAPER_OUT_M, outerY, rightOuterN, 1.0, V2_EARTH_TAPER_OUT_M, 0.0);
+    // Right opaque ground-plunging shoulder
+    setV(baseV + 5, rightEdgeLat, topY, makeNormal(1, n0), 0.95, 0.0);
+    setV(baseV + 6, rightEdgeLat + V2_GRAVEL_LIP_WIDTH_M, lipOutY, makeNormal(1, n1), 0.98, V2_GRAVEL_LIP_WIDTH_M);
+    setV(baseV + 7, rightEdgeLat + V2_EARTH_TAPER_MID_OUT_M, tuckMidY, makeNormal(1, n2), 0.96, V2_EARTH_TAPER_MID_OUT_M);
+    setV(baseV + 8, rightEdgeLat + V2_EARTH_TAPER_OUT_M, tuckOutY, makeNormal(1, n3), 0.90, V2_EARTH_TAPER_OUT_M);
+    setV(baseV + 9, rightEdgeLat + V2_SAFETY_TUCK_OUT_M, curtainBotY, makeNormal(1, n4), 0.78, V2_SAFETY_TUCK_OUT_M);
   }
 
   const geom = new THREE.BufferGeometry();
@@ -2055,158 +2069,6 @@ export function buildV2EmbankmentSkirtChunkGeometry(
   geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geom.setAttribute('aSurfaceMix', new THREE.BufferAttribute(surfaceMix, 1));
-  geom.setAttribute('aAlpha', new THREE.BufferAttribute(alphas, 1));
-  const trimmedIndices = out === maxIndices.length ? maxIndices : maxIndices.slice(0, out);
-  geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
-  geom.computeBoundingSphere();
-  return geom;
-}
-
-/**
- * Builds an opaque matte earth backing strictly underneath steep fills where
- * `roadY - terrainY > 0.75 m` so floating embankment gaps stay sealed without
- * creating a raised plastic ridge along flat or gentle roadsides.
- */
-export function buildV2SteepFillBackingChunkGeometry(
-  spline: CourseSpline3D,
-  course: CourseRoute,
-  stations: AdaptiveRoadStations3D,
-  startRow: number,
-  endRow: number,
-  terrainSampler: ((x: number, z: number) => number) | null,
-  bridgeSpanChecker?: (distM: number) => boolean
-): THREE.BufferGeometry | null {
-  if (!terrainSampler) return null;
-  const dists = stations.distM;
-  const localRows = endRow - startRow + 1;
-  if (localRows < 2) return null;
-
-  const vertsPerSide = 2; // [topEdge, bottomToe]
-  const vertsPerRow = vertsPerSide * 2;
-  const segCount = localRows - 1;
-  const maxIndices = new Uint32Array(segCount * 12);
-  let out = 0;
-
-  const profile = createRoadProfileSample3D();
-  const hairpinLimits = createHairpinCrossSectionLimits();
-  const leftSteep = new Uint8Array(localRows);
-  const rightSteep = new Uint8Array(localRows);
-  const leftEdgeLats = new Float32Array(localRows);
-  const rightEdgeLats = new Float32Array(localRows);
-  const leftDrops = new Float32Array(localRows);
-  const rightDrops = new Float32Array(localRows);
-
-  for (let localRow = 0; localRow < localRows; localRow++) {
-    const gRow = startRow + localRow;
-    const distM = dists[gRow];
-    const px = stations.posX[gRow];
-    const py = stations.posY[gRow];
-    const pz = stations.posZ[gRow];
-    const rx = stations.rightX[gRow];
-    const rz = stations.rightZ[gRow];
-
-    sampleRoadProfileAtDistance(distM, course, profile);
-    computeHairpinCrossSectionLimits(
-      stations.localCurvature[gRow],
-      profile.halfWidthM,
-      ROAD_EDGE_LINE_INSET_M,
-      GUARDRAIL_SHOULDER_OFFSET_M,
-      VERGE_WIDTH_METERS,
-      hairpinLimits
-    );
-
-    const lLat = -Math.max(0.5, hairpinLimits.leftRoadHalfW - 0.14);
-    const rLat = Math.max(0.5, hairpinLimits.rightRoadHalfW - 0.14);
-    leftEdgeLats[localRow] = lLat;
-    rightEdgeLats[localRow] = rLat;
-
-    const topY = py + ROAD_SURFACE_ELEV_M + spline.getCrossingSecondaryLiftAtDistance(distM) - 0.05;
-    const ly = terrainSampler(px + rx * (lLat - V2_GRAVEL_LIP_WIDTH_M), pz + rz * (lLat - V2_GRAVEL_LIP_WIDTH_M));
-    const ry = terrainSampler(px + rx * (rLat + V2_GRAVEL_LIP_WIDTH_M), pz + rz * (rLat + V2_GRAVEL_LIP_WIDTH_M));
-    const lFill = Number.isFinite(ly) ? topY - ly : 0;
-    const rFill = Number.isFinite(ry) ? topY - ry : 0;
-    leftDrops[localRow] = Math.max(0, lFill);
-    rightDrops[localRow] = Math.max(0, rFill);
-    if (lFill > V2_STEEP_FILL_THRESHOLD_M) leftSteep[localRow] = 1;
-    if (rFill > V2_STEEP_FILL_THRESHOLD_M) rightSteep[localRow] = 1;
-  }
-
-  for (let localSeg = 0; localSeg < segCount; localSeg++) {
-    const gSeg = startRow + localSeg;
-    if (shouldSkipSecondarySegment(spline, dists, gSeg)) continue;
-    const midD = 0.5 * (dists[gSeg] + dists[gSeg + 1]);
-    const canonicalD =
-      spline.hasWrappedLeadOut && spline.circuitLoopLengthM > 0
-        ? spline.mapToCanonicalCircuitDistance(midD)
-        : midD;
-    if (bridgeSpanChecker && bridgeSpanChecker(canonicalD)) continue;
-
-    const r0 = localSeg * vertsPerRow;
-    const r1 = (localSeg + 1) * vertsPerRow;
-
-    if (leftSteep[localSeg] || leftSteep[localSeg + 1]) {
-      maxIndices[out++] = r0 + 0;
-      maxIndices[out++] = r1 + 0;
-      maxIndices[out++] = r1 + 1;
-      maxIndices[out++] = r0 + 0;
-      maxIndices[out++] = r1 + 1;
-      maxIndices[out++] = r0 + 1;
-    }
-    if (rightSteep[localSeg] || rightSteep[localSeg + 1]) {
-      maxIndices[out++] = r0 + 2;
-      maxIndices[out++] = r0 + 3;
-      maxIndices[out++] = r1 + 3;
-      maxIndices[out++] = r0 + 2;
-      maxIndices[out++] = r1 + 3;
-      maxIndices[out++] = r1 + 2;
-    }
-  }
-  if (out === 0) return null;
-
-  const vertCount = localRows * vertsPerRow;
-  const positions = new Float32Array(vertCount * 3);
-  const normals = new Float32Array(vertCount * 3);
-  const uvs = new Float32Array(vertCount * 2);
-
-  for (let localRow = 0; localRow < localRows; localRow++) {
-    const gRow = startRow + localRow;
-    const px = stations.posX[gRow];
-    const py = stations.posY[gRow];
-    const pz = stations.posZ[gRow];
-    const rx = stations.rightX[gRow];
-    const rz = stations.rightZ[gRow];
-    const distM = dists[gRow];
-    const topY = py + ROAD_SURFACE_ELEV_M + spline.getCrossingSecondaryLiftAtDistance(distM) - 0.05;
-    const vCoord = stations.arcLengthM[gRow] / ROAD_TILE_LENGTH_METERS;
-    const baseV = localRow * vertsPerRow;
-
-    const setV = (idx: number, lat: number, y: number, nx: number, ny: number, nz: number, u: number) => {
-      const p3 = idx * 3;
-      positions[p3] = px + rx * lat;
-      positions[p3 + 1] = y;
-      positions[p3 + 2] = pz + rz * lat;
-      normals[p3] = nx;
-      normals[p3 + 1] = ny;
-      normals[p3 + 2] = nz;
-      const u2 = idx * 2;
-      uvs[u2] = u;
-      uvs[u2 + 1] = vCoord;
-    };
-
-    const lDrop = Math.min(V2_SAFETY_TUCK_DROP_M, Math.max(0.8, leftDrops[localRow] + 0.6));
-    const rDrop = Math.min(V2_SAFETY_TUCK_DROP_M, Math.max(0.8, rightDrops[localRow] + 0.6));
-    const lOut = leftEdgeLats[localRow] - 0.45;
-    const rOut = rightEdgeLats[localRow] + 0.45;
-    setV(baseV + 0, lOut, topY, -rx * 0.9, 0.436, -rz * 0.9, 0);
-    setV(baseV + 1, lOut - 0.85, topY - lDrop, -rx * 0.9, 0.436, -rz * 0.9, 1);
-    setV(baseV + 2, rOut, topY, rx * 0.9, 0.436, rz * 0.9, 0);
-    setV(baseV + 3, rOut + 0.85, topY - rDrop, rx * 0.9, 0.436, rz * 0.9, 1);
-  }
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-  geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   const trimmedIndices = out === maxIndices.length ? maxIndices : maxIndices.slice(0, out);
   geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
   geom.computeBoundingSphere();
@@ -5002,7 +4864,6 @@ interface RoadChunkCullEntry {
   wallSkirtMesh: THREE.Mesh | null;
   guardrailMesh: THREE.Mesh | null;
   v2SkirtMesh: THREE.Mesh | null;
-  v2SteepBackingMesh: THREE.Mesh | null;
   centerX: number;
   centerY: number;
   centerZ: number;
@@ -5318,9 +5179,9 @@ if (uV2WeatheredTarmac > 0.5) {
     side: THREE.FrontSide,
     fog: true,
   });
-  // V2-only two-stage matte shoulder material:
-  //   0.0..0.70m -> crushed light-grey/warm-tan gravel lip (blended to sterrato on dirt sectors)
-  //   0.70..3.60m -> matte biome-matched earth taper (ochre-olive in arid/Med, mossy brown-green in humid)
+  // V2-only opaque compact ground-plunging shoulder material (zero transparency, zero sheen):
+  //   0.00..0.55m -> matte crushed gravel lip (roughness 0.96, matched to tarmac or sterrato)
+  //   0.55..1.45m -> matte climate earth/verge tuck plunging underground (roughness 0.98)
   const v2EarthColor = new THREE.Color(
     isAridShoulder || biomeId === 'tuscany' || biomeId === 'mediterranean'
       ? '#8a7e5a'
@@ -5333,18 +5194,18 @@ if (uV2WeatheredTarmac > 0.5) {
   const v2SterratoLipColor = new THREE.Color('#b69e74');
   const v2EmbankmentSkirtMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.97,
+    roughness: 0.98,
     metalness: 0.0,
     vertexColors: true,
-    transparent: true,
-    depthWrite: false,
+    transparent: false,
+    depthWrite: true,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
     side: THREE.DoubleSide,
     fog: true,
   });
-  v2EmbankmentSkirtMat.customProgramCacheKey = () => 'chasse-v2-feathered-shoulder-v3';
+  v2EmbankmentSkirtMat.customProgramCacheKey = () => 'chasse-v2-opaque-plunge-shoulder-v4';
   v2EmbankmentSkirtMat.onBeforeCompile = (shader) => {
     shader.uniforms.uV2EarthColor = { value: v2EarthColor };
     shader.uniforms.uV2GravelLipColor = { value: v2GravelLipColor };
@@ -5354,11 +5215,9 @@ if (uV2WeatheredTarmac > 0.5) {
         '#include <common>',
         `#include <common>
 attribute float aSurfaceMix;
-attribute float aAlpha;
 varying vec2 vSkirtWorldXZ;
 varying float vSkirtAcross;
-varying float vSkirtSterrato;
-varying float vSkirtAlpha;`
+varying float vSkirtSterrato;`
       )
       .replace(
         '#include <begin_vertex>',
@@ -5366,8 +5225,7 @@ varying float vSkirtAlpha;`
 vec4 skirtWp = modelMatrix * vec4(transformed, 1.0);
 vSkirtWorldXZ = skirtWp.xz;
 vSkirtAcross = uv.x;
-vSkirtSterrato = aSurfaceMix;
-vSkirtAlpha = aAlpha;`
+vSkirtSterrato = aSurfaceMix;`
       );
     shader.fragmentShader = shader.fragmentShader
       .replace(
@@ -5379,7 +5237,6 @@ uniform vec3 uV2SterratoLipColor;
 varying vec2 vSkirtWorldXZ;
 varying float vSkirtAcross;
 varying float vSkirtSterrato;
-varying float vSkirtAlpha;
 float skirtHash(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
   p += dot(p, p + 34.5);
@@ -5405,30 +5262,21 @@ float snMid = skirtNoise(vSkirtWorldXZ * 1.65 + vec2(11.1, 4.9));
 float snFine = skirtNoise(vSkirtWorldXZ * 6.8 + vec2(6.4, 15.2));
 float snAgg = skirtNoise(vSkirtWorldXZ * 14.5 + vec2(19.7, 3.1));
 
-float gravelMask = 1.0 - smoothstep(0.45, 0.72, vSkirtAcross + (snMid - 0.5) * 0.14);
+float gravelMask = 1.0 - smoothstep(0.45, 0.68, vSkirtAcross + (snMid - 0.5) * 0.12);
 vec3 lipCol = mix(uV2GravelLipColor, uV2SterratoLipColor, vSkirtSterrato);
 lipCol *= 0.86 + (snFine - 0.5) * 0.16 + (snAgg - 0.5) * 0.18 + (snMid - 0.5) * 0.10;
 
 vec3 earthCol = uV2EarthColor * (0.85 + (snMacro - 0.5) * 0.20 + (snMid - 0.5) * 0.16 + (snFine - 0.5) * 0.12);
-diffuseColor.rgb *= mix(earthCol, lipCol, gravelMask);
-float noiseWarpAlpha = smoothstep(0.04, 0.92, vSkirtAlpha + (snMid - 0.5) * 0.24 * (1.0 - vSkirtAlpha));
-diffuseColor.a *= clamp(vSkirtAlpha <= 0.001 ? 0.0 : noiseWarpAlpha, 0.0, 1.0);`
+diffuseColor.rgb *= mix(earthCol, lipCol, gravelMask);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-float lipRoughMix = 1.0 - smoothstep(0.45, 0.72, vSkirtAcross);
+float lipRoughMix = 1.0 - smoothstep(0.45, 0.68, vSkirtAcross);
 roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
       );
   };
-  const v2SteepFillBackingMat = new THREE.MeshStandardMaterial({
-    color: v2EarthColor,
-    roughness: 0.98,
-    metalness: 0.0,
-    side: THREE.DoubleSide,
-    fog: true,
-  });
-  materials.push(wallMat, guardrailMat, v2EmbankmentSkirtMat, v2SteepFillBackingMat);
+  materials.push(wallMat, guardrailMat, v2EmbankmentSkirtMat);
 
   const ribbonChunksGroup = new THREE.Group();
   ribbonChunksGroup.name = 'road-ribbon';
@@ -5670,7 +5518,6 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
         const v2SkirtMesh = new THREE.Mesh(v2SkirtGeom, v2EmbankmentSkirtMat);
         v2SkirtMesh.name = `road-v2-skirt-chunk-${ch.chunkIndex}`;
         v2SkirtMesh.receiveShadow = true;
-        v2SkirtMesh.renderOrder = 2;
         v2SkirtMesh.frustumCulled = true;
         v2SkirtMesh.visible = wasVisible && v2ModeActive;
         v2SkirtMesh.matrixAutoUpdate = false;
@@ -5679,30 +5526,6 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
         ch.v2SkirtMesh = v2SkirtMesh;
       } else {
         ch.v2SkirtMesh = null;
-      }
-
-      const v2BackingGeom = buildV2SteepFillBackingChunkGeometry(
-        spline,
-        course,
-        roadStations,
-        startRow,
-        endRow,
-        activeCarvedSampler ?? activeUncarvedSampler ?? null,
-        activeBridgeSpanChecker
-      );
-      if (v2BackingGeom) {
-        dynamicVergeAndWallGeometries.push(v2BackingGeom);
-        const v2SteepBackingMesh = new THREE.Mesh(v2BackingGeom, v2SteepFillBackingMat);
-        v2SteepBackingMesh.name = `road-v2-steep-backing-chunk-${ch.chunkIndex}`;
-        v2SteepBackingMesh.receiveShadow = true;
-        v2SteepBackingMesh.frustumCulled = true;
-        v2SteepBackingMesh.visible = wasVisible && v2ModeActive;
-        v2SteepBackingMesh.matrixAutoUpdate = false;
-        v2SteepBackingMesh.updateMatrix();
-        v2EmbankmentSkirtGroup.add(v2SteepBackingMesh);
-        ch.v2SteepBackingMesh = v2SteepBackingMesh;
-      } else {
-        ch.v2SteepBackingMesh = null;
       }
     }
 
@@ -5903,34 +5726,11 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
         v2SkirtMesh = new THREE.Mesh(v2SkirtGeom, v2EmbankmentSkirtMat);
         v2SkirtMesh.name = `road-v2-skirt-chunk-${c}`;
         v2SkirtMesh.receiveShadow = true;
-        v2SkirtMesh.renderOrder = 2;
         v2SkirtMesh.frustumCulled = true;
         v2SkirtMesh.visible = v2ModeActive;
         v2SkirtMesh.matrixAutoUpdate = false;
         v2SkirtMesh.updateMatrix();
         v2EmbankmentSkirtGroup.add(v2SkirtMesh);
-      }
-
-      const v2BackingGeom = buildV2SteepFillBackingChunkGeometry(
-        spline,
-        course,
-        roadStations,
-        startRow,
-        endRow,
-        activeCarvedSampler ?? activeUncarvedSampler ?? null,
-        activeBridgeSpanChecker
-      );
-      let v2SteepBackingMesh: THREE.Mesh | null = null;
-      if (v2BackingGeom) {
-        dynamicVergeAndWallGeometries.push(v2BackingGeom);
-        v2SteepBackingMesh = new THREE.Mesh(v2BackingGeom, v2SteepFillBackingMat);
-        v2SteepBackingMesh.name = `road-v2-steep-backing-chunk-${c}`;
-        v2SteepBackingMesh.receiveShadow = true;
-        v2SteepBackingMesh.frustumCulled = true;
-        v2SteepBackingMesh.visible = v2ModeActive;
-        v2SteepBackingMesh.matrixAutoUpdate = false;
-        v2SteepBackingMesh.updateMatrix();
-        v2EmbankmentSkirtGroup.add(v2SteepBackingMesh);
       }
 
       const refSphere =
@@ -5951,7 +5751,6 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
           wallSkirtMesh,
           guardrailMesh,
           v2SkirtMesh,
-          v2SteepBackingMesh,
           centerX: refSphere.center.x,
           centerY: refSphere.center.y,
           centerZ: refSphere.center.z,
@@ -6186,7 +5985,6 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
       if (ch.wallSkirtMesh) ch.wallSkirtMesh.visible = visible && !v2ModeActive;
       if (ch.guardrailMesh) ch.guardrailMesh.visible = visible && !v2ModeActive;
       if (ch.v2SkirtMesh) ch.v2SkirtMesh.visible = visible && v2ModeActive;
-      if (ch.v2SteepBackingMesh) ch.v2SteepBackingMesh.visible = visible && v2ModeActive;
     }
 
     for (let i = 0; i < extraCullEntries.length; i++) {
@@ -6318,6 +6116,15 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
     setV2AsphaltMode(enabled: boolean) {
       v2ModeActive = enabled;
       v2WeatheredTarmacUniform.value = enabled ? 1.0 : 0.0;
+      const ribbonFactor = enabled ? -2 : -1;
+      const ribbonUnits = -2;
+      for (let i = 0; i < roadSurfaceMaterials.length; i++) {
+        roadSurfaceMaterials[i].polygonOffset = true;
+        roadSurfaceMaterials[i].polygonOffsetFactor = ribbonFactor;
+        roadSurfaceMaterials[i].polygonOffsetUnits = ribbonUnits;
+      }
+      markingsMat.polygonOffsetFactor = enabled ? -3 : -2;
+      markingsMat.polygonOffsetUnits = -4;
       vergeChunksGroup.visible = !enabled;
       wallSkirtChunksGroup.visible = !enabled;
       guardrailChunksGroup.visible = !enabled;
