@@ -211,26 +211,71 @@ export function computeTreelineElevationM(originLatRaw: number): number {
 }
 
 /**
- * Computes climate-, latitude-, and elevation-aware conifer fraction (`0..1`)
- * so warm lowlands (e.g. Jaén olive hills) never sprout alpine pines while
- * humid coastal belts (Humboldt) and boreal/alpine regions (Norway, Alps) remain conifer-rich.
+ * Returns true for humid West-Coast temperate rainforest conifer belts (Pacific NW,
+ * Humboldt/Northern California, British Columbia, Southern Chile, NZ West Coast).
+ * When `lon` is omitted by legacy callers, defaults to true for backward compatibility.
+ */
+function isPacificCoastalConiferBelt(lat: number, lon?: number): boolean {
+  if (!Number.isFinite(lon)) return true;
+  const l = lon!;
+  if (lat >= 36 && lat <= 56 && l >= -145 && l <= -114) return true;
+  if (lat <= -36 && lat >= -56 && ((l >= -76 && l <= -68) || (l >= 164 && l <= 179))) return true;
+  return false;
+}
+
+/**
+ * Returns true for humid/temperate Atlantic & Western/Central European lowlands
+ * (Brittany, Normandy, UK, Ireland, Flanders, Benelux, Northern France, Western Germany)
+ * where natural lowland woodland & bocage hedgerows are predominantly deciduous broadleaf.
+ */
+function isTemperateAtlanticEurope(lat: number, lon?: number): boolean {
+  if (!Number.isFinite(lon)) return false;
+  const l = lon!;
+  return lat >= 41 && lat < 55 && l >= -12 && l <= 35;
+}
+
+/**
+ * Computes climate-, latitude-, longitude-, and elevation-aware conifer fraction (`0..1`)
+ * so warm lowlands (e.g. Jaén olive hills) and humid Atlantic European lowlands (Brittany,
+ * Normandy, UK, Flanders) stay deciduous broadleaf while Pacific NW coastal belts (Humboldt)
+ * and boreal/alpine regions (Norway, Alps) remain conifer-rich.
  */
 export function computeElevationConiferRatio(params: {
   aridity: number;
   meanTempC: number;
   lat: number;
+  lon?: number;
   elevationM: number;
 }): number {
   const aridity = clamp(Number.isFinite(params.aridity) ? params.aridity : 0.35, 0, 1);
   const meanTempC = Number.isFinite(params.meanTempC) ? params.meanTempC : 12;
-  const absLat = Math.abs(Number.isFinite(params.lat) ? params.lat : 46);
+  const lat = Number.isFinite(params.lat) ? params.lat : 46;
+  const absLat = Math.abs(lat);
   const elevationM = Number.isFinite(params.elevationM) ? params.elevationM : 200;
 
   // 1. Humid coastal conifer belts (e.g. Humboldt / Pacific NW) stay conifer-rich down to sea level
-  if (aridity < 0.25 && absLat < 52 && meanTempC >= 8.5) {
+  if (
+    aridity < 0.25 &&
+    absLat < 52 &&
+    meanTempC >= 8.5 &&
+    isPacificCoastalConiferBelt(lat, params.lon)
+  ) {
     const t = aridity / 0.25;
     const elevBoost = clamp((elevationM - 300) / 1000, 0, 0.06);
     return clamp(lerp(0.88, 0.75, t) + elevBoost, 0.75, 0.88);
+  }
+
+  // 1b. Humid/temperate Atlantic & Western/Central European lowlands (Brittany, Normandy, UK,
+  //     Flanders, Benelux): oak/beech/ash deciduous countryside below ~420 m (0.08..0.16 conifers),
+  //     ramping smoothly into montane spruce/pine across 420 m -> 1250 m (Vosges, Jura, Alps).
+  if (isTemperateAtlanticEurope(lat, params.lon) && meanTempC >= 8.5 && elevationM < 1250) {
+    const lowConifer = clamp(lerp(0.14, 0.08, clamp((meanTempC - 9.0) / 5.0, 0, 1)), 0.08, 0.16);
+    if (elevationM <= 420) {
+      return lowConifer;
+    }
+    const montaneT = clamp((elevationM - 420) / 830, 0, 1);
+    const montaneSmooth = montaneT * montaneT * (3 - 2 * montaneT);
+    return clamp(lerp(lowConifer, 0.64, montaneSmooth), 0.08, 0.66);
   }
 
   // 2. Cool temperate / boreal / sub-arctic (e.g. Norway, Alps): 0.55-0.80 below treeline,
@@ -263,14 +308,15 @@ export function computeElevationConiferRatio(params: {
 }
 
 /**
- * Maps `(aridity, meanTempC, avgElevationM, lat)` directly to conifer share,
+ * Maps `(aridity, meanTempC, avgElevationM, lat, lon)` directly to conifer share,
  * tree height scaling, and forest density factor for worker scatter.
  */
 export function deriveClimateForestProfile(
   aridityRaw: number,
   meanTempCRaw = 12,
   avgElevationMRaw = 200,
-  latRaw = 46
+  latRaw = 46,
+  lonRaw?: number
 ): ClimateForestProfile {
   const aridity = clamp(Number.isFinite(aridityRaw) ? aridityRaw : 0.35, 0, 1);
   const meanTempC = Number.isFinite(meanTempCRaw) ? meanTempCRaw : 12;
@@ -281,11 +327,21 @@ export function deriveClimateForestProfile(
     aridity,
     meanTempC,
     lat,
+    lon: lonRaw,
     elevationM: avgElevationM,
   });
 
   if (aridity < 0.25) {
-    const t = aridity / 0.25; // 0 = rainiest redwood/coastal, 1 = edge of humid temperate
+    const t = aridity / 0.25; // 0 = rainiest coastal, 1 = edge of humid temperate
+    if (isTemperateAtlanticEurope(lat, lonRaw) && meanTempC >= 8.5 && avgElevationM < 750) {
+      return {
+        aridity,
+        coniferRatio,
+        treeHeightScale: clamp(lerp(1.18, 1.08, t), 1.06, 1.20),
+        forestDensityScale: clamp(lerp(1.24, 1.12, t), 1.10, 1.26),
+        band: 'humid_temperate',
+      };
+    }
     return {
       aridity,
       coniferRatio,

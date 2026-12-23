@@ -24,6 +24,9 @@ import type { BiomePaletteId } from './BiomeAtlas.ts';
 export const FACADE_ATLAS_SIZE = 1024;
 export const FACADE_ATLAS_GRID = 4;
 export const FACADE_CELL_SIZE = FACADE_ATLAS_SIZE / FACADE_ATLAS_GRID; // 256 px
+/** Dedicated dressed-stone belfry / bell-tower wall cell (zero residential apartment windows). */
+export const FACADE_BELFRY_WALL_COL = 3;
+export const FACADE_BELFRY_WALL_ROW = 2;
 
 export type FacadeWallStyle =
   | 'flanders_brick'
@@ -38,6 +41,7 @@ export interface RegionalFacadeSpec {
   readonly trimColor: string;
   readonly shutterColors: readonly [string, string, string];
   readonly stonePlinthColor: string;
+  readonly belfryStoneColor: string;
   readonly roofPalette: readonly [string, string, string, string];
   /** Preferred roof column weights (`0=slate, 1=terracotta, 2=metal, 3=shingle`). */
   readonly preferredRoofCols: readonly [number, number, number, number];
@@ -47,12 +51,14 @@ export const REGIONAL_FACADE_SPECS: Readonly<Record<BiomePaletteId, RegionalFaca
   flanders_wet: {
     biomeId: 'flanders_wet',
     wallStyle: 'flanders_brick',
-    wallColors: ['#6e372c', '#7c4333', '#5c3128', '#8d6e5a'],
-    trimColor: '#ece7dc',
-    shutterColors: ['#293931', '#31424e', '#45342b'],
-    stonePlinthColor: '#5c5b58',
-    roofPalette: ['#3d444d', '#8e4a34', '#394047', '#584b43'],
-    preferredRoofCols: [0, 0, 1, 3],
+    // col 0: French ivory crépi, col 1: Breton granite stone, col 2: pale ochre plaster, col 3: muted heritage brick
+    wallColors: ['#e7dfd0', '#9f9687', '#dfd0b4', '#8c5744'],
+    trimColor: '#efe9dc',
+    shutterColors: ['#2e404e', '#3a4e40', '#5a4638'],
+    stonePlinthColor: '#767066',
+    belfryStoneColor: '#918b7f',
+    roofPalette: ['#343c46', '#925239', '#3a424b', '#5c4f46'],
+    preferredRoofCols: [0, 0, 0, 1],
   },
   tuscany_warm: {
     biomeId: 'tuscany_warm',
@@ -61,6 +67,7 @@ export const REGIONAL_FACADE_SPECS: Readonly<Record<BiomePaletteId, RegionalFaca
     trimColor: '#efe6d5',
     shutterColors: ['#4a5e44', '#634935', '#526558'],
     stonePlinthColor: '#a69882',
+    belfryStoneColor: '#bfb096',
     roofPalette: ['#4a4e54', '#a85738', '#4d5054', '#9a6544'],
     preferredRoofCols: [1, 1, 3, 1],
   },
@@ -71,6 +78,7 @@ export const REGIONAL_FACADE_SPECS: Readonly<Record<BiomePaletteId, RegionalFaca
     trimColor: '#69492f',
     shutterColors: ['#34503d', '#6e2d29', '#4a3a2c'],
     stonePlinthColor: '#7a7b7c',
+    belfryStoneColor: '#9a9b97',
     roofPalette: ['#3e454e', '#8e4f38', '#333a42', '#645447'],
     preferredRoofCols: [2, 0, 3, 2],
   },
@@ -81,6 +89,7 @@ export const REGIONAL_FACADE_SPECS: Readonly<Record<BiomePaletteId, RegionalFaca
     trimColor: '#c9b79f',
     shutterColors: ['#5f4b3c', '#4b5a5c', '#6e4e39'],
     stonePlinthColor: '#9c8a74',
+    belfryStoneColor: '#bba487',
     roofPalette: ['#525356', '#aa5f3e', '#585552', '#8f6b4e'],
     preferredRoofCols: [1, 3, 1, 3],
   },
@@ -308,6 +317,161 @@ function paintWindowBay(
   }
 }
 
+function paintStoneMasonryWall(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  size: number,
+  baseColor: string,
+  seed: number
+): void {
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(x0, y0, size, size);
+
+  // Coursed European granite & fieldstone blocks with lime mortar joints
+  const courseH = 16;
+  for (let y = 0; y < size; y += courseH) {
+    const rowIdx = Math.floor(y / courseH);
+    const h = courseH;
+    let x = -((rowIdx * 17) % 28);
+    let colIdx = 0;
+    while (x < size) {
+      const stoneW = 22 + Math.floor(hashCell(seed + rowIdx, colIdx, 19) * 24);
+      const tone = hashCell(seed + rowIdx, colIdx, 43);
+      if (tone > 0.68) {
+        ctx.fillStyle = 'rgba(244, 236, 222, 0.14)';
+      } else if (tone < 0.30) {
+        ctx.fillStyle = 'rgba(42, 46, 52, 0.18)';
+      } else if (tone > 0.48 && tone < 0.56) {
+        // Subtle warm ochre/lichen stone accent
+        ctx.fillStyle = 'rgba(156, 134, 96, 0.14)';
+      } else {
+        ctx.fillStyle = 'rgba(92, 86, 78, 0.10)';
+      }
+      const bx = Math.max(0, x + 2);
+      const bw = Math.min(stoneW - 3, size - bx);
+      if (bw > 0) {
+        ctx.fillRect(x0 + bx, y0 + y + 2, bw, h - 3);
+      }
+      // Pale lime mortar joints
+      ctx.fillStyle = 'rgba(222, 214, 198, 0.34)';
+      if (x >= 0 && x < size) {
+        ctx.fillRect(x0 + x, y0 + y, 2, h);
+      }
+      x += stoneW;
+      colIdx++;
+    }
+    ctx.fillStyle = 'rgba(222, 214, 198, 0.34)';
+    ctx.fillRect(x0, y0 + y, size, 2);
+  }
+
+  // Subtle dressed-stone stringcourse along top & bottom of floor bay
+  ctx.fillStyle = 'rgba(232, 225, 210, 0.22)';
+  ctx.fillRect(x0, y0 + 2, size, 5);
+}
+
+function paintVillageDoorwayBay(
+  ctx: CanvasRenderingContext2D,
+  wx: number,
+  yBottom: number,
+  ww: number,
+  dh: number,
+  trimColor: string,
+  doorColor: string
+): void {
+  const dy = yBottom - dh;
+  // Recessed stone doorframe
+  ctx.fillStyle = 'rgba(14, 16, 20, 0.28)';
+  ctx.fillRect(wx - 3, dy + 2, ww + 6, dh);
+  ctx.fillStyle = trimColor;
+  ctx.fillRect(wx - 5, dy - 6, ww + 10, dh + 6);
+  // Timber/painted village door panel with small upper glass fanlight
+  ctx.fillStyle = doorColor;
+  ctx.fillRect(wx + 2, dy + 2, ww - 4, dh - 2);
+  ctx.fillStyle = '#324455';
+  ctx.fillRect(wx + 6, dy + 6, ww - 12, Math.floor(dh * 0.22));
+  // Recessed door stiles
+  ctx.strokeStyle = 'rgba(20, 16, 12, 0.36)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(wx + 7, dy + Math.floor(dh * 0.34), ww - 14, Math.floor(dh * 0.54));
+  // Stone lintel
+  ctx.fillStyle = trimColor;
+  ctx.fillRect(wx - 7, dy - 8, ww + 14, 6);
+}
+
+function paintBelfryStoneCell(
+  ctx: CanvasRenderingContext2D,
+  spec: RegionalFacadeSpec,
+  x0: number,
+  y0: number,
+  size: number,
+  seed: number
+): void {
+  // Dressed ashlar stone courses across the entire tower face
+  paintStoneMasonryWall(ctx, x0, y0, size, spec.belfryStoneColor, seed + 511);
+
+  // Heavy alternating stone corner quoins & subtle buttress shadow along left/right edges
+  const quoinH = 22;
+  for (let y = 0; y < size; y += quoinH) {
+    const alt = Math.floor(y / quoinH) % 2 === 0;
+    const qw = alt ? 20 : 13;
+    ctx.fillStyle = alt ? 'rgba(238, 232, 218, 0.24)' : 'rgba(218, 210, 196, 0.16)';
+    ctx.fillRect(x0, y0 + y + 1, qw, quoinH - 2);
+    ctx.fillRect(x0 + size - qw, y0 + y + 1, qw, quoinH - 2);
+    ctx.fillStyle = 'rgba(24, 24, 28, 0.20)';
+    ctx.fillRect(x0 + qw, y0 + y, 2, quoinH);
+    ctx.fillRect(x0 + size - qw - 2, y0 + y, 2, quoinH);
+  }
+
+  // Horizontal dressed-stone belt course
+  ctx.fillStyle = 'rgba(240, 234, 222, 0.28)';
+  ctx.fillRect(x0, y0 + size - 14, size, 6);
+  ctx.fillStyle = 'rgba(22, 22, 26, 0.26)';
+  ctx.fillRect(x0, y0 + size - 8, size, 4);
+
+  // Single narrow centered arched louvered bell-chamber lancet (NO residential window grid)
+  const archW = 46;
+  const archH = 128;
+  const cx = x0 + size * 0.5;
+  const topY = y0 + 52;
+  const leftX = Math.round(cx - archW * 0.5);
+  const archR = archW * 0.5;
+
+  // Stone voussoir arch surround
+  ctx.fillStyle = 'rgba(232, 224, 208, 0.55)';
+  ctx.beginPath();
+  ctx.arc(cx, topY + archR, archR + 7, Math.PI, 0, false);
+  ctx.lineTo(leftX + archW + 7, topY + archH + 6);
+  ctx.lineTo(leftX - 7, topY + archH + 6);
+  ctx.closePath();
+  ctx.fill();
+
+  // Deep dark bell-chamber interior recess
+  ctx.fillStyle = '#1d2228';
+  ctx.beginPath();
+  ctx.arc(cx, topY + archR, archR, Math.PI, 0, false);
+  ctx.lineTo(leftX + archW, topY + archH);
+  ctx.lineTo(leftX, topY + archH);
+  ctx.closePath();
+  ctx.fill();
+
+  // Horizontal weathered dark oak acoustic louvers inside the lancet opening
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, topY + archR, archR - 2, Math.PI, 0, false);
+  ctx.lineTo(leftX + archW - 2, topY + archH - 2);
+  ctx.lineTo(leftX + 2, topY + archH - 2);
+  ctx.closePath();
+  ctx.clip();
+  for (let ly = topY + 12; ly < topY + archH; ly += 11) {
+    ctx.fillStyle = 'rgba(92, 82, 72, 0.42)';
+    ctx.fillRect(leftX, ly, archW, 4);
+    ctx.fillStyle = 'rgba(8, 10, 14, 0.65)';
+    ctx.fillRect(leftX, ly + 4, archW, 3);
+  }
+  ctx.restore();
+}
+
 function paintFacadeCell(
   ctx: CanvasRenderingContext2D,
   spec: RegionalFacadeSpec,
@@ -317,15 +481,44 @@ function paintFacadeCell(
   const { px: x0, py: y0 } = atlasCellToCanvasOrigin(col, row);
   const size = FACADE_CELL_SIZE;
   const seed = col * 73 + row * 197 + spec.wallStyle.length * 31;
-  const baseColor = spec.wallColors[(col + row) % spec.wallColors.length];
 
   ctx.save();
   ctx.beginPath();
   ctx.rect(x0, y0, size, size);
   ctx.clip();
 
+  // Universal dressed-stone belfry / bell-tower cell at (col = 3, row = 2) across all biomes
+  if (col === FACADE_BELFRY_WALL_COL && row === FACADE_BELFRY_WALL_ROW) {
+    paintBelfryStoneCell(ctx, spec, x0, y0, size, seed);
+    ctx.restore();
+    return;
+  }
+
+  // Keep per-column architectural identity consistent across rows for northern/western European villages
+  const baseColor =
+    spec.wallStyle === 'flanders_brick'
+      ? spec.wallColors[col % spec.wallColors.length]
+      : spec.wallColors[(col + row) % spec.wallColors.length];
+
   if (spec.wallStyle === 'flanders_brick') {
-    paintBrickWall(ctx, x0, y0, size, baseColor, seed);
+    if (col === 0 || col === 2) {
+      // Col 0: French cream/ivory crépi; Col 2: pale warm ochre plaster
+      paintStuccoWall(ctx, x0, y0, size, baseColor, seed);
+      if (row === 0) {
+        // Subtle weathered limestone ground plinth
+        const plinthH = Math.floor(size * 0.16);
+        ctx.fillStyle = spec.stonePlinthColor;
+        ctx.fillRect(x0, y0 + size - plinthH, size, plinthH);
+        ctx.fillStyle = 'rgba(255, 250, 240, 0.20)';
+        ctx.fillRect(x0, y0 + size - plinthH, size, 3);
+      }
+    } else if (col === 1) {
+      // Col 1: Weathered Brittany / Northern European granite & fieldstone masonry
+      paintStoneMasonryWall(ctx, x0, y0, size, baseColor, seed);
+    } else {
+      // Col 3 (rows 0..1): Muted heritage northern brick
+      paintBrickWall(ctx, x0, y0, size, baseColor, seed);
+    }
   } else if (spec.wallStyle === 'alpine_chalet') {
     paintAlpineWall(ctx, x0, y0, size, baseColor, row, spec.stonePlinthColor, seed);
   } else {
@@ -333,30 +526,41 @@ function paintFacadeCell(
   }
 
   // Subtle top eaves shadow & bottom floor-line banding inside every cell
-  ctx.fillStyle = 'rgba(15, 18, 24, 0.12)';
-  ctx.fillRect(x0, y0, size, 10);
-  ctx.fillStyle = 'rgba(15, 18, 24, 0.16)';
-  ctx.fillRect(x0, y0 + size - 8, size, 8);
+  ctx.fillStyle = 'rgba(15, 18, 24, 0.11)';
+  ctx.fillRect(x0, y0, size, 9);
+  ctx.fillStyle = 'rgba(15, 18, 24, 0.14)';
+  ctx.fillRect(x0, y0 + size - 7, size, 7);
 
-  // Paint 2 evenly spaced architectural window bays across the 3.2m x 3.0m tile
+  // Paint 2 evenly spaced architectural bays across the 3.2m x 3.0m tile
+  const isMixedEuroVillage = spec.wallStyle === 'flanders_brick';
   const useShutters =
     spec.wallStyle === 'tuscany_stucco' ||
     (spec.wallStyle === 'alpine_chalet' && col % 2 === 0) ||
-    (spec.wallStyle === 'flanders_brick' && col === 3);
+    (isMixedEuroVillage && (col === 0 || col === 2));
   const shutterColor = useShutters
     ? spec.shutterColors[(col + row) % spec.shutterColors.length]
     : null;
   const hasBalcony = spec.wallStyle === 'alpine_chalet' && row >= 1 && col % 2 === 1;
 
-  const ww = useShutters ? 48 : 56;
-  const wh = row === 0 ? 96 : 86;
+  // Tighter domestic window proportions on European village houses (no giant office-block glass walls)
+  const ww = isMixedEuroVillage ? (useShutters ? 42 : 46) : useShutters ? 48 : 56;
+  const wh = isMixedEuroVillage ? (row === 0 ? 80 : 74) : row === 0 ? 96 : 86;
   const wy = Math.round(y0 + (size - wh) * 0.44);
+
+  // Brick/limestone window quoin surround for Brittany granite cottages (col 1)
+  const windowTrim =
+    isMixedEuroVillage && col === 1 ? '#b4927a' : spec.trimColor;
 
   for (let bay = 0; bay < 2; bay++) {
     const centerX = x0 + (bay === 0 ? size * 0.26 : size * 0.74);
     const wx = Math.round(centerX - ww * 0.5);
-    const litWarm = hashCell(seed, bay, 91) > 0.72;
-    paintWindowBay(ctx, wx, wy, ww, wh, spec.trimColor, shutterColor, hasBalcony, litWarm);
+    if (isMixedEuroVillage && row === 0 && bay === 0 && (col === 0 || col === 1)) {
+      const doorColor = spec.shutterColors[(col + 1) % spec.shutterColors.length];
+      paintVillageDoorwayBay(ctx, wx, y0 + size - 6, ww + 2, 114, windowTrim, doorColor);
+      continue;
+    }
+    const litWarm = hashCell(seed, bay, 91) > 0.76;
+    paintWindowBay(ctx, wx, wy, ww, wh, windowTrim, shutterColor, hasBalcony, litWarm);
   }
 
   ctx.restore();

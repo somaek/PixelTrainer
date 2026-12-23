@@ -11,6 +11,8 @@ import {
   FACADE_ATLAS_SIZE,
   FACADE_ATLAS_GRID,
   FACADE_CELL_SIZE,
+  FACADE_BELFRY_WALL_COL,
+  FACADE_BELFRY_WALL_ROW,
   REGIONAL_FACADE_SPECS,
   getRegionalFacadeSpec,
   atlasCellToCanvasOrigin,
@@ -21,13 +23,20 @@ import {
   TOWN_WALL_TILE_HEIGHT_M,
   computeOrientedBuildingBox,
   computePitchedRidgeHeight,
+  computeBelfrySpireHeight,
+  computeComplexHippedRoofHeight,
+  isBelfryLandmarkFootprint,
   buildChunkTownMesh,
 } from './TownBuilder.ts';
 import {
+  LOD0_COVERAGE_GRID_SIZE,
+  TOWN_LOD1_MATERIAL_CACHE_KEY,
   TOWN_MATERIAL_CACHE_KEY,
   createTownSharedUniforms,
   applyPaletteToTownUniforms,
   createTownAtlasMaterial,
+  fillLod0CoverageMaskBytes,
+  isCentroidCoveredByLod0Mask,
 } from './TownMaterial.ts';
 import { BIOME_PALETTES } from './BiomeAtlas.ts';
 import {
@@ -37,7 +46,17 @@ import {
   type BuildingFootprint,
   type ChunkRequest,
 } from './terrainTypes.ts';
-import { buildTerrainChunkPayload } from './terrainChunkBuilder.ts';
+import {
+  applyUrbanGardenLotMosaic,
+  buildTerrainChunkPayload,
+  URBAN_GARDEN_GRASS_BYTE,
+  URBAN_GARDEN_URBAN_BYTE,
+} from './terrainChunkBuilder.ts';
+import {
+  scatterChunkFoliage,
+  SHRUB_BUILDING_CLEARANCE_M,
+  TREE_BUILDING_CLEARANCE_M,
+} from './foliageScatterBuilder.ts';
 import {
   WORLD_ENGINE_V2_PRESETS,
   getWorldEngineV2PresetConfig,
@@ -448,3 +467,310 @@ test('WorldEngineV2 presets match Low, Medium, High, and Ultra budgets', () => {
   assert.equal(computeV2PresetPixelRatio('high', 2.0), 1.5);
   assert.equal(computeV2PresetPixelRatio('high', 1.25), 1.25);
 });
+
+test('buildChunkTownMesh deduplicates coplanar overlapping footprints and emits world centroid attributes', () => {
+  const segments = 16;
+  const sizeM = 256;
+  const padDim = segments + 3;
+  const padHeights = new Float32Array(padDim * padDim);
+  padHeights.fill(50);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+
+  const primary = makeRectBuilding(80, 90, 14, 10, 9);
+  primary.baseY = 50;
+  // Near-identical duplicate footprint from adjacent MVT tile / building:part
+  const duplicate = makeRectBuilding(80.4, 90.3, 13.8, 9.8, 9.2);
+  duplicate.baseY = 50;
+  // Overlapping footprint with high intersection ratio
+  const overlapping = makeRectBuilding(82.0, 91.0, 12, 9, 8.8);
+  overlapping.baseY = 50.3;
+  // Distinct neighbor building that MUST survive
+  const neighbor = makeRectBuilding(140, 90, 12, 10, 8);
+  neighbor.baseY = 50;
+
+  const town = buildChunkTownMesh({
+    minX: 512,
+    minZ: -256,
+    sizeM,
+    segments,
+    padHeights,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
+    buildings: [primary, duplicate, overlapping, neighbor],
+    preferredRoofCols: [0, 1, 2, 3],
+  });
+
+  assert.ok(town);
+  assert.equal(town.buildingCount, 2, 'Expected overlapping/duplicate coplanar footprints to collapse cleanly');
+  const vertCount = town.positions.length / 3;
+  assert.ok(town.centroids);
+  assert.equal(town.centroids.length, vertCount * 2);
+  for (let i = 0; i < vertCount; i++) {
+    const cx = town.centroids[i * 2];
+    const cz = town.centroids[i * 2 + 1];
+    assert.ok(cx > 512 && cx < 512 + sizeM, `expected world cx inside chunk, got ${cx}`);
+    assert.ok(cz > -256 && cz < 0, `expected world cz inside chunk, got ${cz}`);
+  }
+});
+
+test('LOD 0 coverage mask and TownMaterial({ excludeLod0Coverage: true }) hide covered LOD 1 buildings cleanly', () => {
+  const mask = new Uint8Array(LOD0_COVERAGE_GRID_SIZE * LOD0_COVERAGE_GRID_SIZE * 4);
+  const { baseCx, baseCz } = fillLod0CoverageMaskBytes(
+    mask,
+    LOD0_COVERAGE_GRID_SIZE,
+    512,
+    120,
+    -40,
+    (cx, cz) => cx === 0 && cz === -1
+  );
+
+  // Centroid inside loaded LOD 0 chunk (0, -1) => hidden in LOD 1
+  assert.equal(isCentroidCoveredByLod0Mask(240, -120, mask, baseCx, baseCz, 512, LOD0_COVERAGE_GRID_SIZE), true);
+  // Centroid inside unloaded LOD 0 chunk (1, 0) => kept visible in LOD 1
+  assert.equal(isCentroidCoveredByLod0Mask(700, 120, mask, baseCx, baseCz, 512, LOD0_COVERAGE_GRID_SIZE), false);
+
+  const uniforms = createTownSharedUniforms(BIOME_PALETTES.alps_alpine);
+  const dummyTex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const lod1Mat = createTownAtlasMaterial(dummyTex, uniforms, { excludeLod0Coverage: true });
+  assert.equal(lod1Mat.customProgramCacheKey(), TOWN_LOD1_MATERIAL_CACHE_KEY);
+
+  const fakeShader = {
+    uniforms: {} as Record<string, { value: unknown }>,
+    vertexShader: '#include <common>\nvoid main() {\n#include <begin_vertex>\n}',
+    fragmentShader: '#include <common>\nvoid main() {\n#include <map_fragment>\n#include <opaque_fragment>\n}',
+  };
+  lod1Mat.onBeforeCompile(fakeShader as never, {} as never);
+  assert.equal((fakeShader.uniforms.uExcludeLod0 as { value: number }).value, 1.0);
+  assert.match(fakeShader.vertexShader, /attribute vec2 aBuildingCentroid;/);
+  assert.match(fakeShader.vertexShader, /uLod0CoverageMask/);
+  assert.match(fakeShader.fragmentShader, /if \(vHideBuilding > 0\.5\) discard;/);
+
+  lod1Mat.dispose();
+  dummyTex.dispose();
+});
+
+test('FacadeAtlas flanders_wet mixes stucco/stone/brick with slate-dominant roofs and dedicated stone belfry cell', () => {
+  assert.equal(FACADE_BELFRY_WALL_COL, 3);
+  assert.equal(FACADE_BELFRY_WALL_ROW, 2);
+
+  const flanders = getRegionalFacadeSpec('flanders_wet');
+  const slateCols = flanders.preferredRoofCols.filter((c) => c === 0).length;
+  assert.ok(slateCols >= 3, `expected slate-dominant preferredRoofCols, got ${flanders.preferredRoofCols}`);
+  assert.ok(flanders.belfryStoneColor.startsWith('#'));
+  // Wall palette includes bright cream stucco (#e7...) and granite stone (#9f...) rather than 4 dark bricks
+  const firstWall = new THREE.Color(flanders.wallColors[0]);
+  assert.ok(firstWall.r > 0.7 && firstWall.g > 0.65 && firstWall.b > 0.55, 'expected pale stucco first wall');
+});
+
+test('TownBuilder detects narrow tall village bell towers and caps them with stone belfry walls and steep slate spire', () => {
+  const segments = 16;
+  const padHeights = makeFlatPadHeights(segments, 50);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+
+  assert.equal(isBelfryLandmarkFootprint(7, 7, 49, 22), true);
+  assert.equal(isBelfryLandmarkFootprint(14, 10, 140, 9), false);
+
+  const tower = makeRectBuilding(50, 50, 7, 7, 22, 50);
+  const house = makeRectBuilding(78, 50, 12, 9, 8, 50);
+
+  const towerMesh = buildChunkTownMesh({
+    minX: 0,
+    minZ: 0,
+    sizeM: 100,
+    segments,
+    padHeights,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
+    buildings: [tower],
+    preferredRoofCols: [1, 1, 1, 1],
+  });
+  assert.ok(towerMesh);
+  assert.equal(towerMesh.buildingCount, 1);
+
+  const belfryCellU = FACADE_BELFRY_WALL_COL * 0.25;
+  const belfryCellV = FACADE_BELFRY_WALL_ROW * 0.25;
+  let maxY = -Infinity;
+  let hasBelfryWallCell = false;
+  let hasSlateSpireCell = false;
+  const vCount = towerMesh.positions.length / 3;
+  for (let i = 0; i < vCount; i++) {
+    const y = towerMesh.positions[i * 3 + 1];
+    const cu = towerMesh.atlasCells[i * 2];
+    const cv = towerMesh.atlasCells[i * 2 + 1];
+    if (y > maxY) maxY = y;
+    if (cu === belfryCellU && cv === belfryCellV) hasBelfryWallCell = true;
+    if (cu === 0 && cv === 0.75) hasSlateSpireCell = true;
+  }
+  const expectedSpireH = computeBelfrySpireHeight(7);
+  assert.ok(hasBelfryWallCell, 'expected tower walls to use dedicated dressed-stone belfry cell');
+  assert.ok(hasSlateSpireCell, 'expected tower spire to use slate roof column 0');
+  assert.ok(
+    maxY >= 50 + 22 + expectedSpireH - 0.25,
+    `expected steep spire peak >= ${(50 + 22 + expectedSpireH).toFixed(2)}, got ${maxY.toFixed(2)}`
+  );
+
+  // Regular houses must never accidentally sample the belfry cell (col=3, row=2)
+  const regularHouses: BuildingFootprint[] = [house];
+  for (let i = 0; i < 16; i++) {
+    regularHouses.push(makeRectBuilding(12 + (i % 4) * 20, 14 + Math.floor(i / 4) * 20, 10, 8, 8, 50));
+  }
+  const houseMesh = buildChunkTownMesh({
+    minX: 0,
+    minZ: 0,
+    sizeM: 100,
+    segments,
+    padHeights,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
+    buildings: regularHouses,
+  });
+  assert.ok(houseMesh);
+  const hvCount = houseMesh.positions.length / 3;
+  for (let i = 0; i < hvCount; i++) {
+    const isBelfryCell: boolean =
+      houseMesh.atlasCells[i * 2] === belfryCellU &&
+      houseMesh.atlasCells[i * 2 + 1] === belfryCellV;
+    assert.equal(isBelfryCell, false, 'regular residential house must not use belfry wall cell');
+  }
+});
+
+test('TownBuilder gives complex >6-vertex residential houses pitched hipped roofs while preserving large commercial parapets', () => {
+  const segments = 16;
+  const padHeights = makeFlatPadHeights(segments, 40);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+
+  // 8-vertex L-shaped village house (~156 m² <= 650 m², height 8 m <= 14 m)
+  const lHouse: BuildingFootprint = {
+    rings: new Float32Array([
+      40, 40,
+      56, 40,
+      56, 48,
+      48, 48,
+      48, 56,
+      40, 56,
+      38, 50,
+      38, 44,
+    ]),
+    ringLengths: new Uint16Array([8]),
+    baseY: 40,
+    height: 8,
+  };
+
+  const mesh = buildChunkTownMesh({
+    minX: 0,
+    minZ: 0,
+    sizeM: 100,
+    segments,
+    padHeights,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
+    buildings: [lHouse],
+  });
+  assert.ok(mesh);
+  assert.equal(mesh.buildingCount, 1);
+
+  let maxY = -Infinity;
+  for (let i = 0; i < mesh.positions.length; i += 3) {
+    if (mesh.positions[i + 1] > maxY) maxY = mesh.positions[i + 1];
+  }
+  const expectedMinRise = computeComplexHippedRoofHeight(156);
+  assert.ok(
+    maxY >= 40 + 8 + expectedMinRise - 0.5,
+    `expected pitched hipped roof on complex residential house (maxY >= ${(48 + expectedMinRise - 0.5).toFixed(2)}), got ${maxY.toFixed(2)}`
+  );
+});
+
+test('applyUrbanGardenLotMosaic creates green yards between lots while keeping roads/building aprons paved, and town foliage clears footprints', () => {
+  const sizeM = 128;
+  const segments = 32;
+  const padHeights = makeFlatPadHeights(segments, 20);
+  const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  for (let i = 0; i < SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE; i++) {
+    splatRgba[i * 4 + 3] = 255; // uniform dense urban before mosaic pass
+  }
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+  // Road stripe along x = 64 (u = 0.5)
+  for (let pz = 0; pz < CONTROL_TEXTURE_SIZE; pz++) {
+    for (let px = 0; px < CONTROL_TEXTURE_SIZE; px++) {
+      const wx = (px / (CONTROL_TEXTURE_SIZE - 1)) * sizeM;
+      if (Math.abs(wx - 64) <= 4.5) {
+        controlRgba[(pz * CONTROL_TEXTURE_SIZE + px) * 4] = 240;
+      }
+    }
+  }
+
+  // Two houses in corners leaving large central/far garden yards open
+  const buildings: BuildingFootprint[] = [
+    makeRectBuilding(24, 24, 12, 10, 8, 20),
+    makeRectBuilding(104, 104, 12, 10, 8, 20),
+  ];
+
+  applyUrbanGardenLotMosaic(splatRgba, controlRgba, CONTROL_TEXTURE_SIZE, sizeM, buildings);
+
+  const sampleSplat = (wx: number, wz: number) => {
+    const sx = Math.round((wx / sizeM) * (SPLAT_TEXTURE_SIZE - 1));
+    const sz = Math.round((wz / sizeM) * (SPLAT_TEXTURE_SIZE - 1));
+    const o = (sz * SPLAT_TEXTURE_SIZE + sx) * 4;
+    return { r: splatRgba[o], g: splatRgba[o + 1], b: splatRgba[o + 2], a: splatRgba[o + 3] };
+  };
+
+  // Road apron & building apron remain paved (high urban alpha)
+  const onRoad = sampleSplat(64, 64);
+  const byHouse = sampleSplat(24, 24);
+  assert.ok(onRoad.a >= 200, `road edge should remain paved urban, got a=${onRoad.a}`);
+  assert.ok(byHouse.a >= 200, `building apron should remain paved urban, got a=${byHouse.a}`);
+
+  // Open residential yard away from road & houses shifts into garden grass while preserving sum === 255
+  const inYard = sampleSplat(104, 24);
+  assert.equal(inYard.r + inYard.g + inYard.b + inYard.a, 255);
+  assert.ok(
+    inYard.r >= URBAN_GARDEN_GRASS_BYTE - 12 && inYard.a <= URBAN_GARDEN_URBAN_BYTE + 12,
+    `open residential yard should become garden grass, got r=${inYard.r}, a=${inYard.a}`
+  );
+
+  // Scatter foliage into the town chunk and verify broadleaf yard trees/hedges spawn with ZERO building clipping
+  const foliage = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM,
+    segments,
+    padHeights,
+    baseElevationM: 120,
+    splatRgba,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
+    biomeAridity: 0.15,
+    densityScale: 1.0,
+    buildings,
+  });
+
+  const broadleafCount = foliage.broadleaf.length / 6;
+  const shrubCount = foliage.shrub.length / 6;
+  assert.ok(broadleafCount > 0, 'expected broadleaf garden trees in residential town yards');
+  assert.ok(shrubCount > 0, 'expected ornamental hedges/shrubs in residential town yards');
+
+  const checkClearance = (arr: Float32Array, minClearM: number, label: string) => {
+    for (let i = 0; i < arr.length; i += 6) {
+      const x = arr[i];
+      const z = arr[i + 2];
+      for (const b of buildings) {
+        // Buildings are centered at (24,24) and (104,104) with half-extents (6, 5)
+        const cx = b.rings[0] + 6;
+        const cz = b.rings[1] + 5;
+        const dx = Math.max(0, Math.abs(x - cx) - 6);
+        const dz = Math.max(0, Math.abs(z - cz) - 5);
+        const dist = Math.hypot(dx, dz);
+        assert.ok(
+          dist >= minClearM - 0.05,
+          `${label} at (${x.toFixed(1)}, ${z.toFixed(1)}) violated building clearance ${minClearM}m (dist=${dist.toFixed(2)}m)`
+        );
+      }
+    }
+  };
+  checkClearance(foliage.broadleaf, TREE_BUILDING_CLEARANCE_M, 'broadleaf');
+  checkClearance(foliage.conifer, TREE_BUILDING_CLEARANCE_M, 'conifer');
+  checkClearance(foliage.shrub, SHRUB_BUILDING_CLEARANCE_M, 'shrub');
+});
+
+

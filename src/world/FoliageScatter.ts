@@ -300,31 +300,33 @@ function createFoliageAtlasTexture(maxAnisotropy: number): THREE.Texture {
       ctx.stroke();
     }
 
-    // 78 overlapping ovate leaves forming an organic multi-lobe crown cluster
-    for (let i = 0; i < 78; i++) {
-      const r = Math.sqrt(rand()) * 94;
+    // 116 overlapping ovate leaves forming a dense sunlit organic crown cluster
+    for (let i = 0; i < 116; i++) {
+      const r = Math.sqrt(rand()) * 98;
       const th = rand() * Math.PI * 2;
-      const lx = 128 + Math.cos(th) * r * 1.05;
-      const ly = 126 + Math.sin(th) * r * 0.96;
-      const rx = 14 + rand() * 14;
-      const ry = 8 + rand() * 8;
-      const rot = th + (rand() - 0.5) * 1.1;
+      const lx = 128 + Math.cos(th) * r * 1.06;
+      const ly = 126 + Math.sin(th) * r * 0.98;
+      const rx = 13 + rand() * 14;
+      const ry = 7.5 + rand() * 8;
+      const rot = th + (rand() - 0.5) * 1.2;
 
-      const distNorm = r / 94;
-      const shade = Math.round(138 + distNorm * 82 + (rand() - 0.5) * 28);
-      const green = Math.min(255, Math.round(shade * 1.08));
-      const blue = Math.round(shade * 0.82);
+      const distNorm = r / 98;
+      const sunTop = Math.max(0, 1.0 - (ly - 26) / 200);
+      const shade = Math.round(126 + distNorm * 66 + sunTop * 38 + (rand() - 0.5) * 28);
+      const red = Math.min(255, Math.round(shade * (0.95 + sunTop * 0.09)));
+      const green = Math.min(255, Math.round(shade * 1.12));
+      const blue = Math.round(shade * 0.72);
 
       ctx.save();
       ctx.translate(lx, ly);
       ctx.rotate(rot);
-      ctx.fillStyle = `rgb(${shade}, ${green}, ${blue})`;
+      ctx.fillStyle = `rgb(${red}, ${green}, ${blue})`;
       ctx.beginPath();
       ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Subtle midrib highlight
-      ctx.strokeStyle = `rgba(245, 255, 220, 0.25)`;
+      // Subtle warm sunlit midrib highlight
+      ctx.strokeStyle = `rgba(248, 255, 205, 0.28)`;
       ctx.lineWidth = 1.2;
       ctx.beginPath();
       ctx.moveTo(-rx * 0.65, 0);
@@ -397,33 +399,35 @@ function createFoliageAtlasTexture(maxAnisotropy: number): THREE.Texture {
       ctx.stroke();
     }
 
-    // Compact cluster of small shrub leaves
-    for (let i = 0; i < 96; i++) {
-      const r = Math.sqrt(rand()) * 98;
-      const th = -Math.PI * 0.08 - rand() * Math.PI * 0.84;
-      const lx = 128 + Math.cos(th) * r * 1.1;
-      const ly = 472 + Math.sin(th) * r * 1.72;
-      if (ly < 274 || ly > 498) continue;
+    // Dense layered hedgerow / bramble / fern leaf cluster
+    for (let i = 0; i < 132; i++) {
+      const r = Math.sqrt(rand()) * 104;
+      const th = -Math.PI * 0.06 - rand() * Math.PI * 0.88;
+      const lx = 128 + Math.cos(th) * r * 1.12;
+      const ly = 478 + Math.sin(th) * r * 1.76;
+      if (ly < 270 || ly > 500) continue;
 
-      const shade = Math.round(134 + (1 - (ly - 274) / 224) * 86 + (rand() - 0.5) * 28);
+      const topNorm = 1 - (ly - 270) / 230;
+      const shade = Math.round(122 + topNorm * 98 + (rand() - 0.5) * 30);
+      const warmTip = topNorm > 0.55 ? 1.04 : 0.94;
       ctx.save();
       ctx.translate(lx, ly);
-      ctx.rotate(th + (rand() - 0.5) * 0.9);
-      ctx.fillStyle = `rgb(${shade}, ${Math.min(255, Math.round(shade * 1.1))}, ${Math.round(shade * 0.8)})`;
+      ctx.rotate(th + (rand() - 0.5) * 1.0);
+      ctx.fillStyle = `rgb(${Math.min(255, Math.round(shade * warmTip))}, ${Math.min(255, Math.round(shade * 1.13))}, ${Math.round(shade * 0.72)})`;
       ctx.beginPath();
-      ctx.ellipse(0, 0, 10 + rand() * 8, 6 + rand() * 5, 0, 0, Math.PI * 2);
+      ctx.ellipse(0, 0, 10.5 + rand() * 8.5, 6 + rand() * 5.2, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
 
-    // Subtle sunlit wildflower flecks on upper tips for roadside speed cues
-    const flowerColors = ['#fff2a8', '#ffe484', '#f8f5de', '#e8d8ff'];
-    for (let i = 0; i < 14; i++) {
-      const fx = 52 + rand() * 152;
-      const fy = 296 + rand() * 96;
+    // Subtle sunlit wildflower & bronze seedhead flecks on upper tips
+    const flowerColors = ['#fff2a8', '#e8cf78', '#f6f2d8', '#d4a66a'];
+    for (let i = 0; i < 12; i++) {
+      const fx = 48 + rand() * 160;
+      const fy = 290 + rand() * 102;
       ctx.fillStyle = flowerColors[i % flowerColors.length];
       ctx.beginPath();
-      ctx.arc(fx, fy, 3.2 + rand() * 2.4, 0, Math.PI * 2);
+      ctx.arc(fx, fy, 2.8 + rand() * 2.2, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.restore();
@@ -681,57 +685,75 @@ function buildBroadleafTreeGeometry(): THREE.BufferGeometry {
   const rand = mulberry32(101);
   const parts: FoliageGeoPart[] = [];
 
-  // Tapered main trunk (flared root -> upper fork)
-  const trunk = new THREE.CylinderGeometry(0.14, 0.34, 4.6, 7, 3, false);
-  trunk.translate(0, 2.25, 0);
+  // Tapered main trunk (shorter clear bole so European oak/hedgerow crowns sit naturally lower)
+  const trunk = new THREE.CylinderGeometry(0.14, 0.34, 4.0, 7, 3, false);
+  trunk.translate(0, 1.95, 0);
   remapGeometryUvs(trunk, 0.52, 0.98, 0.02, 0.48);
-  parts.push({ geo: trunk, foliageMask: 0.0, baseShade: 0.92 });
+  parts.push({ geo: trunk, foliageMask: 0.0, baseShade: 0.90 });
 
   // Two angled structural fork limbs inside crown
   for (let b = 0; b < 2; b++) {
-    const limb = new THREE.CylinderGeometry(0.07, 0.15, 2.2, 5, 1, false);
-    limb.translate(0, 1.1, 0);
-    limb.rotateZ(b === 0 ? 0.48 : -0.45);
+    const limb = new THREE.CylinderGeometry(0.07, 0.15, 2.1, 5, 1, false);
+    limb.translate(0, 1.05, 0);
+    limb.rotateZ(b === 0 ? 0.52 : -0.48);
     limb.rotateY(b * 2.4 + 0.5);
-    limb.translate(0, 3.3, 0);
+    limb.translate(0, 2.75, 0);
     remapGeometryUvs(limb, 0.52, 0.98, 0.02, 0.48);
-    parts.push({ geo: limb, foliageMask: 0.0, baseShade: 0.86 });
+    parts.push({ geo: limb, foliageMask: 0.0, baseShade: 0.84 });
   }
 
-  // 18 crossed curved leaf cards distributed in a rich organic dome
-  const canopyCenter = new THREE.Vector3(0, 5.4, 0);
+  // 22 crossed curved leaf cards distributed in a fuller, lower-skirted organic oak/bocage dome
+  const canopyCenter = new THREE.Vector3(0, 4.85, 0);
   const cardParts: THREE.BufferGeometry[] = [];
-  const cardCount = 18;
+  const cardCount = 22;
 
   for (let i = 0; i < cardCount; i++) {
-    const tier = i < 7 ? 0 : i < 14 ? 1 : 2;
-    const ringCount = tier === 0 ? 7 : tier === 1 ? 7 : 4;
-    const ringIdx = tier === 0 ? i : tier === 1 ? i - 7 : i - 14;
-    const angle = (ringIdx / ringCount) * Math.PI * 2 + tier * 0.55 + (rand() - 0.5) * 0.35;
-    const radius = tier === 0 ? 1.65 + rand() * 0.45 : tier === 1 ? 1.25 + rand() * 0.45 : 0.42 + rand() * 0.35;
-    const cy = tier === 0 ? 4.2 + rand() * 0.75 : tier === 1 ? 5.65 + rand() * 0.85 : 7.05 + rand() * 0.6;
-    const cardW = tier === 2 ? 2.5 + rand() * 0.5 : 2.75 + rand() * 0.7;
-    const cardH = cardW * (0.85 + rand() * 0.25);
+    const tier = i < 5 ? 0 : i < 12 ? 1 : i < 18 ? 2 : 3;
+    const ringCount = tier === 0 ? 5 : tier === 1 ? 7 : tier === 2 ? 6 : 4;
+    const ringIdx = tier === 0 ? i : tier === 1 ? i - 5 : tier === 2 ? i - 12 : i - 18;
+    const angle = (ringIdx / ringCount) * Math.PI * 2 + tier * 0.58 + (rand() - 0.5) * 0.36;
+    const radius =
+      tier === 0
+        ? 1.55 + rand() * 0.45
+        : tier === 1
+          ? 1.85 + rand() * 0.5
+          : tier === 2
+            ? 1.3 + rand() * 0.45
+            : 0.45 + rand() * 0.35;
+    const cy =
+      tier === 0
+        ? 2.85 + rand() * 0.65
+        : tier === 1
+          ? 4.15 + rand() * 0.75
+          : tier === 2
+            ? 5.55 + rand() * 0.8
+            : 6.85 + rand() * 0.55;
+    const cardW =
+      tier === 3
+        ? 2.6 + rand() * 0.55
+        : tier === 0
+          ? 2.55 + rand() * 0.6
+          : 2.95 + rand() * 0.72;
+    const cardH = cardW * (0.86 + rand() * 0.24);
 
     const card = new THREE.PlaneGeometry(cardW, cardH, 1, 1);
     remapGeometryUvs(card, 0.02, 0.48, 0.52, 0.98);
-    // Tilt cards outward and cross-angle them so the canopy looks full from chase & helicopter cams
-    card.rotateX((rand() - 0.5) * 0.85 + (tier === 2 ? -0.35 : 0.15));
-    card.rotateY(angle + (i % 2 === 0 ? 0.42 : -0.42));
-    card.rotateZ((rand() - 0.5) * 0.55);
+    card.rotateX((rand() - 0.5) * 0.82 + (tier === 3 ? -0.35 : 0.16));
+    card.rotateY(angle + (i % 2 === 0 ? 0.44 : -0.44));
+    card.rotateZ((rand() - 0.5) * 0.52);
     card.translate(Math.cos(angle) * radius, cy, Math.sin(angle) * radius);
     cardParts.push(card);
   }
 
   const canopy = mergeFoliageParts(cardParts.map((g) => ({ geo: g, foliageMask: 1.0 })));
   applySphericalCanopyNormals(canopy, canopyCenter, 0.32);
-  applyRadialCanopyAO(canopy, canopyCenter, 3.1, 0.6);
+  applyRadialCanopyAO(canopy, canopyCenter, 3.3, 0.56);
   parts.push({ geo: canopy, foliageMask: 1.0, baseShade: 1.0 });
 
   const merged = mergeFoliageParts(parts);
-  applyVerticalBaseToTipAO(merged, 0.40, 1.0);
-  // Scale to realistic ~10.5m base height (9.5m..16m with instance scale)
-  merged.scale(1.38, 1.38, 1.38);
+  applyVerticalBaseToTipAO(merged, 0.42, 1.04);
+  // Scale to realistic ~10.2m base height (8.5m..14.5m with instance scale)
+  merged.scale(1.34, 1.34, 1.34);
   return merged;
 }
 
@@ -792,29 +814,29 @@ function buildConiferTreeGeometry(): THREE.BufferGeometry {
  */
 function buildShrubBushGeometry(): THREE.BufferGeometry {
   const rand = mulberry32(303);
-  const center = new THREE.Vector3(0, 0.55, 0);
+  const center = new THREE.Vector3(0, 0.58, 0);
   const cards: THREE.BufferGeometry[] = [];
-  const count = 9;
+  const count = 11;
 
   for (let i = 0; i < count; i++) {
-    const isOuter = i < 6;
-    const ang = (i / (isOuter ? 6 : 3)) * Math.PI * 2 + (isOuter ? 0 : 0.5) + (rand() - 0.5) * 0.35;
-    const r = isOuter ? 0.38 + rand() * 0.22 : 0.12 + rand() * 0.12;
-    const w = isOuter ? 1.15 + rand() * 0.32 : 1.05 + rand() * 0.24;
-    const h = isOuter ? 0.95 + rand() * 0.26 : 1.12 + rand() * 0.22;
+    const isOuter = i < 7;
+    const ang = (i / (isOuter ? 7 : 4)) * Math.PI * 2 + (isOuter ? 0 : 0.45) + (rand() - 0.5) * 0.35;
+    const r = isOuter ? 0.42 + rand() * 0.24 : 0.14 + rand() * 0.14;
+    const w = isOuter ? 1.28 + rand() * 0.36 : 1.18 + rand() * 0.28;
+    const h = isOuter ? 1.04 + rand() * 0.28 : 1.22 + rand() * 0.24;
 
     const card = new THREE.PlaneGeometry(w, h, 1, 1);
     remapGeometryUvs(card, 0.02, 0.48, 0.02, 0.48);
     card.rotateX((rand() - 0.5) * 0.55 + (isOuter ? 0.18 : -0.15));
     card.rotateY(ang + (i % 2 === 0 ? 0.35 : -0.35));
-    card.translate(Math.cos(ang) * r, h * 0.46 + (isOuter ? 0.04 : 0.22), Math.sin(ang) * r);
+    card.translate(Math.cos(ang) * r, h * 0.44 + (isOuter ? 0.02 : 0.24), Math.sin(ang) * r);
     cards.push(card);
   }
 
   const merged = mergeFoliageParts(cards.map((g) => ({ geo: g, foliageMask: 1.0 })));
   applySphericalCanopyNormals(merged, center, 0.42);
-  applyRadialCanopyAO(merged, center, 1.05, 0.56);
-  applyVerticalBaseToTipAO(merged, 0.44, 1.0);
+  applyRadialCanopyAO(merged, center, 1.15, 0.54);
+  applyVerticalBaseToTipAO(merged, 0.44, 1.04);
   return merged;
 }
 
@@ -984,11 +1006,11 @@ export function applyPaletteToFoliageUniforms(
   palette: BiomePalette
 ): void {
   const aridity = palette.aridity;
-  // Deepen canopy greens so trees read as bold silhouettes rather than grey-olive specks
+  // Warm, vibrant sunlit greens for deciduous broadleafs & hedgerows while keeping conifers rich & deep
   uniforms.uBroadleafTint.value.setRGB(
-    Math.min(1, palette.forestTint.r * 0.92 + palette.grassTint.r * 0.14 + aridity * 0.04),
-    Math.min(1, palette.forestTint.g * 1.12 + palette.grassTint.g * 0.16),
-    Math.min(1, palette.forestTint.b * 0.84 + palette.grassTint.b * 0.08)
+    Math.min(1, palette.forestTint.r * 1.02 + palette.grassTint.r * 0.20 + aridity * 0.05),
+    Math.min(1, palette.forestTint.g * 1.24 + palette.grassTint.g * 0.22),
+    Math.min(1, palette.forestTint.b * 0.74 + palette.grassTint.b * 0.06)
   );
   uniforms.uConiferTint.value.setRGB(
     Math.min(1, palette.forestTint.r * 0.58),
@@ -996,9 +1018,9 @@ export function applyPaletteToFoliageUniforms(
     Math.min(1, palette.forestTint.b * 0.68)
   );
   uniforms.uShrubTint.value.setRGB(
-    Math.min(1, palette.grassTint.r * 0.82 + palette.forestTint.r * 0.28 + aridity * 0.06),
-    Math.min(1, palette.grassTint.g * 0.96 + palette.forestTint.g * 0.26),
-    Math.min(1, palette.grassTint.b * 0.74 + palette.forestTint.b * 0.18)
+    Math.min(1, palette.grassTint.r * 0.90 + palette.forestTint.r * 0.28 + aridity * 0.06),
+    Math.min(1, palette.grassTint.g * 1.08 + palette.forestTint.g * 0.26),
+    Math.min(1, palette.grassTint.b * 0.66 + palette.forestTint.b * 0.14)
   );
   uniforms.uRockTint.value.setRGB(
     palette.rockTint.r * 1.04,
@@ -1017,11 +1039,19 @@ uniform float uWindStrength;
 uniform float uSwayStartY;
 varying float vFoliageMask;
 varying vec3 vFoliageWorldPos;
+varying vec3 vFoliageWorldNormal;
 `;
 
 const FOLIAGE_VERT_BEGIN = /* glsl */ `
 #include <begin_vertex>
 vFoliageMask = aFoliageMask;
+{
+  vec3 wn = objectNormal;
+  #ifdef USE_INSTANCING
+    wn = mat3(instanceMatrix) * wn;
+  #endif
+  vFoliageWorldNormal = normalize(mat3(modelMatrix) * wn);
+}
 if (uWindStrength > 0.0001) {
   float hAbove = max(0.0, position.y - uSwayStartY);
   float swayWeight = hAbove * hAbove * uWindStrength;
@@ -1064,6 +1094,7 @@ uniform vec4 uHazeAndBiome;
 uniform vec4 uAtmoStyle;
 varying float vFoliageMask;
 varying vec3 vFoliageWorldPos;
+varying vec3 vFoliageWorldNormal;
 `;
 
 const FOLIAGE_FRAG_COLOR = /* glsl */ `
@@ -1077,6 +1108,21 @@ const FOLIAGE_FRAG_HAZE = /* glsl */ `
   vec3 viewVec = vFoliageWorldPos - cameraPosition;
   float dist = length(viewVec);
   vec3 viewDir = viewVec / max(dist, 0.0001);
+
+  // Cheap sunlit-vs-shadow canopy translucency: warm yellow-green sun crowns, deep cool emerald shade
+  if (vFoliageMask > 0.05) {
+    vec3 wn = normalize(vFoliageWorldNormal);
+    float sunAlign = dot(wn, uSunDir);
+    float sunWrap = smoothstep(-0.30, 0.85, sunAlign);
+    float topSky = clamp(wn.y * 0.5 + 0.5, 0.0, 1.0);
+    float backlit = pow(max(dot(viewDir, uSunDir), 0.0), 3.0) * smoothstep(-0.1, 0.6, uSunDir.y);
+    float sunEnergy = clamp(dot(uSunColor, vec3(0.3, 0.55, 0.15)), 0.35, 1.25);
+    vec3 contrastGrade = mix(vec3(0.84, 0.90, 0.95), vec3(1.14, 1.12, 0.92), sunWrap);
+    gl_FragColor.rgb *= mix(vec3(1.0), contrastGrade, vFoliageMask * 0.72);
+    float baseLum = dot(gl_FragColor.rgb, vec3(0.25, 0.65, 0.10));
+    vec3 warmLeafScatter = vec3(0.20, 0.27, 0.05) * uSunColor * (sunWrap * 0.34 + backlit * 0.26 + topSky * 0.10) * sunEnergy;
+    gl_FragColor.rgb += warmLeafScatter * baseLum * vFoliageMask;
+  }
 
   float hazeDensity = uHazeAndBiome.x;
   float baseY = uHazeAndBiome.y;

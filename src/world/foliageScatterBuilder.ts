@@ -31,6 +31,7 @@ import {
   CONTROL_TEXTURE_SIZE,
   createEmptyChunkFoliageBuffers,
   SPLAT_TEXTURE_SIZE,
+  type BuildingFootprint,
   type ChunkFoliageBuffers,
   type ChunkLod,
   type RoadSegment2D,
@@ -58,6 +59,8 @@ export interface ScatterChunkFoliageParams {
   meanTempC?: number;
   /** Optional geographic latitude (°) for latitude-aware treeline cutoff & boreal conifer rules. */
   originLat?: number;
+  /** Optional geographic longitude (°) to distinguish Atlantic Europe broadleafs from Pacific NW conifers. */
+  originLon?: number;
   /** Optional climate-driven fraction of trees that spawn as conifers (`0..1`). */
   coniferRatio?: number;
   /** Optional climate-driven tree height multiplier (`~0.78..1.60`). */
@@ -70,6 +73,8 @@ export interface ScatterChunkFoliageParams {
   cropMask?: Uint8Array;
   /** Optional chunk-local/near road segments for exact 5m-70m corridor & setback math. */
   roadSegments?: readonly RoadSegment2D[];
+  /** Optional chunk-local building footprints so yard trees & hedges never clip into houses. */
+  buildings?: readonly BuildingFootprint[];
   /** Optional deterministic chunk seed offset (defaults to 0). */
   seedOffset?: number;
 }
@@ -101,6 +106,9 @@ const FARM_PROP_CHUNK_PROBABILITY = 0.002;
 const ROADSIDE_BAND_MIN = 0.18;
 const ROADSIDE_BAND_MAX = 0.75;
 const ROADSIDE_SHRUB_BOOST = 2.5;
+export const TREE_BUILDING_CLEARANCE_M = 3.2;
+export const SHRUB_BUILDING_CLEARANCE_M = 1.8;
+const RESIDENTIAL_GARDEN_URBAN_MIN = 0.14;
 const TWO_PI = Math.PI * 2;
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -371,6 +379,129 @@ function sampleRoadEdgeClearance(
   return { clearanceM: bestClearance, hasGuardrail };
 }
 
+interface BuildingClearanceRecord {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  ring: Float32Array;
+  outerLen: number;
+}
+
+interface BuildingClearanceIndex {
+  cellM: number;
+  grid: Map<string, number[]>;
+  records: BuildingClearanceRecord[];
+}
+
+function buildBuildingClearanceIndex(
+  buildings: readonly BuildingFootprint[] | undefined
+): BuildingClearanceIndex | null {
+  if (!buildings || buildings.length === 0) return null;
+  const cellM = 20.0;
+  const maxPad = TREE_BUILDING_CLEARANCE_M + 0.5;
+  const records: BuildingClearanceRecord[] = [];
+  const grid = new Map<string, number[]>();
+
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    if (!b || b.rings.length < 6 || b.ringLengths.length === 0) continue;
+    const outerLen = b.ringLengths[0];
+    if (outerLen < 3) continue;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let k = 0; k < outerLen; k++) {
+      const rx = b.rings[k * 2];
+      const rz = b.rings[k * 2 + 1];
+      if (!Number.isFinite(rx) || !Number.isFinite(rz)) continue;
+      if (rx < minX) minX = rx;
+      if (rx > maxX) maxX = rx;
+      if (rz < minZ) minZ = rz;
+      if (rz > maxZ) maxZ = rz;
+    }
+    if (!Number.isFinite(minX)) continue;
+
+    const recIdx = records.length;
+    records.push({ minX, maxX, minZ, maxZ, ring: b.rings, outerLen });
+
+    const gx0 = Math.floor((minX - maxPad) / cellM);
+    const gx1 = Math.floor((maxX + maxPad) / cellM);
+    const gz0 = Math.floor((minZ - maxPad) / cellM);
+    const gz1 = Math.floor((maxZ + maxPad) / cellM);
+    for (let gz = gz0; gz <= gz1; gz++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        const key = `${gx}:${gz}`;
+        const bucket = grid.get(key);
+        if (bucket) bucket.push(recIdx);
+        else grid.set(key, [recIdx]);
+      }
+    }
+  }
+
+  return records.length > 0 ? { cellM, grid, records } : null;
+}
+
+function pointInRingXZ(px: number, pz: number, ring: Float32Array, len: number): boolean {
+  let inside = false;
+  for (let i = 0, j = len - 1; i < len; j = i++) {
+    const xi = ring[i * 2];
+    const zi = ring[i * 2 + 1];
+    const xj = ring[j * 2];
+    const zj = ring[j * 2 + 1];
+    const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function isWithinBuildingClearance(
+  localX: number,
+  localZ: number,
+  clearanceM: number,
+  index: BuildingClearanceIndex | null
+): boolean {
+  if (!index) return false;
+  const gx = Math.floor(localX / index.cellM);
+  const gz = Math.floor(localZ / index.cellM);
+  const bucket = index.grid.get(`${gx}:${gz}`);
+  if (!bucket) return false;
+
+  const clearSq = clearanceM * clearanceM;
+  for (let i = 0; i < bucket.length; i++) {
+    const rec = index.records[bucket[i]];
+    if (
+      localX < rec.minX - clearanceM ||
+      localX > rec.maxX + clearanceM ||
+      localZ < rec.minZ - clearanceM ||
+      localZ > rec.maxZ + clearanceM
+    ) {
+      continue;
+    }
+    if (pointInRingXZ(localX, localZ, rec.ring, rec.outerLen)) {
+      return true;
+    }
+    const len = rec.outerLen;
+    for (let k = 0; k < len; k++) {
+      const kNext = (k + 1) % len;
+      const ax = rec.ring[k * 2];
+      const az = rec.ring[k * 2 + 1];
+      const bx = rec.ring[kNext * 2];
+      const bz = rec.ring[kNext * 2 + 1];
+      const dx = bx - ax;
+      const dz = bz - az;
+      const lenSq = dx * dx + dz * dz;
+      const t = lenSq > 1e-6 ? clamp(((localX - ax) * dx + (localZ - az) * dz) / lenSq, 0, 1) : 0;
+      const cx = ax + dx * t;
+      const cz = az + dz * t;
+      const dSq = (localX - cx) * (localX - cx) + (localZ - cz) * (localZ - cz);
+      if (dSq < clearSq) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Generates deterministic, ecologically-valid foliage and boulder instance arrays for a chunk.
  * Runs in the Web Worker with zero Three.js/DOM dependencies.
@@ -427,6 +558,7 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
       : null;
   const seedOffset = params.seedOffset ?? 0;
   const hasRoadGeometry = Boolean(roadSegments && roadSegments.length > 0);
+  const buildingIndex = buildBuildingClearanceIndex(params.buildings);
 
   // Aridity-driven ecological shift (wet coastal/conifer -> arid Spain/Colorado)
   const treeAridityFactor = clamp(1.0 - aridity * 0.94, 0.05, 1.0);
@@ -508,7 +640,12 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
           const dSplat = sampleSplatAndFarmGrad(splatRgba, u, v);
           if (dSplat.urban <= URBAN_REJECT_THRESHOLD && dSplat.farmland <= OPEN_FARMLAND_THRESHOLD) {
             const dEdge = sampleRoadEdgeClearance(wx, wz, roadSegments);
-            if (!dEdge.hasGuardrail && dEdge.clearanceM >= 1.6 && dEdge.clearanceM <= 4.0) {
+            if (
+              !dEdge.hasGuardrail &&
+              dEdge.clearanceM >= 1.6 &&
+              dEdge.clearanceM <= 4.0 &&
+              !isWithinBuildingClearance(wx - minX, wz - minZ, SHRUB_BUILDING_CLEARANCE_M, buildingIndex)
+            ) {
               const dElev = sampleHeightAndSlopeCos(padHeights, segments, sizeM, u, v);
               if (Number.isFinite(dElev.y) && dElev.cosSlope >= COS_MAX_SLOPE) {
                 const ditchProb = Math.min(0.48, (0.28 + aridity * 0.16) * densityScale);
@@ -545,6 +682,15 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
       const isFarmlandBorder = isOpenFarmland && splat.farmGrad >= FARMLAND_BORDER_GRADIENT_THRESHOLD;
       const isRoadsideBand =
         ctrl.roadMask >= ROADSIDE_BAND_MIN && ctrl.roadMask <= ROADSIDE_BAND_MAX;
+      const isResidentialGarden = splat.urban >= RESIDENTIAL_GARDEN_URBAN_MIN;
+      const localX = wx - minX;
+      const localZ = wz - minZ;
+      const nearBuildingForTree =
+        buildingIndex !== null &&
+        isWithinBuildingClearance(localX, localZ, TREE_BUILDING_CLEARANCE_M, buildingIndex);
+      const nearBuildingForShrub =
+        nearBuildingForTree &&
+        isWithinBuildingClearance(localX, localZ, SHRUB_BUILDING_CLEARANCE_M, buildingIndex);
 
       // Record a flat, dry, non-road interior farmland candidate for the ultra-sparse farm prop
       if (
@@ -587,16 +733,18 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
       if (isOpenFarmland) {
         // Hard Rule 3: Open farmland clears interior trees completely (0 probability)
         treeProb = 0;
-        // Allow hedgerow/bush lines ONLY along sharp farmland boundary gradients
-        shrubProb = isFarmlandBorder ? 0.42 * densityScale : 0;
+        // Allow denser bocage hedgerow/bush lines ONLY along sharp farmland boundary gradients
+        const bocageFactor = aridity < 0.45 ? 1.55 : 1.0;
+        shrubProb = isFarmlandBorder ? Math.min(0.84, 0.46 * bocageFactor * densityScale) : 0;
         rockProb = 0;
       } else {
         // Forest + unmapped grass/mountain tree probability modulated by aridity & coherent grove patches
         const groveNoise = valueNoise2D(wx, wz, 0.0068, 131);
         const meadowGrove = groveNoise > 0.36 ? (groveNoise - 0.36) / 0.64 : 0;
-        const rawTreeBase =
-          splat.forest * (lod === 0 ? 0.80 : 0.62) +
-          splat.grass * (lod === 0 ? 0.16 + meadowGrove * 0.40 : 0.12 + meadowGrove * 0.28);
+        const rawTreeBase = isResidentialGarden
+          ? (lod === 0 ? 0.26 + meadowGrove * 0.16 : 0.18)
+          : splat.forest * (lod === 0 ? 0.80 : 0.62) +
+            splat.grass * (lod === 0 ? 0.16 + meadowGrove * 0.40 : 0.12 + meadowGrove * 0.28);
         treeProb = rawTreeBase * treeAridityFactor * forestDensityScale * densityScale;
 
         // Reallocate instance budget: boost 5m-70m corridor (1.8x-2.2x in forest), thin >80m (~45% fewer)
@@ -604,6 +752,11 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
           treeProb = Math.min(0.92, treeProb * 1.95);
         } else if (isDistantTreeZone) {
           treeProb *= DISTANT_TREE_KEEP_FACTOR;
+        }
+
+        // Strict building clearance: never spawn trees inside or overhanging house walls
+        if (nearBuildingForTree) {
+          treeProb = 0;
         }
 
         // Tightened forested highway setback: allow tall conifers up to +4.5m (+5.8m on guardrail sides),
@@ -628,18 +781,23 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
           treeProb = 0;
         }
 
-        // Base shrub/bush probability (open forest keeps aridShrubs > wetShrubs)
-        const rawShrubBase =
-          splat.forest * 0.18 +
-          splat.grass * (0.095 + aridity * 0.12) +
-          splat.farmland * 0.04;
-        shrubProb = rawShrubBase * scrubAridityFactor * densityScale;
+        // Base shrub/bush probability (open forest keeps aridShrubs > wetShrubs; residential gardens grow lush hedges)
+        const rawShrubBase = isResidentialGarden
+          ? 0.34
+          : splat.forest * 0.18 +
+            splat.grass * (0.095 + aridity * 0.12) +
+            splat.farmland * 0.04;
+        shrubProb = rawShrubBase * (isResidentialGarden ? 1.0 : scrubAridityFactor) * densityScale;
+        if (nearBuildingForShrub) {
+          shrubProb = 0;
+        }
 
-        // Boulders favor steeper slopes (> 15 deg), rocky cuts, and arid biomes
+        // Boulders favor steeper slopes (> 15 deg), rocky cuts, and arid biomes (suppressed inside town gardens)
         const slopeSteepness = clamp((1.0 - cosSlope) / (1.0 - COS_MAX_SLOPE), 0, 1);
-        const rawRockBase =
-          (0.012 + slopeSteepness * 0.24) * rockAridityFactor +
-          (isRoadsideBand ? 0.025 * (0.5 + aridity) : 0);
+        const rawRockBase = isResidentialGarden || nearBuildingForShrub
+          ? 0
+          : (0.012 + slopeSteepness * 0.24) * rockAridityFactor +
+            (isRoadsideBand ? 0.025 * (0.5 + aridity) : 0);
         rockProb = rawRockBase * densityScale;
 
         // Latitude-aware alpine/arctic treeline cutoff: taper trees to 0 across [treelineM-120, treelineM+60]
@@ -659,11 +817,11 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
         }
 
         // Hard Rule 2: Busy roadside band boosts shrub/bush/wildflower probability by 2.5x
-        if (isRoadsideBand) {
+        if (isRoadsideBand && !nearBuildingForShrub) {
           shrubProb = Math.min(0.88, shrubProb * ROADSIDE_SHRUB_BOOST + 0.16 * densityScale);
         }
         // Dense understory brush/ferns inside the 5m-70m forested road corridor
-        if (inForestCorridor && splat.forest > 0.40) {
+        if (inForestCorridor && splat.forest > 0.40 && !nearBuildingForShrub) {
           shrubProb = Math.min(0.90, shrubProb * 1.85 + 0.12 * densityScale);
         }
         // Keep guardrail shoulders clear of shrubs (< 4.0m)
@@ -688,6 +846,7 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
             aridity,
             meanTempC: params.meanTempC!,
             lat: params.originLat!,
+            lon: params.originLon,
             elevationM: worldElevM,
           });
           // Strictly 0% conifers when ratio === 0; avoid forcing pines on warm lowland hills
@@ -702,17 +861,23 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
               : clamp(0.24 + altConiferBias - aridity * 0.14, 0.0, 0.85);
           isConifer = coniferThreshold > 0.001 && speciesNoise < coniferThreshold;
         }
+        // European residential town gardens favor ornamental broadleaf shade trees over tall forest conifers
+        if (isResidentialGarden && aridity < 0.65 && worldElevM < 1200) {
+          isConifer = false;
+        }
 
         // Realistic clamped tree heights so treeHeightScale & distantBoost never create giant blobs
         const canPlaceTree =
           totalTreesPlaced < maxTotalTrees &&
           (!isDistantTreeZone || distantTreesPlaced < maxDistantTrees);
         if (canPlaceTree) {
-          const baseScale = isDistantTreeZone && lod === 1
-            ? clamp(0.78 + scaleRoll * 0.44, 0.75, 1.28)
-            : isConifer
-              ? clamp((0.78 + scaleRoll * 0.48) * clamp(treeHeightScale, 0.85, 1.38), 0.75, 1.48)
-              : clamp((0.72 + scaleRoll * 0.40) * clamp(treeHeightScale, 0.85, 1.18), 0.65, 1.25);
+          const baseScale = isResidentialGarden
+            ? clamp(0.58 + scaleRoll * 0.36, 0.55, 0.96)
+            : isDistantTreeZone && lod === 1
+              ? clamp(0.78 + scaleRoll * 0.44, 0.75, 1.28)
+              : isConifer
+                ? clamp((0.78 + scaleRoll * 0.48) * clamp(treeHeightScale, 0.85, 1.38), 0.75, 1.48)
+                : clamp((0.72 + scaleRoll * 0.40) * clamp(treeHeightScale, 0.85, 1.18), 0.65, 1.25);
           const rotY = rotRoll * TWO_PI;
           let placed = false;
           if (isConifer) {
@@ -747,6 +912,40 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
             }
           } else {
             placed = pushInstance(broadleaf, maxBroadleaf, wx, y - 0.16, wz, baseScale, rotY, tintRoll);
+            // Pair lush roadside/corridor broadleafs in humid temperate zones with an understory hedgerow shrub
+            if (
+              placed &&
+              lod === 0 &&
+              aridity < 0.48 &&
+              (isRoadsideBand || inForestCorridor) &&
+              shrub.length / 6 < maxShrub &&
+              hash2D(cx, cz, 457 + seedOffset) < 0.72
+            ) {
+              const ang = hash2D(cx, cz, 461 + seedOffset) * TWO_PI;
+              const dist = 1.4 + hash2D(cx, cz, 467 + seedOffset) * 2.1;
+              const fx = wx + Math.cos(ang) * dist;
+              const fz = wz + Math.sin(ang) * dist;
+              if (fx >= minX && fx < minX + sizeM && fz >= minZ && fz < minZ + sizeM) {
+                const fu = (fx - minX) / sizeM;
+                const fv = (fz - minZ) / sizeM;
+                const fCtrl = sampleControlWithHalo(controlRgba, controlSize, sizeM, fu, fv);
+                if (
+                  fCtrl.waterMask <= WATER_REJECT_THRESHOLD &&
+                  fCtrl.roadMask <= ROAD_REJECT_THRESHOLD &&
+                  fCtrl.osmPaved <= OSM_PAVED_REJECT_THRESHOLD &&
+                  fCtrl.osmUnpaved <= OSM_UNPAVED_REJECT_THRESHOLD &&
+                  !isWithinBuildingClearance(fx - minX, fz - minZ, SHRUB_BUILDING_CLEARANCE_M, buildingIndex)
+                ) {
+                  const fEdge = hasRoadGeometry
+                    ? sampleRoadEdgeClearance(fx, fz, roadSegments)
+                    : { clearanceM: Infinity, hasGuardrail: false };
+                  if (!fEdge.hasGuardrail || fEdge.clearanceM >= 4.0) {
+                    const fScale = 1.35 + hash2D(cx, cz, 479 + seedOffset) * 1.45;
+                    pushInstance(shrub, maxShrub, fx, y - 0.08, fz, fScale, ang, 0.42 + tintRoll * 0.48);
+                  }
+                }
+              }
+            }
           }
           if (placed) {
             totalTreesPlaced++;
@@ -754,11 +953,11 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
           }
         }
       } else if (lod === 0 && roll < pTree + pShrub) {
-        // 1.1..2.6x on ~1.1m base shrub -> lush 1.4..3.2m roadside bushes/ferns
-        const roadsideBoostScale =
-          isRoadsideBand || (inForestCorridor && splat.forest > 0.40)
-            ? 1.22 + scaleRoll * 1.38
-            : 0.92 + scaleRoll * 0.78;
+        // 1.3..2.9x on ~1.1m base shrub -> lush 1.5..3.4m roadside bocage hedgerows & field-edge bushes
+        const isHedgerowEdge = isRoadsideBand || isFarmlandBorder || (inForestCorridor && splat.forest > 0.40);
+        const roadsideBoostScale = isHedgerowEdge
+          ? (aridity < 0.48 ? 1.40 + scaleRoll * 1.50 : 1.22 + scaleRoll * 1.38)
+          : 0.92 + scaleRoll * 0.78;
         // Encode slight wildflower tint richness in upper range [0.55..1.0] for roadside shrubs
         const tint = isRoadsideBand ? 0.45 + tintRoll * 0.55 : tintRoll * 0.65;
         pushInstance(
@@ -776,16 +975,21 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
         pushInstance(rock, maxRock, wx, y - 0.18, wz, rockScale, rotRoll * TWO_PI, tintRoll);
       }
 
-      // Extra roadside micro-cluster pass on LOD 0 so the [0.18..0.75] verge band feels rich & fast
+      // Extra roadside micro-cluster pass on LOD 0 so the [0.18..0.75] verge band forms lush bocage hedgerows
       if (lod === 0 && isRoadsideBand && !isOpenFarmland && shrub.length / 6 < maxShrub) {
-        const extraProb = Math.min(0.76, 0.28 * ROADSIDE_SHRUB_BOOST * scrubAridityFactor * densityScale);
-        for (let k = 0; k < 2; k++) {
+        const humidHedgerow = aridity < 0.48;
+        const extraCount = humidHedgerow ? 3 : 2;
+        const extraProb = Math.min(
+          humidHedgerow ? 0.88 : 0.76,
+          (humidHedgerow ? 0.38 : 0.28) * ROADSIDE_SHRUB_BOOST * scrubAridityFactor * densityScale
+        );
+        for (let k = 0; k < extraCount; k++) {
           if (shrub.length / 6 >= maxShrub) break;
           const kSalt = k * 79;
           const subRoll = hash2D(cx, cz, 211 + kSalt + seedOffset);
           if (subRoll >= extraProb) continue;
-          const sx = (cx + 0.08 + hash2D(cx, cz, 223 + kSalt + seedOffset) * 0.84) * gridStepM;
-          const sz = (cz + 0.08 + hash2D(cx, cz, 239 + kSalt + seedOffset) * 0.84) * gridStepM;
+          const sx = (cx + 0.06 + hash2D(cx, cz, 223 + kSalt + seedOffset) * 0.88) * gridStepM;
+          const sz = (cz + 0.06 + hash2D(cx, cz, 239 + kSalt + seedOffset) * 0.88) * gridStepM;
           if (sx < minX || sx >= minX + sizeM || sz < minZ || sz >= minZ + sizeM) continue;
           const su = (sx - minX) / sizeM;
           const sv = (sz - minZ) / sizeM;
@@ -799,14 +1003,20 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
             sCtrl.roadMask <= ROADSIDE_BAND_MAX
           ) {
             const sSplat = sampleSplatAndFarmGrad(splatRgba, su, sv);
-            if (sSplat.urban <= URBAN_REJECT_THRESHOLD && sSplat.farmland <= OPEN_FARMLAND_THRESHOLD) {
+            if (
+              sSplat.urban <= URBAN_REJECT_THRESHOLD &&
+              sSplat.farmland <= OPEN_FARMLAND_THRESHOLD &&
+              !isWithinBuildingClearance(sx - minX, sz - minZ, SHRUB_BUILDING_CLEARANCE_M, buildingIndex)
+            ) {
               const sEdge = hasRoadGeometry
                 ? sampleRoadEdgeClearance(sx, sz, roadSegments)
                 : { clearanceM: Infinity, hasGuardrail: false };
               if (sEdge.hasGuardrail && sEdge.clearanceM < 4.0) continue;
               const sElev = sampleHeightAndSlopeCos(padHeights, segments, sizeM, su, sv);
               if (Number.isFinite(sElev.y) && sElev.cosSlope >= COS_MAX_SLOPE) {
-                const sScale = 1.15 + hash2D(cx, cz, 251 + kSalt + seedOffset) * 1.15;
+                const sScale = humidHedgerow
+                  ? 1.35 + hash2D(cx, cz, 251 + kSalt + seedOffset) * 1.45
+                  : 1.15 + hash2D(cx, cz, 251 + kSalt + seedOffset) * 1.15;
                 const sRot = hash2D(cx, cz, 263 + kSalt + seedOffset) * TWO_PI;
                 const sTint = 0.5 + hash2D(cx, cz, 277 + kSalt + seedOffset) * 0.5;
                 pushInstance(shrub, maxShrub, sx, sElev.y - 0.08, sz, sScale, sRot, sTint);
@@ -842,7 +1052,11 @@ export function scatterChunkFoliage(params: ScatterChunkFoliageParams): ChunkFol
               sCtrl.roadMask <= 0.96
             ) {
               const sSplat = sampleSplatAndFarmGrad(splatRgba, su, sv);
-              if (sSplat.urban <= URBAN_REJECT_THRESHOLD && sSplat.farmland <= OPEN_FARMLAND_THRESHOLD) {
+              if (
+                sSplat.urban <= URBAN_REJECT_THRESHOLD &&
+                sSplat.farmland <= OPEN_FARMLAND_THRESHOLD &&
+                !isWithinBuildingClearance(sx - minX, sz - minZ, SHRUB_BUILDING_CLEARANCE_M, buildingIndex)
+              ) {
                 const sEdge = sampleRoadEdgeClearance(sx, sz, roadSegments);
                 if (
                   !sEdge.hasGuardrail &&

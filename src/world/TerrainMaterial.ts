@@ -313,12 +313,15 @@ float v2SlopeRockMask = smoothstep(0.24, 0.37, (1.0 - v2WorldN.y) + v2CliffNoise
       accRough += pTex.a * splat.b;
       accW += splat.b;
     }
-    if (splat.a > 0.45) {
+    if (splat.a > 0.32) {
+      float urbanWeight = smoothstep(0.32, 0.56, splat.a) * splat.a;
       vec4 uTex = sampleBiomeLayer(worldXZ, 3.0, 0.095, useDualTap);
       urbanPavingLuma = dot(uTex.rgb, vec3(0.299, 0.587, 0.114));
-      accCol += (uTex.rgb * uUrbanTint * 1.38) * splat.a;
-      accRough += uTex.a * splat.a;
-      accW += splat.a;
+      float courtVar = 0.92 + 0.16 * v2ValueNoise(worldXZ * 0.11 + vec2(4.2, 9.8));
+      vec3 warmCourtyard = uTex.rgb * uUrbanTint * vec3(1.42, 1.39, 1.32) * courtVar;
+      accCol += warmCourtyard * urbanWeight;
+      accRough += uTex.a * urbanWeight;
+      accW += urbanWeight;
     }
     float invW = accW > 0.001 ? (1.0 / accW) : 1.0;
     nearAlbedo = (accCol * invW) * (0.88 + (macroPatch - 0.5) * 0.28);
@@ -518,9 +521,10 @@ const TERRAIN_FRAG_NORMAL_MAPS = /* glsl */ `
       accTn += sampleBiomeNormalLayer(worldXZ, 2.0, 0.036, useDualTapN) * v2Splat.b;
       accW += v2Splat.b;
     }
-    if (v2Splat.a > 0.45) {
-      accTn += sampleBiomeNormalLayer(worldXZ, 3.0, 0.095, useDualTapN) * v2Splat.a;
-      accW += v2Splat.a;
+    if (v2Splat.a > 0.34) {
+      float urbanNWeight = smoothstep(0.34, 0.56, v2Splat.a) * v2Splat.a;
+      accTn += sampleBiomeNormalLayer(worldXZ, 3.0, 0.095, useDualTapN) * urbanNWeight;
+      accW += urbanNWeight;
     }
     if (accW > 0.001) {
       vec3 blendedTn = normalize(accTn / accW);

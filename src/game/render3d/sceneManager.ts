@@ -417,6 +417,7 @@ export class ThreeSceneRenderer {
   private v2GrassRing: RoadsideGrassRing | null = null;
   private v2Furniture: RoadsideFurnitureV2 | null = null;
   private v2Palette: BiomePalette | null = null;
+  private v2UrbanSkirtRebuildTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly tmpV2ShadowFocus = new THREE.Vector3();
   private terrainColorMode: TerrainColorMode3D = 'satellite';
   private satelliteOverlayEnabled = true;
@@ -1220,13 +1221,17 @@ export class ThreeSceneRenderer {
           });
           if (chunk.lod === 0 && this.v2GrassRing && this.v2ChunkManager) {
             const pos = this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos;
+            const wrap = this.v2GrassRing.getWrapCenterXZ(pos, this.tmpCamFwd.x, this.tmpCamFwd.z);
             this.v2GrassRing.update(
               pos,
-              this.v2ChunkManager.getSurroundingLod0Chunks(pos.x, pos.z),
+              this.v2ChunkManager.getSurroundingLod0Chunks(wrap.x, wrap.z),
               0,
               this.tmpCamFwd.x,
               this.tmpCamFwd.z
             );
+          }
+          if (chunk.lod === 0 && chunk.hasUrban) {
+            this.scheduleV2UrbanSkirtRebuild();
           }
           if (this.courseMeshes && this.courseMeshes.groundMesh.visible) {
             this.courseMeshes.groundMesh.visible = false;
@@ -1239,9 +1244,10 @@ export class ThreeSceneRenderer {
           this.v2Foliage?.removeChunk(chunkKey);
           if (lod === 0 && this.v2GrassRing && this.v2ChunkManager) {
             const pos = this.cameraRig.isInitialized() ? this.camera.position : this.tmpInitCamPos;
+            const wrap = this.v2GrassRing.getWrapCenterXZ(pos, this.tmpCamFwd.x, this.tmpCamFwd.z);
             this.v2GrassRing.update(
               pos,
-              this.v2ChunkManager.getSurroundingLod0Chunks(pos.x, pos.z),
+              this.v2ChunkManager.getSurroundingLod0Chunks(wrap.x, wrap.z),
               0,
               this.tmpCamFwd.x,
               this.tmpCamFwd.z
@@ -1252,6 +1258,7 @@ export class ThreeSceneRenderer {
           this.v2Foliage?.setChunkVisibility(chunkKey, lod, visible);
         },
         onAllChunksCleared: () => {
+          this.clearV2UrbanSkirtRebuildTimer();
           this.v2GrassRing?.clearChunkBindings();
           this.v2Foliage?.clearAll();
         },
@@ -1265,7 +1272,9 @@ export class ThreeSceneRenderer {
             return;
           }
           this.courseMeshes?.rebuildV2EmbankmentSkirts(
-            (x, z) => this.v2ChunkManager?.sampleCalibratedDemHeight(x, z) ?? null
+            (x, z) => this.v2ChunkManager?.sampleCalibratedDemHeight(x, z) ?? null,
+            undefined,
+            (x, z) => this.v2ChunkManager?.sampleUrbanAtWorldXZ(x, z) ?? 0
           );
           if (this.v2Furniture && this.activeCourse) {
             this.v2Furniture.buildForCourse(
@@ -1307,7 +1316,34 @@ export class ThreeSceneRenderer {
     this.syncV2AtmosphereAndUniforms();
   }
 
+  private clearV2UrbanSkirtRebuildTimer(): void {
+    if (this.v2UrbanSkirtRebuildTimer !== null) {
+      clearTimeout(this.v2UrbanSkirtRebuildTimer);
+      this.v2UrbanSkirtRebuildTimer = null;
+    }
+  }
+
+  private scheduleV2UrbanSkirtRebuild(): void {
+    if (this.disposed || !this.worldEngineV2 || !this.courseMeshes || !this.v2ChunkManager) return;
+    if (this.v2UrbanSkirtRebuildTimer !== null) return;
+    this.v2UrbanSkirtRebuildTimer = setTimeout(() => {
+      this.v2UrbanSkirtRebuildTimer = null;
+      if (this.disposed || !this.worldEngineV2 || !this.courseMeshes || !this.v2ChunkManager) {
+        return;
+      }
+      this.courseMeshes.rebuildV2EmbankmentSkirts(
+        (x, z) => this.v2ChunkManager?.sampleCalibratedDemHeight(x, z) ?? null,
+        undefined,
+        (x, z) => this.v2ChunkManager?.sampleUrbanAtWorldXZ(x, z) ?? 0
+      );
+      if (this.lastFrameState?.isPaused) {
+        this.refreshCameraPreviewIfPaused();
+      }
+    }, 240);
+  }
+
   private disableWorldEngineV2Subsystems(): void {
+    this.clearV2UrbanSkirtRebuildTimer();
     this.cameraRig.setWorldEngineV2(false);
     this.camera.near = 0.9;
     this.camera.far = 220000;
@@ -2091,12 +2127,14 @@ export class ThreeSceneRenderer {
         }
         if (this.v2GrassRing) {
           this.v2GrassRing.uniforms.uHazeAndBiome.value.y = this.valleyBaseY;
+          const wrap = this.v2GrassRing.getWrapCenterXZ(
+            this.camera.position,
+            this.tmpCamFwd.x,
+            this.tmpCamFwd.z
+          );
           this.v2GrassRing.update(
             this.camera.position,
-            this.v2ChunkManager.getSurroundingLod0Chunks(
-              this.camera.position.x,
-              this.camera.position.z
-            ),
+            this.v2ChunkManager.getSurroundingLod0Chunks(wrap.x, wrap.z),
             safeAtmoDt,
             this.tmpCamFwd.x,
             this.tmpCamFwd.z

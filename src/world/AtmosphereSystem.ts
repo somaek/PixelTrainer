@@ -72,47 +72,47 @@ export function resolveV2AtmosphereParams(
   switch (weather.preset) {
     case 'clear':
       return {
-        sunElevationDeg: 26,
+        sunElevationDeg: 28,
         sunAzimuthDeg: 42,
-        turbidity: 1.25 + aridity * 0.65,
-        rayleigh: 2.8,
-        mieCoefficient: 0.0024 + aridity * 0.0012,
+        turbidity: 1.2 + aridity * 0.6,
+        rayleigh: 3.0,
+        mieCoefficient: 0.0022 + aridity * 0.001,
         mieDirectionalG: 0.86,
-        cloudOvercast: 0.08,
+        cloudOvercast: 0.16,
         hazeDensity,
-        exposure: 1.04,
-        sunIntensity: 3.1,
-        hemiIntensity: 0.58,
+        exposure: 1.06,
+        sunIntensity: 3.35,
+        hemiIntensity: 0.60,
         fillIntensity: 0.16,
-        sunColorHex: '#fff0cc',
-        hemiSkyHex: '#5e9ad8',
-        hemiGroundHex: '#353e2f',
-        horizonTintHex: '#c6ddf0',
+        sunColorHex: '#fff3d4',
+        hemiSkyHex: '#5ca2eb',
+        hemiGroundHex: '#3a4532',
+        horizonTintHex: '#c8e2f8',
         mieStrength: 0.22,
         wetness01: 0.0,
-        envIntensity: 0.38,
+        envIntensity: 0.40,
       };
     case 'partly-cloudy':
       return {
-        sunElevationDeg: 27,
+        sunElevationDeg: 29,
         sunAzimuthDeg: 46,
-        turbidity: 2.2 + aridity * 0.8,
-        rayleigh: 2.3,
-        mieCoefficient: 0.0044,
-        mieDirectionalG: 0.82,
-        cloudOvercast: 0.28,
+        turbidity: 1.9 + aridity * 0.7,
+        rayleigh: 2.6,
+        mieCoefficient: 0.0038,
+        mieDirectionalG: 0.83,
+        cloudOvercast: 0.34,
         hazeDensity,
-        exposure: 1.02,
-        sunIntensity: 2.65,
-        hemiIntensity: 0.72,
-        fillIntensity: 0.22,
-        sunColorHex: '#fff2d8',
-        hemiSkyHex: '#6ea7e5',
-        hemiGroundHex: '#3e4738',
-        horizonTintHex: '#c2daee',
-        mieStrength: 0.18,
+        exposure: 1.04,
+        sunIntensity: 2.95,
+        hemiIntensity: 0.70,
+        fillIntensity: 0.20,
+        sunColorHex: '#fff4da',
+        hemiSkyHex: '#63a6eb',
+        hemiGroundHex: '#3f4a36',
+        horizonTintHex: '#c4dff5',
+        mieStrength: 0.19,
         wetness01: 0.0,
-        envIntensity: 0.44,
+        envIntensity: 0.45,
       };
     case 'overcast':
       return {
@@ -395,54 +395,75 @@ void main() {
 
   vec3 inScatter = ((betaR * phaseR + betaM * phaseM) / max(betaR + betaM, vec3(1e-4))) * (1.0 - extView) * extSun;
 
-  // AgX-safe clear daylight palette (linear values kept below highlight desaturation knee)
-  // Horizon #c6ddf0 -> Mid-sky (10-25 deg) #5e9ad8 -> Zenith #225fb0
-  vec3 horizonLinear = vec3(0.54, 0.71, 0.86);
-  vec3 midSkyLinear = vec3(0.11, 0.32, 0.68);
-  vec3 zenithLinear = vec3(0.022, 0.125, 0.44);
+  // AgX-safe crisp azure daylight palette (Street View fair-weather blue sky + clean horizon)
+  vec3 horizonLinear = vec3(0.56, 0.76, 0.94);
+  vec3 midSkyLinear = vec3(0.11, 0.37, 0.78);
+  vec3 zenithLinear = vec3(0.018, 0.135, 0.52);
   vec3 overcastHorizon = vec3(0.42, 0.48, 0.54);
   vec3 overcastZenith = vec3(0.24, 0.29, 0.35);
 
-  float clearMix = 1.0 - smoothstep(0.28, 0.78, uCloudOvercast);
-  vec3 targetHorizon = mix(overcastHorizon, mix(uHorizonTint * 0.82, horizonLinear, 0.65), clearMix);
+  float clearMix = 1.0 - smoothstep(0.38, 0.80, uCloudOvercast);
+  vec3 targetHorizon = mix(overcastHorizon, mix(uHorizonTint * 0.86, horizonLinear, 0.68), clearMix);
   vec3 targetMid = mix(mix(overcastHorizon, overcastZenith, 0.45), midSkyLinear, clearMix);
   vec3 targetZenith = mix(overcastZenith, zenithLinear, clearMix);
 
-  // Start cerulean blue low (right above mountain ridges, ~2..14 deg) so chase cam sees rich blue sky
-  vec3 clearSky = mix(targetHorizon, targetMid, smoothstep(0.015, 0.20, zenithCos));
-  clearSky = mix(clearSky, targetZenith, smoothstep(0.16, 0.68, zenithCos));
+  // Start cerulean blue low (right above treeline, ~2..14 deg) so chase cam sees rich azure sky
+  vec3 clearSky = mix(targetHorizon, targetMid, smoothstep(0.012, 0.19, zenithCos));
+  clearSky = mix(clearSky, targetZenith, smoothstep(0.15, 0.66, zenithCos));
 
   // Add restrained physical Rayleigh/Mie modulation so sun azimuth still warms sky naturally
   vec3 physTint = clamp(inScatter * 3.4 * uSkyIntensity, vec3(0.0), vec3(0.55));
-  clearSky = mix(clearSky, clearSky * 0.72 + physTint, 0.28);
+  clearSky = mix(clearSky, clearSky * 0.74 + physTint, 0.24);
 
   // Subtle horizon glow strictly near 0 deg elevation
   vec3 horizonGlow = targetHorizon * (0.94 + 0.14 * pow(max(cosTheta, 0.0), 4.0));
-  float horizonBand = pow(1.0 - zenithCos, 9.0);
-  clearSky = mix(clearSky, horizonGlow, clamp(horizonBand * 0.48, 0.0, 0.72));
+  float horizonBand = pow(1.0 - zenithCos, 9.5);
+  clearSky = mix(clearSky, horizonGlow, clamp(horizonBand * 0.44, 0.0, 0.68));
 
   // Crisp solar disc + controlled aureole when clear or partly cloudy
-  float sunDisc = smoothstep(0.99935, 0.99985, cosTheta) * (1.0 - uCloudOvercast * 0.92);
-  float sunHalo = pow(max(cosTheta, 0.0), 96.0) * 0.42 * (1.0 - uCloudOvercast * 0.75);
-  clearSky += vec3(1.0, 0.93, 0.78) * (sunDisc * 6.5 + sunHalo);
+  float sunDisc = smoothstep(0.99935, 0.99985, cosTheta) * (1.0 - smoothstep(0.32, 0.78, uCloudOvercast));
+  float sunHalo = pow(max(cosTheta, 0.0), 96.0) * 0.42 * (1.0 - smoothstep(0.30, 0.78, uCloudOvercast) * 0.8);
+  clearSky += vec3(1.0, 0.94, 0.80) * (sunDisc * 6.5 + sunHalo);
 
-  // Soft procedural fair-weather cumulus in clear/partly-cloudy + fuller decks in overcast
-  if (dir.y > 0.025 && uCloudOvercast > 0.01) {
-    vec2 cloudUv = dir.xz / (dir.y + 0.14) * 0.58;
-    float c1 = skyFbm(cloudUv + vec2(2.4, -1.7));
-    float c2 = skyFbm(cloudUv * 2.25 + vec2(4.2, -3.1));
-    float rawCloud = c1 * 0.70 + c2 * 0.30;
-    float threshLo = mix(0.60, 0.20, uCloudOvercast);
-    float threshHi = mix(0.84, 0.62, uCloudOvercast);
+  // Sculpted volumetric-style fair-weather cumulus puffs in clear/partly-cloudy + full decks in overcast
+  if (dir.y > 0.02 && uCloudOvercast > 0.01) {
+    float overcastBlend = smoothstep(0.45, 0.78, uCloudOvercast);
+    vec2 cloudUv = dir.xz / (dir.y + 0.17) * mix(0.52, 0.64, overcastBlend);
+    vec2 sunHoriz = normalize(sunDir.xz + vec2(0.0001));
+
+    // Macro cumulus towers + fine billowing turret detail + single sun-offset sample for 3D self-shadowing
+    float cMacro = skyFbm(cloudUv + vec2(2.4, -1.7));
+    float cDetail = skyFbm(cloudUv * 2.45 + vec2(4.2, -3.1));
+    float cSun = skyFbm(cloudUv + sunHoriz * 0.22 + vec2(2.4, -1.7));
+
+    float rawCloud = cMacro * 0.68 + cDetail * 0.32;
+    // Crisp billowy cumulus threshold on fair/partly-cloudy vs broad soft deck on overcast
+    float threshLo = mix(0.54, 0.20, uCloudOvercast);
+    float threshHi = mix(threshLo + 0.15, threshLo + 0.42, overcastBlend);
     float cloudDensity = smoothstep(threshLo, threshHi, rawCloud);
-    float horizonFade = smoothstep(0.025, 0.20, dir.y);
-    float cloudStrength = mix(0.38, 0.92, smoothstep(0.08, 0.72, uCloudOvercast));
-    float cloudAlpha = clamp(cloudDensity * horizonFade * cloudStrength, 0.0, 0.94);
 
-    vec3 cloudLit = mix(vec3(0.86, 0.89, 0.94), vec3(0.62, 0.66, 0.72), uCloudOvercast * 0.78);
-    vec3 cloudShade = mix(vec3(0.50, 0.60, 0.74), vec3(0.38, 0.43, 0.49), uCloudOvercast * 0.82);
-    float silverLining = pow(max(cosTheta, 0.0), 8.0) * (1.0 - uCloudOvercast * 0.65) * 0.22;
-    vec3 cloudCol = mix(cloudShade, cloudLit, clamp(0.28 + c2 * 0.72, 0.0, 1.0)) + vec3(1.0, 0.95, 0.86) * silverLining;
+    // Stronger puff opacity on fair/partly-cloudy cumulus so bright white clouds pop against azure sky
+    float horizonFade = smoothstep(0.02, 0.16, dir.y);
+    float cloudStrength = mix(0.84, 0.94, smoothstep(0.12, 0.72, uCloudOvercast));
+    float cloudAlpha = clamp(cloudDensity * horizonFade * cloudStrength, 0.0, 0.96);
+
+    // Directional cumulus lighting: bright sunlit upper crowns vs cool blue-gray shaded bellies
+    float sunSlope = clamp((rawCloud - cSun) * 3.2 + 0.52, 0.0, 1.0);
+    float turretLift = smoothstep(0.32, 0.86, cDetail);
+    float heightLit = smoothstep(0.05, 0.45, dir.y);
+    float litFactor = clamp(sunSlope * 0.56 + turretLift * 0.34 + heightLit * 0.18, 0.0, 1.0);
+
+    vec3 cumulusTop = vec3(1.16, 1.15, 1.12);
+    vec3 cumulusBelly = vec3(0.44, 0.53, 0.66);
+    vec3 overcastTop = vec3(0.62, 0.66, 0.72);
+    vec3 overcastBase = vec3(0.36, 0.41, 0.48);
+
+    vec3 cloudLit = mix(cumulusTop, overcastTop, overcastBlend);
+    vec3 cloudShade = mix(cumulusBelly, overcastBase, overcastBlend);
+    float silverLining = pow(max(cosTheta, 0.0), 8.0) * (1.0 - overcastBlend * 0.82) * 0.26 * (1.0 - cloudDensity * 0.45);
+    vec3 cloudCol = mix(cloudShade, cloudLit, smoothstep(0.12, 0.86, litFactor)) + vec3(1.0, 0.96, 0.88) * silverLining;
+    // Gently blend distant low-elevation clouds into horizon air so horizon stays natural
+    cloudCol = mix(targetHorizon * 1.06, cloudCol, smoothstep(0.02, 0.20, dir.y));
     clearSky = mix(clearSky, cloudCol, cloudAlpha);
   }
 

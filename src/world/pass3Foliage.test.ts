@@ -12,7 +12,13 @@ import {
   FoliagePoolSlotAllocator,
   getFoliagePresetCapacities,
 } from './FoliageScatter.ts';
-import { buildGrassRingBaseOffsets, getGrassRingPresetConfig } from './RoadsideGrassRing.ts';
+import {
+  RoadsideGrassRing,
+  buildGrassRingBaseOffsets,
+  evaluateExactTerrainTriangleHeight,
+  getGrassRingPresetConfig,
+} from './RoadsideGrassRing.ts';
+import { BIOME_PALETTES } from './BiomeAtlas.ts';
 import { buildTerrainChunkPayload } from './terrainChunkBuilder.ts';
 import {
   collectChunkPayloadTransferables,
@@ -475,4 +481,112 @@ test('buildTerrainChunkPayload populates transferable foliage scatter buffers', 
   assert.ok(transferables.includes(payload.foliage.conifer.buffer));
   assert.ok(transferables.includes(payload.foliage.shrub.buffer));
   assert.ok(transferables.includes(payload.foliage.rock.buffer));
+  assert.ok(payload.vertexHeightsF32);
+  assert.equal(payload.vertexHeightsF32.length, (32 + 1) * (32 + 1));
+  assert.ok(transferables.includes(payload.vertexHeightsF32.buffer));
 });
+
+test('evaluateExactTerrainTriangleHeight matches buildTerrainChunkPayload mesh triangles to < 1e-4m at 1200m+ mountain elevation', () => {
+  const segments = 24;
+  const sizeM = 512;
+  const splat = makeUniformSplat(255, 0, 0, 0);
+  const ctrl = makeUniformControl(0, 0);
+
+  // Steep mountain embankment + concave roadside ditch at ~1200m elevation
+  const payload = buildTerrainChunkPayload({
+    request: {
+      requestId: 2,
+      chunkKey: 'l0:1:-1',
+      lod: 0,
+      minX: 512,
+      minZ: -512,
+      sizeM,
+      segments,
+      originLat: 45.09,
+      originLon: 6.07,
+      baseElevationM: 1200,
+      roadSegments: [],
+      biomeAridity: 0.48,
+      densityScale: 1.0,
+    },
+    elevationSampler: {
+      sampleLocalY: (wx, wz) => {
+        const dx = wx - 700;
+        const slope = dx * 0.55; // ~29 deg mountain grade
+        const ditch = -2.4 * Math.exp(-((dx + 8) * (dx + 8)) / 48);
+        return 1200 + slope + ditch + Math.sin(wz * 0.04) * 3.5;
+      },
+    },
+    splatRgba: splat,
+    controlRgba: ctrl,
+    stats: {
+      buildMs: 0,
+      demTilesFetched: 0,
+      demTilesCached: 0,
+      mvtTilesFetched: 0,
+      mvtTilesCached: 0,
+      usedFallbackDem: false,
+      usedFallbackMvt: false,
+    },
+  });
+
+  const vHeights = payload.vertexHeightsF32;
+  assert.ok(vHeights);
+  assert.equal(vHeights.length, (segments + 1) * (segments + 1));
+
+  // Verify every quad interior sample (both triangle halves) matches exact triangle plane interpolation
+  const sampleFracs = [0.15, 0.35, 0.5, 0.72, 0.88];
+  const vertDim = segments + 1;
+  for (let iz = 0; iz < segments; iz += 3) {
+    for (let ix = 0; ix < segments; ix += 3) {
+      const i00 = iz * vertDim + ix;
+      const y00 = payload.positions[i00 * 3 + 1];
+      const y10 = payload.positions[(i00 + 1) * 3 + 1];
+      const y01 = payload.positions[(i00 + vertDim) * 3 + 1];
+      const y11 = payload.positions[(i00 + vertDim + 1) * 3 + 1];
+
+      for (const tx of sampleFracs) {
+        for (const tz of sampleFracs) {
+          const u = (ix + tx) / segments;
+          const v = (iz + tz) / segments;
+          const evalRes = evaluateExactTerrainTriangleHeight(vHeights, segments, sizeM, u, v);
+          const expectedY =
+            tx + tz <= 1
+              ? y00 + (y10 - y00) * tx + (y01 - y00) * tz
+              : y11 + (y01 - y11) * (1 - tx) + (y10 - y11) * (1 - tz);
+          assert.ok(
+            Math.abs(evalRes.y - expectedY) < 1e-4,
+            `Triangle height mismatch at quad (${ix},${iz}) t=(${tx},${tz}): got ${evalRes.y}, expected ${expectedY}`
+          );
+        }
+      }
+    }
+  }
+});
+
+test('RoadsideGrassRing vertex shader uses exact texelFetch triangles and slope-aware sink without uphill shoulder lift', () => {
+  const ring = new RoadsideGrassRing(BIOME_PALETTES.alps_alpine, 'low');
+  const mesh = ring.root.children[0] as THREE.InstancedMesh;
+  const mat = mesh.material as THREE.MeshStandardMaterial;
+  const fakeShader = {
+    uniforms: {} as Record<string, { value: unknown }>,
+    vertexShader:
+      '#include <common>\nvoid main() {\n#include <beginnormal_vertex>\n#include <begin_vertex>\n#include <project_vertex>\n}',
+    fragmentShader:
+      '#include <common>\nvoid main() {\n#include <color_fragment>\n#include <opaque_fragment>\n}',
+  };
+  mat.onBeforeCompile(fakeShader as never, {} as never);
+
+  assert.match(fakeShader.vertexShader, /texelFetch\(uHeightMaps\[0\]/);
+  assert.match(fakeShader.vertexShader, /evalGrassTerrainTri/);
+  assert.match(fakeShader.vertexShader, /slopeDropM/);
+  assert.doesNotMatch(fakeShader.vertexShader, /grassShoulderLiftY/);
+
+  const cam = new THREE.Vector3(100, 10, -200);
+  const wrap = ring.getWrapCenterXZ(cam, 0, -1);
+  assert.ok(wrap.z < cam.z, 'Expected forward-biased grass wrap center ahead of camera');
+  assert.equal(wrap.x, cam.x);
+
+  ring.dispose();
+});
+

@@ -19,6 +19,7 @@ import {
   classifyDarkConiferCanopy,
   promoteForestWeightInSplat,
 } from './terrainChunkBuilder.ts';
+import { computeV2RoadMarkingVisibility } from '../game/render3d/roadMeshBuilder.ts';
 import {
   CONTROL_TEXTURE_SIZE,
   FOLIAGE_INSTANCE_STRIDE,
@@ -410,3 +411,96 @@ test('scatterChunkFoliage enforces Arctic treeline cutoff, Jaen warm lowland bro
     `expected Jaen lowland conifer share <= 6%, got ${jaenConifers}/${totalJaenTrees}`
   );
 });
+
+test('Atlantic Europe lowlands (Brittany, UK, Flanders) stay broadleaf-dominant while Pacific NW & Alps stay conifer-rich', () => {
+  // Brittany D19 Plumaugat (48.25N, -2.23W, humid maritime aridity 0.14, 11.8C, 95m)
+  const brittanyProfile = deriveClimateForestProfile(0.14, 11.8, 95, 48.25, -2.23);
+  assert.equal(brittanyProfile.band, 'humid_temperate');
+  assert.ok(
+    brittanyProfile.coniferRatio >= 0.08 && brittanyProfile.coniferRatio <= 0.16,
+    `expected Brittany broadleaf-dominant coniferRatio <= 0.16, got ${brittanyProfile.coniferRatio}`
+  );
+  assert.ok(
+    brittanyProfile.treeHeightScale <= 1.20,
+    `expected European oak scale <= 1.20, got ${brittanyProfile.treeHeightScale}`
+  );
+
+  // UK southern/central countryside (51.5N, -1.5W)
+  const ukConifer = computeElevationConiferRatio({
+    aridity: 0.18,
+    meanTempC: 10.6,
+    lat: 51.5,
+    lon: -1.5,
+    elevationM: 120,
+  });
+  assert.ok(ukConifer <= 0.16, `expected UK lowland coniferRatio <= 0.16, got ${ukConifer}`);
+
+  // Pacific NW / Humboldt with explicit lon (-123.8W) remains redwood conifer-dominant
+  const pnwProfile = deriveClimateForestProfile(0.05, 11.8, 220, 40.88, -123.8);
+  assert.equal(pnwProfile.band, 'humid_conifer');
+  assert.ok(pnwProfile.coniferRatio >= 0.78 && pnwProfile.coniferRatio <= 0.88);
+
+  // High French Alps (Alpe d'Huez ~1450m, 45.09N, 6.07E, cool alpine) stays conifer-rich
+  const alpsHigh = computeElevationConiferRatio({
+    aridity: 0.22,
+    meanTempC: 7.2,
+    lat: 45.09,
+    lon: 6.07,
+    elevationM: 1450,
+  });
+  assert.ok(alpsHigh >= 0.55, `expected high Alps coniferRatio >= 0.55, got ${alpsHigh}`);
+
+  // Worker scatter at Brittany coordinates produces predominantly broadleaf trees
+  const segs = 24;
+  const padHeights = new Float32Array((segs + 3) * (segs + 3)).fill(0);
+  const splat = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const control = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+  for (let i = 0; i < SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE; i++) {
+    const o = i * 4;
+    splat[o] = 60;
+    splat[o + 1] = 195;
+  }
+  const brittanyScatter = scatterChunkFoliage({
+    lod: 0,
+    minX: 0,
+    minZ: 0,
+    sizeM: 512,
+    segments: segs,
+    padHeights,
+    baseElevationM: 95,
+    splatRgba: splat,
+    controlRgba: control,
+    biomeAridity: 0.14,
+    meanTempC: 11.8,
+    originLat: 48.25,
+    originLon: -2.23,
+    coniferRatio: brittanyProfile.coniferRatio,
+    treeHeightScale: brittanyProfile.treeHeightScale,
+    forestDensityScale: brittanyProfile.forestDensityScale,
+    densityScale: 1.0,
+    roadSegments: [],
+    seedOffset: 23,
+  });
+  const bBroadleaf = brittanyScatter.broadleaf.length / FOLIAGE_INSTANCE_STRIDE;
+  const bConifer = brittanyScatter.conifer.length / FOLIAGE_INSTANCE_STRIDE;
+  assert.ok(bBroadleaf > bConifer * 4, `expected Brittany broadleaf (${bBroadleaf}) >> conifer (${bConifer})`);
+});
+
+test('computeV2RoadMarkingVisibility adapts lane paint from narrow rural lanes to wide highways and urban roads', () => {
+  const narrow = computeV2RoadMarkingVisibility(5.0, false);
+  assert.equal(narrow.centerOpacity, 0.0);
+  assert.ok(narrow.edgeOpacity <= 0.20, `expected subtle narrow edge paint, got ${narrow.edgeOpacity}`);
+
+  const ruralD = computeV2RoadMarkingVisibility(7.5, false);
+  assert.ok(ruralD.centerOpacity > 0.15 && ruralD.centerOpacity <= 0.30, `rural D center=${ruralD.centerOpacity}`);
+  assert.ok(ruralD.edgeOpacity > narrow.edgeOpacity && ruralD.edgeOpacity <= 0.42, `rural D edge=${ruralD.edgeOpacity}`);
+
+  const highway = computeV2RoadMarkingVisibility(8.8, false);
+  assert.ok(highway.centerOpacity >= 0.80, `highway center=${highway.centerOpacity}`);
+  assert.ok(highway.edgeOpacity >= 0.80, `highway edge=${highway.edgeOpacity}`);
+
+  const urban = computeV2RoadMarkingVisibility(7.5, true);
+  assert.ok(urban.centerOpacity >= 0.80, `urban center=${urban.centerOpacity}`);
+  assert.ok(urban.edgeOpacity >= 0.80, `urban edge=${urban.edgeOpacity}`);
+});
+

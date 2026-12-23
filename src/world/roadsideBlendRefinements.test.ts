@@ -26,6 +26,8 @@ import {
   V2_MAX_SKIRT_DEPTH_M,
   V2_SAFETY_TUCK_DROP_M,
   V2_SAFETY_TUCK_OUT_M,
+  V2_URBAN_CURB_HEIGHT_M,
+  V2_URBAN_SIDEWALK_WIDTH_M,
 } from '../game/render3d/roadMeshBuilder.ts';
 import { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
 import type { CourseRoute } from '../game/types.ts';
@@ -347,3 +349,82 @@ test('compact ditch scrub bushes spawn in 1.6-4.0m unguarded band and stay suppr
     `expected zero ditch scrub bushes behind guardrail on right side (-X), got ${JSON.stringify(rightGuarded)}`
   );
 });
+
+test('V2 road embankment skirt morphs smoothly into +12cm raised granite curb and 1.25m concrete sidewalk inside towns', () => {
+  const course: CourseRoute = {
+    id: 'v2-urban-curb-test',
+    name: 'Village Curb Test',
+    description: 'Flat town avenue test',
+    totalDistanceKm: 0.3,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Rue de Plumaugat',
+        description: 'Village street',
+        startKm: 0,
+        endKm: 0.3,
+        avgGradient: 0,
+        maxGradient: 0,
+        roadType: 'tarmac',
+      },
+    ],
+  };
+  const spline = new CourseSpline3D(course);
+  const stations = spline.buildAdaptiveStations({ qualityTier: 'high' });
+
+  const ruralGeom = buildV2EmbankmentSkirtChunkGeometry(
+    spline,
+    course,
+    stations,
+    0,
+    Math.min(8, stations.count - 1),
+    undefined,
+    () => -0.1,
+    undefined,
+    () => 0.0
+  );
+  const urbanGeom = buildV2EmbankmentSkirtChunkGeometry(
+    spline,
+    course,
+    stations,
+    0,
+    Math.min(8, stations.count - 1),
+    undefined,
+    () => -0.1,
+    undefined,
+    () => 0.92
+  );
+  assert.ok(ruralGeom && urbanGeom);
+
+  const ruralPos = ruralGeom.getAttribute('position');
+  const ruralUrbanAttr = ruralGeom.getAttribute('aUrbanMix');
+  const urbanPos = urbanGeom.getAttribute('position');
+  const urbanMixAttr = urbanGeom.getAttribute('aUrbanMix');
+  const urbanUv = urbanGeom.getAttribute('uv');
+  assert.ok(ruralUrbanAttr && urbanMixAttr);
+
+  // Rural row 0 left side: aUrbanMix === 0 and lip drops -0.05m below v0
+  assert.equal(ruralUrbanAttr.getX(0), 0);
+  assert.ok(ruralPos.getY(1) < ruralPos.getY(0), 'rural lip must slope downward below road edge');
+
+  // Urban row 0 left side: aUrbanMix === 1, v1/v2 rise +0.12m curb above road topY, v3 sits at 1.25m sidewalk width
+  assert.equal(urbanMixAttr.getX(1), 1);
+  assert.ok(
+    urbanPos.getY(1) - urbanPos.getY(0) >= V2_URBAN_CURB_HEIGHT_M,
+    `urban granite curb must rise >= ${V2_URBAN_CURB_HEIGHT_M}m above gutter, got ${(urbanPos.getY(1) - urbanPos.getY(0)).toFixed(3)}m`
+  );
+  assert.ok(
+    Math.abs(urbanPos.getY(2) - urbanPos.getY(1)) < 0.005,
+    'curb top must stay level between front and back of curbstone'
+  );
+  assert.ok(
+    Math.abs(urbanUv.getX(3) - V2_URBAN_SIDEWALK_WIDTH_M) < 0.01,
+    `sidewalk outer width should be ${V2_URBAN_SIDEWALK_WIDTH_M}m, got ${urbanUv.getX(3).toFixed(3)}m`
+  );
+
+  ruralGeom.dispose();
+  urbanGeom.dispose();
+});
+

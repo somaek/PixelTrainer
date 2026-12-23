@@ -35,6 +35,8 @@ import {
   applyPaletteToTownUniforms,
   createTownAtlasMaterial,
   createTownSharedUniforms,
+  fillLod0CoverageMaskBytes,
+  LOD0_COVERAGE_GRID_SIZE,
   type TownSharedUniforms,
 } from './TownMaterial.ts';
 import {
@@ -325,10 +327,13 @@ export interface LoadedTerrainChunk {
   readonly geometry: THREE.BufferGeometry;
   readonly material: THREE.MeshStandardMaterial;
   readonly splatTexture: THREE.DataTexture;
+  readonly splatRgba: Uint8Array;
+  readonly hasUrban: boolean;
   readonly controlTexture: THREE.DataTexture;
   readonly satLumaTexture: THREE.DataTexture | null;
   readonly heightMapF16: Uint16Array;
   readonly heightMapTexture: THREE.DataTexture | null;
+  readonly heightMapSegments: number;
   readonly waterLevelY: number | null;
   readonly water: ChunkWaterHandle | null;
   readonly townMesh: THREE.Mesh | null;
@@ -433,6 +438,10 @@ export class TerrainChunkManager {
 
   private readonly facadeAtlasCache: FacadeAtlasCache;
   private readonly townMaterial: THREE.MeshStandardMaterial;
+  private readonly townMaterialLod1: THREE.MeshStandardMaterial;
+  private readonly lod0CoverageBytes = new Uint8Array(
+    LOD0_COVERAGE_GRID_SIZE * LOD0_COVERAGE_GRID_SIZE * 4
+  );
   private readonly sharedWaterGeometry: THREE.BufferGeometry;
   private readonly chunks = new Map<string, LoadedTerrainChunk>();
   private readonly loadedKeys = new Set<string>();
@@ -529,10 +538,11 @@ export class TerrainChunkManager {
     this.waterUniforms = createWaterSharedUniforms();
     this.townUniforms = createTownSharedUniforms(palette);
     this.facadeAtlasCache = new FacadeAtlasCache(maxAniso);
-    this.townMaterial = createTownAtlasMaterial(
-      this.facadeAtlasCache.getTexture(palette.id),
-      this.townUniforms
-    );
+    const initialFacadeAtlas = this.facadeAtlasCache.getTexture(palette.id);
+    this.townMaterial = createTownAtlasMaterial(initialFacadeAtlas, this.townUniforms);
+    this.townMaterialLod1 = createTownAtlasMaterial(initialFacadeAtlas, this.townUniforms, {
+      excludeLod0Coverage: true,
+    });
     this.sharedWaterGeometry = createSharedWaterPlaneGeometry(8);
   }
 
@@ -551,6 +561,10 @@ export class TerrainChunkManager {
     if (this.townMaterial.map !== nextAtlas) {
       this.townMaterial.map = nextAtlas;
       this.townMaterial.needsUpdate = true;
+    }
+    if (this.townMaterialLod1.map !== nextAtlas) {
+      this.townMaterialLod1.map = nextAtlas;
+      this.townMaterialLod1.needsUpdate = true;
     }
   }
 
@@ -822,7 +836,8 @@ export class TerrainChunkManager {
       this.biomeAridity,
       this.meanTempC,
       spline.baseElevationM,
-      spline.meanLat
+      spline.meanLat,
+      spline.originLon
     );
 
     // Query Open-Meteo trailing 365-day De Martonne climate at route midpoint (never blocks load)
@@ -848,7 +863,8 @@ export class TerrainChunkManager {
             summary.aridity,
             summary.meanTempC,
             spline.baseElevationM,
-            spline.meanLat
+            spline.meanLat,
+            midGeo.lon
           );
           // Re-stream chunks only if live climate shifted aridity or temperature materially after chunks mounted
           if (
@@ -965,6 +981,48 @@ export class TerrainChunkManager {
       return hx0 + (hx1 - hx0) * fz;
     }
     return null;
+  }
+
+  /**
+   * Samples world-space urban/settlement density (`0..1`) from the finest loaded chunk's
+   * `splatRgba` alpha channel (zero extra memory or GPU readbacks). Used by V2 road skirts
+   * to morph rural verges into raised granite curbs and concrete sidewalks inside towns.
+   */
+  public sampleUrbanAtWorldXZ(x: number, z: number): number {
+    const specs: RingLodSpec[] = this.rings.ring2
+      ? [this.rings.ring0, this.rings.ring1, this.rings.ring2]
+      : [this.rings.ring0, this.rings.ring1];
+
+    for (let i = 0; i < specs.length; i++) {
+      const spec = specs[i];
+      const cx = Math.floor(x / spec.chunkSizeM);
+      const cz = Math.floor(z / spec.chunkSizeM);
+      const chunk = this.chunks.get(makeRingChunkKey(spec.lod, cx, cz));
+      if (!chunk) continue;
+      if (!chunk.hasUrban) return 0;
+
+      const u = Math.max(0, Math.min(1, (x - chunk.minX) / chunk.sizeM));
+      const v = Math.max(0, Math.min(1, (z - chunk.minZ) / chunk.sizeM));
+      const gx = u * (SPLAT_TEXTURE_SIZE - 1);
+      const gz = v * (SPLAT_TEXTURE_SIZE - 1);
+      const x0 = Math.floor(gx);
+      const z0 = Math.floor(gz);
+      const x1 = Math.min(SPLAT_TEXTURE_SIZE - 1, x0 + 1);
+      const z1 = Math.min(SPLAT_TEXTURE_SIZE - 1, z0 + 1);
+      const fx = gx - x0;
+      const fz = gz - z0;
+
+      const rgba = chunk.splatRgba;
+      const u00 = rgba[(z0 * SPLAT_TEXTURE_SIZE + x0) * 4 + 3] / 255;
+      const u10 = rgba[(z0 * SPLAT_TEXTURE_SIZE + x1) * 4 + 3] / 255;
+      const u01 = rgba[(z1 * SPLAT_TEXTURE_SIZE + x0) * 4 + 3] / 255;
+      const u11 = rgba[(z1 * SPLAT_TEXTURE_SIZE + x1) * 4 + 3] / 255;
+
+      const ux0 = u00 + (u10 - u00) * fx;
+      const ux1 = u01 + (u11 - u01) * fx;
+      return ux0 + (ux1 - ux0) * fz;
+    }
+    return 0;
   }
 
   private getChildRatioForLod(lod: ChunkLod): number {
@@ -1084,6 +1142,7 @@ export class TerrainChunkManager {
     }
 
     this.queue = nextQueue;
+    this.refreshLod0CoverageMask(camX, camZ);
     this.updateCoarseOverlapVisibility();
   }
 
@@ -1289,23 +1348,47 @@ export class TerrainChunkManager {
     controlTexture.flipY = false;
     controlTexture.needsUpdate = true;
 
-    // Half-float 64x64 chunk height grid prepared for Pass 3 GPU grass instancing (LOD 0 only)
+    // Exact Float32 vertex elevation grid (segments+1)^2 for Pass 3 GPU triangle-exact grass snapping (LOD 0 only)
     let heightMapTexture: THREE.DataTexture | null = null;
+    let heightMapSegments = payload.segments;
     if (lod === 0) {
-      heightMapTexture = new THREE.DataTexture(
-        payload.heightMapF16,
-        HEIGHTMAP_F16_SIZE,
-        HEIGHTMAP_F16_SIZE,
-        THREE.RedFormat,
-        THREE.HalfFloatType
-      );
-      heightMapTexture.wrapS = THREE.ClampToEdgeWrapping;
-      heightMapTexture.wrapT = THREE.ClampToEdgeWrapping;
-      heightMapTexture.minFilter = THREE.LinearFilter;
-      heightMapTexture.magFilter = THREE.LinearFilter;
-      heightMapTexture.generateMipmaps = false;
-      heightMapTexture.flipY = false;
-      heightMapTexture.needsUpdate = true;
+      const vertDim = payload.segments + 1;
+      if (
+        payload.vertexHeightsF32 &&
+        payload.vertexHeightsF32.length === vertDim * vertDim
+      ) {
+        heightMapTexture = new THREE.DataTexture(
+          payload.vertexHeightsF32,
+          vertDim,
+          vertDim,
+          THREE.RedFormat,
+          THREE.FloatType
+        );
+        heightMapTexture.wrapS = THREE.ClampToEdgeWrapping;
+        heightMapTexture.wrapT = THREE.ClampToEdgeWrapping;
+        heightMapTexture.minFilter = THREE.NearestFilter;
+        heightMapTexture.magFilter = THREE.NearestFilter;
+        heightMapTexture.generateMipmaps = false;
+        heightMapTexture.flipY = false;
+        heightMapTexture.needsUpdate = true;
+        heightMapSegments = payload.segments;
+      } else {
+        heightMapTexture = new THREE.DataTexture(
+          payload.heightMapF16,
+          HEIGHTMAP_F16_SIZE,
+          HEIGHTMAP_F16_SIZE,
+          THREE.RedFormat,
+          THREE.HalfFloatType
+        );
+        heightMapTexture.wrapS = THREE.ClampToEdgeWrapping;
+        heightMapTexture.wrapT = THREE.ClampToEdgeWrapping;
+        heightMapTexture.minFilter = THREE.NearestFilter;
+        heightMapTexture.magFilter = THREE.NearestFilter;
+        heightMapTexture.generateMipmaps = false;
+        heightMapTexture.flipY = false;
+        heightMapTexture.needsUpdate = true;
+        heightMapSegments = HEIGHTMAP_F16_SIZE - 1;
+      }
     }
 
     // Optional per-chunk 128x128 R8 satellite luminance map for macro bare-hill normal relief
@@ -1375,11 +1458,20 @@ export class TerrainChunkManager {
       townGeometry.setAttribute('uv', new THREE.BufferAttribute(payload.townMesh.uvs, 2));
       townGeometry.setAttribute('color', new THREE.BufferAttribute(payload.townMesh.colors, 3));
       townGeometry.setAttribute('aAtlasCell', new THREE.BufferAttribute(payload.townMesh.atlasCells, 2));
+      const townVertCount = payload.townMesh.positions.length / 3;
+      const townCentroids =
+        payload.townMesh.centroids && payload.townMesh.centroids.length === townVertCount * 2
+          ? payload.townMesh.centroids
+          : new Float32Array(townVertCount * 2);
+      townGeometry.setAttribute('aBuildingCentroid', new THREE.BufferAttribute(townCentroids, 2));
       townGeometry.setIndex(new THREE.BufferAttribute(payload.townMesh.indices, 1));
       townGeometry.computeBoundingBox();
       townGeometry.computeBoundingSphere();
 
-      townMesh = new THREE.Mesh(townGeometry, this.townMaterial);
+      townMesh = new THREE.Mesh(
+        townGeometry,
+        lod === 0 ? this.townMaterial : this.townMaterialLod1
+      );
       townMesh.name = `v2-town-${key}`;
       townMesh.castShadow = lod === 0;
       townMesh.receiveShadow = lod === 0;
@@ -1388,6 +1480,18 @@ export class TerrainChunkManager {
     }
 
     this.root.add(mesh);
+
+    let hasUrban = buildingCount > 0;
+    if (!hasUrban) {
+      const rgba = payload.splatRgba;
+      // Stride-16 scan across the 256x256 splat alpha channel (<0.02 ms)
+      for (let i = 3; i < rgba.length; i += 64) {
+        if (rgba[i] > 96) {
+          hasUrban = true;
+          break;
+        }
+      }
+    }
 
     const record: LoadedTerrainChunk = {
       key,
@@ -1402,10 +1506,13 @@ export class TerrainChunkManager {
       geometry,
       material,
       splatTexture,
+      splatRgba: payload.splatRgba,
+      hasUrban,
       controlTexture,
       satLumaTexture,
       heightMapF16: payload.heightMapF16,
       heightMapTexture,
+      heightMapSegments,
       waterLevelY: payload.waterLevelY,
       water,
       townMesh,
@@ -1418,8 +1525,40 @@ export class TerrainChunkManager {
     this.chunks.set(key, record);
     this.loadedKeys.add(key);
     this.totalBuilt++;
+    if (lod === 0) {
+      this.refreshLod0CoverageMask();
+    }
     this.updateCoarseOverlapVisibility();
     this.onChunkMounted?.(record);
+  }
+
+  private refreshLod0CoverageMask(
+    camX = this.lastStreamCamX,
+    camZ = this.lastStreamCamZ
+  ): void {
+    const refX = Number.isFinite(camX) ? camX : 0;
+    const refZ = Number.isFinite(camZ) ? camZ : 0;
+    const lod0SizeM = this.rings.ring0.chunkSizeM;
+    const { baseCx, baseCz } = fillLod0CoverageMaskBytes(
+      this.lod0CoverageBytes,
+      LOD0_COVERAGE_GRID_SIZE,
+      lod0SizeM,
+      refX,
+      refZ,
+      (cx, cz) => this.chunks.has(makeRingChunkKey(0, cx, cz))
+    );
+    this.townUniforms.uLod0CoverageInfo.value.set(
+      baseCx,
+      baseCz,
+      lod0SizeM,
+      LOD0_COVERAGE_GRID_SIZE
+    );
+    const maskTex = this.townUniforms.uLod0CoverageMask.value;
+    const dst = maskTex.image.data as Uint8Array | undefined;
+    if (dst && dst.length === this.lod0CoverageBytes.length) {
+      dst.set(this.lod0CoverageBytes);
+      maskTex.needsUpdate = true;
+    }
   }
 
   /**
@@ -1492,6 +1631,9 @@ export class TerrainChunkManager {
     chunk.heightMapTexture?.dispose();
     chunk.material.dispose();
     this.totalEvicted++;
+    if (chunk.lod === 0) {
+      this.refreshLod0CoverageMask();
+    }
   }
 
   private evictAllChunks(): void {
@@ -1500,6 +1642,7 @@ export class TerrainChunkManager {
     for (let i = 0; i < keys.length; i++) {
       this.evictChunk(keys[i]);
     }
+    this.refreshLod0CoverageMask();
   }
 
   public dispose(): void {
@@ -1520,6 +1663,8 @@ export class TerrainChunkManager {
 
     this.sharedWaterGeometry.dispose();
     this.townMaterial.dispose();
+    this.townMaterialLod1.dispose();
+    this.townUniforms.uLod0CoverageMask.value.dispose();
     this.facadeAtlasCache.dispose();
     this.fallbackSatMap.dispose();
     this.biomeNormalAtlas.dispose();

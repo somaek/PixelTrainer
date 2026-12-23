@@ -149,6 +149,8 @@ export interface TownMeshPayload {
   colors: Float32Array;
   /** Per-vertex `(col * 0.25, row * 0.25)` atlas cell origin (`vec2 aAtlasCell`). */
   atlasCells: Float32Array;
+  /** Per-vertex `(worldCx, worldCz)` building centroid in meters (`vec2 aBuildingCentroid`). */
+  centroids?: Float32Array;
   indices: Uint32Array;
   buildingCount: number;
 }
@@ -183,6 +185,8 @@ export interface ChunkPayload {
   controlRgba: Uint8Array;
   /** IEEE-754 half-float `64 * 64` chunk height grid for Pass 3 GPU grass snapping. */
   heightMapF16: Uint16Array;
+  /** Exact `(segments + 1) * (segments + 1)` Float32 mesh vertex Y grid for LOD 0 triangle-exact grass snapping. */
+  vertexHeightsF32?: Float32Array | null;
   /** Local Y elevation of water surface in this chunk, or `null` if no water is present. */
   waterLevelY: number | null;
   /** Extracted building footprints in chunk-local coordinates (populated on LOD 0 and LOD 1 only). */
@@ -228,6 +232,7 @@ export function collectChunkPayloadTransferables(payload: ChunkPayload): Transfe
   add(payload.splatRgba);
   add(payload.controlRgba);
   add(payload.heightMapF16);
+  add(payload.vertexHeightsF32);
   add(payload.satLuma);
 
   if (payload.foliage) {
@@ -244,6 +249,7 @@ export function collectChunkPayloadTransferables(payload: ChunkPayload): Transfe
     add(payload.townMesh.uvs);
     add(payload.townMesh.colors);
     add(payload.townMesh.atlasCells);
+    add(payload.townMesh.centroids);
     add(payload.townMesh.indices);
   }
 

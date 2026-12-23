@@ -26,6 +26,10 @@
  */
 
 import {
+  FACADE_BELFRY_WALL_COL,
+  FACADE_BELFRY_WALL_ROW,
+} from './FacadeAtlas.ts';
+import {
   CONTROL_TEXTURE_SIZE,
   type BuildingFootprint,
   type TownMeshPayload,
@@ -263,8 +267,16 @@ class TownGeometryAccumulator {
   private uv: number[] = [];
   private col: number[] = [];
   private cell: number[] = [];
+  private centroid: number[] = [];
   private idx: number[] = [];
   private vertCount = 0;
+  private curWorldCx = 0;
+  private curWorldCz = 0;
+
+  public setCurrentBuildingCentroid(wx: number, wz: number): void {
+    this.curWorldCx = wx;
+    this.curWorldCz = wz;
+  }
 
   public pushVertex(
     x: number,
@@ -286,6 +298,7 @@ class TownGeometryAccumulator {
     this.uv.push(u, v);
     this.col.push(cr, cg, cb);
     this.cell.push(cellU, cellV);
+    this.centroid.push(this.curWorldCx, this.curWorldCz);
     return this.vertCount++;
   }
 
@@ -461,6 +474,7 @@ class TownGeometryAccumulator {
       uvs: new Float32Array(this.uv),
       colors: new Float32Array(this.col),
       atlasCells: new Float32Array(this.cell),
+      centroids: new Float32Array(this.centroid),
       indices: new Uint32Array(this.idx),
       buildingCount,
     };
@@ -557,6 +571,66 @@ export function computePitchedRidgeHeight(widthM: number, depthM: number): numbe
 }
 
 /**
+ * Detects compact, narrow, tall OSM landmarks (such as European village church bell towers)
+ * so they render as dressed-stone belfries with pyramidal slate spires rather than multi-story
+ * residential apartment towers.
+ */
+export function isBelfryLandmarkFootprint(
+  obbRidgeLen: number,
+  obbSpanLen: number,
+  area: number,
+  height: number
+): boolean {
+  if (height < 13.5) return false;
+  if (obbSpanLen > 12.0 || obbRidgeLen > 15.0 || area > 190.0) return false;
+  return height / Math.max(obbRidgeLen, 1.0) >= 1.35;
+}
+
+/**
+ * Computes steep pyramidal slate spire height for a detected village church belfry tower.
+ */
+export function computeBelfrySpireHeight(spanLen: number): number {
+  return clamp(spanLen * 1.15, 4.5, 11.0);
+}
+
+/**
+ * Computes raised hipped roof peak height for residential-scale complex footprints (L/T-shaped houses).
+ */
+export function computeComplexHippedRoofHeight(areaM2: number): number {
+  return clamp(Math.sqrt(Math.max(1.0, areaM2)) * 0.22, 1.6, 3.4);
+}
+
+function findPolygonInteriorAnchor(
+  pts: readonly Pt2[],
+  tris: readonly number[],
+  fallbackX: number,
+  fallbackZ: number
+): Pt2 {
+  const fb: Pt2 = { x: fallbackX, z: fallbackZ };
+  for (let t = 0; t + 2 < tris.length; t += 3) {
+    if (pointInTriXZ(fb, pts[tris[t]], pts[tris[t + 1]], pts[tris[t + 2]])) {
+      return fb;
+    }
+  }
+  let bestArea = -1;
+  let bestPt = fb;
+  for (let t = 0; t + 2 < tris.length; t += 3) {
+    const a = pts[tris[t]];
+    const b = pts[tris[t + 1]];
+    const c = pts[tris[t + 2]];
+    const triArea = Math.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x));
+    if (triArea > bestArea) {
+      bestArea = triArea;
+      bestPt = {
+        x: (a.x + b.x + c.x) / 3,
+        z: (a.z + b.z + c.z) / 3,
+      };
+    }
+  }
+  return bestPt;
+}
+
+/**
  * Builds ONE merged, indexed `TownMeshPayload` for all valid buildings in a chunk
  * (`1 draw call per town chunk`) in world ENU coordinates.
  */
@@ -570,6 +644,20 @@ export function buildChunkTownMesh(params: BuildChunkTownMeshParams): TownMeshPa
   const preferredRoofs = params.preferredRoofCols ?? [0, 1, 2, 3];
   const acc = new TownGeometryAccumulator();
   let acceptedBuildings = 0;
+
+  interface AcceptedFootprintRecord {
+    cx: number;
+    cz: number;
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    area: number;
+    height: number;
+  }
+  const acceptedFootprints: AcceptedFootprintRecord[] = [];
+  const dedupeGrid = new Map<string, number[]>();
+  const DEDUPE_CELL_M = 16.0;
 
   for (let bIdx = 0; bIdx < buildings.length; bIdx++) {
     const b = buildings[bIdx];
@@ -585,9 +673,19 @@ export function buildChunkTownMesh(params: BuildChunkTownMeshParams): TownMeshPa
 
     let sumX = 0;
     let sumZ = 0;
+    let bMinX = Infinity;
+    let bMaxX = -Infinity;
+    let bMinZ = Infinity;
+    let bMaxZ = -Infinity;
     for (let i = 0; i < ring.length; i++) {
-      sumX += ring[i].x;
-      sumZ += ring[i].z;
+      const rx = ring[i].x;
+      const rz = ring[i].z;
+      sumX += rx;
+      sumZ += rz;
+      if (rx < bMinX) bMinX = rx;
+      if (rx > bMaxX) bMaxX = rx;
+      if (rz < bMinZ) bMinZ = rz;
+      if (rz > bMaxZ) bMaxZ = rz;
     }
     const cx = sumX / ring.length;
     const cz = sumZ / ring.length;
@@ -605,6 +703,53 @@ export function buildChunkTownMesh(params: BuildChunkTownMeshParams): TownMeshPa
       continue;
     }
 
+    const height = clamp(Number.isFinite(b.height) ? b.height : 7.0, 3.2, 42.0);
+    const gx = Math.floor(cx / DEDUPE_CELL_M);
+    const gz = Math.floor(cz / DEDUPE_CELL_M);
+    let isDuplicate = false;
+    for (let dz = -1; dz <= 1 && !isDuplicate; dz++) {
+      for (let dx = -1; dx <= 1 && !isDuplicate; dx++) {
+        const bucket = dedupeGrid.get(`${gx + dx}:${gz + dz}`);
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const prev = acceptedFootprints[bucket[k]];
+          const cDist = Math.hypot(cx - prev.cx, cz - prev.cz);
+          const iw = Math.max(0, Math.min(bMaxX, prev.maxX) - Math.max(bMinX, prev.minX));
+          const id = Math.max(0, Math.min(bMaxZ, prev.maxZ) - Math.max(bMinZ, prev.minZ));
+          const interArea = iw * id;
+          const minArea = Math.max(1.0, Math.min(area, prev.area));
+          const maxArea = Math.max(area, prev.area, 1.0);
+          if (
+            (cDist < 1.25 && Math.abs(area - prev.area) / maxArea < 0.35 && Math.abs(height - prev.height) < 1.5) ||
+            (interArea / minArea > 0.65 && Math.abs(height - prev.height) < 1.2)
+          ) {
+            isDuplicate = true;
+            break;
+          }
+        }
+      }
+    }
+    if (isDuplicate) continue;
+
+    const recIdx = acceptedFootprints.length;
+    acceptedFootprints.push({
+      cx,
+      cz,
+      minX: bMinX,
+      maxX: bMaxX,
+      minZ: bMinZ,
+      maxZ: bMaxZ,
+      area,
+      height,
+    });
+    const cellKey = `${gx}:${gz}`;
+    const bucket = dedupeGrid.get(cellKey);
+    if (bucket) {
+      bucket.push(recIdx);
+    } else {
+      dedupeGrid.set(cellKey, [recIdx]);
+    }
+
     // Ground onto carved terrain & sink foundation 1.5m below the lowest corner so steep hillside climbs never float
     const sampledCentroidY = samplePadHeight(padHeights, segments, cu, cv);
     const centroidGroundY = Number.isFinite(sampledCentroidY)
@@ -619,21 +764,31 @@ export function buildChunkTownMesh(params: BuildChunkTownMeshParams): TownMeshPa
         minCornerGroundY = hy;
       }
     }
+    const obb = computeOrientedBuildingBox(ring);
+    const isBelfry = isBelfryLandmarkFootprint(obb.ridgeLen, obb.spanLen, area, height);
+    const effectiveHeight = isBelfry ? clamp(height, 13.5, 28.0) : height;
     const foundationY = minCornerGroundY - TOWN_BASEMENT_SINK_METERS;
-    const height = clamp(Number.isFinite(b.height) ? b.height : 7.0, 3.2, 42.0);
-    const eaveY = centroidGroundY + height;
+    const eaveY = centroidGroundY + effectiveHeight;
     if (eaveY <= foundationY + 1.0) continue;
 
     // Deterministic facade cell, roof cell, and subtle tonal variation
     const worldCx = minX + cx;
     const worldCz = minZ + cz;
-    const wallCol = Math.floor(hashBuilding(worldCx, worldCz, 17) * 4) % 4;
-    const wallRow = Math.floor(hashBuilding(worldCx, worldCz, 31) * 3) % 3;
+    acc.setCurrentBuildingCentroid(worldCx, worldCz);
+
+    const wallCol = isBelfry
+      ? FACADE_BELFRY_WALL_COL
+      : Math.floor(hashBuilding(worldCx, worldCz, 17) * 4) % 4;
+    const wallRow = isBelfry
+      ? FACADE_BELFRY_WALL_ROW
+      : Math.floor(
+          hashBuilding(worldCx, worldCz, 31) * (wallCol === FACADE_BELFRY_WALL_COL ? 2 : 3)
+        ) % (wallCol === FACADE_BELFRY_WALL_COL ? 2 : 3);
     const wallCellU = wallCol * 0.25;
     const wallCellV = wallRow * 0.25;
 
     const roofPickIdx = Math.floor(hashBuilding(worldCx, worldCz, 59) * preferredRoofs.length) % preferredRoofs.length;
-    const roofCol = preferredRoofs[roofPickIdx] & 3;
+    const roofCol = isBelfry ? 0 : preferredRoofs[roofPickIdx] & 3;
     const roofCellU = roofCol * 0.25;
     const roofCellV = 0.75; // row 3
 
@@ -641,11 +796,85 @@ export function buildChunkTownMesh(params: BuildChunkTownMeshParams): TownMeshPa
     const roofTint = 0.95 + (hashBuilding(worldCx, worldCz, 83) * 2 - 1) * 0.08;
     const wallTone = 0.95 + hashBuilding(worldCx, worldCz, 107) * 0.1;
 
-    if (ring.length >= 4 && ring.length <= 6) {
+    if (isBelfry) {
+      // -----------------------------------------------------------------------
+      // Case 0: Compact tall village landmark -> Dressed-stone belfry + steep
+      // 4-sided pyramidal slate spire
+      // -----------------------------------------------------------------------
+      const halfR = obb.ridgeLen * 0.5;
+      const halfS = obb.spanLen * 0.5;
+      const wCx = minX + obb.centerX;
+      const wCz = minZ + obb.centerZ;
+      const rX = obb.ridgeDirX;
+      const rZ = obb.ridgeDirZ;
+      const sX = obb.spanDirX;
+      const sZ = obb.spanDirZ;
+
+      const corners: Pt2[] = [
+        { x: wCx - rX * halfR - sX * halfS, z: wCz - rZ * halfR - sZ * halfS },
+        { x: wCx + rX * halfR - sX * halfS, z: wCz + rZ * halfR - sZ * halfS },
+        { x: wCx + rX * halfR + sX * halfS, z: wCz + rZ * halfR + sZ * halfS },
+        { x: wCx - rX * halfR + sX * halfS, z: wCz - rZ * halfR + sZ * halfS },
+      ];
+      if (signedAreaXZ(corners) > 0) {
+        corners.reverse();
+      }
+
+      for (let i = 0; i < 4; i++) {
+        const a = corners[i];
+        const next = corners[(i + 1) % 4];
+        acc.addWallSegmentWithAO(
+          a.x,
+          a.z,
+          next.x,
+          next.z,
+          foundationY,
+          eaveY,
+          wallTone,
+          wallCellU,
+          wallCellV
+        );
+      }
+
+      const spireOverhang = 0.30;
+      const spireH = computeBelfrySpireHeight(obb.spanLen);
+      const spirePeakY = eaveY + spireH;
+      const spireCorners: Pt2[] = corners.map((c) => {
+        const dx = c.x - wCx;
+        const dz = c.z - wCz;
+        const d = Math.hypot(dx, dz) || 1;
+        return {
+          x: c.x + (dx / d) * spireOverhang,
+          z: c.z + (dz / d) * spireOverhang,
+        };
+      });
+      const spireEaveY = eaveY - 0.12;
+      for (let i = 0; i < 4; i++) {
+        const a = spireCorners[i];
+        const b = spireCorners[(i + 1) % 4];
+        const edgeDx = b.x - a.x;
+        const edgeDz = b.z - a.z;
+        const edgeLen = Math.hypot(edgeDx, edgeDz);
+        const outNx = edgeLen > 1e-4 ? -edgeDz / edgeLen : 0;
+        const outNz = edgeLen > 1e-4 ? edgeDx / edgeLen : 1;
+        const midX = 0.5 * (a.x + b.x);
+        const midZ = 0.5 * (a.z + b.z);
+        const runM = Math.max(0.5, Math.hypot(midX - wCx, midZ - wCz));
+        const slopeLen = Math.hypot(runM, spireH);
+        const uLen = edgeLen / 2.8;
+        const vLen = slopeLen / 2.6;
+        acc.addFlatTri(
+          a.x, spireEaveY, a.z, 0, 0, roofTint,
+          b.x, spireEaveY, b.z, uLen, 0, roofTint,
+          wCx, spirePeakY, wCz, uLen * 0.5, vLen, roofTint * 1.03,
+          outNx * spireH, runM, outNz * spireH,
+          roofCellU, roofCellV
+        );
+      }
+    } else if (ring.length >= 4 && ring.length <= 6) {
       // -----------------------------------------------------------------------
       // Case A: 4- to 6-vertex footprint -> Oriented 2D Box + Pitched Gable Roof
       // -----------------------------------------------------------------------
-      const obb = computeOrientedBuildingBox(ring);
       const halfR = obb.ridgeLen * 0.5;
       const halfS = obb.spanLen * 0.5;
       const ridgeH = computePitchedRidgeHeight(obb.ridgeLen, obb.spanLen);
@@ -754,7 +983,8 @@ export function buildChunkTownMesh(params: BuildChunkTownMeshParams): TownMeshPa
     } else {
       // -----------------------------------------------------------------------
       // Case B: Complex footprints (> 6 or 3 vertices) -> Extruded walls +
-      // safe non-self-intersecting inset +0.4m pitched parapet roof
+      // raised pitched hipped roof for residential houses (area <= 650m2, h <= 14m),
+      // or safe +0.4m inset parapet roof for large commercial/industrial halls
       // -----------------------------------------------------------------------
       const worldRing: Pt2[] = ring.map((p) => ({ x: minX + p.x, z: minZ + p.z }));
       for (let i = 0; i < worldRing.length; i++) {
@@ -773,44 +1003,58 @@ export function buildChunkTownMesh(params: BuildChunkTownMeshParams): TownMeshPa
         );
       }
 
-      // Compute safe shrunk inner ring (12% toward centroid, guaranteed non-self-intersecting)
-      // raised by +0.4m for a clean pitched parapet roof without degenerate miter spikes
-      const parapetPeakY = eaveY + 0.4;
+      const isResidentialHipped = area <= 650.0 && effectiveHeight <= 14.0 && worldRing.length <= 24;
+      const outerTris = triangulateCcwFromTop(worldRing);
+      const anchor = isResidentialHipped
+        ? findPolygonInteriorAnchor(worldRing, outerTris, worldCx, worldCz)
+        : { x: worldCx, z: worldCz };
+
+      const roofRiseM = isResidentialHipped ? computeComplexHippedRoofHeight(area) : 0.4;
+      const insetFrac = isResidentialHipped ? 0.36 : 0.12;
+      const roofPeakY = eaveY + roofRiseM;
       const insetRing: Pt2[] = worldRing.map((p) => ({
-        x: p.x + (worldCx - p.x) * 0.12,
-        z: p.z + (worldCz - p.z) * 0.12,
+        x: p.x + (anchor.x - p.x) * insetFrac,
+        z: p.z + (anchor.z - p.z) * insetFrac,
       }));
 
-      // Perimeter pitched bevel skirt from eaveY -> parapetPeakY
+      // Perimeter pitched bevel/hipped skirt from eaveY -> roofPeakY
       for (let i = 0; i < worldRing.length; i++) {
         const iNext = (i + 1) % worldRing.length;
         const a = worldRing[i];
         const b = worldRing[iNext];
         const ia = insetRing[i];
         const ib = insetRing[iNext];
-        const edgeLen = Math.hypot(b.x - a.x, b.z - a.z);
+        const edgeDx = b.x - a.x;
+        const edgeDz = b.z - a.z;
+        const edgeLen = Math.hypot(edgeDx, edgeDz);
         const uLen = edgeLen / 3.0;
-        const bevelLen = Math.hypot(ia.x - a.x, ia.z - a.z, 0.4) / 2.8;
+        const insetRun = Math.hypot(ia.x - a.x, ia.z - a.z);
+        const bevelLen = Math.hypot(insetRun, roofRiseM) / 2.8;
+        const outNx = edgeLen > 1e-4 ? -edgeDz / edgeLen : 0;
+        const outNz = edgeLen > 1e-4 ? edgeDx / edgeLen : 1;
+        const hintNx = isResidentialHipped ? outNx * roofRiseM : 0;
+        const hintNy = isResidentialHipped ? Math.max(0.4, insetRun) : 1;
+        const hintNz = isResidentialHipped ? outNz * roofRiseM : 0;
         acc.addFlatQuad(
           a.x, eaveY, a.z, 0, 0,
           b.x, eaveY, b.z, uLen, 0,
-          ib.x, parapetPeakY, ib.z, uLen, bevelLen,
-          ia.x, parapetPeakY, ia.z, 0, bevelLen,
-          0, 1, 0,
+          ib.x, roofPeakY, ib.z, uLen, bevelLen,
+          ia.x, roofPeakY, ia.z, 0, bevelLen,
+          hintNx, hintNy, hintNz,
           roofTint, roofCellU, roofCellV
         );
       }
 
-      // Ear-clipped upper roof cap at parapetPeakY
+      // Ear-clipped upper roof cap at roofPeakY
       const capTris = triangulateCcwFromTop(insetRing);
       for (let t = 0; t + 2 < capTris.length; t += 3) {
         const pa = insetRing[capTris[t]];
         const pb = insetRing[capTris[t + 1]];
         const pc = insetRing[capTris[t + 2]];
         acc.addFlatTri(
-          pa.x, parapetPeakY, pa.z, (pa.x - worldCx) / 3.0, (pa.z - worldCz) / 3.0, roofTint * 0.96,
-          pb.x, parapetPeakY, pb.z, (pb.x - worldCx) / 3.0, (pb.z - worldCz) / 3.0, roofTint * 0.96,
-          pc.x, parapetPeakY, pc.z, (pc.x - worldCx) / 3.0, (pc.z - worldCz) / 3.0, roofTint * 0.96,
+          pa.x, roofPeakY, pa.z, (pa.x - anchor.x) / 3.0, (pa.z - anchor.z) / 3.0, roofTint * 0.96,
+          pb.x, roofPeakY, pb.z, (pb.x - anchor.x) / 3.0, (pb.z - anchor.z) / 3.0, roofTint * 0.96,
+          pc.x, roofPeakY, pc.z, (pc.x - anchor.x) / 3.0, (pc.z - anchor.z) / 3.0, roofTint * 0.96,
           0, 1, 0,
           roofCellU, roofCellV
         );

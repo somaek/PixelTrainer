@@ -713,6 +713,159 @@ export function packSplatAndWaterMasks(
   }
 }
 
+export const URBAN_BUILDING_APRON_M = 5.5;
+export const URBAN_GARDEN_GRASS_BYTE = 194; // ~0.76 grass
+export const URBAN_GARDEN_URBAN_BYTE = 61;  // ~0.24 urban (allows garden grass & town trees/hedges)
+
+/**
+ * Breaks up solid OpenMapTiles `landuse=residential` concrete oceans into realistic European
+ * village lots: keeps urban pavement high near roads (`roadMask >= 0.68`, `osmPaved >= 0.25`)
+ * and within a ~5.5 m apron around actual building footprints, while smoothly converting open
+ * interior lot gaps between houses into green garden lawns (`grass ~ 0.76, urban ~ 0.24`).
+ */
+export function applyUrbanGardenLotMosaic(
+  splatRgba: Uint8Array,
+  controlRgba: Uint8Array,
+  controlSize: number,
+  sizeM: number,
+  buildings: readonly BuildingFootprint[] | undefined
+): boolean {
+  if (!buildings || buildings.length === 0 || sizeM <= 0) return false;
+
+  const res = SPLAT_TEXTURE_SIZE;
+  const total = res * res;
+
+  // Quick exit if chunk has no meaningful urban pixels
+  let hasUrban = false;
+  for (let i = 0; i < total; i++) {
+    if (splatRgba[i * 4 + 3] > 115) {
+      hasUrban = true;
+      break;
+    }
+  }
+  if (!hasUrban) return false;
+
+  // 1. Mark paved apron cells around buildings (~5.5 m) and streets (GPX road + OSM paved network)
+  const rawApron = new Uint8Array(total);
+  const invSize = res / sizeM;
+  const apronPxPad = Math.max(1, Math.ceil(URBAN_BUILDING_APRON_M * invSize));
+
+  for (let bi = 0; bi < buildings.length; bi++) {
+    const b = buildings[bi];
+    if (!b || b.rings.length < 6 || b.ringLengths.length === 0) continue;
+    const outerLen = b.ringLengths[0];
+    if (outerLen < 3) continue;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let k = 0; k < outerLen; k++) {
+      const rx = b.rings[k * 2];
+      const rz = b.rings[k * 2 + 1];
+      if (!Number.isFinite(rx) || !Number.isFinite(rz)) continue;
+      if (rx < minX) minX = rx;
+      if (rx > maxX) maxX = rx;
+      if (rz < minZ) minZ = rz;
+      if (rz > maxZ) maxZ = rz;
+    }
+    if (!Number.isFinite(minX)) continue;
+
+    const px0 = clamp(Math.floor(minX * invSize) - apronPxPad, 0, res - 1);
+    const px1 = clamp(Math.ceil(maxX * invSize) + apronPxPad, 0, res - 1);
+    const pz0 = clamp(Math.floor(minZ * invSize) - apronPxPad, 0, res - 1);
+    const pz1 = clamp(Math.ceil(maxZ * invSize) + apronPxPad, 0, res - 1);
+
+    for (let pz = pz0; pz <= pz1; pz++) {
+      const rowOff = pz * res;
+      for (let px = px0; px <= px1; px++) {
+        rawApron[rowOff + px] = 255;
+      }
+    }
+  }
+
+  // Keep sidewalks, curbs, and village street aprons paved
+  const ctrlScale = controlSize / res;
+  const osmStreetHaloPx = Math.max(1, Math.min(3, Math.round(3.8 * invSize)));
+  for (let pz = 0; pz < res; pz++) {
+    const cz = Math.min(controlSize - 1, Math.floor((pz + 0.5) * ctrlScale));
+    const rowOff = pz * res;
+    for (let px = 0; px < res; px++) {
+      const cx = Math.min(controlSize - 1, Math.floor((px + 0.5) * ctrlScale));
+      const cOff = (cz * controlSize + cx) * 4;
+      const roadByte = controlRgba[cOff];
+      const osmPavedByte = controlRgba[cOff + 2];
+      // roadMask >= 0.68 (~4.5m outside GPX road edge) or OSM paved street
+      if (roadByte >= 173 || osmPavedByte >= 64) {
+        rawApron[rowOff + px] = 255;
+        if (osmPavedByte >= 96) {
+          const z0 = Math.max(0, pz - osmStreetHaloPx);
+          const z1 = Math.min(res - 1, pz + osmStreetHaloPx);
+          const x0 = Math.max(0, px - osmStreetHaloPx);
+          const x1 = Math.min(res - 1, px + osmStreetHaloPx);
+          for (let hz = z0; hz <= z1; hz++) {
+            const hRow = hz * res;
+            for (let hx = x0; hx <= x1; hx++) {
+              rawApron[hRow + hx] = 255;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Soft 3x3 feather pass so paved courtyards transition organically into green garden lawns
+  const smoothApron = new Uint8Array(total);
+  for (let pz = 0; pz < res; pz++) {
+    const zPrev = pz > 0 ? pz - 1 : 0;
+    const zNext = pz < res - 1 ? pz + 1 : res - 1;
+    for (let px = 0; px < res; px++) {
+      const xPrev = px > 0 ? px - 1 : 0;
+      const xNext = px < res - 1 ? px + 1 : res - 1;
+      const center = rawApron[pz * res + px];
+      const sum =
+        center * 2 +
+        rawApron[zPrev * res + px] +
+        rawApron[zNext * res + px] +
+        rawApron[pz * res + xPrev] +
+        rawApron[pz * res + xNext] +
+        rawApron[zPrev * res + xPrev] +
+        rawApron[zPrev * res + xNext] +
+        rawApron[zNext * res + xPrev] +
+        rawApron[zNext * res + xNext];
+      smoothApron[pz * res + px] = Math.round(sum / 10);
+    }
+  }
+
+  // 3. Convert non-apron residential urban pixels into lush green yard splat weights
+  let modified = false;
+  for (let i = 0; i < total; i++) {
+    const o4 = i * 4;
+    const curA = splatRgba[o4 + 3];
+    if (curA <= 115) continue;
+
+    const apronW = smoothApron[i] / 255; // 1 = paved near road/building, 0 = open green garden lot
+    if (apronW >= 0.96) continue;
+
+    const targetUrban = Math.round(
+      URBAN_GARDEN_URBAN_BYTE + (curA - URBAN_GARDEN_URBAN_BYTE) * apronW
+    );
+    if (targetUrban >= curA) continue;
+
+    const freed = curA - targetUrban;
+    const curR = splatRgba[o4];
+    const curG = splatRgba[o4 + 1];
+    const curB = splatRgba[o4 + 2];
+    const nextR = Math.min(255 - targetUrban - curG - curB, curR + freed);
+    const rem = 255 - (nextR + curG + curB + targetUrban);
+    splatRgba[o4] = clamp(nextR + rem, 0, 255);
+    splatRgba[o4 + 3] = targetUrban;
+    modified = true;
+  }
+
+  return modified;
+}
+
 /**
  * Computes closest distance, interpolated `roadY`, side sign, segment parameter `t`, and closest point.
  */
@@ -1495,6 +1648,14 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     }
   }
 
+  let vertexHeightsF32: Float32Array | null = null;
+  if (request.lod === 0) {
+    vertexHeightsF32 = new Float32Array(gridVertsPerEdge * gridVertsPerEdge);
+    for (let i = 0; i < mainVertCount; i++) {
+      vertexHeightsF32[i] = positions[i * 3 + 1];
+    }
+  }
+
   // Step 6: Ground extracted buildings & build single-draw-call merged pitched-roof town geometry
   const includeBuildings = request.includeBuildings ?? (request.lod === 0 || request.lod === 1);
   const groundedBuildings: BuildingFootprint[] = [];
@@ -1537,6 +1698,11 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
         })
       : null;
 
+  // Step 6B: Convert open residential lot gaps (away from streets & building aprons) into green garden yards
+  if (request.lod <= 1 && groundedBuildings.length > 0) {
+    applyUrbanGardenLotMosaic(splatRgba, controlRgba, controlSize, sizeM, groundedBuildings);
+  }
+
   // Step 7: Deterministic ecological foliage & boulder scatter (LOD 0 & LOD 1 only)
   const foliage = scatterChunkFoliage({
     lod: request.lod,
@@ -1553,11 +1719,13 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     biomeAridity: request.biomeAridity ?? 0.25,
     meanTempC: request.meanTempC,
     originLat: request.originLat,
+    originLon: request.originLon,
     coniferRatio: request.coniferRatio,
     treeHeightScale: request.treeHeightScale,
     forestDensityScale: request.forestDensityScale,
     densityScale: request.densityScale ?? 1.0,
     roadSegments: request.roadSegments,
+    buildings: groundedBuildings,
   });
 
   return {
@@ -1576,6 +1744,7 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     controlSize,
     controlRgba,
     heightMapF16,
+    vertexHeightsF32,
     waterLevelY,
     buildings: groundedBuildings,
     foliage,

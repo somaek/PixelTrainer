@@ -1101,6 +1101,7 @@ function extractBuildingsFromMvt(
       const feat = layer.feature(fi);
       if (feat.type !== 3) continue; // Polygon only
       if (feat.properties?.hide_3d === true) continue;
+      if (feat.properties?.building === 'part' || feat.properties?.['building:part']) continue;
 
       const rawRings = feat.loadGeometry();
       if (!rawRings || rawRings.length === 0) continue;
@@ -1158,10 +1159,12 @@ function extractBuildingsFromMvt(
           continue;
         }
 
+        const worldCx = request.minX + centroidX;
+        const worldCz = request.minZ + centroidZ;
         const dedupeKey =
           typeof feat.id === 'number'
             ? `id:${feat.id}:${pi}`
-            : `c:${Math.round(centroidX * 2)}:${Math.round(centroidZ * 2)}`;
+            : `c:${Math.round(worldCx)}:${Math.round(worldCz)}`;
         if (seenKeys.has(dedupeKey)) continue;
         seenKeys.add(dedupeKey);
 
