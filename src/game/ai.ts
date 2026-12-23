@@ -76,7 +76,10 @@ import {
   BIKE_LENGTH,
 } from './physics.ts';
 import { createPeloton, hasPhenotype, isLeaderTeamRole } from './roster.ts';
-import { PELOTON_POSITIONING_CONFIG } from './pelotonPositioningConfig.ts';
+import {
+  PELOTON_POSITIONING_CONFIG,
+  getHighSpeedMoveUpCpRatio,
+} from './pelotonPositioningConfig.ts';
 import {
   GEL_ABSORPTION_DURATION_SEC,
   GEL_GLYCOGEN_FRACTION,
@@ -2151,6 +2154,9 @@ function evaluateBaseAiRiderDecision(
   teamTacticsContext?: TeamTacticsContextState
 ): { targetPower: number; posture: AeroPosture; role: TacticalRole; triggerEmoji?: string; speech?: string } {
   rider.isHoldingLeaderNose = false;
+  if (!rider.isPlayer) {
+    rider.isMovingUp = false;
+  }
   // Decrement role, chase commitment, and chase cooldown timers if active
   if (rider.roleCooldown && rider.roleCooldown > 0) {
     rider.roleCooldown = Math.max(0, rider.roleCooldown - dtSeconds);
@@ -5391,7 +5397,7 @@ function computeAiDecision(
           ? evaluateLeaderCruisingPosition(
               targetLeader,
               myGroupRiders,
-              targetLeader.racePhaseTension ?? 0
+              targetLeader.positioningUrgency ?? 0
             )
           : null;
         const leaderWantsMoveUp = !targetLeader.isPlayer
@@ -5501,7 +5507,13 @@ function computeAiDecision(
 
         let noseWatts: number;
         if (canEscortLift) {
-          const maxLiftW = Math.round(rider.criticalPower * roleCfg.domestiqueLiftMaxCpRatio);
+          const liftCpRatio = getHighSpeedMoveUpCpRatio(
+            roleCfg.domestiqueLiftMaxCpRatio,
+            groupAvgSpeed,
+            targetLeader.positioningUrgency ?? 0,
+            PELOTON_POSITIONING_CONFIG.speedElongation.domestiqueLiftHighSpeedMaxCpRatio
+          );
+          const maxLiftW = Math.round(rider.criticalPower * liftCpRatio);
           noseWatts = Math.max(
             Math.max(floorWatts, Math.min(packCohesionFloor, maxLiftW)),
             Math.min(maxLiftW, slotWatts)

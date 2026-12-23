@@ -185,6 +185,8 @@ export const PELOTON_POSITIONING_CONFIG = {
   phaseScaling: {
     /** Lookahead distance for climbs, cobbles, sterrato, and sprint/KOM choke points (m) */
     chokeLookaheadM: 1200,
+    /** Earlier lookahead distance for leader/domestique tactical positioning urgency before key terrain/banners (m) */
+    positioningLookaheadM: 2000,
     /** Final distance to finish where core race tension ramps to peak tightness (m) */
     finalKmDistanceM: 5000,
     /** Final distance to finish where flat/rolling pelotons fan out across full road width (m) */
@@ -313,14 +315,20 @@ export const PELOTON_POSITIONING_CONFIG = {
   roleCruising: {
     /** Minimum pack size for cruising position-satisfaction move-ups */
     minPackSizeForPositioning: 10,
-    /** Early calm race: leader becomes unhappy with position past this fraction of pack depth */
+    /** Below this key-moment positioning urgency, leaders & domestiques stay content anywhere in the pack */
+    positioningActiveThreshold: 0.15,
+    /** Early calm race: leader becomes unhappy with position past this fraction of pack depth (legacy config retained) */
     earlyUnhappyRankFrac: 0.50,
-    /** Early calm race: leader is satisfied once moved up within this fraction of pack depth */
+    /** Early calm race: leader is satisfied once moved up within this fraction of pack depth (legacy config retained) */
     earlySatisfiedRankFrac: 0.28,
-    /** Elevated tension / approaching choke: leader becomes unhappy past this fraction of pack depth */
-    tenseUnhappyRankFrac: 0.30,
-    /** Elevated tension / approaching choke: leader is satisfied once within this fraction of pack depth */
-    tenseSatisfiedRankFrac: 0.16,
+    /** Just as a key moment awakens (urgency ~ 0.15): leader starts caring past this relaxed pack depth */
+    calmAwakeUnhappyRankFrac: 0.65,
+    /** Just as a key moment awakens (urgency ~ 0.15): leader settles once inside this fraction of pack depth */
+    calmAwakeSatisfiedRankFrac: 0.40,
+    /** Peak urgency (climb/cobbles/banner/finale): leader becomes unhappy past this fraction of pack depth */
+    tenseUnhappyRankFrac: 0.28,
+    /** Peak urgency (climb/cobbles/banner/finale): leader is satisfied once within this fraction of pack depth */
+    tenseSatisfiedRankFrac: 0.15,
     /** Relaxed rank fraction offset for secondary/third leaders */
     secondaryLeaderRankRelaxFrac: 0.08,
     /** Never surge past this front wheel rank while merely cruising */
@@ -352,6 +360,48 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** Gentle speed reduction below group pace when easing back longitudinally to slot into a pocket behind (m/s) */
     windEaseBackSpeedOffsetMps: 0.48,
   },
+
+  /** Pillar 9: Dynamic Speed-Driven Peloton Elongation, Collimated Aero Wake & Voluntary Wind-Positioning */
+  speedElongation: {
+    /** Speed where peloton elongation starts ramping up (m/s, ~41.8 km/h) */
+    rampStartSpeedMps: 11.6,
+    /** Speed where peloton reaches full single/double-file elongation (m/s, ~51.8 km/h) */
+    rampFullSpeedMps: 14.4,
+    /** Lateral wake Gaussian half-width reduction at full elongation (0.24 -> 0.76x tighter cone) */
+    wakeLateralTightenMax: 0.24,
+    /** Flat/rolling longitudinal wake stretch at full elongation (1.0 -> 1.22x reach) */
+    wakeLongStretchMax: 0.22,
+    /** Reduction in side-flank pocket shelter bonus when peloton is strung out into a thin ribbon */
+    flankShelterReductionMax: 0.55,
+    /** Single-file ribbon nose half-width at full mid-race high-speed elongation (m) */
+    ribbonNoseHalfWidthM: 0.28,
+    /** Single/double-file ribbon belly half-width at full mid-race high-speed elongation (m) */
+    ribbonBellyHalfWidthM: 0.50,
+    /** Single-file ribbon tail half-width at full mid-race high-speed elongation (m) */
+    ribbonTailHalfWidthM: 0.35,
+    /** Extra longitudinal wheel gap added at full high-speed elongation (m, center-to-center) */
+    extraDraftGapMaxM: 0.48,
+    /** Subtle elastic gap stretch added toward the back half of a strung-out line (m) */
+    tailElasticGapMaxM: 0.30,
+    /** High-speed flat group-split threshold ceiling (m) so elongated ribbons stay one cohesive pack */
+    maxFlatSplitThresholdM: 16.5,
+    /** Extra solo leader move-up CP cap ratio during high-speed or final-10km/choke wind fights */
+    leaderMoveUpHighSpeedMaxCpRatio: 1.10,
+    /** Extra escorting domestique lift CP cap ratio during high-speed or final-10km/choke wind fights */
+    domestiqueLiftHighSpeedMaxCpRatio: 1.14,
+    /** Key-moment positioning urgency threshold where AI unlocks internal surge-and-slip seam barging */
+    tenseSurgeSlipUrgencyThreshold: 0.60,
+    /** Pass 3 lateral weight for a non-tense rider stepping straight outward to the open wind lane */
+    outsideExitPass3Weight: 0.08,
+    /** Minimum peloton size before longitudinal queue stretching enforces 1-3 wide depth spacing */
+    longitudinalStretchMinPackSize: 30,
+    /** Natural target columns across the peloton at calm mid-race pace (<= 41.8 km/h) */
+    calmTargetColumns: 3,
+    /** Natural target columns across the peloton at full-gas mid-race pace (>= 51.8 km/h) */
+    fastTargetColumns: 2,
+    /** Target longitudinal bike-to-bike spacing per row inside a stretched peloton (m) */
+    queueRowSpacingM: 2.45,
+  },
 } as const;
 
 export interface RacePhaseTensionInput {
@@ -361,6 +411,18 @@ export interface RacePhaseTensionInput {
   isNeutralized?: boolean;
   /** Distance (m) to nearest upcoming choke point (climb, cobbles, sterrato, ribinou, or banner); 0 if inside one */
   distanceToChokeM?: number;
+  /** Current local gradient (decimal, e.g. 0.05 = 5%) */
+  currentGradient?: number;
+  /** Current sector surface type */
+  currentRoadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
+}
+
+export interface PositioningUrgencyInput {
+  distanceM: number;
+  courseLengthM: number;
+  isNeutralized?: boolean;
+  /** Distance (m) to nearest upcoming key moment (climb, cobbles, sterrato, ribinou, sprint/KOM banner); 0 if inside one */
+  distanceToKeyMomentM?: number;
   /** Current local gradient (decimal, e.g. 0.05 = 5%) */
   currentGradient?: number;
   /** Current sector surface type */
@@ -411,9 +473,13 @@ export function applySteerVelocityDeadband(laneVelMps: number): number {
 export function findDistanceToNextChokeM(
   route: CourseRoute | null | undefined,
   distanceM: number,
-  bannerDistsM?: readonly number[]
+  bannerDistsM?: readonly number[],
+  maxLookaheadM?: number
 ): number {
-  const lookaheadM = PELOTON_POSITIONING_CONFIG.phaseScaling.chokeLookaheadM;
+  const lookaheadM =
+    typeof maxLookaheadM === 'number' && Number.isFinite(maxLookaheadM) && maxLookaheadM > 0
+      ? maxLookaheadM
+      : PELOTON_POSITIONING_CONFIG.phaseScaling.chokeLookaheadM;
   let nearestM = Infinity;
 
   if (route && route.sectors) {
@@ -428,6 +494,64 @@ export function findDistanceToNextChokeM(
         s.maxGradient >= 0.055 ||
         (s.category !== undefined && s.category !== 'feedzone');
       if (!isChokeSector) continue;
+
+      const startM = s.startKm * 1000;
+      const endM = s.endKm * 1000;
+      if (distanceM >= startM && distanceM <= endM) {
+        return 0;
+      }
+      if (startM > distanceM) {
+        const aheadM = startM - distanceM;
+        if (aheadM < nearestM) nearestM = aheadM;
+      }
+    }
+  }
+
+  if (bannerDistsM) {
+    for (let i = 0; i < bannerDistsM.length; i++) {
+      const bDist = bannerDistsM[i];
+      if (!Number.isFinite(bDist)) continue;
+      const aheadM = bDist - distanceM;
+      if (aheadM >= -30 && aheadM <= lookaheadM) {
+        const clampedAhead = aheadM < 0 ? 0 : aheadM;
+        if (clampedAhead < nearestM) nearestM = clampedAhead;
+      }
+    }
+  }
+
+  return nearestM <= lookaheadM ? nearestM : Infinity;
+}
+
+/**
+ * Stricter key-moment scan for leader/domestique positioning urgency:
+ * Only treats cobbles/sterrato/ribinou, categorized climbs, genuinely steep/sustained
+ * climbs (>= 5.5% avg or >= 8% max), and sprint/KOM banners as positioning key moments.
+ * Ordinary uncategorized rolling hills (~3.5-5%) will NOT trigger pack-wide move-up panic.
+ */
+export function findDistanceToNextKeyMomentM(
+  route: CourseRoute | null | undefined,
+  distanceM: number,
+  bannerDistsM?: readonly number[],
+  maxLookaheadM?: number
+): number {
+  const lookaheadM =
+    typeof maxLookaheadM === 'number' && Number.isFinite(maxLookaheadM) && maxLookaheadM > 0
+      ? maxLookaheadM
+      : PELOTON_POSITIONING_CONFIG.phaseScaling.positioningLookaheadM;
+  let nearestM = Infinity;
+
+  if (route && route.sectors) {
+    const sectors = route.sectors;
+    for (let i = 0; i < sectors.length; i++) {
+      const s = sectors[i];
+      const isKeySector =
+        s.roadType === 'cobbles' ||
+        s.roadType === 'sterrato' ||
+        s.roadType === 'ribinou' ||
+        s.avgGradient >= 0.055 ||
+        s.maxGradient >= 0.08 ||
+        (s.category !== undefined && s.category !== 'feedzone');
+      if (!isKeySector) continue;
 
       const startM = s.startKm * 1000;
       const endM = s.endKm * 1000;
@@ -525,6 +649,70 @@ export function computeRacePhaseTension(input: RacePhaseTensionInput): number {
   return clamp01(Math.max(finalKmTension, chokeTension, speedTension * 0.85));
 }
 
+/**
+ * Pure key-moment positioning urgency scalar in [0..1] for leaders and domestiques:
+ * - `0` during neutralized rollouts and calm mid-race stretches, regardless of flat speed.
+ * - ramps smoothly toward `1` when approaching climbs, cobbles/sterrato/ribinou,
+ *   intermediate sprint or KOM banners (~2.0 km out), or inside the final 10 km finale.
+ */
+export function computePositioningUrgency(input: PositioningUrgencyInput): number {
+  if (input.isNeutralized) return 0;
+  const cfg = PELOTON_POSITIONING_CONFIG.phaseScaling;
+
+  let finaleUrgency = 0;
+  if (Number.isFinite(input.courseLengthM) && input.courseLengthM > 0) {
+    const remainingM = Math.max(0, input.courseLengthM - input.distanceM);
+    if (remainingM < cfg.sprintFanOutFinalKmDistanceM) {
+      // Smooth ramp from 0 at 10 km out to 1.0 by 3 km to go
+      finaleUrgency = clamp01(
+        (cfg.sprintFanOutFinalKmDistanceM - remainingM) /
+          Math.max(1, cfg.sprintFanOutFinalKmDistanceM - 3000)
+      );
+    }
+  }
+
+  let keyMomentUrgency = 0;
+  const isTechnicalSurface =
+    input.currentRoadType === 'cobbles' ||
+    input.currentRoadType === 'sterrato' ||
+    input.currentRoadType === 'ribinou';
+  if (isTechnicalSurface) {
+    keyMomentUrgency = 1.0;
+  } else if (
+    input.distanceToKeyMomentM !== undefined &&
+    Number.isFinite(input.distanceToKeyMomentM) &&
+    input.distanceToKeyMomentM >= 0 &&
+    input.distanceToKeyMomentM < cfg.positioningLookaheadM
+  ) {
+    keyMomentUrgency = clamp01(1 - input.distanceToKeyMomentM / cfg.positioningLookaheadM);
+  }
+  // Only genuinely steep pitches (>= 6.5%) awaken gradient urgency on their own —
+  // ordinary 3.5-5% rollers must never slam positioning urgency straight to 1.0.
+  if (
+    !isTechnicalSurface &&
+    Number.isFinite(input.currentGradient) &&
+    (input.currentGradient ?? 0) >= 0.065
+  ) {
+    const steepRamp = clamp01(((input.currentGradient ?? 0) - 0.065) / 0.03);
+    if (steepRamp > keyMomentUrgency) keyMomentUrgency = steepRamp;
+  }
+
+  // On long races (> 60 km) well before the decisive final ~35 km, gently cap non-surface
+  // climb urgency below the internal surge-and-slip threshold (0.60) so early hills stay orderly.
+  if (
+    !isTechnicalSurface &&
+    Number.isFinite(input.courseLengthM) &&
+    input.courseLengthM > 60000
+  ) {
+    const remainingM = Math.max(0, input.courseLengthM - input.distanceM);
+    if (remainingM > 35000) {
+      keyMomentUrgency = Math.min(keyMomentUrgency, 0.50);
+    }
+  }
+
+  return clamp01(Math.max(finaleUrgency, keyMomentUrgency));
+}
+
 export function getPhasePackEnvelopeRatio(tension: number, isFlatSprintFinale = false): number {
   const cfg = PELOTON_POSITIONING_CONFIG.phaseScaling;
   const t = clamp01(tension);
@@ -543,3 +731,112 @@ export function getPhaseBumpToleranceScale(tension: number): number {
   const t = clamp01(tension);
   return cfg.earlyBumpToleranceScale + (cfg.chokeBumpToleranceScale - cfg.earlyBumpToleranceScale) * t;
 }
+
+/**
+ * Continuous speed-driven elongation factor in [0..1]:
+ * - `0` at calm cruising pace (`<= 11.6 m/s`, ~41.8 km/h)
+ * - smoothsteps to `1` at full-gas chase pace (`>= 14.4 m/s`, ~51.8 km/h)
+ */
+export function getSpeedElongationFactor(speedMps: number, gradient: number = 0): number {
+  if (!Number.isFinite(speedMps)) return 0;
+  const cfg = PELOTON_POSITIONING_CONFIG.speedElongation;
+  const t = clamp01(
+    (speedMps - cfg.rampStartSpeedMps) /
+      Math.max(1e-4, cfg.rampFullSpeedMps - cfg.rampStartSpeedMps)
+  );
+  const smooth = t * t * (3 - 2 * t);
+  // Steep uphill grades rarely string out like flat 52 km/h ribbons even if briefly surged
+  if (Number.isFinite(gradient) && gradient > 0.04) {
+    const climbFade = 1 - clamp01((gradient - 0.04) / 0.05);
+    return smooth * climbFade;
+  }
+  return smooth;
+}
+
+export interface SpeedWakeParams {
+  elongation: number;
+  wakeStretch: number;
+  invWakeStretch: number;
+  lateralWidthScale: number;
+  flankShelterScale: number;
+}
+
+/**
+ * Shared speed-aware aerodynamic wake parameters consumed identically by
+ * `computeRealistic3DDraft` and `PackPositioning3D` so 3D rider positioning
+ * optimizes directly against the exact high-speed slipstream curve.
+ */
+export function getHighSpeedWakeParams(speedMps: number, gradient: number = 0): SpeedWakeParams {
+  const cfg = PELOTON_POSITIONING_CONFIG.speedElongation;
+  const safeSpeed = Number.isFinite(speedMps) ? speedMps : 0;
+  const safeGrad = Number.isFinite(gradient) ? gradient : 0;
+  const elongation = getSpeedElongationFactor(safeSpeed, safeGrad);
+
+  // Preserve existing descent wake stretch (>13.5 m/s or <-2% grade) and blend smoothly
+  // with flat/rolling high-speed collimation.
+  const descentSpeedBoost = safeSpeed > 13.5 ? Math.min(0.28, (safeSpeed - 13.5) * 0.032) : 0;
+  const descentGradBoost = safeGrad < -0.02 ? Math.min(0.24, (-safeGrad - 0.02) * 4.0) : 0;
+  const flatSpeedBoost = cfg.wakeLongStretchMax * elongation;
+  const wakeStretch = 1 + Math.max(flatSpeedBoost, descentSpeedBoost) + descentGradBoost;
+
+  const lateralWidthScale = 1 - cfg.wakeLateralTightenMax * elongation;
+  const flankShelterScale = 1 - cfg.flankShelterReductionMax * elongation;
+
+  return {
+    elongation,
+    wakeStretch,
+    invWakeStretch: 1 / wakeStretch,
+    lateralWidthScale,
+    flankShelterScale,
+  };
+}
+
+/**
+ * Scales cruising move-up / escort-lift CP headroom smoothly upward when a rider
+ * voluntarily steps into the wind at high speed or elevated race tension to fight for position.
+ */
+export function getHighSpeedMoveUpCpRatio(
+  baseCpRatio: number,
+  speedMps: number,
+  racePhaseTension: number,
+  maxCpRatio: number
+): number {
+  const elongation = getSpeedElongationFactor(speedMps, 0);
+  const tension = clamp01(Number.isFinite(racePhaseTension) ? racePhaseTension : 0);
+  const fightFactor = Math.max(elongation, tension);
+  return baseCpRatio + (maxCpRatio - baseCpRatio) * fightFactor;
+}
+
+/**
+ * Dynamic natural column width (1-4 wide mid-race) for large pelotons:
+ * - Calm pace (<= 41.8 km/h): 4 wide
+ * - Brisk pace (~45-48 km/h): ~2.5-3 wide
+ * - Full-gas chase (>= 51.8 km/h): 2 wide (1-2 single/double-file)
+ * Smoothly opens up to 6 wide when flatSprintBlend -> 1 (final 10 km sprint approach).
+ */
+export function getDynamicPelotonTargetColumns(
+  speedMps: number,
+  gradient: number = 0,
+  flatSprintBlend: number = 0
+): number {
+  const cfg = PELOTON_POSITIONING_CONFIG.speedElongation;
+  const elong = getSpeedElongationFactor(speedMps, gradient);
+  const midRaceCols =
+    cfg.calmTargetColumns + (cfg.fastTargetColumns - cfg.calmTargetColumns) * elong;
+  const sprintBlend = clamp01(Number.isFinite(flatSprintBlend) ? flatSprintBlend : 0);
+  return midRaceCols + (6 - midRaceCols) * sprintBlend;
+}
+
+/**
+ * True when an AI rider is inside a tense key moment (approaching climb, cobbles,
+ * sprint/KOM banner, or final 10 km finale) where internal surge-and-slip barging
+ * through tight seams is allowed. Otherwise AI movers peel cleanly outside into the wind.
+ */
+export function isTenseInternalMoveUpAllowed(positioningUrgency: number = 0): boolean {
+  const cfg = PELOTON_POSITIONING_CONFIG.speedElongation;
+  return (
+    Number.isFinite(positioningUrgency) &&
+    positioningUrgency >= cfg.tenseSurgeSlipUrgencyThreshold
+  );
+}
+

@@ -550,6 +550,7 @@ export interface RiderState {
   tetherCooldownTeammateId?: string | null; // Teammate ID on re-acquire cooldown after manual Left/Right release
   tetherReacquireCooldownSec?: number; // Remaining seconds (0.75s once back on Center) before re-acquiring same teammate
   racePhaseTension?: number; // Continuous [0..1] race phase tension (0 = calm early race, 1 = choke/high-pace/final-5km)
+  positioningUrgency?: number; // Continuous [0..1] key-moment positioning urgency (climbs, cobbles, banners, final 10km only — never raw flat speed)
   recentCornerBrakeSec?: number; // Remaining corner-exit window (s) after cornering braking to prevent double-penalizing accordion drag
   recentCornerBrakePeak?: number; // Peak corner brakeIntensity (0..1) during current corner-exit window
   accordionSurgeDragMultiplier?: number; // Symmetric rear-of-pack surge aero multiplier (1.0 .. 1.06) during accelerations

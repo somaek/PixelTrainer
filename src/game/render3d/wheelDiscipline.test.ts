@@ -657,7 +657,7 @@ test('Wheel Discipline 6: Player Auto exposed in open wind slides smoothly onto 
   );
 });
 
-test('Wheel Discipline 7: Cruising leader position satisfaction uses hysteresis to hold wheels when happy and move up smoothly when too far back', () => {
+test('Wheel Discipline 7: Cruising leader holds wheels anywhere when calm and moves up with hysteresis near key moments', () => {
   const speed = 11.4;
   const riders: RiderState[] = [];
   for (let i = 0; i < 20; i++) {
@@ -677,43 +677,55 @@ test('Wheel Discipline 7: Cruising leader position satisfaction uses hysteresis 
         lane3dM: col === 0 ? 1.25 : 2.05,
         draftBenefit: 0.34,
         racePhaseTension: 0.0,
+        positioningUrgency: 0.0,
       })
     );
   }
   const leader = riders[4];
-  const groups = partitionPelotonGroups(riders);
 
-  // 1. Happy near front (rank 5 of 20 = 25%): cruisingMoveUpActive stays false, no move-up surge
-  const evalHappy = evaluateLeaderCruisingPosition(leader, riders, 0.0);
-  assert.equal(evalHappy.rank, 5);
-  assert.equal(evalHappy.wantsMoveUp, false, 'Leader in top 25% should be satisfied and follow wheels');
-  const draftHappy = calculateTacticalWattage(leader, 'draft', riders, groups);
+  // 1. Calm road (positioningUrgency = 0.0): leader is content even at the back of the pack
+  leader.distance = riders[15].distance - 0.5;
+  const groupsCalmBack = partitionPelotonGroups(riders);
+  const evalCalmBack = evaluateLeaderCruisingPosition(leader, riders, 0.0);
+  assert.equal(evalCalmBack.wantsMoveUp, false, 'Leader on a calm road should hold wheels anywhere to save energy');
+  calculateTacticalWattage(leader, 'draft', riders, groupsCalmBack);
   assert.equal(leader.cruisingMoveUpActive, false);
   assert.equal(leader.isMovingUp, false);
 
-  // 2. Drifts back to 15th of 20 (75% > 50% unhappy threshold): activates controlled cruising move-up
+  // 2. Approaching key moment (climb/cobbles/banner/finale -> positioningUrgency = 0.65):
+  //    Leader near front (rank 4 of 20 = 20%) is satisfied and holds wheels
+  leader.positioningUrgency = 0.65;
+  leader.distance = riders[3].distance - 0.1;
+  const evalHappy = evaluateLeaderCruisingPosition(leader, riders, 0.65);
+  assert.equal(evalHappy.wantsMoveUp, false, 'Leader already near front should be satisfied and follow wheels');
+  const groupsHappy = partitionPelotonGroups(riders);
+  const draftHappy = calculateTacticalWattage(leader, 'draft', riders, groupsHappy);
+  assert.equal(leader.cruisingMoveUpActive, false);
+  assert.equal(leader.isMovingUp, false);
+
+  // 3. Drifts back to 16th of 20 near a key moment: activates controlled move-up
   leader.distance = riders[15].distance - 0.5;
   const groupsBack = partitionPelotonGroups(riders);
-  const evalUnhappy = evaluateLeaderCruisingPosition(leader, riders, 0.0);
+  const evalUnhappy = evaluateLeaderCruisingPosition(leader, riders, 0.65);
   assert.ok(evalUnhappy.rank > evalUnhappy.unhappyRank);
-  assert.equal(evalUnhappy.wantsMoveUp, true, 'Leader in back half of pack should want to move up');
+  assert.equal(evalUnhappy.wantsMoveUp, true, 'Leader deep in pack near a key moment should want to move up');
   const draftMoveUp = calculateTacticalWattage(leader, 'draft', riders, groupsBack);
   assert.equal(leader.cruisingMoveUpActive, true);
   assert.equal(leader.isMovingUp, true);
   assert.ok(
     draftMoveUp.calculatedWatts > draftHappy.calculatedWatts &&
-      draftMoveUp.calculatedWatts <= Math.round(leader.criticalPower * 0.98),
-    `Solo cruising move-up should increase watts smoothly below 0.98 CP (happy=${draftHappy.calculatedWatts}W, moveUp=${draftMoveUp.calculatedWatts}W)`
+      draftMoveUp.calculatedWatts <= Math.round(leader.criticalPower * 1.10),
+    `Key-moment solo move-up should increase watts smoothly (happy=${draftHappy.calculatedWatts}W, moveUp=${draftMoveUp.calculatedWatts}W)`
   );
 
-  // 3. Hysteresis mid-band (rank 9 of 20, between satisfied=6 and unhappy=10): keeps moving up until satisfied
-  leader.distance = riders[8].distance - 0.2;
-  const evalMid = evaluateLeaderCruisingPosition(leader, riders, 0.0);
+  // 4. Hysteresis mid-band (between satisfiedRank and unhappyRank): keeps moving up until satisfied
+  leader.distance = riders[evalUnhappy.satisfiedRank + 1].distance - 0.1;
+  const evalMid = evaluateLeaderCruisingPosition(leader, riders, 0.65);
   assert.equal(evalMid.wantsMoveUp, true, 'Hysteresis should keep move-up active until reaching satisfied rank');
 
-  // 4. Reaches satisfied rank (rank 5 of 20 <= 6): clears move-up and locks calmly back into wheels
-  leader.distance = riders[3].distance - 0.1;
-  const evalSettled = evaluateLeaderCruisingPosition(leader, riders, 0.0);
+  // 5. Reaches satisfied rank (rank 4): clears move-up and locks calmly back into wheels
+  leader.distance = riders[3].distance + 0.1;
+  const evalSettled = evaluateLeaderCruisingPosition(leader, riders, 0.65);
   assert.equal(evalSettled.wantsMoveUp, false, 'Once inside satisfied rank, leader should settle back into draft');
   const groupsSettled = partitionPelotonGroups(riders);
   calculateTacticalWattage(leader, 'draft', riders, groupsSettled);
@@ -821,11 +833,11 @@ test('Wheel Discipline 8: Exposed leader surveys front & back, eases back longit
   );
 });
 
-test('Wheel Discipline 9: Cruising domestique shields leader on their nose and lifts them smoothly up when unhappy with pack position', () => {
+test('Wheel Discipline 9: Cruising domestique shields leader calmly when quiet and lifts them up near key moments', () => {
   const speed = 11.4;
   const riders: RiderState[] = [];
-  // Build a 16-rider peloton; Team Blue leader (index 13 -> rank 14 of 16) is unhappy with position,
-  // and their idle cruising domestique (not even assigned protect-leader, non-user team!) sits on their nose.
+  // Build a 16-rider peloton; Team Blue leader (index 13 -> rank 14 of 16) sits deep in pack,
+  // and their idle cruising domestique sits on their nose.
   for (let i = 0; i < 16; i++) {
     const isBlueLeader = i === 13;
     const isBlueDom = i === 12;
@@ -845,6 +857,7 @@ test('Wheel Discipline 9: Cruising domestique shields leader on their nose and l
         lane3dM: 0.45,
         draftBenefit: isBlueLeader ? 0.34 : 0.10,
         racePhaseTension: 0.0,
+        positioningUrgency: 0.0,
       })
     );
   }
@@ -852,14 +865,22 @@ test('Wheel Discipline 9: Cruising domestique shields leader on their nose and l
   const blueLeader = riders[13];
   const groups = partitionPelotonGroups(riders);
 
-  // 1. Leader is in back half (rank 14/16): idle cruising domestique steps onto leader's nose AND lifts them up!
+  // 1. Calm road (positioningUrgency = 0.0): domestique shields leader calmly WITHOUT surging forward
+  updateAiRiderDecisions(blueDom, riders, groups, 0.25);
+  assert.equal(blueDom.isHoldingLeaderNose, true, 'Cruising domestique should still hold leader nose when calm');
+  assert.equal(blueLeader.cruisingMoveUpActive, false, 'Leader deep in pack on a calm road should stay content');
+  assert.equal(blueDom.isMovingUp, false, 'Domestique should NOT surge forward on a calm road');
+
+  // 2. Approaching key moment (positioningUrgency = 0.65): domestique activates escort lift cleanly on left edge
+  blueLeader.positioningUrgency = 0.65;
+  blueDom.positioningUrgency = 0.65;
   const liftDecision = updateAiRiderDecisions(blueDom, riders, groups, 0.25);
   assert.equal(blueDom.isHoldingLeaderNose, true, 'Cruising domestique should hold leader nose to keep leader in draft');
-  assert.equal(blueLeader.cruisingMoveUpActive, true, 'Leader in back half should be marked unhappy with position');
-  assert.equal(blueDom.isMovingUp, true, 'Seated domestique should activate escort lift when leader is unhappy with position');
+  assert.equal(blueLeader.cruisingMoveUpActive, true, 'Leader in back half near a key moment should want to move up');
+  assert.equal(blueDom.isMovingUp, true, 'Seated domestique should activate escort lift when leader needs position near a key moment');
   assert.ok(
     liftDecision.targetPower >= Math.round(blueDom.criticalPower * 0.78) &&
-      liftDecision.targetPower <= Math.round(blueDom.criticalPower * 1.04),
+      liftDecision.targetPower <= Math.round(blueDom.criticalPower * 1.15),
     `Escort lift power should be smooth and followable (got ${liftDecision.targetPower}W)`
   );
   assert.ok(
@@ -867,7 +888,7 @@ test('Wheel Discipline 9: Cruising domestique shields leader on their nose and l
     `Domestique lifting leader should guide onto open left move-up edge (laneTarget=${blueDom.pacelineLaneTargetM})`
   );
 
-  // 2. Move leader + domestique into top 20% of pack (rank 3/16): domestique stays calmly on leader's nose with zero surge!
+  // 3. Move leader + domestique into top 20% of pack (rank 3/16): domestique stays calmly on leader's nose with zero surge!
   blueLeader.distance = 4999.2;
   blueDom.distance = 5001.5;
   blueLeader.cruisingMoveUpActive = false;

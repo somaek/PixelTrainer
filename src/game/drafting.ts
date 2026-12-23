@@ -65,6 +65,10 @@ import { getEffectivePlayerLaneSide } from './playerLaneSide.ts';
 import {
   PELOTON_POSITIONING_CONFIG,
   getPhaseTrainerAssistScale,
+  getSpeedElongationFactor,
+  getHighSpeedWakeParams,
+  getHighSpeedMoveUpCpRatio,
+  isTenseInternalMoveUpAllowed,
 } from './pelotonPositioningConfig.ts';
 import {
   createInitialRaceFormationState,
@@ -251,15 +255,20 @@ export function calculateMaxDraftDistance(speedMps: number, gradient: number = 0
  * Widens from 8.5 meters on climbs/flats up to 16.0 meters on fast descents.
  */
 export function calculateGroupSplitThreshold(speedMps: number, gradient: number = 0): number {
+  const elongCfg = PELOTON_POSITIONING_CONFIG.speedElongation;
   let threshold = 8.5;
   if (gradient < -0.015) {
     // Negative gradient: descents naturally require larger safety gaps at 60-80 km/h
     threshold += Math.min(7.5, Math.abs(gradient) * 85);
-  } else if (speedMps > 12.0) {
-    // High flat speeds (e.g. fast leadout sprint tempo)
-    threshold += Math.min(4.0, (speedMps - 12.0) * 0.4);
+  } else if (speedMps > 11.2) {
+    // High flat/rolling speeds: elongated 50+ km/h ribbons span longer wheel-to-wheel spacing
+    // without fracturing into false chase groups
+    const speedElong = getSpeedElongationFactor(speedMps, gradient);
+    const linearBoost = speedMps > 12.0 ? Math.min(4.0, (speedMps - 12.0) * 0.4) : 0;
+    const ribbonBoost = speedElong * (elongCfg.maxFlatSplitThresholdM - 8.5);
+    threshold += Math.max(linearBoost, ribbonBoost);
   }
-  return Math.min(16.0, Math.max(8.5, threshold));
+  return Math.min(elongCfg.maxFlatSplitThresholdM, Math.max(8.5, threshold));
 }
 
 export interface PelotonGroupLookup {
@@ -457,7 +466,8 @@ function populateGroupFrontSpeedScratch(riders: RiderState[], n: number): void {
 export function evalSingleRiderWake3D(
   gapM: number,
   dLatM: number,
-  crosswindSkew = 0
+  crosswindSkew = 0,
+  lateralWidthScale = 1
 ): number {
   if (!Number.isFinite(gapM) || !Number.isFinite(dLatM)) return 0;
   if (gapM <= 0 || gapM > REALISTIC_3D_MAX_GAP_M) return 0;
@@ -465,8 +475,11 @@ export function evalSingleRiderWake3D(
   const clampedGap = gapM < 0.05 ? 0.05 : gapM;
   const shiftedLat = dLatM + clampedGap * crosswindSkew;
   const absLat = shiftedLat < 0 ? -shiftedLat : shiftedLat;
+  const safeLatScale =
+    Number.isFinite(lateralWidthScale) && lateralWidthScale > 0.25 ? lateralWidthScale : 1;
   const wakeHalfWidthM =
-    REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * clampedGap;
+    (REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * clampedGap) *
+    safeLatScale;
   if (absLat > wakeHalfWidthM * 2.6) return 0;
 
   const rawLong =
@@ -548,13 +561,12 @@ export function computeRealistic3DDraft(
     const selfLane = draft3DLaneScratch[selfIdx];
     const selfSpeed = Number.isFinite(self.speed) ? self.speed : 0;
     const selfGrad = Number.isFinite(self.currentGradient) ? self.currentGradient : 0;
-    // On fast descents (>13.5 m/s or <-2% grade), aerodynamic wake cones stretch farther behind
-    // riders & packs so real-world 65-85 km/h descending groups hold wheels cleanly across 2-6m gaps.
-    // On flats & climbs (speed <= 13.5 m/s, grade >= -2%), wakeStretch is strictly 1.0.
-    const descentSpeedBoost = selfSpeed > 13.5 ? Math.min(0.28, (selfSpeed - 13.5) * 0.032) : 0;
-    const descentGradBoost = selfGrad < -0.02 ? Math.min(0.24, (-selfGrad - 0.02) * 4.0) : 0;
-    const wakeStretch = 1 + descentSpeedBoost + descentGradBoost;
-    const invWakeStretch = 1 / wakeStretch;
+    // Speed-collimated wake: tightens lateral wake cone & extends longitudinal reach at high pace
+    // so 50+ km/h pelotons strongly reward sitting inline on the wheel ahead (including inside sprint trains).
+    const wakeParams = getHighSpeedWakeParams(selfSpeed, selfGrad);
+    const wakeStretch = wakeParams.wakeStretch;
+    const invWakeStretch = wakeParams.invWakeStretch;
+    const wakeLatScale = wakeParams.lateralWidthScale;
     const maxFlankGapM = 5.5 * wakeStretch;
 
     let maxDirectWake = 0;
@@ -582,7 +594,8 @@ export function computeRealistic3DDraft(
       const directWake = evalSingleRiderWake3D(
         gapM * invWakeStretch,
         signedLatNoWind,
-        crosswindSkew
+        crosswindSkew,
+        wakeLatScale
       );
 
       if (directWake > 1e-5) {
@@ -615,13 +628,16 @@ export function computeRealistic3DDraft(
     const frontalDraft = 1 - airExposure;
     let rawTarget = frontalDraft;
 
-    // 2. Peloton pocket trapping when already shielded in front (>= 0.22)
+    // 2. Peloton pocket trapping when already shielded in front (>= 0.22),
+    //    tapered gently at high speed so inline wheel-following dominates over wide side-shelter
     if (frontalDraft >= 0.22) {
       const gateRaw = (frontalDraft - 0.22) / 0.16;
       const frontalGate = gateRaw < 0 ? 0 : gateRaw > 1 ? 1 : gateRaw;
       const minFlank = leftFlank < rightFlank ? leftFlank : rightFlank;
       rawTarget +=
-        frontalGate * (0.095 * leftFlank + 0.095 * rightFlank + 0.05 * minFlank);
+        frontalGate *
+        wakeParams.flankShelterScale *
+        (0.095 * leftFlank + 0.095 * rightFlank + 0.05 * minFlank);
     }
 
     // 2b. Smaller-framed riders tucked inside a pack's slipstream on fast descents experience
@@ -2214,8 +2230,17 @@ export function applyBlockedPowerGovernor(
         : blockedCfg.surgeSlipSustainSec;
       const isSlipCooldownActive =
         !isSprinting && !isAttacking && slipMeta.cooldownSec > 0;
+      // Only allow internal AI surge-and-slip seam barging during tense key moments
+      // (or attacks/sprints/chases); calm/non-tense AI movers route around the outside wind lane.
+      const aiInternalSlipBlocked =
+        !self.isPlayer &&
+        !isAttacking &&
+        !isSprinting &&
+        !isActivelyChasing &&
+        !isTenseInternalMoveUpAllowed(self.positioningUrgency ?? 0);
       const canBuildSurgeIntent =
         !isHumanAutoPassiveDraft &&
+        !aiInternalSlipBlocked &&
         !blockedByOwnFollowTarget &&
         !manualSideActive &&
         !isLockedTrainOrChaseFollower &&
@@ -6875,7 +6900,7 @@ export interface LeaderCruisingPositionEval {
 export function evaluateLeaderCruisingPosition(
   leader: RiderState,
   groupRiders: RiderState[],
-  racePhaseTension: number = leader.racePhaseTension ?? 0
+  positioningUrgency: number = leader.positioningUrgency ?? 0
 ): LeaderCruisingPositionEval {
   const cfg = PELOTON_POSITIONING_CONFIG.roleCruising;
   let packSize = 0;
@@ -6890,21 +6915,24 @@ export function evaluateLeaderCruisingPosition(
   }
 
   const rank = aheadCount + 1;
-  const clampedTension = Math.max(
+  const clampedUrgency = Math.max(
     0,
-    Math.min(1, Number.isFinite(racePhaseTension) ? racePhaseTension : 0)
+    Math.min(1, Number.isFinite(positioningUrgency) ? positioningUrgency : 0)
   );
+  const threshold = cfg.positioningActiveThreshold;
+  const isCalmSection = clampedUrgency < threshold;
+  const urgencyLerp = isCalmSection ? 0 : (clampedUrgency - threshold) / Math.max(1e-4, 1 - threshold);
   const roleRelax =
     leader.teamRole === 'secondary-leader' || leader.teamRole === 'third-leader'
       ? cfg.secondaryLeaderRankRelaxFrac
       : 0;
   const unhappyFrac =
-    cfg.earlyUnhappyRankFrac +
-    (cfg.tenseUnhappyRankFrac - cfg.earlyUnhappyRankFrac) * clampedTension +
+    cfg.calmAwakeUnhappyRankFrac +
+    (cfg.tenseUnhappyRankFrac - cfg.calmAwakeUnhappyRankFrac) * urgencyLerp +
     roleRelax;
   const satisfiedFrac =
-    cfg.earlySatisfiedRankFrac +
-    (cfg.tenseSatisfiedRankFrac - cfg.earlySatisfiedRankFrac) * clampedTension +
+    cfg.calmAwakeSatisfiedRankFrac +
+    (cfg.tenseSatisfiedRankFrac - cfg.calmAwakeSatisfiedRankFrac) * urgencyLerp +
     roleRelax;
 
   const unhappyRank = Math.max(
@@ -6931,7 +6959,7 @@ export function evaluateLeaderCruisingPosition(
     (leader.targetRole === 'draft' || leader.targetRole === undefined);
 
   let wantsMoveUp = Boolean(leader.cruisingMoveUpActive);
-  if (!eligibleToCruise || wPrimeRatio < 0.35) {
+  if (isCalmSection || !eligibleToCruise || wPrimeRatio < 0.35) {
     wantsMoveUp = false;
   } else if (wantsMoveUp) {
     if (rank <= satisfiedRank) {
@@ -7632,6 +7660,11 @@ export function calculateTacticalWattage(
         }
       }
 
+      const elongCfgDraft = PELOTON_POSITIONING_CONFIG.speedElongation;
+      const isLargeStretchedPack =
+        myGroupRiders.length >= elongCfgDraft.longitudinalStretchMinPackSize &&
+        !myGroupRiders.some((m) => m.raceMode === 'group-ride') &&
+        !isTenseInternalMoveUpAllowed(rider.positioningUrgency ?? 0);
       const stickingToProtectDom = Boolean(preferredProtectDom);
       const stickingToPullingDom = !stickingToProtectDom && Boolean(preferredPullingDom);
       const stickingToTeamWheel = stickingToProtectDom || stickingToPullingDom;
@@ -7639,7 +7672,7 @@ export function calculateTacticalWattage(
         preferredProtectDom ||
         preferredPullingDom ||
         firstSameCorridor ||
-        firstAdjacentClear ||
+        (isLargeStretchedPack && !rider.isMovingUp ? undefined : firstAdjacentClear) ||
         firstHealthy215 ||
         healthyAhead[0] ||
         (hasNonAttacking215 ? nonAttackingAhead[0] : undefined);
@@ -7731,24 +7764,55 @@ export function calculateTacticalWattage(
         criticalPower: rider.criticalPower || 300,
         wPrimeBal: rider.wPrimeBal ?? 15000,
         isBonked: !!rider.isBonked,
-        targetGapMeters: stickingToTeamWheel
-          ? BIKE_LENGTH + 0.45
-          : isWidePelotonDraft
-          ? BIKE_LENGTH + 0.85
-          : BIKE_LENGTH + 0.65,
+        targetGapMeters: (() => {
+          const baseGap = stickingToTeamWheel
+            ? BIKE_LENGTH + 0.45
+            : isWidePelotonDraft
+            ? BIKE_LENGTH + 0.85
+            : BIKE_LENGTH + 0.65;
+          const isInSprintTrain =
+            rider.sprintTrainStatus === 'FORMING_TRAIN' ||
+            rider.sprintTrainStatus === 'IN_TRAIN' ||
+            rider.sprintTrainStatus === 'LAUNCHING' ||
+            rider.sprintTrainStatus === 'WHEEL_SURFING';
+          if (stickingToTeamWheel || isInSprintTrain || rider.raceMode === 'group-ride') {
+            return baseGap;
+          }
+          const elongCfg = PELOTON_POSITIONING_CONFIG.speedElongation;
+          const elong = getSpeedElongationFactor(groupPaceMps, rider.currentGradient || 0);
+          if (elong <= 0) return baseGap;
+          let tailFrac = 0;
+          if (myGroupRiders.length >= 8) {
+            const packPos = rider.groupPosition ?? 0;
+            const rawTail = packPos / myGroupRiders.length;
+            if (rawTail > 0.45) {
+              tailFrac = Math.min(1, (rawTail - 0.45) / 0.55);
+            }
+          }
+          return baseGap + elong * (elongCfg.extraDraftGapMaxM + elongCfg.tailElasticGapMaxM * tailFrac);
+        })(),
       });
 
       const wheelIsAttacking =
         wheelToDraft.targetRole === 'attack' ||
         (wheelToDraft.power || 0) > wheelToDraft.criticalPower * 1.35;
       const isTrailingGroupPace = rider.speed < groupPaceMps - 0.30;
+      const isChasingMeaningfulBreak =
+        isLargeTeamPeloton &&
+        myGroupIdx > 0 &&
+        Boolean(
+          myGroup &&
+            groups[0] &&
+            (groups[0].riderIds.length >= 2 ||
+              groups[0].leadDistance - myGroup.leadDistance >= 60)
+        );
       const inPackDraftCap = wheelIsAttacking
         ? Math.round(rider.criticalPower * 1.32)
         : stickingToProtectDom
         ? Math.round(
             rider.criticalPower *
               (isTrailingGroupPace
-                ? isLargeTeamPeloton && myGroupIdx > 0
+                ? isChasingMeaningfulBreak
                   ? 1.14
                   : 1.08
                 : preferredProtectDom?.isMovingUp && gap > 2.6
@@ -7762,7 +7826,17 @@ export function calculateTacticalWattage(
           )
         : Math.round(
             rider.criticalPower *
-              (gap > 4.5 ? 1.26 : gap > 3.0 || isTrailingGroupPace ? 1.18 : isLargeTeamPeloton && myGroupIdx > 0 ? 1.16 : 0.98)
+              (gap > (isLargeStretchedPack ? 8.0 : 4.5)
+                ? 1.26
+                : gap > (isLargeStretchedPack ? 5.5 : 3.0) || isTrailingGroupPace
+                ? isLargeStretchedPack
+                  ? 1.08
+                  : 1.18
+                : isChasingMeaningfulBreak
+                ? 1.16
+                : isLargeStretchedPack
+                ? 0.96
+                : 0.98)
           );
       let regulatedDraftWatts =
         myGroup && myGroup.riderIds.length >= 2
@@ -7798,7 +7872,7 @@ export function calculateTacticalWattage(
         const leaderPosEval = evaluateLeaderCruisingPosition(
           rider,
           myGroupRiders,
-          rider.racePhaseTension ?? 0
+          rider.positioningUrgency ?? 0
         );
         const hasNoseShieldDom = Boolean(
           stickingToProtectDom && preferredProtectDom?.isHoldingLeaderNose
@@ -7819,9 +7893,14 @@ export function calculateTacticalWattage(
             accelTimeConstantSec: 2.8,
             maxAccelMps2: 0.40,
           });
-          const moveUpCapWatts = Math.round(
-            rider.criticalPower * roleCfg.leaderSoloMoveUpMaxCpRatio
+          const elongCfg = PELOTON_POSITIONING_CONFIG.speedElongation;
+          const moveUpCpRatio = getHighSpeedMoveUpCpRatio(
+            roleCfg.leaderSoloMoveUpMaxCpRatio,
+            groupPaceMps,
+            rider.positioningUrgency ?? 0,
+            elongCfg.leaderMoveUpHighSpeedMaxCpRatio
           );
+          const moveUpCapWatts = Math.round(rider.criticalPower * moveUpCpRatio);
           const boundedMoveUp = Math.min(moveUpCapWatts, Math.max(regulatedDraftWatts, moveUpWatts));
           if (boundedMoveUp > regulatedDraftWatts) {
             regulatedDraftWatts = boundedMoveUp;
@@ -7833,9 +7912,9 @@ export function calculateTacticalWattage(
         }
       } else if (!rider.isPlayer && isLeaderRole) {
         rider.cruisingMoveUpActive = false;
-        if (!stickingToProtectDom) {
-          rider.isMovingUp = false;
-        }
+        rider.isMovingUp = Boolean(
+          stickingToProtectDom && preferredProtectDom?.isMovingUp
+        );
       }
 
       if (
