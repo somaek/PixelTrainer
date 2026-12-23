@@ -108,6 +108,27 @@ const BUMPER_RELEASE_RATE_MPS = 0.55;
 const BUMPER_HOLD_SEC = 0.12;
 const CONTACT_HYSTERESIS_HOLD_SEC = 0.12;
 
+/**
+ * Race-aware wheel release for a rider directly ahead who switches to `isMovingUp`:
+ * - Calm / non-tense moments (`positioningUrgency < 0.60`): cruising followers release
+ *   non-protected, non-tethered riders so they stay tucked in and fill the vacated spot.
+ * - Tense key moments (`positioningUrgency >= 0.60`): keep holding the wheel to move up with them.
+ */
+function shouldReleaseMovingUpWheel(
+  st: PackRiderSpatialState,
+  leadSt: PackRiderSpatialState
+): boolean {
+  if (!leadSt.isMovingUp) return false;
+  if (isTenseInternalMoveUpAllowed(st.positioningUrgency)) return false;
+  if (st.isMovingUp || st.isInActiveSprintTrain || st.isActivelyChasing) return false;
+  if (leadSt.riderKey === st.protectTargetKey) return false;
+  if (leadSt.riderKey === st.tetheredTeammateId) return false;
+  if (st.teamKey !== '' && leadSt.teamKey === st.teamKey && leadSt.isHoldingLeaderNose) {
+    return false;
+  }
+  return true;
+}
+
 export interface PackPositioningDebugStats3D {
   pass3Overlaps: number;
   pass4bCorrections: number;
@@ -3357,6 +3378,7 @@ export class PackPositioning3D {
               prevSt.lastSeenFrame === this.frameCounter &&
               !prevSt.effectiveRotatingOff &&
               !prevSt.isBonked &&
+              !shouldReleaseMovingUpWheel(st, prevSt) &&
               !(prevSt.hasTrailingTrainTeammate && prevSt.teamKey !== st.teamKey)
             ) {
               const dLong = prevSt.visualDistM - st.visualDistM;
@@ -3373,7 +3395,13 @@ export class PackPositioning3D {
                   const inter = this.activeStates[this.sortedIndices[r2]]!;
                   const interLong = inter.visualDistM - st.visualDistM;
                   if (interLong >= dLong - 0.35) break;
-                  if (interLong < 0.40 || inter.effectiveRotatingOff) continue;
+                  if (
+                    interLong < 0.40 ||
+                    inter.effectiveRotatingOff ||
+                    shouldReleaseMovingUpWheel(st, inter)
+                  ) {
+                    continue;
+                  }
                   if (Math.abs(inter.laneM - prevSt.laneM) < 0.45) {
                     stolenByCloserWheel = true;
                     break;
@@ -3405,6 +3433,7 @@ export class PackPositioning3D {
               if (dLong > wdCfg.playerAutoSeekLongMaxM) break;
               if (dLong < wdCfg.playerAutoAcquireLongMinM) continue;
               if (other.effectiveRotatingOff || other.isBonked) continue;
+              if (shouldReleaseMovingUpWheel(st, other)) continue;
               if (other.hasTrailingTrainTeammate && other.teamKey !== st.teamKey) continue;
               if (other.speedMps < st.speedMps - 1.35) continue;
               const dLat = Math.abs(other.laneM - st.laneM);
@@ -3415,7 +3444,12 @@ export class PackPositioning3D {
                 const inter = this.activeStates[this.sortedIndices[r3]]!;
                 const interLong = inter.visualDistM - st.visualDistM;
                 if (interLong >= dLong - 0.35) break;
-                if (interLong >= 0.40 && !inter.effectiveRotatingOff && Math.abs(inter.laneM - other.laneM) < 0.45) {
+                if (
+                  interLong >= 0.40 &&
+                  !inter.effectiveRotatingOff &&
+                  !shouldReleaseMovingUpWheel(st, inter) &&
+                  Math.abs(inter.laneM - other.laneM) < 0.45
+                ) {
                   blockedByIntervening = true;
                   break;
                 }
@@ -3894,10 +3928,14 @@ export class PackPositioning3D {
         st.laneTargetCooldownSec = Math.max(0, st.laneTargetCooldownSec - dt);
 
         // Immediately drop any stale wheel/draft lock if that rider started rotating off
+        // or peeled out to move up during a calm/non-tense race moment.
         let prevLeaderRotatedOff = false;
         if (st.wheelLockLeaderId !== null) {
           const wlSt = this.stateMap.get(st.wheelLockLeaderId);
-          if (wlSt && wlSt.effectiveRotatingOff) {
+          if (
+            wlSt &&
+            (wlSt.effectiveRotatingOff || shouldReleaseMovingUpWheel(st, wlSt))
+          ) {
             prevLeaderRotatedOff = true;
             st.wheelLockLeaderId = null;
             st.isWheelLocked = false;
@@ -3905,13 +3943,21 @@ export class PackPositioning3D {
         }
         if (st.draftLeaderId !== null) {
           const prevLead = this.stateMap.get(st.draftLeaderId);
+          const releaseForCalmMoveUp =
+            Boolean(prevLead) && shouldReleaseMovingUpWheel(st, prevLead!);
           if (
             !prevLead ||
             prevLead.lastSeenFrame !== this.frameCounter ||
             prevLead.effectiveRotatingOff ||
+            releaseForCalmMoveUp ||
             (prevLead.hasTrailingTrainTeammate && prevLead.teamKey !== st.teamKey)
           ) {
-            if (prevLead && (prevLead.effectiveRotatingOff || prevLead.hasTrailingTrainTeammate)) {
+            if (
+              prevLead &&
+              (prevLead.effectiveRotatingOff ||
+                releaseForCalmMoveUp ||
+                prevLead.hasTrailingTrainTeammate)
+            ) {
               prevLeaderRotatedOff = true;
             }
             st.draftLeaderId = null;
@@ -4457,7 +4503,9 @@ export class PackPositioning3D {
             if (
               (up.hasTrailingTrainTeammate && up.teamKey !== st.teamKey) ||
               (up.hasTrailingChasePacelineMate && !st.isInActiveChasePaceline) ||
-              (up.hasTrailingTetheredPlayer && !st.isPlayer)
+              (up.hasTrailingTetheredPlayer && !st.isPlayer) ||
+              (shouldReleaseMovingUpWheel(st, up) &&
+                (up.laneM < envMin - 0.10 || up.laneM > envMax + 0.10))
             ) {
               continue;
             }

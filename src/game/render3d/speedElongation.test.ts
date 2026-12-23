@@ -1042,3 +1042,126 @@ test('Speed Elongation 9: Early 150km rolling +4.0% grade with 1 lone rider 2s a
     `Lone rider 2s ahead must NOT boost Group 2 in-pack cap above 0.98x CP (got ${draftRes.calculatedWatts}W on ${midCruiser.criticalPower}W CP)`
   );
 });
+
+test('Speed Elongation 10: Race-aware wheel follow releases moving-up riders during calm stretches and holds them during tense key moments', () => {
+  const calmCourse = makeFlat40kmCourse();
+  const tenseCourse: CourseRoute = {
+    ...calmCourse,
+    id: 'tense-finale-course',
+    banners: [{ id: 'sp-tense', type: 'sprint', name: 'Final Sprint', distanceKm: 6.2 }],
+  };
+  const dt = 1 / 30;
+  const speed = 11.4;
+
+  const runScenario = (isPlayer: boolean, useTenseCourse: boolean) => {
+    const course = useTenseCourse ? tenseCourse : calmCourse;
+    const spline = new CourseSpline3D(course);
+    const solver = new PackPositioning3D();
+    const pack = buildPeloton(6000, speed, 24, 3);
+    const startDist = 5976.5;
+    const colCenterLane = 2.07;
+    const aheadAnchor = makeRider({
+      id: 'anchor-col',
+      bib: 90,
+      team: 'Anchor Team',
+      distance: startDist + 4.8,
+      speed,
+      lane3dM: colCenterLane,
+      targetRole: 'draft',
+    });
+    const departing = makeRider({
+      id: 'depart-col',
+      bib: 91,
+      team: 'Rival Team',
+      distance: startDist + 2.4,
+      speed,
+      lane3dM: colCenterLane,
+      targetRole: 'draft',
+      isMovingUp: false,
+    });
+    const follower = makeRider({
+      id: 'follow-col',
+      bib: 92,
+      team: 'My Team',
+      isPlayer,
+      distance: startDist,
+      speed,
+      lane3dM: colCenterLane,
+      targetRole: isPlayer ? 'auto' : 'draft',
+    });
+    pack.push(aheadAnchor, departing, follower);
+
+    const bannerDists = useTenseCourse ? [6200] : undefined;
+
+    // Warm up so follower locks squarely onto `departing`
+    for (let f = 0; f < 15; f++) {
+      for (const r of pack) r.distance += speed * dt;
+      solver.update(pack, spline, dt, spline.totalDistanceM, false, bannerDists, null, null, null, 0, course);
+    }
+    const lockedBefore = isPlayer
+      ? solver.getRiderSpatialState(follower.id)!.playerAutoWheelId
+      : solver.getRiderSpatialState(follower.id)!.draftLeaderId;
+    assert.equal(lockedBefore, departing.id, 'Follower should initially be locked onto departing rider');
+
+    // Departing rider starts moving up and peels left into the open wind channel
+    departing.isMovingUp = true;
+    departing.power = 390;
+    departing.targetPower = 390;
+    departing.speed = speed + 0.35;
+    for (let f = 0; f < 35; f++) {
+      for (const r of pack) {
+        r.distance += (r.id === departing.id ? speed + 0.12 : speed) * dt;
+      }
+      solver.update(pack, spline, dt, spline.totalDistanceM, false, bannerDists, null, null, null, 0, course);
+    }
+    const st = solver.getRiderSpatialState(follower.id)!;
+    return {
+      departingId: departing.id,
+      departingLane: solver.getPlacement(departing.id)!.laneM,
+      followerLane: solver.getPlacement(follower.id)!.laneM,
+      autoWheelId: st.playerAutoWheelId,
+      draftLeaderId: st.draftLeaderId,
+      urgency: st.positioningUrgency,
+    };
+  };
+
+  // Calm: both Auto player & AI cruiser release departing rider and stay tucked in
+  const calmPlayer = runScenario(true, false);
+  assert.equal(calmPlayer.urgency, 0);
+  assert.notEqual(
+    calmPlayer.autoWheelId,
+    calmPlayer.departingId,
+    'Calm Auto player must release non-teammate rider who starts moving up'
+  );
+  assert.ok(
+    calmPlayer.followerLane >= calmPlayer.departingLane,
+    `Calm Auto player should stay tucked in inward instead of drifting left after departing rider (follower=${calmPlayer.followerLane.toFixed(2)}m, departing=${calmPlayer.departingLane.toFixed(2)}m)`
+  );
+
+  const calmAi = runScenario(false, false);
+  assert.notEqual(
+    calmAi.draftLeaderId,
+    calmAi.departingId,
+    'Calm AI cruiser must release non-teammate rider who starts moving up'
+  );
+  assert.ok(
+    calmAi.followerLane >= calmAi.departingLane,
+    `Calm AI cruiser should stay tucked in inward instead of drifting left after departing rider (follower=${calmAi.followerLane.toFixed(2)}m, departing=${calmAi.departingLane.toFixed(2)}m)`
+  );
+
+  // Tense (200m before sprint banner -> urgency >= 0.60): both hold onto the moving-up wheel!
+  const tensePlayer = runScenario(true, true);
+  assert.ok(tensePlayer.urgency >= 0.60, `Expected tense urgency >= 0.60 (got ${tensePlayer.urgency.toFixed(2)})`);
+  assert.equal(
+    tensePlayer.autoWheelId,
+    tensePlayer.departingId,
+    'Tense Auto player should hold onto the moving-up wheel ahead'
+  );
+
+  const tenseAi = runScenario(false, true);
+  assert.equal(
+    tenseAi.draftLeaderId,
+    tenseAi.departingId,
+    'Tense AI cruiser should hold onto the moving-up wheel ahead'
+  );
+});
