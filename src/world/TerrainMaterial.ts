@@ -22,7 +22,7 @@
 import * as THREE from 'three';
 import type { BiomePalette } from './BiomeAtlas.ts';
 
-export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v5';
+export const TERRAIN_MATERIAL_CACHE_KEY = 'world-engine-v2-terrain-splat-v6';
 
 /**
  * Shared uniform block updated once per route/weather/frame and bound across all
@@ -194,12 +194,15 @@ vec4 sampleTriplanarRock(vec3 worldPos, vec3 worldN, float scale) {
 }
 
 // Ben Golus Whiteout triplanar normal blend in world space (zero UV stretching on vertical cuts)
-vec3 sampleTriplanarRockWorldNormal(vec3 worldPos, vec3 worldN, float scale) {
+vec3 sampleTriplanarRockWorldNormal(vec3 worldPos, vec3 worldN, float scale, float strength) {
   vec3 blend = pow(abs(worldN), vec3(4.0));
   blend /= max(blend.x + blend.y + blend.z, 0.0001);
   vec3 tnX = texture(uBiomeNormalAtlas, vec3(worldPos.zy * scale, 4.0)).xyz * 2.0 - 1.0;
   vec3 tnY = texture(uBiomeNormalAtlas, vec3(worldPos.xz * scale, 4.0)).xyz * 2.0 - 1.0;
   vec3 tnZ = texture(uBiomeNormalAtlas, vec3(worldPos.xy * scale, 4.0)).xyz * 2.0 - 1.0;
+  tnX.xy *= strength;
+  tnY.xy *= strength;
+  tnZ.xy *= strength;
   tnX = vec3(tnX.xy + worldN.zy, abs(tnX.z) * worldN.x);
   tnY = vec3(tnY.xy + worldN.xz, abs(tnY.z) * worldN.y);
   tnZ = vec3(tnZ.xy + worldN.xy, abs(tnZ.z) * worldN.z);
@@ -236,7 +239,11 @@ float v2VergeN1 = v2ValueNoise(vV2WorldPos.xz * 0.714 + vec2(3.7, 11.3)) - 0.5;
 float v2VergeN2 = v2ValueNoise(vV2WorldPos.xz * 4.0 + vec2(19.1, 5.9)) - 0.5;
 float v2VergeNoise = v2VergeN1 * 0.65 + v2VergeN2 * 0.35;
 float v2WarpedRoad = clamp(v2RoadMask + v2VergeNoise * 0.22, 0.0, 1.0);
-float v2SlopeRockMask = smoothstep(0.28, 0.52, 1.0 - v2WorldN.y);
+// Cheap 2-octave world-XZ noise (~0.012 and ~0.045 freq, centered in -0.12..+0.12) breaks cliff edges sharply
+float v2CliffN1 = v2ValueNoise(vV2WorldPos.xz * 0.012 + vec2(7.3, 19.1)) - 0.5;
+float v2CliffN2 = v2ValueNoise(vV2WorldPos.xz * 0.045 + vec2(23.7, 3.9)) - 0.5;
+float v2CliffNoise = clamp((v2CliffN1 * 0.68 + v2CliffN2 * 0.32) * 0.24, -0.12, 0.12);
+float v2SlopeRockMask = smoothstep(0.24, 0.37, (1.0 - v2WorldN.y) + v2CliffNoise);
 {
   vec3 worldN = v2WorldN;
   vec2 worldXZ = vV2WorldPos.xz;
@@ -542,13 +549,19 @@ const TERRAIN_FRAG_NORMAL_MAPS = /* glsl */ `
     }
   }
 
-  // 2) Triplanar Whiteout cliff rock normals on sloped mountain faces (>0.15, fading 3km->12km)
-  float slopeDetailMask = smoothstep(0.15, 0.42, 1.0 - geomWorldN.y);
+  // 2) Triplanar Whiteout cliff rock normals on sloped mountain faces (~1.25x strength on slopeRock > 0.2)
+  float slopeDetailMask = smoothstep(0.15, 0.42, (1.0 - geomWorldN.y) + v2CliffNoise * 0.5);
   float rockNormFade = (1.0 - smoothstep(3000.0, 12000.0, v2CamDist)) * (1.0 - smoothstep(0.02, 0.12, v2WaterMask));
   if (slopeDetailMask > 0.02 && v2CamDist < 12000.0 && rockNormFade > 0.004) {
-    float triWeight = mix(v2SlopeRockMask, slopeDetailMask * 0.52, smoothstep(320.0, 900.0, v2CamDist));
+    float triWeight = mix(v2SlopeRockMask, slopeDetailMask * 0.60, smoothstep(320.0, 900.0, v2CamDist));
     if (triWeight > 0.01) {
-      vec3 rockWorldN = sampleTriplanarRockWorldNormal(vV2WorldPos, geomWorldN, v2CamDist < 900.0 ? 0.048 : 0.016);
+      float cliffNormalStrength = mix(1.0, 1.25, smoothstep(0.15, 0.30, v2SlopeRockMask));
+      vec3 rockWorldN = sampleTriplanarRockWorldNormal(
+        vV2WorldPos,
+        geomWorldN,
+        v2CamDist < 900.0 ? 0.048 : 0.016,
+        cliffNormalStrength
+      );
       perturbedWorldN = normalize(mix(perturbedWorldN, rockWorldN, triWeight * rockNormFade));
     }
   }

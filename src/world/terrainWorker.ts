@@ -32,6 +32,7 @@ import {
   classifyDarkConiferCanopy,
   classifyOpenMapTilesSplat,
   classifyOsmTransportationRoad,
+  computeCorridorDatumOffsetAtXZ,
   decodeTerrariumRgb,
   mergeOsmRoadsIntoControlRgba,
   packSplatAndWaterMasks,
@@ -1325,7 +1326,13 @@ async function handleBuildChunk(request: ChunkRequest): Promise<void> {
       const top = h00 + (h10 - h00) * fx;
       const bot = h01 + (h11 - h01) * fx;
       const elevM = top + (bot - top) * fy;
-      return elevM + (request.demDatumOffsetM ?? 0) - request.baseElevationM;
+      const datumOffset = computeCorridorDatumOffsetAtXZ(
+        worldX,
+        worldZ,
+        request.roadSegments,
+        request.demDatumOffsetM ?? 0
+      );
+      return elevM + datumOffset - request.baseElevationM;
     },
   };
 

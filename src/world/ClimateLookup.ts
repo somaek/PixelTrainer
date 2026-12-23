@@ -22,12 +22,26 @@ export const CLIMATE_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 export type ClimateSource = 'open-meteo' | 'cache' | 'fallback';
 
+export const ROCK_TINT_MEDITERRANEAN_HEX = '#d8d4c8';
+export const ROCK_TINT_ALPINE_HEX = '#7d838a';
+export const ROCK_TINT_TEMPERATE_HEX = '#a39c90';
+
+export interface RockTintSpec {
+  hex: string;
+  /** Linear-space RGB matching `new THREE.Color(hex)`. */
+  r: number;
+  g: number;
+  b: number;
+}
+
 export interface ClimateSummary {
   annualPrecipMm: number;
   meanTempC: number;
   martonne: number;
   /** Normalized aridity in `[0, 1]` (`0` = humid coastal/conifer, `1` = arid/desert). */
   aridity: number;
+  /** Regional cliff rock tint hex matching local geology (`#d8d4c8`, `#7d838a`, `#a39c90`). */
+  rockTint: string;
   latBucket: number;
   lonBucket: number;
   source: ClimateSource;
@@ -48,6 +62,43 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
+}
+
+function srgbByteToLinear(byteVal: number): number {
+  const c = clamp(byteVal / 255, 0, 1);
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function hexToLinearRgb(hex: string): RockTintSpec {
+  const clean = hex.replace('#', '');
+  const r = srgbByteToLinear(parseInt(clean.slice(0, 2), 16));
+  const g = srgbByteToLinear(parseInt(clean.slice(2, 4), 16));
+  const b = srgbByteToLinear(parseInt(clean.slice(4, 6), 16));
+  return { hex, r, g, b };
+}
+
+/**
+ * Derives regional cliff rock geology tint from climate temperature, aridity, and latitude:
+ *  - Warm Mediterranean / Southern Europe (`meanTempC >= 13.0 && aridity >= 0.35`): `#d8d4c8` pale limestone
+ *  - Humid / Alpine / Arctic (`meanTempC < 10.0 || abs(lat) >= 50`): `#7d838a` weathered granite/slate
+ *  - Default temperate / US West: `#a39c90` warm grey-tan sandstone/granite
+ */
+export function deriveRegionalRockTint(params: {
+  meanTempC: number;
+  aridity: number;
+  lat: number;
+}): RockTintSpec {
+  const meanTempC = Number.isFinite(params.meanTempC) ? params.meanTempC : 12.0;
+  const aridity = clamp(Number.isFinite(params.aridity) ? params.aridity : 0.30, 0, 1);
+  const absLat = Math.abs(Number.isFinite(params.lat) ? params.lat : 46);
+
+  if (meanTempC >= 13.0 && aridity >= 0.35) {
+    return hexToLinearRgb(ROCK_TINT_MEDITERRANEAN_HEX);
+  }
+  if (meanTempC < 10.0 || absLat >= 50.0) {
+    return hexToLinearRgb(ROCK_TINT_ALPINE_HEX);
+  }
+  return hexToLinearRgb(ROCK_TINT_TEMPERATE_HEX);
 }
 
 function formatUtcDateIso(date: Date): string {
@@ -126,11 +177,20 @@ export function computeDeMartonneClimate(
   const martonne = annualPrecipMm / Math.max(meanTempC + 10.0, 1.0);
   const aridity = clamp(1.0 - (martonne - 8.0) / 47.0, 0.0, 1.0);
 
+  const roundedTempC = Math.round(meanTempC * 10) / 10;
+  const roundedAridity = Math.round(aridity * 1000) / 1000;
+  const rockTint = deriveRegionalRockTint({
+    meanTempC: roundedTempC,
+    aridity: roundedAridity,
+    lat,
+  }).hex;
+
   return {
     annualPrecipMm: Math.round(annualPrecipMm),
-    meanTempC: Math.round(meanTempC * 10) / 10,
+    meanTempC: roundedTempC,
     martonne: Math.round(martonne * 10) / 10,
-    aridity: Math.round(aridity * 1000) / 1000,
+    aridity: roundedAridity,
+    rockTint,
     latBucket: roundToQuarterDegree(lat),
     lonBucket: roundToQuarterDegree(lon),
     source,
@@ -298,11 +358,20 @@ export function buildFallbackClimateSummary(
   const martonne = annualPrecipMm / Math.max(meanTempC + 10.0, 1.0);
   const aridity = clamp(1.0 - (martonne - 8.0) / 47.0, 0.0, 1.0);
 
+  const roundedTempC = Math.round(meanTempC * 10) / 10;
+  const roundedAridity = Math.round(aridity * 1000) / 1000;
+  const rockTint = deriveRegionalRockTint({
+    meanTempC: roundedTempC,
+    aridity: roundedAridity,
+    lat,
+  }).hex;
+
   return {
     annualPrecipMm: Math.round(annualPrecipMm),
-    meanTempC: Math.round(meanTempC * 10) / 10,
+    meanTempC: roundedTempC,
     martonne: Math.round(martonne * 10) / 10,
-    aridity: Math.round(aridity * 1000) / 1000,
+    aridity: roundedAridity,
+    rockTint,
     latBucket: roundToQuarterDegree(lat),
     lonBucket: roundToQuarterDegree(lon),
     source: 'fallback',
@@ -366,7 +435,15 @@ export async function fetchRouteClimateSummary(
           Number.isFinite(parsed.aridity) &&
           now - parsed.fetchedAtMs < CLIMATE_CACHE_TTL_MS
         ) {
-          const hit: ClimateSummary = { ...parsed, source: 'cache' };
+          const rockTint =
+            typeof parsed.rockTint === 'string' && /^#[0-9a-fA-F]{6}$/.test(parsed.rockTint)
+              ? parsed.rockTint
+              : deriveRegionalRockTint({
+                  meanTempC: parsed.meanTempC,
+                  aridity: parsed.aridity,
+                  lat: midLat,
+                }).hex;
+          const hit: ClimateSummary = { ...parsed, rockTint, source: 'cache' };
           memoryClimateCache.set(key, hit);
           return hit;
         }

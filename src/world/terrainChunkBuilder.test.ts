@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import {
   buildTerrainChunkPayload,
   classifyOpenMapTilesSplat,
+  computeCorridorDatumOffsetAtXZ,
+  computeSmoothedCorridorDatumProfile,
   decodeFloat16,
   decodeTerrariumRgb,
   encodeFloat16,
@@ -159,7 +161,8 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
   assert.ok(Math.abs(yFar - 20) < 1e-4, `expected raw DEM 20m far from road, got ${yFar}`);
   assert.ok(Math.abs(yUnderBridge - 20) < 1e-4, `bridge must not carve terrain, got ${yUnderBridge}`);
 
-  // Verify deep valley (>=4.5m drop) stays completely untouched (never raised into a vertical spike)
+  // Verify 8m drop below road builds natural angle-of-repose embankment (fillWidth = 8*2.1+10 = 26.8m)
+  // filling cleanly under roadbed to 9.90m and tapering back to raw DEM 2m beyond halfWidth + 1.4 + 26.8 = 31.95m
   const valleyPayload = buildTerrainChunkPayload({
     request: req,
     elevationSampler: { sampleLocalY: () => 2 }, // 8m below roadY=10
@@ -168,10 +171,21 @@ test('road carving applies one-way cell-aware ceiling clamp (-0.35m), 28m uphill
     controlRgba,
     stats: makeEmptyStats(),
   });
-  const yValleyRoadCenter = valleyPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64
-  const yValleyShelf = valleyPayload.positions[(midRow * gridW + 18) * 3 + 1]; // x=72
-  assert.ok(Math.abs(yValleyRoadCenter - 2) < 1e-4, `deep ravine (>=4.5m) must stay untouched at 2m, got ${yValleyRoadCenter}`);
-  assert.ok(Math.abs(yValleyShelf - 2) < 1e-4, `downhill valley must stay untouched at 2m, got ${yValleyShelf}`);
+  const yValleyRoadCenter = valleyPayload.positions[(midRow * gridW + 16) * 3 + 1]; // x=64 (d=0 <= 5.15)
+  const yValleyTaper = valleyPayload.positions[(midRow * gridW + 20) * 3 + 1]; // x=80 (d=16 in 5.15..31.95)
+  const yValleyOutside = valleyPayload.positions[(midRow * gridW + 25) * 3 + 1]; // x=100 (d=36 > 31.95)
+  assert.ok(
+    Math.abs(yValleyRoadCenter - 9.90) < 1e-4,
+    `roadbed embankment fill must raise center to 9.90m, got ${yValleyRoadCenter}`
+  );
+  assert.ok(
+    yValleyTaper > 2.2 && yValleyTaper < 9.8,
+    `angle-of-repose embankment taper at +16m should sit smoothly between 2m and 9.90m, got ${yValleyTaper}`
+  );
+  assert.ok(
+    Math.abs(yValleyOutside - 2) < 1e-4,
+    `outside embankment fillWidth (d=36m > 31.95m) must return to raw DEM 2m, got ${yValleyOutside}`
+  );
 
   // Verify retaining-wall side skips 24m uphill blend outside shelf (heading South +Z, right=-X, left=+X)
   const wallSeg: RoadSegment2D = {
@@ -538,5 +552,175 @@ test('constant -6.6% descent seats terrain tightly at roadY - 0.10m with zero gr
   assert.ok(
     Math.abs(yCenter - expectedY) < 1e-4,
     `expected constant -6.6% descent seated tightly at roadY-0.10m (${expectedY.toFixed(3)}), got ${yCenter.toFixed(3)}`
+  );
+});
+
+test('corridor datum smoothing clamps >35m outliers, smooths 1,200m drift, and matches seamlessly across LOD borders', () => {
+  // 54 samples across a 14.7km climb with slow barometer drift (-4m -> +12m) + a 65m bridge/tunnel outlier spike
+  const samples = Array.from({ length: 54 }, (_, i) => {
+    const distM = (14700 * i) / 53;
+    const baseDrift = -4 + (16 * i) / 53;
+    const isOutlier = i === 22;
+    return {
+      distM,
+      rawResidualM: isOutlier ? baseDrift + 65 : baseDrift,
+    };
+  });
+
+  const profile = computeSmoothedCorridorDatumProfile(samples);
+  assert.ok(profile.rawMaxAbsM > 65);
+  assert.ok(
+    profile.smoothedMaxAbsM < 18,
+    `1,200m Gaussian window + 35m outlier clamp must suppress 65m bridge spike (got ${profile.smoothedMaxAbsM.toFixed(2)}m)`
+  );
+  // Check outlier point specifically was pulled back down near local corridor median (~+2.5m)
+  assert.ok(profile.points[22].clampedResidualM <= profile.globalMedianOffset + 35.0 + 1e-6);
+  assert.ok(profile.points[22].smoothedOffsetM < 15.0);
+
+  // Verify continuous XZ interpolation matches 1:1 on shared LOD chunk boundary (x = 512)
+  const segs: RoadSegment2D[] = [
+    {
+      x0: 500,
+      z0: 0,
+      y0: 100,
+      x1: 500,
+      z1: 512,
+      y1: 120,
+      halfWidth: 3.75,
+      isBridgeOrTunnel: false,
+      localDatumOffset: 11.4,
+    },
+  ];
+  const offAtBorderNear = computeCorridorDatumOffsetAtXZ(512, 256, segs, 2.0); // dist=12m <= 150m -> exact 11.4m
+  const offAtBorderMid = computeCorridorDatumOffsetAtXZ(750, 256, segs, 2.0); // dist=250m in 150..700m
+  const offAtBorderFar = computeCorridorDatumOffsetAtXZ(1250, 256, segs, 2.0); // dist=750m >= 700m -> 2.0m
+  assert.ok(Math.abs(offAtBorderNear - 11.4) < 1e-5);
+  assert.ok(offAtBorderMid > 2.0 && offAtBorderMid < 11.4);
+  assert.ok(Math.abs(offAtBorderFar - 2.0) < 1e-5);
+});
+
+test('steep 12m road-above-DEM fill on 35-deg mountainside raises smooth embankment without burying lower switchback 35m away', () => {
+  const halfWidth = 3.75;
+  const tan35 = Math.tan((35 * Math.PI) / 180);
+  // Lower switchback at x = 160 (roadY = 60m); Upper switchback 35m away at x = 195 (roadY = 72m, 12m above local 60m gully)
+  const lowerX = 160;
+  const upperX = 195;
+  const lowerY = 60;
+  const upperY = 72;
+
+  const roadSegments: RoadSegment2D[] = [];
+  for (let z = 0; z < 512; z += 16) {
+    roadSegments.push({
+      x0: lowerX,
+      z0: z,
+      y0: lowerY,
+      x1: lowerX,
+      z1: z + 16,
+      y1: lowerY,
+      halfWidth,
+      isBridgeOrTunnel: false,
+    });
+    roadSegments.push({
+      x0: upperX,
+      z0: z,
+      y0: upperY,
+      x1: upperX,
+      z1: z + 16,
+      y1: upperY,
+      halfWidth,
+      isBridgeOrTunnel: false,
+    });
+  }
+
+  // 35-degree mountainside dropping below lowerX and rising above upperX, with flat 60m bench across 160..195 (gap = 12m under upperX)
+  const demAtXZ = (wx: number) => {
+    if (wx > upperX) return 60 + (wx - upperX) * tan35;
+    if (wx < lowerX) return 60 - (lowerX - wx) * tan35;
+    return 60;
+  };
+
+  const splatRgba = new Uint8Array(SPLAT_TEXTURE_SIZE * SPLAT_TEXTURE_SIZE * 4);
+  const controlRgba = new Uint8Array(CONTROL_TEXTURE_SIZE * CONTROL_TEXTURE_SIZE * 4);
+  packSplatAndWaterMasks(null, null, splatRgba, controlRgba, CONTROL_TEXTURE_SIZE);
+
+  const sampleAtX = (payload: ReturnType<typeof buildTerrainChunkPayload>, segments: number, sizeM: number, minX: number, wx: number) => {
+    const dim = segments + 1;
+    const gx = Math.round(((wx - minX) / sizeM) * segments);
+    const gz = Math.round(segments * 0.5);
+    return payload.positions[(gz * dim + gx) * 3 + 1];
+  };
+
+  // LOD 0: 512m @ 64 segments (cellM = 8m)
+  const lod0Payload = buildTerrainChunkPayload({
+    request: {
+      requestId: 301,
+      chunkKey: 'alpe-switchback-lod0',
+      lod: 0,
+      minX: 0,
+      minZ: 0,
+      sizeM: 512,
+      segments: 64,
+      originLat: 45.09,
+      originLon: 6.06,
+      baseElevationM: 0,
+      roadSegments,
+    },
+    elevationSampler: { sampleLocalY: (wx) => demAtXZ(wx) },
+    splatRgba,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
+    stats: makeEmptyStats(),
+  });
+
+  // Upper switchback roadbed (x = 192, dist = 3m <= 3.75 + 1.4 = 5.15m) sits cleanly at upperY - 0.10 = 71.90m (never floating!)
+  const yUpperRoad = sampleAtX(lod0Payload, 64, 512, 0, 192);
+  // Slope mid-embankment between switchbacks (x = 184, 11m outside upperX, still closer to upperX=195 than lowerX=160)
+  const yUpperSlope = sampleAtX(lod0Payload, 64, 512, 0, 184);
+  // Lower switchback centerline (x = 160) MUST stay <= lowerY - 0.10 = 59.90m (never buried by upper fill!)
+  const yLowerRoad = sampleAtX(lod0Payload, 64, 512, 0, 160);
+
+  assert.ok(
+    Math.abs(yUpperRoad - (upperY - 0.10)) < 0.05,
+    `upper 12m-above-DEM roadbed must be raised cleanly to ${(upperY - 0.10).toFixed(2)}m, got ${yUpperRoad.toFixed(2)}m`
+  );
+  assert.ok(
+    yUpperSlope > 62.0 && yUpperSlope < 71.5,
+    `upper embankment slope should taper smoothly below upper road without step cliffs, got ${yUpperSlope.toFixed(2)}m`
+  );
+  assert.ok(
+    yLowerRoad <= lowerY - 0.10 + 1e-4,
+    `lower switchback 35m away must never be buried above ${(lowerY - 0.10).toFixed(2)}m, got ${yLowerRoad.toFixed(2)}m`
+  );
+
+  // LOD 1: 1024m @ 32 segments (cellM = 32m) -> verify lower switchback also never buried & no road pokethrough
+  const lod1Payload = buildTerrainChunkPayload({
+    request: {
+      requestId: 302,
+      chunkKey: 'alpe-switchback-lod1',
+      lod: 1,
+      minX: 0,
+      minZ: 0,
+      sizeM: 1024,
+      segments: 32,
+      originLat: 45.09,
+      originLon: 6.06,
+      baseElevationM: 0,
+      roadSegments,
+    },
+    elevationSampler: { sampleLocalY: (wx) => demAtXZ(wx) },
+    splatRgba,
+    controlSize: CONTROL_TEXTURE_SIZE,
+    controlRgba,
+    stats: makeEmptyStats(),
+  });
+  const yLowerLod1 = sampleAtX(lod1Payload, 32, 1024, 0, 160);
+  const yUpperLod1 = sampleAtX(lod1Payload, 32, 1024, 0, 192);
+  assert.ok(
+    yLowerLod1 <= lowerY - 0.10 + 1e-4,
+    `LOD 1 lower switchback must stay <= ${(lowerY - 0.10).toFixed(2)}m, got ${yLowerLod1.toFixed(2)}m`
+  );
+  assert.ok(
+    yUpperLod1 <= upperY - 0.10 + 1e-4,
+    `LOD 1 upper switchback must never poke through roadbed, got ${yUpperLod1.toFixed(2)}m`
   );
 });

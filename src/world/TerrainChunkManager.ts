@@ -46,7 +46,14 @@ import {
 } from './ClimateLookup.ts';
 import { getCosRefLat, latLonToTileXY, localXZToLatLon } from './geoProjection.ts';
 import { extractRoadSegmentsFromSpline } from './roadSegmentExtractor.ts';
-import { decodeFloat16 } from './terrainChunkBuilder.ts';
+import {
+  computeCorridorDatumOffsetAtXZ,
+  computeSmoothedCorridorDatumProfile,
+  decodeFloat16,
+  sampleCorridorDatumAtDistance,
+  type CorridorDatumProfile,
+  type CorridorDatumSample,
+} from './terrainChunkBuilder.ts';
 import {
   applyPaletteToTerrainUniforms,
   createTerrainChunkMaterial,
@@ -378,7 +385,7 @@ export interface TerrainChunkManagerOptions {
   onClimateResolved?: (summary: ClimateSummary) => void;
 }
 
-const DEM_CALIBRATION_SAMPLE_COUNT = 28;
+const DEM_CALIBRATION_SAMPLE_COUNT = 54;
 const DEM_CALIBRATION_TIMEOUT_MS = 3500;
 const DEM_CALIBRATION_MAX_ABS_OFFSET_M = 500;
 
@@ -462,6 +469,7 @@ export class TerrainChunkManager {
   private cosRefLat = 1;
   private baseElevationM = 0;
   private demDatumOffsetM = 0;
+  private corridorDatumProfile: CorridorDatumProfile | null = null;
   private demDatumCalibrated = false;
   private calibratingDem = false;
   private demCalibrationTimer: ReturnType<typeof setTimeout> | null = null;
@@ -587,6 +595,10 @@ export class TerrainChunkManager {
     return this.demDatumOffsetM;
   }
 
+  public getCorridorDatumProfile(): CorridorDatumProfile | null {
+    return this.corridorDatumProfile;
+  }
+
   public isDemDatumCalibrated(): boolean {
     return this.demDatumCalibrated;
   }
@@ -611,7 +623,13 @@ export class TerrainChunkManager {
         this.calibrationDemZoom
       );
       if (rawElevM !== null) {
-        return rawElevM + this.demDatumOffsetM - this.baseElevationM;
+        const datumOffset = computeCorridorDatumOffsetAtXZ(
+          worldX,
+          worldZ,
+          this.allRoadSegments,
+          this.demDatumOffsetM
+        );
+        return rawElevM + datumOffset - this.baseElevationM;
       }
     }
     return this.sampleLoadedHeight(worldX, worldZ);
@@ -664,7 +682,7 @@ export class TerrainChunkManager {
     try {
       const frame = createRoadFrame3D();
       const cosRefLat = getCosRefLat(spline.meanLat);
-      const points: Array<{ lat: number; lon: number; roadAbsElevM: number }> = [];
+      const points: Array<{ distM: number; lat: number; lon: number; roadAbsElevM: number }> = [];
       const spanM = Math.max(0, spline.totalDistanceM);
 
       for (let i = 0; i < DEM_CALIBRATION_SAMPLE_COUNT; i++) {
@@ -681,6 +699,7 @@ export class TerrainChunkManager {
           cosRefLat
         );
         points.push({
+          distM,
           lat: geo.lat,
           lon: geo.lon,
           roadAbsElevM: spline.baseElevationM + frame.position.y,
@@ -729,23 +748,40 @@ export class TerrainChunkManager {
         return;
       }
 
-      const diffs: number[] = [];
+      const corridorSamples: CorridorDatumSample[] = [];
       for (let i = 0; i < points.length; i++) {
         const pt = points[i];
         const rawDemM = sampleTerrariumGridBilinear(decodedTiles, pt.lat, pt.lon, zoom);
         if (rawDemM !== null && Number.isFinite(rawDemM)) {
-          diffs.push(pt.roadAbsElevM - rawDemM);
+          corridorSamples.push({
+            distM: pt.distM,
+            rawResidualM: pt.roadAbsElevM - rawDemM,
+          });
         }
       }
 
       this.calibrationDemTiles = decodedTiles;
       this.calibrationDemZoom = zoom;
-      const rawOffset = computeMedianOffset(diffs);
-      const offsetM =
-        diffs.length > 0 && Number.isFinite(rawOffset) && Math.abs(rawOffset) < DEM_CALIBRATION_MAX_ABS_OFFSET_M
-          ? rawOffset
-          : 0;
-      finishCalibration(offsetM);
+      const profile = computeSmoothedCorridorDatumProfile(
+        corridorSamples,
+        DEM_CALIBRATION_MAX_ABS_OFFSET_M
+      );
+      this.corridorDatumProfile = profile;
+
+      // Attach smoothly calibrated local corridor datum offset to every road segment
+      let cumDistM = spline.minDistM;
+      for (let s = 0; s < this.allRoadSegments.length; s++) {
+        const seg = this.allRoadSegments[s];
+        const segLen3D = Math.hypot(seg.x1 - seg.x0, seg.y1 - seg.y0, seg.z1 - seg.z0);
+        const midDistM = cumDistM + 0.5 * segLen3D;
+        seg.localDatumOffset =
+          corridorSamples.length > 0
+            ? sampleCorridorDatumAtDistance(profile, midDistM)
+            : 0;
+        cumDistM += segLen3D;
+      }
+
+      finishCalibration(profile.globalMedianOffset);
     } catch {
       finishCalibration(0);
     }
@@ -768,6 +804,7 @@ export class TerrainChunkManager {
     this.baseElevationM = spline.baseElevationM;
     this.hasRealGeo = spline.hasRealGeo;
     this.demDatumOffsetM = 0;
+    this.corridorDatumProfile = null;
     this.fallbackLocalY = 0;
     this.allRoadSegments = extractRoadSegmentsFromSpline(spline, course);
 
@@ -1121,7 +1158,7 @@ export class TerrainChunkManager {
         }
 
         const requestId = this.nextRequestId++;
-        const roadPadM = Math.max(60, (job.sizeM / job.segments) * 1.5 + 36);
+        const roadPadM = Math.max(720, (job.sizeM / job.segments) * 1.5 + 705);
         const roadSegments = filterRoadSegmentsForBounds(
           this.allRoadSegments,
           job.minX,

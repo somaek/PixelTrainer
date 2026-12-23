@@ -15,15 +15,20 @@ import {
   type RoadSegment2D,
 } from './terrainTypes.ts';
 import {
+  buildCourseRoadMeshes,
+  buildV2EmbankmentSkirtChunkGeometry,
   V2_EARTH_TAPER_DROP_M,
   V2_EARTH_TAPER_MID_DROP_M,
   V2_EARTH_TAPER_MID_OUT_M,
   V2_EARTH_TAPER_OUT_M,
   V2_GRAVEL_LIP_DROP_M,
   V2_GRAVEL_LIP_WIDTH_M,
+  V2_MAX_SKIRT_DEPTH_M,
   V2_SAFETY_TUCK_DROP_M,
   V2_SAFETY_TUCK_OUT_M,
 } from '../game/render3d/roadMeshBuilder.ts';
+import { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
+import type { CourseRoute } from '../game/types.ts';
 
 function makeEmptyStats(): ChunkBuildStats {
   return {
@@ -97,8 +102,8 @@ function sampleBuiltHeight(
   return positions[(gz * dim + gx) * 3 + 1];
 }
 
-test('gentle fill-blending raises rolling fills (<4.5m) smoothly over 18m without touching >=4.5m ravines', () => {
-  // Case 1: Rolling fill where roadY (10m) is 2.0m above rawDEM (8m)
+test('angle-of-repose fill-blending raises rolling fills and deeper drops smoothly across clamp(gap*2.1+10, 12, 48)', () => {
+  // Case 1: Rolling fill where roadY (10m) is 2.0m above rawDEM (8m) -> fillWidth = 2*2.1+10 = 14.2m
   const fillInput = makeFlatChunkInput(8.0, 10.0);
   const resFill = buildTerrainChunkPayload(fillInput);
   const segments = fillInput.request.segments ?? 64;
@@ -107,42 +112,43 @@ test('gentle fill-blending raises rolling fills (<4.5m) smoothly over 18m withou
   const sizeM = fillInput.request.sizeM;
   const yCenter = sampleBuiltHeight(resFill.positions, segments, minX, minZ, sizeM, 0, 0);
   const yShelf = sampleBuiltHeight(resFill.positions, segments, minX, minZ, sizeM, 5.0, 0); // halfW(4) + 1.0 <= 5.4
-  const yMidTaper = sampleBuiltHeight(resFill.positions, segments, minX, minZ, sizeM, 14.0, 0); // 8.6m into 18m taper
-  const yOutside = sampleBuiltHeight(resFill.positions, segments, minX, minZ, sizeM, 28.0, 0); // past 4 + 1.4 + 18 = 23.4
+  const yMidTaper = sampleBuiltHeight(resFill.positions, segments, minX, minZ, sizeM, 12.0, 0); // ~6.6m into 14.2m taper
+  const yOutside = sampleBuiltHeight(resFill.positions, segments, minX, minZ, sizeM, 24.0, 0); // past 4 + 1.4 + 14.2 = 19.6
 
   // Strict final ceiling clamp on flat road (clearance = 0.10m -> roadY - 0.10 = 9.90m)
   assert.ok(Math.abs(yCenter - 9.90) < 0.05, `center should sit at roadY - 0.10 (9.90), got ${yCenter.toFixed(3)}`);
   assert.ok(Math.abs(yShelf - 9.90) < 0.05, `fill shelf (+1.0m outside edge) should sit at 9.90, got ${yShelf.toFixed(3)}`);
   assert.ok(
     yMidTaper > 8.4 && yMidTaper < 9.75,
-    `mid-taper at x=14m should blend smoothly between 8.0 and 9.90, got ${yMidTaper.toFixed(3)}`
+    `mid-taper at x=12m should blend smoothly between 8.0 and 9.90, got ${yMidTaper.toFixed(3)}`
   );
-  assert.ok(Math.abs(yOutside - 8.0) < 0.05, `outside taper at x=28m should return to rawDEM 8.0, got ${yOutside.toFixed(3)}`);
+  assert.ok(Math.abs(yOutside - 8.0) < 0.05, `outside taper at x=24m should return to rawDEM 8.0, got ${yOutside.toFixed(3)}`);
 
-  // Verify no steep vertical wall on the rolling fill: max per-2m step across the shoulder is <= 0.40m (~11 deg)
+  // Verify no steep vertical wall on the rolling fill: max per-2m step across the shoulder stays gentle (<= 0.55m)
   let maxDropPerStep = 0;
   let prevY = yShelf;
-  for (let x = 6; x <= 26; x += 2) {
+  for (let x = 6; x <= 22; x += 2) {
     const curY = sampleBuiltHeight(resFill.positions, segments, minX, minZ, sizeM, x, 0);
     maxDropPerStep = Math.max(maxDropPerStep, Math.abs(prevY - curY));
     prevY = curY;
   }
   assert.ok(
-    maxDropPerStep < 0.40,
-    `rolling fill taper must stay gentle (<0.40m per 2m step), got ${maxDropPerStep.toFixed(3)}`
+    maxDropPerStep < 0.55,
+    `rolling fill taper must stay gentle (<0.55m per 2m step), got ${maxDropPerStep.toFixed(3)}`
   );
 
-  // Case 2: Steep ravine where roadY (10m) is 6.0m above rawDEM (4m) -> >= 4.5m leaves downhill drop untouched
-  const ravineInput = makeFlatChunkInput(4.0, 10.0);
-  const resRavine = buildTerrainChunkPayload(ravineInput);
-  const yRavineOut = sampleBuiltHeight(resRavine.positions, segments, minX, minZ, sizeM, 8.0, 0);
-  assert.ok(
-    Math.abs(yRavineOut - 4.0) < 0.05,
-    `steep ravine (>=4.5m drop) must leave downhill terrain untouched outside roadbed, got ${yRavineOut.toFixed(3)}`
-  );
+  // Case 2: Steep 6.0m drop (no 4.5m cutoff) raises embankment smoothly across fillWidth = 6*2.1+10 = 22.6m
+  const deepFillInput = makeFlatChunkInput(4.0, 10.0);
+  const resDeep = buildTerrainChunkPayload(deepFillInput);
+  const yDeepCenter = sampleBuiltHeight(resDeep.positions, segments, minX, minZ, sizeM, 0, 0);
+  const yDeepSlope = sampleBuiltHeight(resDeep.positions, segments, minX, minZ, sizeM, 14.0, 0);
+  const yDeepOutside = sampleBuiltHeight(resDeep.positions, segments, minX, minZ, sizeM, 32.0, 0);
+  assert.ok(Math.abs(yDeepCenter - 9.90) < 0.05, `6m fill center should raise to 9.90, got ${yDeepCenter.toFixed(3)}`);
+  assert.ok(yDeepSlope > 4.5 && yDeepSlope < 9.75, `6m fill slope should taper smoothly at x=14m, got ${yDeepSlope.toFixed(3)}`);
+  assert.ok(Math.abs(yDeepOutside - 4.0) < 0.05, `outside 28m fill reach should match rawDEM 4.0, got ${yDeepOutside.toFixed(3)}`);
 });
 
-test('compact opaque ground-plunging V2 shoulder defines 0.55m lip, 1.25m tuck, and buried 1.45m curtain', () => {
+test('compact opaque ground-plunging V2 shoulder defines 0.55m lip, 1.25m tuck, and 1.8m..28m terrain-rooted retaining wall', () => {
   assert.equal(V2_GRAVEL_LIP_WIDTH_M, 0.55);
   assert.equal(V2_GRAVEL_LIP_DROP_M, 0.05);
   assert.equal(V2_EARTH_TAPER_MID_OUT_M, 0.90);
@@ -151,6 +157,7 @@ test('compact opaque ground-plunging V2 shoulder defines 0.55m lip, 1.25m tuck, 
   assert.equal(V2_EARTH_TAPER_DROP_M, 0.45);
   assert.equal(V2_SAFETY_TUCK_OUT_M, 1.45);
   assert.equal(V2_SAFETY_TUCK_DROP_M, 1.80);
+  assert.equal(V2_MAX_SKIRT_DEPTH_M, 28.0);
 
   // Verify the tuck enters the tightly seated -0.10m terrain cleanly around 0.65-0.80m outside the white line
   const enterTerrainM =
@@ -161,6 +168,101 @@ test('compact opaque ground-plunging V2 shoulder defines 0.55m lip, 1.25m tuck, 
     enterTerrainM >= 0.65 && enterTerrainM <= 0.80,
     `shoulder tuck should enter -0.10m terrain at 0.65-0.80m, got ${enterTerrainM.toFixed(3)}m`
   );
+
+  // Verify battered retaining wall geometry roots to steep terrain below road without extra draw calls
+  const course: CourseRoute = {
+    id: 'v2-battered-wall-test',
+    name: 'Cliff Retaining Wall Test',
+    description: 'Steep alpine drop-off test',
+    totalDistanceKm: 0.4,
+    totalAscentMeters: 30,
+    maxGradient: 9,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Climb',
+        description: 'Climb',
+        startKm: 0,
+        endKm: 0.4,
+        avgGradient: 7.5,
+        maxGradient: 9,
+        roadType: 'tarmac',
+      },
+    ],
+  };
+  const spline = new CourseSpline3D(course);
+  const built = buildCourseRoadMeshes(spline, course, undefined, undefined, undefined, {
+    qualityTier: 'high',
+  });
+  built.setV2AsphaltMode(true);
+
+  const countV2SkirtMeshes = () => {
+    const grp = built.root.getObjectByName('road-v2-embankment-skirts');
+    return grp ? grp.children.length : 0;
+  };
+  const initialMeshCount = countV2SkirtMeshes();
+  assert.ok(initialMeshCount >= 1);
+
+  // cliff drop where terrain outside right edge is 14m below road and left edge is 40m below (clamped to 28m)
+  const frameScratch = {
+    position: { x: 0, y: 0, z: 0 },
+    tangent: { x: 0, y: 0, z: 1 },
+    right: { x: 1, y: 0, z: 0 },
+    up: { x: 0, y: 1, z: 0 },
+    grade: 0,
+    curvature: 0,
+    overlapType: 'none' as const,
+    isCanonicalPass: true,
+    twoWayBlend: 0,
+  };
+  const maxDepth = built.rebuildV2EmbankmentSkirts((x, z) => {
+    const n = spline.queryNearestRoad(x, z);
+    if (!n) return null;
+    spline.sampleRoadFrame(n.distAlongCourseM, 0, frameScratch);
+    const signedLat =
+      (x - frameScratch.position.x) * frameScratch.right.x +
+      (z - frameScratch.position.z) * frameScratch.right.z;
+    return signedLat < 0 ? n.roadY - 40.0 : n.roadY - 14.0;
+  });
+  assert.ok(
+    Math.abs(maxDepth - 28.0) < 0.05,
+    `expected max skirt depth clamped cleanly to 28.0m on 40m cliff, got ${maxDepth.toFixed(2)}m`
+  );
+  assert.equal(
+    countV2SkirtMeshes(),
+    initialMeshCount,
+    'rebuilding terrain-rooted V2 skirts must reuse chunk meshes with 0 extra draw calls'
+  );
+
+  // Inspect direct geometry attributes from buildV2EmbankmentSkirtChunkGeometry
+  const stations = spline.buildAdaptiveStations({ qualityTier: 'high' });
+  const statsOut = { maxSkirtDepthM: 0 };
+  const cliffGeom = buildV2EmbankmentSkirtChunkGeometry(
+    spline,
+    course,
+    stations,
+    0,
+    Math.min(10, stations.count - 1),
+    undefined,
+    (x, z) => {
+      const n = spline.queryNearestRoad(x, z);
+      return n ? n.roadY - 10.0 : null;
+    },
+    statsOut
+  );
+  assert.ok(cliffGeom !== null);
+  const dropAttr = cliffGeom.getAttribute('aWallDropM');
+  const uvAttr = cliffGeom.getAttribute('uv');
+  assert.ok(dropAttr !== undefined && uvAttr !== undefined);
+  // Base vertex (idx 4) should have ~12.2m drop and outward run >= 1.25 + 12.2 * 0.22 = 3.93m
+  const dropBase = dropAttr.getX(4);
+  const outBase = uvAttr.getX(4);
+  assert.ok(dropBase >= 12.0 && dropBase <= 12.5, `expected ~12.2m drop, got ${dropBase.toFixed(2)}m`);
+  assert.ok(outBase >= 3.8 && outBase <= 4.1, `expected battered outward run ~3.9m, got ${outBase.toFixed(2)}m`);
+  assert.ok(uvAttr.getY(14) > uvAttr.getY(4), 'uv.y must increase monotonically in world arc-length meters');
+
+  cliffGeom.dispose();
+  built.dispose();
 });
 
 test('compact ditch scrub bushes spawn in 1.6-4.0m unguarded band and stay suppressed behind guardrails', () => {

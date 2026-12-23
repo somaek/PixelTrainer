@@ -20,6 +20,12 @@
 
 import * as THREE from 'three';
 import type { WeatherPresetId } from '../game/render3d/weatherService3d.ts';
+import {
+  deriveRegionalRockTint,
+  ROCK_TINT_ALPINE_HEX,
+  ROCK_TINT_MEDITERRANEAN_HEX,
+  ROCK_TINT_TEMPERATE_HEX,
+} from './ClimateLookup.ts';
 
 export const BIOME_ATLAS_SIZE = 512;
 export const BIOME_ATLAS_LAYERS = 5;
@@ -37,7 +43,7 @@ export const BIOME_LAYER_NORMAL_STRENGTHS: readonly [number, number, number, num
   2.4,
   2.5,
   2.0,
-  4.6,
+  5.4,
 ];
 
 export type BiomePaletteId =
@@ -66,6 +72,10 @@ export interface BiomePalette {
   aridity: number;
 }
 
+const ALPINE_ROCK_RGB: RgbTuple = deriveRegionalRockTint({ meanTempC: 6, aridity: 0.25, lat: 46 });
+const MED_ROCK_RGB: RgbTuple = deriveRegionalRockTint({ meanTempC: 16, aridity: 0.55, lat: 40 });
+const TEMP_ROCK_RGB: RgbTuple = deriveRegionalRockTint({ meanTempC: 12, aridity: 0.45, lat: 42 });
+
 export const BIOME_PALETTES: Readonly<Record<BiomePaletteId, BiomePalette>> = {
   flanders_wet: {
     id: 'flanders_wet',
@@ -74,7 +84,7 @@ export const BIOME_PALETTES: Readonly<Record<BiomePaletteId, BiomePalette>> = {
     forestTint: { r: 0.08, g: 0.19, b: 0.08 },
     farmTint: { r: 0.48, g: 0.43, b: 0.29 },
     urbanTint: { r: 0.54, g: 0.53, b: 0.51 },
-    rockTint: { r: 0.44, g: 0.45, b: 0.46 },
+    rockTint: { r: ALPINE_ROCK_RGB.r, g: ALPINE_ROCK_RGB.g, b: ALPINE_ROCK_RGB.b },
     vergeTint: { r: 0.41, g: 0.39, b: 0.31 },
     hazeColor: { r: 0.72, g: 0.79, b: 0.86 },
     aridity: 0.14,
@@ -86,7 +96,7 @@ export const BIOME_PALETTES: Readonly<Record<BiomePaletteId, BiomePalette>> = {
     forestTint: { r: 0.07, g: 0.18, b: 0.09 },
     farmTint: { r: 0.54, g: 0.50, b: 0.33 },
     urbanTint: { r: 0.58, g: 0.57, b: 0.55 },
-    rockTint: { r: 0.52, g: 0.53, b: 0.55 },
+    rockTint: { r: ALPINE_ROCK_RGB.r, g: ALPINE_ROCK_RGB.g, b: ALPINE_ROCK_RGB.b },
     vergeTint: { r: 0.47, g: 0.45, b: 0.39 },
     hazeColor: { r: 0.68, g: 0.80, b: 0.93 },
     aridity: 0.28,
@@ -98,7 +108,7 @@ export const BIOME_PALETTES: Readonly<Record<BiomePaletteId, BiomePalette>> = {
     forestTint: { r: 0.17, g: 0.29, b: 0.13 },
     farmTint: { r: 0.68, g: 0.58, b: 0.36 },
     urbanTint: { r: 0.66, g: 0.60, b: 0.52 },
-    rockTint: { r: 0.62, g: 0.57, b: 0.49 },
+    rockTint: { r: MED_ROCK_RGB.r, g: MED_ROCK_RGB.g, b: MED_ROCK_RGB.b },
     vergeTint: { r: 0.74, g: 0.68, b: 0.55 },
     hazeColor: { r: 0.79, g: 0.85, b: 0.91 },
     aridity: 0.56,
@@ -110,12 +120,14 @@ export const BIOME_PALETTES: Readonly<Record<BiomePaletteId, BiomePalette>> = {
     forestTint: { r: 0.24, g: 0.30, b: 0.18 },
     farmTint: { r: 0.72, g: 0.60, b: 0.40 },
     urbanTint: { r: 0.64, g: 0.58, b: 0.51 },
-    rockTint: { r: 0.64, g: 0.52, b: 0.43 },
+    rockTint: { r: TEMP_ROCK_RGB.r, g: TEMP_ROCK_RGB.g, b: TEMP_ROCK_RGB.b },
     vergeTint: { r: 0.71, g: 0.61, b: 0.47 },
     hazeColor: { r: 0.84, g: 0.82, b: 0.77 },
     aridity: 0.84,
   },
 };
+
+export { ROCK_TINT_ALPINE_HEX, ROCK_TINT_MEDITERRANEAN_HEX, ROCK_TINT_TEMPERATE_HEX };
 
 export interface BiomeSelectionInput {
   latitudeDeg: number;
@@ -255,6 +267,22 @@ export function selectBiomePalette(input: BiomeSelectionInput): BiomePalette {
     }
   }
 
+  // Derive regional cliff rock geology tint from climate temperature, aridity, and latitude
+  const effectiveRockTempC =
+    typeof input.meanTempC === 'number' && Number.isFinite(input.meanTempC)
+      ? input.meanTempC
+      : absLat >= 50 || meanElev >= 1100
+      ? 7.5
+      : baseId === 'tuscany_warm'
+      ? 15.0
+      : 12.0;
+  const regionalRock = deriveRegionalRockTint({
+    meanTempC: effectiveRockTempC,
+    aridity,
+    lat: input.latitudeDeg,
+  });
+  rockTint = { r: regionalRock.r, g: regionalRock.g, b: regionalRock.b };
+
   // Modulate slightly for wet/overcast classics vs dry sunny skies
   if (input.weatherPreset === 'rain' || input.weatherPreset === 'overcast' || input.weatherPreset === 'misty') {
     const wetBlend = input.weatherPreset === 'rain' ? 0.22 : 0.14;
@@ -311,6 +339,48 @@ function periodicValueNoise(u: number, v: number, period: number, seed: number):
   const n10 = hash2Periodic(x0 + 1, y0, period, seed);
   const n01 = hash2Periodic(x0, y0 + 1, period, seed);
   const n11 = hash2Periodic(x0 + 1, y0 + 1, period, seed);
+
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
+function hash2PeriodicAniso(
+  ix: number,
+  iy: number,
+  periodX: number,
+  periodY: number,
+  seed: number
+): number {
+  const px = ((ix % periodX) + periodX) % periodX;
+  const py = ((iy % periodY) + periodY) % periodY;
+  let h = (Math.imul(px, 374761393) ^ Math.imul(py, 668265263) ^ Math.imul(seed, 1442695041)) >>> 0;
+  h ^= h >>> 13;
+  h = Math.imul(h, 1274126177) >>> 0;
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+
+function periodicValueNoiseAniso(
+  u: number,
+  v: number,
+  periodU: number,
+  periodV: number,
+  seed: number
+): number {
+  const x = u * periodU;
+  const y = v * periodV;
+  const x0 = Math.floor(x);
+  const y0 = Math.floor(y);
+  const fx = x - x0;
+  const fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+
+  const n00 = hash2PeriodicAniso(x0, y0, periodU, periodV, seed);
+  const n10 = hash2PeriodicAniso(x0 + 1, y0, periodU, periodV, seed);
+  const n01 = hash2PeriodicAniso(x0, y0 + 1, periodU, periodV, seed);
+  const n11 = hash2PeriodicAniso(x0 + 1, y0 + 1, periodU, periodV, seed);
 
   const nx0 = n00 + (n10 - n00) * sx;
   const nx1 = n01 + (n11 - n01) * sx;
@@ -573,26 +643,67 @@ export function generateBiomeAtlasAndNormals(size = BIOME_ATLAS_SIZE): BiomeAtla
       }
 
       // -----------------------------------------------------------------------
-      // Layer 4: Fractured cliff rock detail (strata + Voronoi cracks + ridges)
+      // Layer 4: Vertically striated cliff rock (erosion fissures, dark crevices, subtle strata)
+      // High frequency along U with low frequency along V carves vertical cliff flutes & cracks
+      // in triplanar ZY/XY projections while subtle sinusoidal bands add horizontal bedding ledges.
       // -----------------------------------------------------------------------
       {
-        const strataWarp = (periodicFbm(u, v, 6, 3, 401) - 0.5) * 0.12;
-        const strata = 0.5 + 0.5 * Math.sin((v + strataWarp) * Math.PI * 2 * 10);
-        const ridge = periodicRidgedFbm(u, v, 10, 4, 419);
-        const vor = periodicVoronoiEdge(u, v, 12, 439);
-        const crack = 1 - smoothstepRange(0.02, 0.09, vor.edgeDist);
+        const fissureWarp = (periodicFbm(u, v, 4, 2, 403) - 0.5) * 0.036;
+        const uWarped = u + fissureWarp;
+
+        // Primary & secondary vertical erosion flutes/fissures (anisotropic 20x4 & 40x8)
+        const fluteA = periodicValueNoiseAniso(uWarped, v, 20, 4, 419);
+        const fluteB = periodicValueNoiseAniso(uWarped, v, 40, 8, 431);
+        const vertFlute = fluteA * 0.56 + fluteB * 0.44;
+        const fissureA = Math.pow(1 - Math.abs(fluteA * 2 - 1), 3.0);
+        const fissureB = Math.pow(1 - Math.abs(fluteB * 2 - 1), 3.5);
+        const vertCrevice = clamp(fissureA * 0.68 + fissureB * 0.54, 0, 1);
+
+        // Razor-narrow vertical joint cracks carving deep dark shadowed seams
+        const jointField = periodicValueNoiseAniso(uWarped + 0.13, v, 14, 3, 449);
+        const jointRidge = 1 - Math.abs(jointField * 2 - 1);
+        const jointCrack = smoothstepRange(0.84, 0.96, jointRidge);
+
+        // Secondary angular rock block fracture (subtle weight so faces stay striated, not blotchy)
+        const vor = periodicVoronoiEdge(u, v, 8, 439);
+        const crossCrack = (1 - smoothstepRange(0.014, 0.052, vor.edgeDist)) * 0.30;
+        const totalCrevice = clamp(Math.max(vertCrevice * 0.78, jointCrack * 0.96, crossCrack), 0, 1);
+
+        // Subtle horizontal sedimentary strata bands (varying along V, gently warped along U)
+        const strataWarp = (periodicValueNoiseAniso(u, v, 4, 6, 401) - 0.5) * 0.042;
+        const strataMacro = 0.5 + 0.5 * Math.sin((v + strataWarp) * Math.PI * 2 * 7);
+        const strataFine = 0.5 + 0.5 * Math.sin((v + strataWarp * 1.4) * Math.PI * 2 * 19 + 1.1);
+        const strata = strataMacro * 0.65 + strataFine * 0.35;
+        const strataShelf = smoothstepRange(0.18, 0.32, strataMacro);
+
+        // Fine mineral grit & crystalline micro-relief
         const micro = periodicFbm(u, v, 40, 2, 461);
-        let rockLuma = 0.60 + (ridge - 0.5) * 0.34 + (strata - 0.5) * 0.16 + (micro - 0.5) * 0.14;
-        rockLuma += (vor.cellId - 0.5) * 0.10;
-        rockLuma = lerp(rockLuma, 0.24, crack * 0.78);
-        const mineralShift = (vor.cellId - 0.5) * 0.05;
+
+        let rockLuma =
+          0.66 +
+          (vertFlute - 0.5) * 0.28 +
+          (strata - 0.5) * 0.14 +
+          (strataShelf - 0.5) * 0.08 +
+          (micro - 0.5) * 0.12 +
+          (vor.cellId - 0.5) * 0.06;
+        // Deep narrow shadowed crevices pull down sharply for crisp raking-light contrast
+        rockLuma = lerp(rockLuma, 0.13, totalCrevice * 0.90);
+
+        // Keep rock base nearly neutral so regional uRockTint (limestone/slate/sandstone) stays true
+        const mineralShift = (vor.cellId - 0.5) * 0.025 + (strataFine - 0.5) * 0.018;
         const off = 4 * layerStride + pOff;
         albedo[off] = toByte(clamp(rockLuma + mineralShift, 0, 1));
         albedo[off + 1] = toByte(clamp(rockLuma, 0, 1));
-        albedo[off + 2] = toByte(clamp(rockLuma - mineralShift * 0.7, 0, 1));
-        albedo[off + 3] = toByte(clamp(0.86 - ridge * 0.12 + crack * 0.1, 0.55, 0.98));
-        const rockHeight = ridge * 0.44 + strata * 0.28 + vor.cellId * 0.16 + micro * 0.12;
-        heightFields[4][cellIdx] = clamp(lerp(rockHeight, 0.02, crack * 0.92), 0, 1);
+        albedo[off + 2] = toByte(clamp(rockLuma - mineralShift * 0.8, 0, 1));
+        albedo[off + 3] = toByte(clamp(0.76 + totalCrevice * 0.20 + (0.5 - vertFlute) * 0.06, 0.62, 0.98));
+
+        const rockHeight =
+          vertFlute * 0.50 +
+          strataShelf * 0.22 +
+          strata * 0.10 +
+          vor.cellId * 0.08 +
+          micro * 0.10;
+        heightFields[4][cellIdx] = clamp(lerp(rockHeight, 0.01, totalCrevice * 0.96), 0, 1);
       }
     }
   }

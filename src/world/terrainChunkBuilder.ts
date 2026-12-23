@@ -53,6 +53,201 @@ export function smootherstep(t: number): number {
   return c * c * c * (c * (c * 6 - 15) + 10);
 }
 
+export const CORRIDOR_DATUM_OUTLIER_CLAMP_M = 35.0;
+export const CORRIDOR_DATUM_SMOOTH_WINDOW_M = 1200.0;
+export const CORRIDOR_DATUM_BLEND_INNER_M = 150.0;
+export const CORRIDOR_DATUM_BLEND_OUTER_M = 700.0;
+
+export interface CorridorDatumSample {
+  distM: number;
+  rawResidualM: number;
+}
+
+export interface CorridorDatumPoint {
+  distM: number;
+  rawResidualM: number;
+  clampedResidualM: number;
+  smoothedOffsetM: number;
+}
+
+export interface CorridorDatumProfile {
+  globalMedianOffset: number;
+  rawMaxAbsM: number;
+  rawMedianAbsM: number;
+  smoothedMaxAbsM: number;
+  smoothedMedianAbsM: number;
+  points: CorridorDatumPoint[];
+}
+
+export function computeMedianValue(values: readonly number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = sorted.length >> 1;
+  return sorted.length % 2 === 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
+}
+
+/**
+ * Computes a slowly varying corridor datum offset along route arc length:
+ *  - Computes global median of `rawResidual[i] = roadY[i] - rawDemY[i]`
+ *  - Clamps bridge/tunnel outliers (`|residual - globalMedian| > 35m`) toward `globalMedian`
+ *  - Applies a wide 1,200m Gaussian window along route arc length `distM`
+ */
+export function computeSmoothedCorridorDatumProfile(
+  samples: readonly CorridorDatumSample[],
+  maxAbsGlobalOffsetM = 500
+): CorridorDatumProfile {
+  const valid = samples.filter(
+    (s) => Number.isFinite(s.distM) && Number.isFinite(s.rawResidualM)
+  );
+  if (valid.length === 0) {
+    return {
+      globalMedianOffset: 0,
+      rawMaxAbsM: 0,
+      rawMedianAbsM: 0,
+      smoothedMaxAbsM: 0,
+      smoothedMedianAbsM: 0,
+      points: [],
+    };
+  }
+
+  const rawResiduals = valid.map((s) => s.rawResidualM);
+  const rawMedian = computeMedianValue(rawResiduals);
+  const globalMedianOffset =
+    Number.isFinite(rawMedian) && Math.abs(rawMedian) < maxAbsGlobalOffsetM ? rawMedian : 0;
+
+  const clamped = valid.map((s) => ({
+    distM: s.distM,
+    rawResidualM: s.rawResidualM,
+    clampedResidualM: clamp(
+      s.rawResidualM,
+      globalMedianOffset - CORRIDOR_DATUM_OUTLIER_CLAMP_M,
+      globalMedianOffset + CORRIDOR_DATUM_OUTER_LIMIT(globalMedianOffset)
+    ),
+  }));
+
+  function CORRIDOR_DATUM_OUTER_LIMIT(_base: number): number {
+    return CORRIDOR_DATUM_OUTLIER_CLAMP_M;
+  }
+
+  // Adaptive safety floor for step size on ultra-long routes (>60km) while keeping 1,200m Gaussian window on climbs
+  let stepSum = 0;
+  for (let i = 1; i < clamped.length; i++) {
+    stepSum += Math.abs(clamped[i].distM - clamped[i - 1].distM);
+  }
+  const avgStepM = clamped.length > 1 ? stepSum / (clamped.length - 1) : 250;
+  const halfWindowM = Math.max(CORRIDOR_DATUM_SMOOTH_WINDOW_M * 0.5, avgStepM * 2.1);
+  const sigmaM = halfWindowM * 0.6;
+  const invTwoSigmaSq = 1 / (2 * sigmaM * sigmaM);
+
+  const points: CorridorDatumPoint[] = clamped.map((item, i) => {
+    let weightedSum = 0;
+    let weightTotal = 0;
+    for (let j = 0; j < clamped.length; j++) {
+      const ds = Math.abs(clamped[j].distM - item.distM);
+      if (ds > halfWindowM && j !== i) continue;
+      const w = Math.exp(-(ds * ds) * invTwoSigmaSq);
+      weightedSum += clamped[j].clampedResidualM * w;
+      weightTotal += w;
+    }
+    const smoothedOffsetM =
+      weightTotal > 1e-8 ? weightedSum / weightTotal : item.clampedResidualM;
+    return {
+      distM: item.distM,
+      rawResidualM: item.rawResidualM,
+      clampedResidualM: item.clampedResidualM,
+      smoothedOffsetM,
+    };
+  });
+
+  const rawAbs = valid.map((s) => Math.abs(s.rawResidualM));
+  const smoothedAbs = points.map((p) => Math.abs(p.smoothedOffsetM));
+
+  return {
+    globalMedianOffset,
+    rawMaxAbsM: rawAbs.length > 0 ? Math.max(...rawAbs) : 0,
+    rawMedianAbsM: computeMedianValue(rawAbs),
+    smoothedMaxAbsM: smoothedAbs.length > 0 ? Math.max(...smoothedAbs) : 0,
+    smoothedMedianAbsM: computeMedianValue(smoothedAbs),
+    points,
+  };
+}
+
+/**
+ * Evaluates linearly interpolated smoothed datum offset at route arc distance `distM`.
+ */
+export function sampleCorridorDatumAtDistance(
+  profile: CorridorDatumProfile,
+  distM: number
+): number {
+  const pts = profile.points;
+  if (pts.length === 0) return profile.globalMedianOffset;
+  if (distM <= pts[0].distM) return pts[0].smoothedOffsetM;
+  const last = pts[pts.length - 1];
+  if (distM >= last.distM) return last.smoothedOffsetM;
+
+  let lo = 0;
+  let hi = pts.length - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (pts[mid].distM <= distM) lo = mid;
+    else hi = mid;
+  }
+  const span = pts[hi].distM - pts[lo].distM;
+  const t = span > 1e-6 ? clamp((distM - pts[lo].distM) / span, 0, 1) : 0;
+  return pts[lo].smoothedOffsetM + (pts[hi].smoothedOffsetM - pts[lo].smoothedOffsetM) * t;
+}
+
+/**
+ * Continuous function of world `(wx, wz)` blending nearest road segment's `localDatumOffset`
+ * into `globalMedianOffset` over `150m..700m` from the road so adjacent LOD chunks match cleanly.
+ */
+export function computeCorridorDatumOffsetAtXZ(
+  wx: number,
+  wz: number,
+  roadSegments: readonly RoadSegment2D[],
+  globalMedianOffset: number
+): number {
+  if (roadSegments.length === 0) return globalMedianOffset;
+
+  const maxRadiusSq = CORRIDOR_DATUM_BLEND_OUTER_M * CORRIDOR_DATUM_BLEND_OUTER_M;
+  let bestDistSq = Infinity;
+  let bestOffset = globalMedianOffset;
+  let hasLocal = false;
+
+  for (let i = 0; i < roadSegments.length; i++) {
+    const seg = roadSegments[i];
+    if (seg.localDatumOffset === undefined || !Number.isFinite(seg.localDatumOffset)) {
+      continue;
+    }
+    const minX = (seg.x0 < seg.x1 ? seg.x0 : seg.x1) - CORRIDOR_DATUM_BLEND_OUTER_M;
+    const maxX = (seg.x0 > seg.x1 ? seg.x0 : seg.x1) + CORRIDOR_DATUM_BLEND_OUTER_M;
+    const minZ = (seg.z0 < seg.z1 ? seg.z0 : seg.z1) - CORRIDOR_DATUM_BLEND_OUTER_M;
+    const maxZ = (seg.z0 > seg.z1 ? seg.z0 : seg.z1) + CORRIDOR_DATUM_BLEND_OUTER_M;
+    if (wx < minX || wx > maxX || wz < minZ || wz > maxZ) continue;
+
+    const dx = seg.x1 - seg.x0;
+    const dz = seg.z1 - seg.z0;
+    const lenSq = dx * dx + dz * dz;
+    const t = lenSq > 1e-8 ? clamp(((wx - seg.x0) * dx + (wz - seg.z0) * dz) / lenSq, 0, 1) : 0;
+    const cx = seg.x0 + dx * t;
+    const cz = seg.z0 + dz * t;
+    const dSq = (wx - cx) * (wx - cx) + (wz - cz) * (wz - cz);
+    if (dSq < bestDistSq && dSq <= maxRadiusSq) {
+      bestDistSq = dSq;
+      bestOffset = seg.localDatumOffset;
+      hasLocal = true;
+    }
+  }
+
+  if (!hasLocal) return globalMedianOffset;
+  const distM = Math.sqrt(bestDistSq);
+  const blend = smootherstep(
+    (distM - CORRIDOR_DATUM_BLEND_INNER_M) /
+      (CORRIDOR_DATUM_BLEND_OUTER_M - CORRIDOR_DATUM_BLEND_INNER_M)
+  );
+  return bestOffset + (globalMedianOffset - bestOffset) * blend;
+}
+
 /**
  * Decodes AWS Terrarium RGB pixels into elevation in meters: `(R * 256 + G + B / 256) - 32768`.
  */
@@ -519,16 +714,27 @@ export function packSplatAndWaterMasks(
 }
 
 /**
- * Computes closest distance squared and interpolated `roadY` from `(px, pz)` to segment `(x0,z0)-(x1,z1)`.
+ * Computes closest distance, interpolated `roadY`, side sign, segment parameter `t`, and closest point.
  */
 function pointToSegmentDistAndY(
   px: number,
   pz: number,
   seg: RoadSegment2D
-): { dist: number; roadY: number; sideDot: number; absGrade: number } {
+): {
+  dist: number;
+  roadY: number;
+  sideDot: number;
+  absGrade: number;
+  t: number;
+  cx: number;
+  cz: number;
+  unitDx: number;
+  unitDz: number;
+} {
   const dx = seg.x1 - seg.x0;
   const dz = seg.z1 - seg.z0;
   const lenSq = dx * dx + dz * dz;
+  const len = lenSq > 1e-8 ? Math.sqrt(lenSq) : 0;
   let t = 0;
   if (lenSq > 1e-8) {
     t = clamp(((px - seg.x0) * dx + (pz - seg.z0) * dz) / lenSq, 0, 1);
@@ -537,12 +743,17 @@ function pointToSegmentDistAndY(
   const cz = seg.z0 + dz * t;
   // Horizontal right vector matching CourseSpline3D is normalize(-dz, dx)
   const sideDot = (px - cx) * -dz + (pz - cz) * dx;
-  const absGrade = lenSq > 1e-6 ? Math.abs(seg.y1 - seg.y0) / Math.sqrt(lenSq) : 0;
+  const absGrade = len > 1e-3 ? Math.abs(seg.y1 - seg.y0) / len : 0;
   return {
     dist: Math.hypot(px - cx, pz - cz),
     roadY: seg.y0 + (seg.y1 - seg.y0) * t,
     sideDot,
     absGrade,
+    t,
+    cx,
+    cz,
+    unitDx: len > 1e-5 ? dx / len : 0,
+    unitDz: len > 1e-5 ? dz / len : 1,
   };
 }
 
@@ -776,11 +987,18 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
   const padHeights = new Float32Array(padDim * padDim);
   const waterMasks = new Float32Array(padDim * padDim);
 
-  // Filter non-bridge/tunnel road segments that can possibly affect this padded chunk (>= 60m margin)
+  // Filter non-bridge/tunnel road segments that can possibly affect this padded chunk (>= 64m margin)
   const carveSegments: RoadSegment2D[] = [];
   const shelfMargin = cellM * 1.15;
   const blendDistanceM = 24.0;
-  const padMargin = Math.max(60.0, cellM + shelfMargin + blendDistanceM);
+  const FILL_SHELF_MARGIN_M = 1.4;
+  const FILL_MAX_GAP_M = 32.0;
+  const FILL_MAX_WIDTH_M = 48.0;
+  const FILL_MIN_WIDTH_M = 12.0;
+  const ROADBED_CLEARANCE_M = 0.10;
+  const MAX_CONCAVE_SAG_EXTRA_M = 0.06;
+  const maxEffectReachM = Math.max(shelfMargin + blendDistanceM, FILL_SHELF_MARGIN_M + FILL_MAX_WIDTH_M);
+  const padMargin = Math.max(64.0, cellM + maxEffectReachM);
   const padMinX = request.minX - padMargin;
   const padMaxX = request.minX + sizeM + padMargin;
   const padMinZ = request.minZ - padMargin;
@@ -788,7 +1006,7 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
   for (let i = 0; i < request.roadSegments.length; i++) {
     const seg = request.roadSegments[i];
     if (seg.isBridgeOrTunnel) continue;
-    const maxR = Math.max(0.5, seg.halfWidth) + shelfMargin + blendDistanceM;
+    const maxR = Math.max(0.5, seg.halfWidth) + maxEffectReachM;
     if (
       Math.max(seg.x0, seg.x1) + maxR < padMinX ||
       Math.min(seg.x0, seg.x1) - maxR > padMaxX ||
@@ -805,7 +1023,7 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
       ? request.fallbackLocalY
       : 0;
 
-  // Step 1: Sample padded raw DEM elevation + water mask
+  // Step 1: Sample padded DEM elevation + water mask
   const waterSamplesY: number[] = [];
   let anyDemFallback = false;
 
@@ -870,29 +1088,44 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
     }
   }
 
-  // Step 3: Gentle rolling fill-blending FIRST, then strict one-way ceiling clamp LAST.
-  //  - Rolling fills (0 < roadY - baseDemY < 4.5m, non-retaining-wall side): gently raise roadbed
-  //    within halfWidth + 1.2m to roadY - 0.10m and blend back to rawDEM across a C2-continuous
-  //    20m quintic smootherstep ramp.
-  //  - Genuine ravines/cliffs (roadY - baseDemY >= 4.5m): leave downhill drop untouched outside roadbed.
-  //  - FINAL STRICT CEILING CLAMP: for every non-tunnel vertex within halfWidth + cellM * 1.15,
-  //    clamp height <= roadY - (0.10 + concaveSagExtra), where concaveSagExtra (0..0.06m) applies
-  //    strictly to concave upward grade transitions (zero extra trench penalty on steady grades).
-  const FILL_MAX_DELTA_M = 4.5;
-  const FILL_SHELF_MARGIN_M = 1.2;
-  const FILL_TAPER_DIST_M = 20.0;
-  const ROADBED_CLEARANCE_M = 0.10;
-  const MAX_CONCAVE_SAG_EXTRA_M = 0.06;
+  // Step 3: Natural angle-of-repose filler embankments FIRST, then strict one-way ceiling clamp LAST.
+  //  - Pass 1 (Single nearest non-bridge/non-tunnel segment): when roadY > calibratedDemY,
+  //    raise under roadbed (d <= halfWidth + 1.4m) cleanly to roadY - 0.10m and taper across
+  //    fillWidth = clamp(gap * 2.1 + 10.0, 12.0, 48.0) with quintic smootherstep (C2 blended
+  //    across non-adjacent Voronoi switchback bisectors).
+  //  - Pass 2 (ALL nearby segments): strict one-way ceiling clamp (height <= segRoadY - 0.10m)
+  //    plus uphill carving blend so upper switchbacks can never bury lower switchbacks and climbs
+  //    stay free of terrain pokethrough.
+  const BISECTOR_BLEND_DIST_M = 12.0;
   if (carveSegments.length > 0) {
-    // Precompute per-segment concave sag allowance (strictly 0 on steady grades and convex crests)
+    // Precompute per-segment concave sag allowance & bounding boxes
     const segSagExtra = new Float32Array(carveSegments.length);
     const segGrades = new Float32Array(carveSegments.length);
     const segLens = new Float32Array(carveSegments.length);
+    const segUnitDx = new Float32Array(carveSegments.length);
+    const segUnitDz = new Float32Array(carveSegments.length);
+    const segHalfW = new Float32Array(carveSegments.length);
+    const segMinX = new Float32Array(carveSegments.length);
+    const segMaxX = new Float32Array(carveSegments.length);
+    const segMinZ = new Float32Array(carveSegments.length);
+    const segMaxZ = new Float32Array(carveSegments.length);
+
     for (let s = 0; s < carveSegments.length; s++) {
       const seg = carveSegments[s];
-      const len = Math.hypot(seg.x1 - seg.x0, seg.z1 - seg.z0);
+      const dx = seg.x1 - seg.x0;
+      const dz = seg.z1 - seg.z0;
+      const len = Math.hypot(dx, dz);
       segLens[s] = len;
       segGrades[s] = len > 1e-3 ? (seg.y1 - seg.y0) / len : 0;
+      segUnitDx[s] = len > 1e-5 ? dx / len : 0;
+      segUnitDz[s] = len > 1e-5 ? dz / len : 1;
+      const halfW = Math.max(0.5, seg.halfWidth);
+      segHalfW[s] = halfW;
+      const reach = halfW + maxEffectReachM;
+      segMinX[s] = Math.min(seg.x0, seg.x1) - reach;
+      segMaxX[s] = Math.max(seg.x0, seg.x1) + reach;
+      segMinZ[s] = Math.min(seg.z0, seg.z1) - reach;
+      segMaxZ[s] = Math.max(seg.z0, seg.z1) + reach;
     }
     for (let s = 0; s < carveSegments.length; s++) {
       let sag = 0;
@@ -922,6 +1155,28 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
       segSagExtra[s] = Math.min(MAX_CONCAVE_SAG_EXTRA_M, sag);
     }
 
+    const evalFillTargetY = (
+      baseDemY: number,
+      halfW: number,
+      dist: number,
+      roadY: number
+    ): number => {
+      if (roadY <= baseDemY) return baseDemY;
+      const gap = Math.min(FILL_MAX_GAP_M, roadY - baseDemY);
+      const fillTopY = roadY - ROADBED_CLEARANCE_M;
+      const fillShelfR = halfW + FILL_SHELF_MARGIN_M;
+      if (dist <= fillShelfR) {
+        return Math.max(baseDemY, fillTopY);
+      }
+      const fillWidth = clamp(gap * 2.1 + 10.0, FILL_MIN_WIDTH_M, FILL_MAX_WIDTH_M);
+      if (dist >= fillShelfR + fillWidth) {
+        return baseDemY;
+      }
+      const t = smootherstep((dist - fillShelfR) / fillWidth);
+      const blended = fillTopY + (baseDemY - fillTopY) * t;
+      return Math.max(baseDemY, blended);
+    };
+
     for (let gz = 0; gz < padDim; gz++) {
       const wz = request.minZ + (gz - 1) * cellM;
       for (let gx = 0; gx < padDim; gx++) {
@@ -929,52 +1184,125 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
         const idx = gz * padDim + gx;
         const baseDemY = padHeights[idx];
 
+        // Pass 1A: Identify single nearest segment (within maxEffectReachM)
+        let nearestIdx = -1;
+        let nearestDist = Infinity;
+        let nearestRoadY = baseDemY;
+        let nearestCx = wx;
+        let nearestCz = wz;
+
+        for (let s = 0; s < carveSegments.length; s++) {
+          if (
+            wx < segMinX[s] ||
+            wx > segMaxX[s] ||
+            wz < segMinZ[s] ||
+            wz > segMaxZ[s]
+          ) {
+            continue;
+          }
+          const r = pointToSegmentDistAndY(wx, wz, carveSegments[s]);
+          if (r.dist < nearestDist) {
+            nearestDist = r.dist;
+            nearestIdx = s;
+            nearestRoadY = r.roadY;
+            nearestCx = r.cx;
+            nearestCz = r.cz;
+          }
+        }
+
+        if (nearestIdx < 0) continue;
+
+        let filledY = evalFillTargetY(
+          baseDemY,
+          segHalfW[nearestIdx],
+          nearestDist,
+          nearestRoadY
+        );
+
+        // Pass 1B: Check for competing non-adjacent switchback branch within 12m of Voronoi bisector
+        let secondIdx = -1;
+        let secondDist = Infinity;
+        let secondRoadY = baseDemY;
+        for (let s = 0; s < carveSegments.length; s++) {
+          if (s === nearestIdx) continue;
+          if (
+            wx < segMinX[s] ||
+            wx > segMaxX[s] ||
+            wz < segMinZ[s] ||
+            wz > segMaxZ[s]
+          ) {
+            continue;
+          }
+          const r = pointToSegmentDistAndY(wx, wz, carveSegments[s]);
+          if (r.dist - nearestDist >= BISECTOR_BLEND_DIST_M) continue;
+          // Adjacent segments along the same road share closest point within <= 12m; only blend separate branches
+          if (Math.hypot(r.cx - nearestCx, r.cz - nearestCz) <= BISECTOR_BLEND_DIST_M) continue;
+          if (r.dist < secondDist) {
+            secondDist = r.dist;
+            secondIdx = s;
+            secondRoadY = r.roadY;
+          }
+        }
+
+        if (secondIdx >= 0) {
+          const secondFillY = evalFillTargetY(
+            baseDemY,
+            segHalfW[secondIdx],
+            secondDist,
+            secondRoadY
+          );
+          const w1 = 0.5 + 0.5 * smootherstep((secondDist - nearestDist) / BISECTOR_BLEND_DIST_M);
+          filledY = secondFillY + (filledY - secondFillY) * w1;
+        }
+
+        // Pass 2: Strict one-way ceiling clamp across ALL nearby segments LAST
         let hasShelfClamp = false;
         let minShelfCeilingY = Infinity;
         let hasBlendCeilingClamp = false;
         let minBlendCeilingY = Infinity;
-        let hasGentleFill = false;
-        let bestGentleFillY = -Infinity;
+
+        const nearestUnitDx = segUnitDx[nearestIdx];
+        const nearestUnitDz = segUnitDz[nearestIdx];
 
         for (let s = 0; s < carveSegments.length; s++) {
-          const seg = carveSegments[s];
-          const halfW = Math.max(0.5, seg.halfWidth);
-          const shelfR = halfW + shelfMargin;
-          const fillShelfR = halfW + FILL_SHELF_MARGIN_M;
-          const outerR = Math.max(shelfR + blendDistanceM, fillShelfR + FILL_TAPER_DIST_M);
           if (
-            wx < Math.min(seg.x0, seg.x1) - outerR ||
-            wx > Math.max(seg.x0, seg.x1) + outerR ||
-            wz < Math.min(seg.z0, seg.z1) - outerR ||
-            wz > Math.max(seg.z0, seg.z1) + outerR
+            wx < segMinX[s] ||
+            wx > segMaxX[s] ||
+            wz < segMinZ[s] ||
+            wz > segMaxZ[s]
           ) {
             continue;
           }
+          const seg = carveSegments[s];
+          const halfW = segHalfW[s];
+          const shelfR = halfW + shelfMargin;
+          const outerR = shelfR + blendDistanceM;
 
-          const { dist, roadY, sideDot } = pointToSegmentDistAndY(wx, wz, seg);
+          const { dist, roadY, sideDot, t, cx, cz, unitDx, unitDz } = pointToSegmentDistAndY(
+            wx,
+            wz,
+            seg
+          );
           if (dist >= outerR) continue;
+
+          // Guard against same-road trailing climb segments clamping a higher segment ahead on coarse LODs
+          if (s !== nearestIdx && dist > 1e-4 && (t <= 1e-6 || t >= 1 - 1e-6)) {
+            const perpDist = Math.abs((wx - cx) * -unitDz + (wz - cz) * unitDx);
+            const dirDot = unitDx * nearestUnitDx + unitDz * nearestUnitDz;
+            if (perpDist < halfW + 1.0 && dirDot > 0.6) {
+              const axialDot = ((wx - cx) * unitDx + (wz - cz) * unitDz) / dist;
+              if ((t <= 1e-6 && axialDot < -0.85) || (t >= 1 - 1e-6 && axialDot > 0.85)) {
+                continue;
+              }
+            }
+          }
 
           const isRetainingWallSide =
             (sideDot < 0 && seg.hasLeftRetainingWall) ||
             (sideDot > 0 && seg.hasRightRetainingWall);
 
-          // Tight 0.10m seating under steady grades/climbs/descents (+0..0.06m strictly on steep concave sags)
           const clearanceM = ROADBED_CLEARANCE_M + segSagExtra[s];
           const shelfCeilingY = roadY - clearanceM;
-
-          const fillDelta = roadY - baseDemY;
-          if (!isRetainingWallSide && fillDelta > 0 && fillDelta < FILL_MAX_DELTA_M) {
-            const fillTopY = roadY - ROADBED_CLEARANCE_M;
-            if (dist <= fillShelfR) {
-              hasGentleFill = true;
-              if (fillTopY > bestGentleFillY) bestGentleFillY = fillTopY;
-            } else if (dist < fillShelfR + FILL_TAPER_DIST_M) {
-              const t = smootherstep((dist - fillShelfR) / FILL_TAPER_DIST_M);
-              const taperedY = fillTopY + (baseDemY - fillTopY) * t;
-              hasGentleFill = true;
-              if (taperedY > bestGentleFillY) bestGentleFillY = taperedY;
-            }
-          }
 
           if (dist <= shelfR) {
             hasShelfClamp = true;
@@ -983,11 +1311,11 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
             }
           } else if (
             !isRetainingWallSide &&
-            baseDemY > shelfCeilingY &&
-            dist < shelfR + blendDistanceM
+            filledY > shelfCeilingY &&
+            dist < outerR
           ) {
-            const t = smootherstep((dist - shelfR) / blendDistanceM);
-            const blendedCeilingY = shelfCeilingY + (baseDemY - shelfCeilingY) * t;
+            const blendT = smootherstep((dist - shelfR) / blendDistanceM);
+            const blendedCeilingY = shelfCeilingY + (filledY - shelfCeilingY) * blendT;
             hasBlendCeilingClamp = true;
             if (blendedCeilingY < minBlendCeilingY) {
               minBlendCeilingY = blendedCeilingY;
@@ -995,11 +1323,7 @@ export function buildTerrainChunkPayload(params: BuildTerrainChunkMeshParams): C
           }
         }
 
-        // Strict ordering: fill-raising pass FIRST, one-way ceiling clamp ALWAYS LAST
-        let nextY = baseDemY;
-        if (hasGentleFill) {
-          nextY = Math.max(nextY, bestGentleFillY);
-        }
+        let nextY = filledY;
         if (hasShelfClamp) {
           nextY = Math.min(nextY, minShelfCeilingY);
         } else if (hasBlendCeilingClamp) {

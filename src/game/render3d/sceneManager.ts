@@ -1259,11 +1259,22 @@ export class ThreeSceneRenderer {
           if (
             this.disposed ||
             !this.worldEngineV2 ||
-            !this.v2FarHorizon ||
             !this.v2ChunkManager ||
-            !this.courseSpline ||
-            !this.v2Palette
+            !this.courseSpline
           ) {
+            return;
+          }
+          this.courseMeshes?.rebuildV2EmbankmentSkirts(
+            (x, z) => this.v2ChunkManager?.sampleCalibratedDemHeight(x, z) ?? null
+          );
+          if (this.v2Furniture && this.activeCourse) {
+            this.v2Furniture.buildForCourse(
+              this.courseSpline,
+              this.activeCourse,
+              (x, z) => this.v2ChunkManager?.sampleCalibratedDemHeight(x, z) ?? null
+            );
+          }
+          if (!this.v2FarHorizon || !this.v2Palette) {
             return;
           }
           const ring2Radius = this.v2ChunkManager.getActiveRing2RadiusM();
@@ -1275,13 +1286,6 @@ export class ThreeSceneRenderer {
             ring2Radius,
             offsetM
           );
-          if (this.v2Furniture && this.activeCourse) {
-            this.v2Furniture.buildForCourse(
-              this.courseSpline,
-              this.activeCourse,
-              (x, z) => this.v2ChunkManager?.sampleCalibratedDemHeight(x, z) ?? null
-            );
-          }
         },
         onClimateResolved: () => {
           if (this.disposed || !this.worldEngineV2) return;

@@ -47,6 +47,8 @@ export interface RoadSegment2D {
   hasLeftRetainingWall?: boolean;
   /** True when the right side (+1) of this segment carries a retaining wall. */
   hasRightRetainingWall?: boolean;
+  /** Smoothly calibrated local corridor vertical datum offset (m) along this road segment. */
+  localDatumOffset?: number;
 }
 
 export interface ChunkRequest {

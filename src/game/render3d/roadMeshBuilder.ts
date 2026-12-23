@@ -310,6 +310,11 @@ export interface BuiltCourseMeshes {
     metroIntensitySampler?: (distM: number) => number,
     bridgeSpanChecker?: (distM: number) => boolean
   ) => void;
+  rebuildV2EmbankmentSkirts: (
+    terrainSampler: (x: number, z: number) => number | null,
+    bridgeSpanChecker?: (distM: number) => boolean
+  ) => number;
+  getV2MaxSkirtDepthM: () => number;
   setGraphicsPreset: (tier: RoadSubdivisionQuality) => void;
   getGraphicsPreset: () => RoadSubdivisionQuality;
   getRoadStationCount: () => number;
@@ -1879,6 +1884,9 @@ export const V2_EARTH_TAPER_OUT_M = 1.25;
 export const V2_EARTH_TAPER_DROP_M = 0.45;
 export const V2_SAFETY_TUCK_OUT_M = 1.45;
 export const V2_SAFETY_TUCK_DROP_M = 1.80;
+export const V2_MAX_SKIRT_DEPTH_M = 28.0;
+export const V2_SKIRT_BATTER_SLOPE = 0.22;
+export const V2_SKIRT_MAX_BATTER_RUN_M = 4.5;
 
 function isCourseTunnelAtDistance(course: CourseRoute, distM: number): boolean {
   const spans = course.structureSpans;
@@ -1893,13 +1901,15 @@ function isCourseTunnelAtDistance(course: CourseRoute, distM: number): boolean {
 }
 
 /**
- * Builds one continuous, opaque V2-only compact ground-plunging shoulder profile off both edges
- * of the road ribbon (skipping bridges and tunnels):
+ * Builds one continuous, opaque V2-only terrain-rooted battered shoulder & retaining wall profile
+ * off both edges of the road ribbon (skipping bridges and tunnels):
  *   1. Tight matte crushed-gravel lip (0.0 -> 0.55 m outside white line, -0.05 m drop)
- *   2. Smooth ground-plunging tuck (0.55 -> 1.25 m, curving -0.05 -> -0.18 -> -0.45 m,
- *      entering tightly seated -0.10 m terrain around ~0.68 m out)
- *   3. Buried steep safety curtain (1.25 -> 1.45 m, dropping -0.45 -> -1.80 m underground)
- * Uses smoothly curving outward normals so there is zero specular highlight seam.
+ *   2. Smooth ground-plunging tuck (0.55 -> 1.25 m, curving -0.05 -> -0.18 -> -0.45 m)
+ *   3. Battered terrain-rooted retaining wall / safety curtain dropping `skirtDepth`
+ *      (`clamp(max(1.8, (roadY - terrainEdgeY) + 2.2), 1.8, 28.0)`) with a ~10-12 deg outward
+ *      batter (`outwardRun = min(skirtDepth * 0.22, 4.5)`), anchored firmly below the hillside.
+ * Uses clean world-scale UVs (`uv.x = lateralM`, `uv.y = arcLengthM`, `aWallDropM = dropM`)
+ * so tall cliff retaining walls never stretch vertically.
  */
 export function buildV2EmbankmentSkirtChunkGeometry(
   spline: CourseSpline3D,
@@ -1907,13 +1917,15 @@ export function buildV2EmbankmentSkirtChunkGeometry(
   stations: AdaptiveRoadStations3D,
   startRow: number,
   endRow: number,
-  bridgeSpanChecker?: (distM: number) => boolean
+  bridgeSpanChecker?: (distM: number) => boolean,
+  terrainSampler?: ((x: number, z: number) => number | null) | null,
+  statsOut?: { maxSkirtDepthM: number }
 ): THREE.BufferGeometry | null {
   const dists = stations.distM;
   const localRows = endRow - startRow + 1;
   if (localRows < 2) return null;
 
-  // Per side per row: 5 vertices = [edgeIn(0m), lipOut(0.55m), tuckMid(0.90m), tuckOut(1.25m), curtainBot(1.45m)]
+  // Per side per row: 5 vertices = [edgeIn(0m), lipOut(0.55m), tuckMid(0.90m), tuckOut(1.25m), batteredBase]
   const vertsPerSide = 5;
   const vertsPerRow = vertsPerSide * 2;
   const quadsPerSide = vertsPerSide - 1;
@@ -1966,11 +1978,12 @@ export function buildV2EmbankmentSkirtChunkGeometry(
   const colors = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);
   const surfaceMix = new Float32Array(vertCount); // 1.0 on sterrato/gravel sectors, 0.0 on tarmac
+  const wallDropM = new Float32Array(vertCount);
 
   const profile = createRoadProfileSample3D();
   const hairpinLimits = createHairpinCrossSectionLimits();
 
-  // Smoothly curving outward normals across the lip -> tuck -> buried curtain (zero highlight seam)
+  // Smoothly curving outward normals across the lip -> tuck -> battered wall (zero highlight seam)
   const makeNormPair = (lat: number, up: number): [number, number] => {
     const l = Math.hypot(lat, up) || 1;
     return [lat / l, up / l];
@@ -1979,7 +1992,44 @@ export function buildV2EmbankmentSkirtChunkGeometry(
   const n1 = makeNormPair(0.16, 0.987);
   const n2 = makeNormPair(0.38, 0.925);
   const n3 = makeNormPair(0.68, 0.733);
-  const n4 = makeNormPair(0.95, 0.312);
+  const n4Default = makeNormPair(0.95, 0.312);
+  const n4Battered = makeNormPair(0.976, 0.218);
+
+  const resolveSkirtMetrics = (
+    px: number,
+    pz: number,
+    rx: number,
+    rz: number,
+    topY: number,
+    sideSign: -1 | 1,
+    absEdgeLat: number,
+    hairpinMaxOutM: number
+  ): { skirtDepth: number; botOutM: number; baseShade: number; botNorm: [number, number] } => {
+    let skirtDepth = V2_SAFETY_TUCK_DROP_M;
+    if (terrainSampler) {
+      const sampleOffsetM = absEdgeLat + 2.0;
+      const sx = px + rx * (sideSign * sampleOffsetM);
+      const sz = pz + rz * (sideSign * sampleOffsetM);
+      const terrainEdgeY = terrainSampler(sx, sz);
+      if (typeof terrainEdgeY === 'number' && Number.isFinite(terrainEdgeY)) {
+        const computed = topY - terrainEdgeY + 2.2;
+        skirtDepth = Math.max(
+          V2_SAFETY_TUCK_DROP_M,
+          Math.min(V2_MAX_SKIRT_DEPTH_M, computed)
+        );
+      }
+    }
+    if (statsOut && skirtDepth > statsOut.maxSkirtDepthM) {
+      statsOut.maxSkirtDepthM = skirtDepth;
+    }
+    const outwardRun = Math.min(skirtDepth * V2_SKIRT_BATTER_SLOPE, V2_SKIRT_MAX_BATTER_RUN_M);
+    const unclampedBotOutM = Math.max(V2_SAFETY_TUCK_OUT_M, V2_EARTH_TAPER_OUT_M + outwardRun);
+    const safeCapM = Math.max(V2_EARTH_TAPER_OUT_M + 0.15, hairpinMaxOutM);
+    const botOutM = Math.min(unclampedBotOutM, safeCapM);
+    const baseShade = Math.max(0.56, 0.80 - skirtDepth * 0.014);
+    const botNorm = skirtDepth > 2.6 ? n4Battered : n4Default;
+    return { skirtDepth, botOutM, baseShade, botNorm };
+  };
 
   for (let localRow = 0; localRow < localRows; localRow++) {
     const gRow = startRow + localRow;
@@ -2009,8 +2059,7 @@ export function buildV2EmbankmentSkirtChunkGeometry(
     const lipOutY = topY - V2_GRAVEL_LIP_DROP_M;
     const tuckMidY = topY - V2_EARTH_TAPER_MID_DROP_M;
     const tuckOutY = topY - V2_EARTH_TAPER_DROP_M;
-    const curtainBotY = topY - V2_SAFETY_TUCK_DROP_M;
-    const vCoord = stations.arcLengthM[gRow] / ROAD_TILE_LENGTH_METERS;
+    const vCoord = stations.arcLengthM[gRow];
 
     const makeNormal = (sideSign: -1 | 1, pair: [number, number]): [number, number, number] => {
       const nx = sideSign * rx * pair[0] + ux * pair[1];
@@ -2027,7 +2076,8 @@ export function buildV2EmbankmentSkirtChunkGeometry(
       y: number,
       n: [number, number, number],
       shade: number,
-      uDistM: number
+      uDistM: number,
+      dropM: number
     ) => {
       const p3 = idx * 3;
       positions[p3] = px + rx * lat;
@@ -2043,24 +2093,112 @@ export function buildV2EmbankmentSkirtChunkGeometry(
       uvs[u2] = uDistM;
       uvs[u2 + 1] = vCoord;
       surfaceMix[idx] = isSterrato;
+      wallDropM[idx] = dropM;
     };
 
-    const leftEdgeLat = -Math.max(0.5, hairpinLimits.leftRoadHalfW - 0.10);
-    const rightEdgeLat = Math.max(0.5, hairpinLimits.rightRoadHalfW - 0.10);
+    const leftAbsEdgeLat = Math.max(0.5, hairpinLimits.leftRoadHalfW - 0.10);
+    const rightAbsEdgeLat = Math.max(0.5, hairpinLimits.rightRoadHalfW - 0.10);
+    const leftEdgeLat = -leftAbsEdgeLat;
+    const rightEdgeLat = rightAbsEdgeLat;
 
-    // Left opaque ground-plunging shoulder
-    setV(baseV + 0, leftEdgeLat, topY, makeNormal(-1, n0), 0.95, 0.0);
-    setV(baseV + 1, leftEdgeLat - V2_GRAVEL_LIP_WIDTH_M, lipOutY, makeNormal(-1, n1), 0.98, V2_GRAVEL_LIP_WIDTH_M);
-    setV(baseV + 2, leftEdgeLat - V2_EARTH_TAPER_MID_OUT_M, tuckMidY, makeNormal(-1, n2), 0.96, V2_EARTH_TAPER_MID_OUT_M);
-    setV(baseV + 3, leftEdgeLat - V2_EARTH_TAPER_OUT_M, tuckOutY, makeNormal(-1, n3), 0.90, V2_EARTH_TAPER_OUT_M);
-    setV(baseV + 4, leftEdgeLat - V2_SAFETY_TUCK_OUT_M, curtainBotY, makeNormal(-1, n4), 0.78, V2_SAFETY_TUCK_OUT_M);
+    const leftMetrics = resolveSkirtMetrics(
+      px,
+      pz,
+      rx,
+      rz,
+      topY,
+      -1,
+      leftAbsEdgeLat,
+      hairpinLimits.leftMaxVergeReachM
+    );
+    const rightMetrics = resolveSkirtMetrics(
+      px,
+      pz,
+      rx,
+      rz,
+      topY,
+      1,
+      rightAbsEdgeLat,
+      hairpinLimits.rightMaxVergeReachM
+    );
 
-    // Right opaque ground-plunging shoulder
-    setV(baseV + 5, rightEdgeLat, topY, makeNormal(1, n0), 0.95, 0.0);
-    setV(baseV + 6, rightEdgeLat + V2_GRAVEL_LIP_WIDTH_M, lipOutY, makeNormal(1, n1), 0.98, V2_GRAVEL_LIP_WIDTH_M);
-    setV(baseV + 7, rightEdgeLat + V2_EARTH_TAPER_MID_OUT_M, tuckMidY, makeNormal(1, n2), 0.96, V2_EARTH_TAPER_MID_OUT_M);
-    setV(baseV + 8, rightEdgeLat + V2_EARTH_TAPER_OUT_M, tuckOutY, makeNormal(1, n3), 0.90, V2_EARTH_TAPER_OUT_M);
-    setV(baseV + 9, rightEdgeLat + V2_SAFETY_TUCK_OUT_M, curtainBotY, makeNormal(1, n4), 0.78, V2_SAFETY_TUCK_OUT_M);
+    // Left opaque terrain-rooted shoulder & battered retaining wall
+    setV(baseV + 0, leftEdgeLat, topY, makeNormal(-1, n0), 0.95, 0.0, 0.0);
+    setV(
+      baseV + 1,
+      leftEdgeLat - V2_GRAVEL_LIP_WIDTH_M,
+      lipOutY,
+      makeNormal(-1, n1),
+      0.98,
+      V2_GRAVEL_LIP_WIDTH_M,
+      V2_GRAVEL_LIP_DROP_M
+    );
+    setV(
+      baseV + 2,
+      leftEdgeLat - V2_EARTH_TAPER_MID_OUT_M,
+      tuckMidY,
+      makeNormal(-1, n2),
+      0.96,
+      V2_EARTH_TAPER_MID_OUT_M,
+      V2_EARTH_TAPER_MID_DROP_M
+    );
+    setV(
+      baseV + 3,
+      leftEdgeLat - V2_EARTH_TAPER_OUT_M,
+      tuckOutY,
+      makeNormal(-1, n3),
+      0.90,
+      V2_EARTH_TAPER_OUT_M,
+      V2_EARTH_TAPER_DROP_M
+    );
+    setV(
+      baseV + 4,
+      leftEdgeLat - leftMetrics.botOutM,
+      topY - leftMetrics.skirtDepth,
+      makeNormal(-1, leftMetrics.botNorm),
+      leftMetrics.baseShade,
+      leftMetrics.botOutM,
+      leftMetrics.skirtDepth
+    );
+
+    // Right opaque terrain-rooted shoulder & battered retaining wall
+    setV(baseV + 5, rightEdgeLat, topY, makeNormal(1, n0), 0.95, 0.0, 0.0);
+    setV(
+      baseV + 6,
+      rightEdgeLat + V2_GRAVEL_LIP_WIDTH_M,
+      lipOutY,
+      makeNormal(1, n1),
+      0.98,
+      V2_GRAVEL_LIP_WIDTH_M,
+      V2_GRAVEL_LIP_DROP_M
+    );
+    setV(
+      baseV + 7,
+      rightEdgeLat + V2_EARTH_TAPER_MID_OUT_M,
+      tuckMidY,
+      makeNormal(1, n2),
+      0.96,
+      V2_EARTH_TAPER_MID_OUT_M,
+      V2_EARTH_TAPER_MID_DROP_M
+    );
+    setV(
+      baseV + 8,
+      rightEdgeLat + V2_EARTH_TAPER_OUT_M,
+      tuckOutY,
+      makeNormal(1, n3),
+      0.90,
+      V2_EARTH_TAPER_OUT_M,
+      V2_EARTH_TAPER_DROP_M
+    );
+    setV(
+      baseV + 9,
+      rightEdgeLat + rightMetrics.botOutM,
+      topY - rightMetrics.skirtDepth,
+      makeNormal(1, rightMetrics.botNorm),
+      rightMetrics.baseShade,
+      rightMetrics.botOutM,
+      rightMetrics.skirtDepth
+    );
   }
 
   const geom = new THREE.BufferGeometry();
@@ -2069,6 +2207,7 @@ export function buildV2EmbankmentSkirtChunkGeometry(
   geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geom.setAttribute('aSurfaceMix', new THREE.BufferAttribute(surfaceMix, 1));
+  geom.setAttribute('aWallDropM', new THREE.BufferAttribute(wallDropM, 1));
   const trimmedIndices = out === maxIndices.length ? maxIndices : maxIndices.slice(0, out);
   geom.setIndex(new THREE.BufferAttribute(trimmedIndices, 1));
   geom.computeBoundingSphere();
@@ -4993,6 +5132,7 @@ export function buildCourseRoadMeshes(
   const geometries: THREE.BufferGeometry[] = [];
   const dynamicRibbonAndMarkingsGeometries: THREE.BufferGeometry[] = [];
   const dynamicVergeAndWallGeometries: THREE.BufferGeometry[] = [];
+  const v2SkirtGeometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const textures: THREE.Texture[] = [];
   const archMarkers: ArchMarker3D[] = [];
@@ -5179,9 +5319,10 @@ if (uV2WeatheredTarmac > 0.5) {
     side: THREE.FrontSide,
     fog: true,
   });
-  // V2-only opaque compact ground-plunging shoulder material (zero transparency, zero sheen):
+  // V2-only opaque terrain-rooted shoulder & battered retaining wall material (zero transparency, zero sheen):
   //   0.00..0.55m -> matte crushed gravel lip (roughness 0.96, matched to tarmac or sterrato)
-  //   0.55..1.45m -> matte climate earth/verge tuck plunging underground (roughness 0.98)
+  //   0.55..1.25m -> matte climate earth/verge tuck entering terrain (roughness 0.96)
+  //   >0.42m drop -> weathered coursed stone/concrete masonry retaining wall with world-scale UVs
   const v2EarthColor = new THREE.Color(
     isAridShoulder || biomeId === 'tuscany' || biomeId === 'mediterranean'
       ? '#8a7e5a'
@@ -5192,9 +5333,10 @@ if (uV2WeatheredTarmac > 0.5) {
   );
   const v2GravelLipColor = new THREE.Color(isAridShoulder ? '#a49b8c' : '#969086');
   const v2SterratoLipColor = new THREE.Color('#b69e74');
+  const v2MasonryColor = new THREE.Color(isAridShoulder ? '#8d8373' : '#7a776f');
   const v2EmbankmentSkirtMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.98,
+    roughness: 0.96,
     metalness: 0.0,
     vertexColors: true,
     transparent: false,
@@ -5205,18 +5347,22 @@ if (uV2WeatheredTarmac > 0.5) {
     side: THREE.DoubleSide,
     fog: true,
   });
-  v2EmbankmentSkirtMat.customProgramCacheKey = () => 'chasse-v2-opaque-plunge-shoulder-v4';
+  v2EmbankmentSkirtMat.customProgramCacheKey = () => 'chasse-v2-opaque-plunge-shoulder-v5';
   v2EmbankmentSkirtMat.onBeforeCompile = (shader) => {
     shader.uniforms.uV2EarthColor = { value: v2EarthColor };
     shader.uniforms.uV2GravelLipColor = { value: v2GravelLipColor };
     shader.uniforms.uV2SterratoLipColor = { value: v2SterratoLipColor };
+    shader.uniforms.uV2MasonryColor = { value: v2MasonryColor };
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <common>',
         `#include <common>
 attribute float aSurfaceMix;
+attribute float aWallDropM;
 varying vec2 vSkirtWorldXZ;
 varying float vSkirtAcross;
+varying float vSkirtArcM;
+varying float vSkirtDropM;
 varying float vSkirtSterrato;`
       )
       .replace(
@@ -5225,6 +5371,8 @@ varying float vSkirtSterrato;`
 vec4 skirtWp = modelMatrix * vec4(transformed, 1.0);
 vSkirtWorldXZ = skirtWp.xz;
 vSkirtAcross = uv.x;
+vSkirtArcM = uv.y;
+vSkirtDropM = aWallDropM;
 vSkirtSterrato = aSurfaceMix;`
       );
     shader.fragmentShader = shader.fragmentShader
@@ -5234,8 +5382,11 @@ vSkirtSterrato = aSurfaceMix;`
 uniform vec3 uV2EarthColor;
 uniform vec3 uV2GravelLipColor;
 uniform vec3 uV2SterratoLipColor;
+uniform vec3 uV2MasonryColor;
 varying vec2 vSkirtWorldXZ;
 varying float vSkirtAcross;
+varying float vSkirtArcM;
+varying float vSkirtDropM;
 varying float vSkirtSterrato;
 float skirtHash(vec2 p) {
   p = fract(p * vec2(127.1, 311.7));
@@ -5267,13 +5418,29 @@ vec3 lipCol = mix(uV2GravelLipColor, uV2SterratoLipColor, vSkirtSterrato);
 lipCol *= 0.86 + (snFine - 0.5) * 0.16 + (snAgg - 0.5) * 0.18 + (snMid - 0.5) * 0.10;
 
 vec3 earthCol = uV2EarthColor * (0.85 + (snMacro - 0.5) * 0.20 + (snMid - 0.5) * 0.16 + (snFine - 0.5) * 0.12);
-diffuseColor.rgb *= mix(earthCol, lipCol, gravelMask);`
+
+// World-scale (meters) coursed weathered masonry & earth tone down retaining wall faces
+float courseId = floor(vSkirtDropM / 0.52);
+float rowF = fract(vSkirtDropM / 0.52);
+float colCoord = vSkirtArcM / 1.15 + mod(courseId, 2.0) * 0.5;
+float colF = fract(colCoord);
+float blockRand = skirtHash(vec2(floor(colCoord), courseId));
+float wallGrain = skirtNoise(vec2(vSkirtArcM * 1.75, vSkirtDropM * 1.75));
+float wallWeather = skirtNoise(vec2(vSkirtArcM * 0.22 + 4.1, vSkirtDropM * 0.14 + 1.9));
+float hJoint = smoothstep(0.0, 0.08, rowF) * smoothstep(1.0, 0.92, rowF);
+float vJoint = smoothstep(0.0, 0.045, colF) * smoothstep(1.0, 0.955, colF);
+float jointShade = mix(0.68, 1.0, hJoint * vJoint);
+vec3 masonryBase = mix(uV2MasonryColor, uV2EarthColor * 0.92, 0.26 + (wallWeather - 0.5) * 0.22);
+vec3 wallCol = masonryBase * (0.84 + blockRand * 0.16 + (wallGrain - 0.5) * 0.12) * jointShade;
+
+float wallMix = smoothstep(0.42, 0.95, vSkirtDropM);
+vec3 slopeCol = mix(earthCol, wallCol, wallMix);
+diffuseColor.rgb *= mix(slopeCol, lipCol, gravelMask);`
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-float lipRoughMix = 1.0 - smoothstep(0.45, 0.68, vSkirtAcross);
-roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
+roughnessFactor = 0.96;`
       );
   };
   materials.push(wallMat, guardrailMat, v2EmbankmentSkirtMat);
@@ -5320,6 +5487,9 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
   let currentQualityTier: RoadSubdivisionQuality = options?.qualityTier ?? 'high';
   let activeCarvedSampler = carvedTerrainSampler;
   let activeUncarvedSampler = uncarvedTerrainSampler;
+  let activeV2TerrainSampler: ((x: number, z: number) => number | null) | null =
+    uncarvedTerrainSampler ?? null;
+  let maxV2SkirtDepthM = V2_SAFETY_TUCK_DROP_M;
   let activeUrbanSampler = options?.urbanIntensitySampler;
   let activeMetroSampler = options?.metroIntensitySampler;
   let activeBridgeSpanChecker = options?.bridgeSpanChecker;
@@ -5362,6 +5532,58 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
     }
   };
 
+  const rebuildV2SkirtsOnly = () => {
+    v2EmbankmentSkirtGroup.clear();
+    for (let i = 0; i < v2SkirtGeometries.length; i++) {
+      v2SkirtGeometries[i].dispose();
+    }
+    v2SkirtGeometries.length = 0;
+
+    const skirtStats = { maxSkirtDepthM: V2_SAFETY_TUCK_DROP_M };
+    for (let i = 0; i < roadChunks.length; i++) {
+      const ch = roadChunks[i];
+      const [startRow, endRow] = chunkRanges[ch.chunkIndex];
+      const wasVisible = ch.ribbonMesh
+        ? ch.ribbonMesh.visible
+        : ch.v2SkirtMesh
+          ? ch.v2SkirtMesh.visible
+          : true;
+
+      const v2SkirtGeom = buildV2EmbankmentSkirtChunkGeometry(
+        spline,
+        course,
+        roadStations,
+        startRow,
+        endRow,
+        activeBridgeSpanChecker,
+        activeV2TerrainSampler,
+        skirtStats
+      );
+      if (v2SkirtGeom) {
+        v2SkirtGeometries.push(v2SkirtGeom);
+        if (ch.v2SkirtMesh) {
+          ch.v2SkirtMesh.geometry = v2SkirtGeom;
+          ch.v2SkirtMesh.visible = wasVisible && v2ModeActive;
+          v2EmbankmentSkirtGroup.add(ch.v2SkirtMesh);
+        } else {
+          const v2SkirtMesh = new THREE.Mesh(v2SkirtGeom, v2EmbankmentSkirtMat);
+          v2SkirtMesh.name = `road-v2-skirt-chunk-${ch.chunkIndex}`;
+          v2SkirtMesh.receiveShadow = true;
+          v2SkirtMesh.frustumCulled = true;
+          v2SkirtMesh.visible = wasVisible && v2ModeActive;
+          v2SkirtMesh.matrixAutoUpdate = false;
+          v2SkirtMesh.updateMatrix();
+          v2EmbankmentSkirtGroup.add(v2SkirtMesh);
+          ch.v2SkirtMesh = v2SkirtMesh;
+        }
+      } else {
+        ch.v2SkirtMesh = null;
+      }
+    }
+    maxV2SkirtDepthM = skirtStats.maxSkirtDepthM;
+    return maxV2SkirtDepthM;
+  };
+
   const rebuildDynamicShoulderChunks = () => {
     wallState = computeRetainingWallRowState(
       spline,
@@ -5390,9 +5612,14 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
       dynamicVergeAndWallGeometries[i].dispose();
     }
     dynamicVergeAndWallGeometries.length = 0;
+    for (let i = 0; i < v2SkirtGeometries.length; i++) {
+      v2SkirtGeometries[i].dispose();
+    }
+    v2SkirtGeometries.length = 0;
 
     let nextWallChunkCount = 0;
     let nextGuardrailChunkCount = 0;
+    const skirtStats = { maxSkirtDepthM: V2_SAFETY_TUCK_DROP_M };
     for (let i = 0; i < roadChunks.length; i++) {
       const ch = roadChunks[i];
       const [startRow, endRow] = chunkRanges[ch.chunkIndex];
@@ -5511,10 +5738,12 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
         roadStations,
         startRow,
         endRow,
-        activeBridgeSpanChecker
+        activeBridgeSpanChecker,
+        activeV2TerrainSampler,
+        skirtStats
       );
       if (v2SkirtGeom) {
-        dynamicVergeAndWallGeometries.push(v2SkirtGeom);
+        v2SkirtGeometries.push(v2SkirtGeom);
         const v2SkirtMesh = new THREE.Mesh(v2SkirtGeom, v2EmbankmentSkirtMat);
         v2SkirtMesh.name = `road-v2-skirt-chunk-${ch.chunkIndex}`;
         v2SkirtMesh.receiveShadow = true;
@@ -5529,6 +5758,7 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
       }
     }
 
+    maxV2SkirtDepthM = skirtStats.maxSkirtDepthM;
     chunkCounts.wall = nextWallChunkCount;
     chunkCounts.rail = nextGuardrailChunkCount;
     syncResultCounts();
@@ -5550,6 +5780,10 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
       dynamicVergeAndWallGeometries[i].dispose();
     }
     dynamicVergeAndWallGeometries.length = 0;
+    for (let i = 0; i < v2SkirtGeometries.length; i++) {
+      v2SkirtGeometries[i].dispose();
+    }
+    v2SkirtGeometries.length = 0;
     roadChunks.length = 0;
 
     roadStations = spline.buildAdaptiveStations({
@@ -5577,6 +5811,7 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
 
     let nextWallChunkCount = 0;
     let nextGuardrailChunkCount = 0;
+    const allSkirtStats = { maxSkirtDepthM: V2_SAFETY_TUCK_DROP_M };
 
     for (let c = 0; c < chunkRanges.length; c++) {
       const [startRow, endRow] = chunkRanges[c];
@@ -5641,7 +5876,9 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
         roadStations,
         startRow,
         endRow,
-        activeBridgeSpanChecker
+        activeBridgeSpanChecker,
+        activeV2TerrainSampler,
+        allSkirtStats
       );
       if (!ribbonGeom && !markingsGeom && !vergeGeom && !wallGeom && !wallSkirtGeom && !guardrailGeom && !v2SkirtGeom) continue;
 
@@ -5722,7 +5959,7 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
 
       let v2SkirtMesh: THREE.Mesh | null = null;
       if (v2SkirtGeom) {
-        dynamicVergeAndWallGeometries.push(v2SkirtGeom);
+        v2SkirtGeometries.push(v2SkirtGeom);
         v2SkirtMesh = new THREE.Mesh(v2SkirtGeom, v2EmbankmentSkirtMat);
         v2SkirtMesh.name = `road-v2-skirt-chunk-${c}`;
         v2SkirtMesh.receiveShadow = true;
@@ -5759,6 +5996,7 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
       }
     }
 
+    maxV2SkirtDepthM = allSkirtStats.maxSkirtDepthM;
     chunkCounts.road = roadChunks.length;
     chunkCounts.wall = nextWallChunkCount;
     chunkCounts.rail = nextGuardrailChunkCount;
@@ -6064,6 +6302,10 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
       dynamicVergeAndWallGeometries[i].dispose();
     }
     dynamicVergeAndWallGeometries.length = 0;
+    for (let i = 0; i < v2SkirtGeometries.length; i++) {
+      v2SkirtGeometries[i].dispose();
+    }
+    v2SkirtGeometries.length = 0;
     for (let i = 0; i < materials.length; i++) {
       materials[i].dispose();
     }
@@ -6093,12 +6335,28 @@ roughnessFactor = mix(0.98, 0.96, lipRoughMix);`
     ) {
       activeCarvedSampler = nextCarvedSampler;
       activeUncarvedSampler = nextUncarvedSampler;
+      if (nextUncarvedSampler !== undefined) {
+        activeV2TerrainSampler = nextUncarvedSampler;
+      }
       activeUrbanSampler = urbanIntensitySampler;
       activeMetroSampler = metroIntensitySampler;
       if (bridgeSpanChecker !== undefined) {
         activeBridgeSpanChecker = bridgeSpanChecker;
       }
       rebuildDynamicShoulderChunks();
+    },
+    rebuildV2EmbankmentSkirts(
+      terrainSampler: (x: number, z: number) => number | null,
+      bridgeSpanChecker?: (distM: number) => boolean
+    ) {
+      activeV2TerrainSampler = terrainSampler;
+      if (bridgeSpanChecker !== undefined) {
+        activeBridgeSpanChecker = bridgeSpanChecker;
+      }
+      return rebuildV2SkirtsOnly();
+    },
+    getV2MaxSkirtDepthM() {
+      return maxV2SkirtDepthM;
     },
     setGraphicsPreset(tier: RoadSubdivisionQuality) {
       if (tier === currentQualityTier) return;
