@@ -538,6 +538,12 @@ export function computeRealistic3DDraft(
       continue;
     }
 
+    if (self.botErgRacePackMode) {
+      self.draftBenefit = 0;
+      self.isInOutsideWind = false;
+      continue;
+    }
+
     const selfDist = draft3DDistScratch[selfIdx];
     const selfLane = draft3DLaneScratch[selfIdx];
     const selfSpeed = Number.isFinite(self.speed) ? self.speed : 0;

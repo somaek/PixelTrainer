@@ -567,8 +567,12 @@ export function stepTrainingTracker(
 
   if (!wheelDisciplineCompleted) {
     const inTightDraft =
-      sample.draftEfficiency >= WHEEL_DISCIPLINE_MIN_DRAFT &&
-      sample.gapToGroupMeters <= WHEEL_DISCIPLINE_MAX_GAP_METERS;
+      state.goalMode === 'bot_erg'
+        ? sample.gapToGroupMeters <= WHEEL_DISCIPLINE_MAX_GAP_METERS &&
+          !sample.isOnFront &&
+          !surgeWarningActive
+        : sample.draftEfficiency >= WHEEL_DISCIPLINE_MIN_DRAFT &&
+          sample.gapToGroupMeters <= WHEEL_DISCIPLINE_MAX_GAP_METERS;
     if (inTightDraft) {
       wheelDisciplineSeconds = Math.min(
         WHEEL_DISCIPLINE_TARGET_SECONDS,

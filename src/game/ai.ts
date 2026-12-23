@@ -2239,7 +2239,7 @@ function evaluateBaseAiRiderDecision(
     rider.roleCooldown = 0;
     rider.followTargetId = null;
 
-    if (rider.isBonked) {
+    if (rider.isBonked && !(rider.botErgRacePackMode && !rider.isPlayer)) {
       return {
         targetPower: Math.round(rider.criticalPower * 0.60),
         posture: 'hoods',
@@ -2348,7 +2348,7 @@ function evaluateBaseAiRiderDecision(
         typeof rider.botErgTargetPctCp === 'number' &&
         Number.isFinite(rider.botErgTargetPctCp)
           ? Math.max(0.28, Math.min(1.65, rider.botErgTargetPctCp))
-          : 0.8333;
+          : 0.65;
       const cruiseWatts = Math.max(70, Math.round(rider.criticalPower * cruisePctCp));
       const actualDepthM = Math.max(0, packFrontDist - rider.distance);
       const depthErrorM = actualDepthM - targetDepthM;
@@ -2375,11 +2375,11 @@ function evaluateBaseAiRiderDecision(
             totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 7.5),
             gradient: rider.currentGradient || 0,
             cdaBase: rider.cdaBase || 0.30,
-            draftReduction: rider.draftBenefit || 0,
+            draftReduction: 0,
             posture: packPosture,
             criticalPower: rider.criticalPower,
             wPrimeBal: rider.wPrimeBal,
-            isBonked: rider.isBonked,
+            isBonked: false,
           });
           const minRollUpWatts = Math.round(cruiseWatts * 0.85);
           const maxRollUpWatts = Math.round(cruiseWatts * 1.18);
@@ -2427,11 +2427,11 @@ function evaluateBaseAiRiderDecision(
         totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 7.5),
         gradient: rider.currentGradient || 0,
         cdaBase: rider.cdaBase || 0.30,
-        draftReduction: rider.draftBenefit || 0,
+        draftReduction: 0,
         posture: packPosture,
         criticalPower: rider.criticalPower,
         wPrimeBal: rider.wPrimeBal,
-        isBonked: rider.isBonked,
+        isBonked: false,
       });
       const minTrailWatts =
         (rider.currentGradient || 0) < -0.015 ? 0 : Math.round(cruiseWatts * 0.25);

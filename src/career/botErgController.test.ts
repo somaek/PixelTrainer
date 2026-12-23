@@ -40,6 +40,11 @@ import {
 import { updateAiRiderDecisions } from '../game/ai.ts';
 import { computeRealistic3DDraft, partitionPelotonGroups } from '../game/drafting.ts';
 import { stepPhysics } from '../game/physics.ts';
+import {
+  BOT_ERG_AI_PACER_W_PRIME_FLOOR_RATIO,
+  resolveBotErgAiPacerWPrime,
+  updateWPrimeBalance,
+} from '../game/physiology.ts';
 import { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
 import { PackPositioning3D } from '../game/render3d/packPositioning3d.ts';
 import type { CourseRoute, RiderState } from '../game/types.ts';
@@ -84,6 +89,7 @@ test('deadband stability: 60s at 65% CP in draft holds botPaceMultiplier === 1.0
   assert.equal(state.status, 'locked');
   assert.equal(state.cueText, null);
   assert.equal(state.waitUpScale, 1.0);
+  assert.equal(state.recommendedBotBasePctCp, 0.65);
 });
 
 test('smooth lifting & easing: 50% CP lifts toward <=1.25 and 82% CP eases toward >=0.65 with calmer bounded slew', () => {
@@ -423,7 +429,7 @@ test('Bot ERG 6-rider Z2 pack avoids Flying V wedge, clears escort locks, stagge
     teamRole: isPlayer ? 'leader' : 'domestique',
     raceMode: 'group-ride',
     botErgRacePackMode: true,
-    botErgTargetPctCp: isPlayer ? undefined : 0.8333,
+    botErgTargetPctCp: isPlayer ? undefined : 0.65,
     // Intentionally inject stale escortLaneTargetM on bots to prove Bot ERG clears/ignores them
     escortLaneTargetM: isPlayer ? undefined : idx % 2 === 0 ? -2.4 : 2.4,
     lane3dM: ((idx % 5) - 2) * 0.33,
@@ -600,10 +606,11 @@ test('Bot ERG 6-rider Z2 pack avoids Flying V wedge, clears escort locks, stagge
     'Expected front road captains to rotate after ~45s'
   );
 
-  // 4. Player receives solid draft benefit inside Z2
-  assert.ok(
-    avgPlayerDraft >= 0.18,
-    `Expected clean draft behind Bot ERG front pair, got ${(avgPlayerDraft * 100).toFixed(1)}%`
+  // 4. Aero draft reduction is disabled (0%) in Bot ERG mode for 1:1 wattage parity
+  assert.equal(
+    avgPlayerDraft,
+    0,
+    `Expected 0% draft in Bot ERG mode, got ${(avgPlayerDraft * 100).toFixed(1)}%`
   );
 });
 
@@ -724,4 +731,171 @@ test('Bot ERG default targets and dynamic ±5W target wattage adjustments with s
   // Clamping boundaries
   assert.equal(setBotErgTargetWatts(state, 10).targetWatts, BOT_ERG_MIN_TARGET_WATTS);
   assert.equal(setBotErgTargetWatts(state, 9999).targetWatts, BOT_ERG_MAX_TARGET_WATTS);
+  assert.equal(
+    createBotErgState({ referenceCpWatts: 300, enabled: true, targetWatts: 300 }).recommendedBotBasePctCp,
+    1.0
+  );
 });
+
+test('Bot ERG forces 0 aero drag reduction (1:1 wattage parity) while regular races retain draft', () => {
+  const makePair = (botErgRacePackMode: boolean): RiderState[] => [
+    {
+      id: 'lead',
+      name: 'Lead',
+      bib: 1,
+      isPlayer: false,
+      archetype: 'all-rounder',
+      distance: 1002.4,
+      dist3dM: 1002.4,
+      lane3dM: 0,
+      speed: 11.0,
+      power: 250,
+      targetPower: 250,
+      criticalPower: 300,
+      wPrimeMax: 20000,
+      wPrimeBal: 20000,
+      weightKg: 70,
+      bikeWeightKg: 7.5,
+      cdaBase: 0.30,
+      draftBenefit: 0.35, // stale pre-existing draft must be cleared to 0 in Bot ERG
+      posture: 'hoods',
+      targetRole: 'pull',
+      currentGradient: 0,
+      isBonked: false,
+      hasFinished: false,
+      finishTime: null,
+      raceMode: botErgRacePackMode ? 'group-ride' : 'team',
+      botErgRacePackMode,
+    } as unknown as RiderState,
+    {
+      id: 'follow',
+      name: 'Player',
+      bib: 2,
+      isPlayer: true,
+      archetype: 'all-rounder',
+      distance: 1000.0,
+      dist3dM: 1000.0,
+      lane3dM: 0,
+      speed: 11.0,
+      power: 250,
+      targetPower: 250,
+      criticalPower: 300,
+      wPrimeMax: 20000,
+      wPrimeBal: 20000,
+      weightKg: 70,
+      bikeWeightKg: 7.5,
+      cdaBase: 0.30,
+      draftBenefit: 0.35,
+      posture: 'hoods',
+      targetRole: 'draft',
+      currentGradient: 0,
+      isBonked: false,
+      hasFinished: false,
+      finishTime: null,
+      raceMode: botErgRacePackMode ? 'group-ride' : 'team',
+      botErgRacePackMode,
+    } as unknown as RiderState,
+  ];
+
+  const botErgRiders = makePair(true);
+  computeRealistic3DDraft(botErgRiders, { instant: true });
+  assert.equal(botErgRiders[0].draftBenefit, 0);
+  assert.equal(botErgRiders[1].draftBenefit, 0);
+
+  const leadStep = stepPhysics({
+    speedMps: 11.0,
+    powerWatts: 250,
+    totalMassKg: 77.5,
+    gradient: 0,
+    cdaBase: 0.30,
+    draftReduction: botErgRiders[0].draftBenefit,
+    posture: 'hoods',
+    dtSeconds: 0.1,
+  });
+  const followStep = stepPhysics({
+    speedMps: 11.0,
+    powerWatts: 250,
+    totalMassKg: 77.5,
+    gradient: 0,
+    cdaBase: 0.30,
+    draftReduction: botErgRiders[1].draftBenefit,
+    posture: 'hoods',
+    dtSeconds: 0.1,
+  });
+  assert.equal(leadStep.nextSpeedMps, followStep.nextSpeedMps);
+  assert.equal(leadStep.acceleration, followStep.acceleration);
+
+  // Regular race mode must remain untouched with realistic positive draft
+  const raceRiders = makePair(false);
+  computeRealistic3DDraft(raceRiders, { instant: true });
+  assert.ok(raceRiders[1].draftBenefit >= 0.25, `Expected race draft >= 25%, got ${raceRiders[1].draftBenefit}`);
+});
+
+test('Bot ERG AI teammates keep W\' >= 35% and never bonk at sustained 110% CP while player drains normally', () => {
+  const cpWatts = 300;
+  const wPrimeMax = 20000;
+  const paceWatts = Math.round(cpWatts * 1.10); // 330W (30W/s excess over CP)
+  const dt = 1.0;
+
+  let aiWPrime = wPrimeMax;
+  let aiBonked = false;
+  let playerWPrime = wPrimeMax;
+  let playerBonked = false;
+
+  // 800s @ 110% CP burns 24,000J (> 20,000J wPrimeMax)
+  for (let s = 0; s < 800; s++) {
+    const aiRaw = updateWPrimeBalance({
+      currentWPrime: aiWPrime,
+      wPrimeMax,
+      criticalPower: cpWatts,
+      powerWatts: paceWatts,
+      dtSeconds: dt,
+      glycogenPercent: 100,
+    });
+    const aiGuard = resolveBotErgAiPacerWPrime({
+      isPlayer: false,
+      botErgRacePackMode: true,
+      wPrimeMax,
+      nextWPrime: aiRaw.newWPrime,
+      isDepleted: aiRaw.isDepleted,
+    });
+    aiWPrime = aiGuard.wPrimeBal;
+    if (!aiGuard.suppressBonk && aiGuard.isDepleted) aiBonked = true;
+
+    const pRaw = updateWPrimeBalance({
+      currentWPrime: playerWPrime,
+      wPrimeMax,
+      criticalPower: cpWatts,
+      powerWatts: paceWatts,
+      dtSeconds: dt,
+      glycogenPercent: 100,
+    });
+    const pGuard = resolveBotErgAiPacerWPrime({
+      isPlayer: true,
+      botErgRacePackMode: true,
+      wPrimeMax,
+      nextWPrime: pRaw.newWPrime,
+      isDepleted: pRaw.isDepleted,
+    });
+    playerWPrime = pGuard.wPrimeBal;
+    if (!pGuard.suppressBonk && pGuard.isDepleted) playerBonked = true;
+  }
+
+  assert.equal(aiWPrime, wPrimeMax * BOT_ERG_AI_PACER_W_PRIME_FLOOR_RATIO);
+  assert.equal(aiBonked, false);
+  assert.equal(playerWPrime, 0);
+  assert.equal(playerBonked, true);
+
+  // Regular race AI rider (botErgRacePackMode: false) still drains & bonks normally
+  const raceAiGuard = resolveBotErgAiPacerWPrime({
+    isPlayer: false,
+    botErgRacePackMode: false,
+    wPrimeMax,
+    nextWPrime: 0,
+    isDepleted: true,
+  });
+  assert.equal(raceAiGuard.wPrimeBal, 0);
+  assert.equal(raceAiGuard.isDepleted, true);
+  assert.equal(raceAiGuard.suppressBonk, false);
+});
+

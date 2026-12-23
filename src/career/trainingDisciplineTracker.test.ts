@@ -706,3 +706,57 @@ test('live-telemetry Specific XP split reflects actual work performed (mixed ful
   assert.equal(fullMixedRes.completedPrescribedWorkout, true);
 });
 
+test('wheel_discipline progresses in bot_erg mode with draftEfficiency=0 when gap<=4.0m behind front, while paceline still requires draft>=0.80', () => {
+  const refCp = 300;
+  const zeroDraftInPack: TrainingTickSample = {
+    powerWatts: Math.round(refCp * 0.65),
+    isOnFront: false,
+    isDrafting: false,
+    draftEfficiency: 0,
+    gapToGroupMeters: 2.8,
+  };
+
+  // 1. bot_erg mode: 60s warmup + 180s inside pack at draftEfficiency=0 completes wheel_discipline
+  let botErgTracker = createTrainingTrackerState({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    goalMode: 'bot_erg',
+  });
+  botErgTracker = advanceTicks(botErgTracker, zeroDraftInPack, 240, 1.0);
+  const botErgGoal = getTrainingHudSnapshot(botErgTracker).goals.find(
+    (g) => g.id === 'wheel_discipline'
+  );
+  assert.ok(botErgGoal, 'expected wheel_discipline goal in bot_erg mode');
+  assert.equal(botErgGoal.completed, true);
+  assert.equal(botErgGoal.currentValue, 180);
+
+  // 2. bot_erg mode does NOT advance wheel_discipline when on the front or gapped > 4.0m
+  let botErgPaused = createTrainingTrackerState({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    goalMode: 'bot_erg',
+  });
+  botErgPaused = advanceTicks(botErgPaused, { ...zeroDraftInPack, isOnFront: true }, 120, 1.0);
+  botErgPaused = advanceTicks(botErgPaused, { ...zeroDraftInPack, gapToGroupMeters: 5.0 }, 60, 1.0);
+  const pausedGoal = getTrainingHudSnapshot(botErgPaused).goals.find(
+    (g) => g.id === 'wheel_discipline'
+  );
+  assert.equal(pausedGoal?.currentValue, 0);
+  assert.equal(pausedGoal?.completed, false);
+
+  // 3. paceline mode stays unchanged: draftEfficiency=0 yields 0s progress even with gap<=4.0m
+  let pacelineTracker = createTrainingTrackerState({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    goalMode: 'paceline',
+  });
+  pacelineTracker = advanceTicks(pacelineTracker, zeroDraftInPack, 240, 1.0);
+  const pacelineGoal = getTrainingHudSnapshot(pacelineTracker).goals.find(
+    (g) => g.id === 'wheel_discipline'
+  );
+  assert.ok(pacelineGoal, 'expected wheel_discipline goal in paceline mode');
+  assert.equal(pacelineGoal.currentValue, 0);
+  assert.equal(pacelineGoal.completed, false);
+});
+
+

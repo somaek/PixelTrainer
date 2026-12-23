@@ -92,6 +92,43 @@ export function updateWPrimeBalance(params: {
   };
 }
 
+export const BOT_ERG_AI_PACER_W_PRIME_FLOOR_RATIO = 0.35;
+
+export function isBotErgAiPacer(rider: {
+  isPlayer?: boolean;
+  botErgRacePackMode?: boolean;
+}): boolean {
+  return Boolean(!rider.isPlayer && rider.botErgRacePackMode);
+}
+
+/**
+ * Applies the Bot ERG "Training Pacer" safety floor strictly to AI teammates:
+ * clamps W' >= 35% of wPrimeMax and suppresses bonk depletion so pacers never blow up
+ * during threshold/over-under/VO2 intervals. Player physiology is passed through untouched.
+ */
+export function resolveBotErgAiPacerWPrime(params: {
+  isPlayer: boolean;
+  botErgRacePackMode?: boolean;
+  wPrimeMax: number;
+  nextWPrime: number;
+  isDepleted: boolean;
+}): { wPrimeBal: number; isDepleted: boolean; suppressBonk: boolean } {
+  const suppressBonk = isBotErgAiPacer(params);
+  if (!suppressBonk) {
+    return {
+      wPrimeBal: params.nextWPrime,
+      isDepleted: params.isDepleted,
+      suppressBonk: false,
+    };
+  }
+  const minWPrime = Math.max(0, params.wPrimeMax) * BOT_ERG_AI_PACER_W_PRIME_FLOOR_RATIO;
+  return {
+    wPrimeBal: Math.max(minWPrime, params.nextWPrime),
+    isDepleted: false,
+    suppressBonk: true,
+  };
+}
+
 /**
  * Gross metabolic human efficiency (typically 21-24% for trained cyclists)
  */

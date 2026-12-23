@@ -173,6 +173,8 @@ import {
   updateMetabolism,
   estimateHeartRate,
   getDifficultyAiDrainMultiplier,
+  isBotErgAiPacer,
+  resolveBotErgAiPacerWPrime,
 } from './game/physiology.ts';
 import {
   updateAllRidersDraft,
@@ -407,7 +409,6 @@ import {
   type WorkoutEscortTeammateTarget,
 } from './career/workoutEscortController.ts';
 import {
-  BOT_ERG_EXPECTED_DRAFT_SAVINGS,
   MANUAL_ERG_DEFAULT_WATTS,
   adjustBotErgTargetWatts,
   clampBotErgTargetWatts,
@@ -9283,7 +9284,7 @@ export default function App() {
             const basePctCp =
               botErgState.enabled && !careerWorkoutErgEnabledRef.current
                 ? botErgState.recommendedBotBasePctCp
-                : botErgState.targetPctCp / (1 - BOT_ERG_EXPECTED_DRAFT_SAVINGS);
+                : botErgState.targetPctCp;
             const effectiveBotErgPctCp = Math.max(
               0.28,
               Math.min(1.65, basePctCp * cpRatio)
@@ -9725,7 +9726,7 @@ export default function App() {
                 cdaBase: rider.cdaBase,
                 posture: rider.posture,
                 altitudeMeters: getElevationAtDistance(rider.distance, liveRoute),
-                draftBenefit: rider.draftBenefit,
+                draftBenefit: rider.botErgRacePackMode ? 0 : rider.draftBenefit,
                 surface: currentSector.roadType || 'tarmac',
                 gradeScalePercent: trainerProfile.trainerDifficultyPercent,
                 gearScaleFactor: drivetrain.gearScaleFactor,
@@ -10085,6 +10086,12 @@ export default function App() {
               }
             } else {
               const effectiveDrainMultiplier = isManualSimPlayerNow ? 1.0 : aiDrainMultiplier;
+              const isAiBotErgPacer = isBotErgAiPacer(rider);
+
+              if (isAiBotErgPacer && rider.isBonked) {
+                rider.isBonked = false;
+                rider.bonkTimer = 0;
+              }
 
               if (rider.isBonked) {
                 rider.bonkTimer -= simDt;
@@ -10110,12 +10117,19 @@ export default function App() {
                   criticalPower: rider.criticalPower,
                   powerWatts: nonTrainerPhysioWatts,
                   dtSeconds: simDt,
-                  glycogenPercent: rider.glycogenPercent,
+                  glycogenPercent: isAiBotErgPacer ? 100 : rider.glycogenPercent,
                   drainMultiplier: effectiveDrainMultiplier,
                 });
 
-                rider.wPrimeBal = wResult.newWPrime;
-                const wBurnedTick = Math.max(0, prevWPrime - wResult.newWPrime);
+                const pacerGuard = resolveBotErgAiPacerWPrime({
+                  isPlayer: rider.isPlayer,
+                  botErgRacePackMode: rider.botErgRacePackMode,
+                  wPrimeMax: rider.wPrimeMax,
+                  nextWPrime: wResult.newWPrime,
+                  isDepleted: wResult.isDepleted,
+                });
+                rider.wPrimeBal = pacerGuard.wPrimeBal;
+                const wBurnedTick = Math.max(0, prevWPrime - pacerGuard.wPrimeBal);
                 if (wBurnedTick > 0) {
                   rider.totalWPrimeBurned = (rider.totalWPrimeBurned ?? 0) + wBurnedTick;
                 }
@@ -10125,7 +10139,7 @@ export default function App() {
                   if (rider.wPrimeBal <= 0 && rider.power > rider.criticalPower) {
                     rider.power = rider.criticalPower;
                   }
-                } else if (wResult.isDepleted && !rider.isBonked) {
+                } else if (!pacerGuard.suppressBonk && pacerGuard.isDepleted && !rider.isBonked) {
                   rider.isBonked = true;
                   rider.bonkTimer = 20.0;
                   rider.statusEmoji = null;
@@ -10236,7 +10250,7 @@ export default function App() {
               totalMassKg: rider.weightKg + rider.bikeWeightKg,
               gradient: rider.currentGradient,
               cdaBase: rider.cdaBase,
-              draftReduction: rider.draftBenefit,
+              draftReduction: rider.botErgRacePackMode ? 0 : rider.draftBenefit,
               posture: rider.posture,
               dtSeconds: simDt,
               crr: roadCrr,
@@ -11040,7 +11054,9 @@ export default function App() {
               );
               const hrBpm = Math.round(playerState.heartRate);
               const cadRpm = isStartCountdownHoldingHud ? 0 : Math.round(playerState.cadence);
-              const draftPct = Math.round((playerState.draftBenefit ?? 0) * 100);
+              const draftPct = playerState.botErgRacePackMode
+                ? 0
+                : Math.round((playerState.draftBenefit ?? 0) * 100);
               const surfaceName = getRoadSurfaceLabel(activeSector.roadType);
 
               const isGroupRideHud = isGroupRideRider(playerState);
@@ -11416,14 +11432,20 @@ export default function App() {
                           className="flex items-center justify-center gap-2 sm:gap-2.5 pt-0.5 w-full"
                         >
                           <div className="flex items-baseline gap-1">
-                            <span className="text-[10.5px] text-emerald-400 font-pixel">DRAFT</span>
-                            <span
-                              className={`text-[15px] lg:text-[16px] font-bold leading-none ${
-                                draftPct > 5 ? 'text-emerald-300' : 'text-slate-300'
-                              }`}
-                            >
-                              -{draftPct}%
-                            </span>
+                            {isCareerBotErgPackHud ? (
+                              <span className="text-[10.5px] text-slate-400 font-pixel">NO DRAFT</span>
+                            ) : (
+                              <>
+                                <span className="text-[10.5px] text-emerald-400 font-pixel">DRAFT</span>
+                                <span
+                                  className={`text-[15px] lg:text-[16px] font-bold leading-none ${
+                                    draftPct > 5 ? 'text-emerald-300' : 'text-slate-300'
+                                  }`}
+                                >
+                                  -{draftPct}%
+                                </span>
+                              </>
+                            )}
                           </div>
                         <span className="text-white/25">|</span>
                         <div className="flex items-baseline gap-1">
