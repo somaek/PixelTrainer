@@ -220,29 +220,137 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** Corner severity where calm deadbands finish tapering to zero */
     cornerCalmRampEnd: 0.25,
     /** Leader-tracking deadband (m) during calm low-tension drafting */
-    leaderTrackDeadbandCalmM: 0.14,
+    leaderTrackDeadbandCalmM: 0.18,
     /** Leader-tracking deadband (m) retained during fast flat-pack drafting */
-    leaderTrackDeadbandFastPackM: 0.09,
+    leaderTrackDeadbandFastPackM: 0.12,
     /** Pass 2 position deadband (m) during calm low-tension drafting */
-    posDeadbandCalmM: 0.04,
+    posDeadbandCalmM: 0.045,
     /** Pass 2 position deadband (m) retained during fast flat-pack drafting */
     posDeadbandFastPackM: 0.03,
     /** Human teammate tether lateral deadband (m) */
-    tetherDeadbandM: 0.12,
+    tetherDeadbandM: 0.16,
     /** Human teammate tether velocity phase-lead (s) */
     tetherVelLeadSec: 0.08,
     /** Teammate lateral speed threshold below which tether velocity lead is zeroed (m/s) */
-    tetherVelLeadMinMps: 0.25,
+    tetherVelLeadMinMps: 0.28,
     /** Lateral delta (m) above which human teammate tether lifts calm velocity/accel caps */
-    tetherLaneChangeThresholdM: 0.35,
+    tetherLaneChangeThresholdM: 0.38,
     /** Soft-buffer separation shift (m) required to flag wasPushedBySep in Pass 4 */
     softSepWasPushedThresholdM: 0.12,
     /** Extra score margin required to abandon a locked direct wheel for an unanchored pairwise midpoint */
-    midpointAbandonDirectWheelMargin: 0.09,
+    midpointAbandonDirectWheelMargin: 0.14,
     /** Lateral velocity below which visual yaw/fork steering is deadbanded to zero (m/s) */
     steerYawDeadbandMinMps: 0.12,
     /** Lateral velocity at which visual yaw/fork steering reaches full response (m/s) */
     steerYawDeadbandFullMps: 0.35,
+  },
+
+  /** Pillar 7: Pro Peloton & Loose Group Ride Wheel Discipline */
+  wheelDiscipline: {
+    /** Calm straight-line peloton / group-ride lateral drift cap (m/s) */
+    calmLaneVelMps: 0.34,
+    /** Calm render-layer lateral velocity cap (m/s) */
+    calmRenderLaneMaxVelMps: 0.36,
+    /** Calm steering proportional gain (1/s) */
+    calmSteerGain: 0.95,
+    /** Calm lateral acceleration cap (m/s^2) */
+    calmMaxLatAccelMps2: 0.78,
+    /** Deliberate non-sprint pass lateral velocity cap (m/s) */
+    deliberatePassLaneVelMps: 1.24,
+    /** Deliberate non-sprint pass render velocity cap (m/s) */
+    deliberatePassRenderVelMps: 1.28,
+    /** Deliberate non-sprint pass steering gain (1/s) */
+    deliberatePassSteerGain: 2.75,
+    /** Deliberate non-sprint pass lateral acceleration cap (m/s^2) */
+    deliberatePassMaxLatAccelMps2: 3.5,
+    /** Minimum lane commitment cooldown when cruising in main peloton (s) */
+    pelotonCalmCooldownSec: 5.5,
+    /** Minimum lane commitment cooldown in loose Z2 / ERG group rides (s) */
+    botErgCooldownSec: 6.5,
+    /** Extra wake-score gain required to abandon a steady peloton wheel line */
+    pelotonCalmMinScoreGain: 0.16,
+    /** Extra wake-score gain required to abandon a steady Z2 / ERG group column */
+    botErgMinScoreGain: 0.24,
+    /** Sustained speed surplus required before a Z2 / ERG bot pulls out to pass (m/s) */
+    botErgPassSpeedDeltaMps: 1.35,
+    /** Continuous sustain duration before a Z2 / ERG bot pulls out to pass (s) */
+    botErgPassSustainSec: 0.85,
+    /** Sustained speed surplus required before a passive cruising peloton rider pulls out to pass (m/s) */
+    pelotonPassivePassSpeedDeltaMps: 1.45,
+    /** Continuous sustain duration before a passive cruising peloton rider pulls out to pass (s) */
+    pelotonPassivePassSustainSec: 0.75,
+    /** Minimum longitudinal center-to-center spacing for peloton / Z2 longitudinal bumper relief (m) */
+    pelotonLongBumperMinDistM: 1.56,
+    /** Soft-buffer lateral push multiplier for calm cruising / Z2 riders (Hard Core stays full) */
+    calmSoftBufferPushScale: 0.26,
+    /** Player Auto wheel-lock: min center-to-center distance ahead to acquire/hold (m) */
+    playerAutoAcquireLongMinM: 1.15,
+    /** Player Auto wheel-lock: max center-to-center distance ahead to acquire (m) */
+    playerAutoAcquireLongMaxM: 7.5,
+    /** Player Auto wheel-lock: max center-to-center distance ahead to retain (m) */
+    playerAutoHoldLongMaxM: 9.5,
+    /** Player Auto wheel-lock: max lateral offset to acquire wheel ahead (m) */
+    playerAutoAcquireLatMaxM: 0.72,
+    /** Player Auto wheel-lock: max lateral offset to retain locked wheel (m) */
+    playerAutoHoldLatMaxM: 1.35,
+    /** Player Auto wind-escape seek: max longitudinal distance to find a nearby draft wheel when in open wind (m) */
+    playerAutoSeekLongMaxM: 10.5,
+    /** Player Auto wind-escape seek: max lateral distance to slide into a nearby draft wheel when in open wind (m) */
+    playerAutoSeekLatMaxM: 3.0,
+    /** Player Auto wind-escape seek: smooth lateral slide velocity when moving out of open wind into draft (m/s) */
+    playerAutoSeekLaneVelMps: 0.88,
+    /** Player Auto wind-escape seek: smooth lateral acceleration when sliding into draft (m/s^2) */
+    playerAutoSeekAccelMps2: 1.9,
+    /** Player Auto wheel-lock: lateral deadband suppressing upstream micro-wiggle (m) */
+    playerAutoDeadbandM: 0.14,
+    /** Player Auto wheel-lock: calm lateral mirroring blend gain (0..1) */
+    playerAutoMirrorGain: 0.72,
+    /** Minimum frontal wake on current straight line below which calm peloton slides into nearby draft */
+    pelotonStraightHoldMinWake: 0.22,
+  },
+
+  /** Pillar 8: Role-Aware Cruising Discipline (Leader Position Satisfaction, Wind Slot Survey & Domestique Escort Lift) */
+  roleCruising: {
+    /** Minimum pack size for cruising position-satisfaction move-ups */
+    minPackSizeForPositioning: 10,
+    /** Early calm race: leader becomes unhappy with position past this fraction of pack depth */
+    earlyUnhappyRankFrac: 0.50,
+    /** Early calm race: leader is satisfied once moved up within this fraction of pack depth */
+    earlySatisfiedRankFrac: 0.28,
+    /** Elevated tension / approaching choke: leader becomes unhappy past this fraction of pack depth */
+    tenseUnhappyRankFrac: 0.30,
+    /** Elevated tension / approaching choke: leader is satisfied once within this fraction of pack depth */
+    tenseSatisfiedRankFrac: 0.16,
+    /** Relaxed rank fraction offset for secondary/third leaders */
+    secondaryLeaderRankRelaxFrac: 0.08,
+    /** Never surge past this front wheel rank while merely cruising */
+    minComfortRankFloor: 4,
+    /** Minimum W' reserve ratio required to initiate a cruising move-up */
+    leaderMoveUpMinWPrimeRatio: 0.50,
+    /** Controlled CP cap when a leader moves up solo while cruising */
+    leaderSoloMoveUpMaxCpRatio: 0.98,
+    /** Controlled move-up speed surplus above group pace (m/s) */
+    leaderSoloMoveUpSpeedBonusMps: 0.55,
+    /** Steady followable CP cap when a domestique lifts their leader up through the pack */
+    domestiqueLiftMaxCpRatio: 1.04,
+    /** Followable speed surplus when a domestique tows their leader up (m/s) */
+    domestiqueLiftSpeedBonusMps: 0.65,
+    /** Leader wind-exposure threshold: dislikes < 22% frontal wake and surveys front/back to slot in */
+    leaderWindToleranceMinWake: 0.22,
+    /** Prompt lane cooldown when a leader is exposed in open wind (s) */
+    leaderWindSlotCooldownSec: 2.6,
+    /** Domestique wind-exposure threshold: tolerates wind down to 8% wake without hunting */
+    domestiqueWindToleranceMinWake: 0.08,
+    /** Steady straight-line lane cooldown for cruising domestiques (s) */
+    domestiqueCalmCooldownSec: 7.0,
+    /** Extra wake-score switch margin so cruising domestiques don't nervously hunt for draft */
+    domestiqueWindSwitchMarginBonus: 0.08,
+    /** Forward longitudinal range surveyed for open wind-escape draft pockets (m) */
+    windSurveyAheadMaxM: 7.5,
+    /** Rearward longitudinal range surveyed for open sheltered pockets behind a side wall (m) */
+    windSurveyBehindMaxM: 5.5,
+    /** Gentle speed reduction below group pace when easing back longitudinally to slot into a pocket behind (m/s) */
+    windEaseBackSpeedOffsetMps: 0.48,
   },
 } as const;
 

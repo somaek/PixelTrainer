@@ -556,6 +556,8 @@ export interface RiderState {
   packEnvMinM?: number; // Synced 3D sheltered pack band minimum lateral bound (m)
   packEnvMaxM?: number; // Synced 3D sheltered pack band maximum lateral bound (m)
   isInOutsideWind?: boolean; // True when riding outside the sheltered pack band in the exposed passing lane
+  cruisingMoveUpActive?: boolean; // Hysteresis flag: true when a cruising leader is unhappy with pack rank and deliberately moving up
+  windSlotEaseBackActive?: boolean; // Synced from 3D wind survey: exposed rider blocked laterally eases back slightly to tuck into a pocket behind
   pacelineLaneTargetM?: number; // Authoritative still-air lateral lane target in meters from road center
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
   pacelineState?: RiderPacelineState; // Authoritative 7-state Still-Air Paceline Coordinator state

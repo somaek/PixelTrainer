@@ -2849,13 +2849,34 @@ export function apply3DSoftWheelLockAndBlocking(
         !isPlayerTetheredToBest &&
         (self.surgeSlipSurplusSec ?? 0) >= PELOTON_POSITIONING_CONFIG.blocked.surgeSlipSustainSec
     );
+    const wdCfg = PELOTON_POSITIONING_CONFIG.wheelDiscipline;
+    const isCalmBotErgFollower = Boolean(self.botErgRacePackMode && !self.isPlayer);
+    const isCalmPelotonDraftFollower = Boolean(
+      !self.isPlayer &&
+        !isCalmBotErgFollower &&
+        self.targetRole === 'draft' &&
+        !self.isMovingUp &&
+        !isActiveTrainSlot &&
+        self.chaseStatus !== 'PACELINE_DRAFTING' &&
+        (self.attackCommitTimer ?? 0) <= 0
+    );
     const breakoutAccelThreshold =
       self.isPlayer &&
       (self.isTrainerControlled || self.controlMode === 'manual') &&
       !self.isBoxedIn &&
       !isPlayerTetheredToBest
         ? 0.055
+        : isCalmBotErgFollower
+        ? Math.max(WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2, 0.36)
         : WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2;
+    const breakoutSpeedThreshold = isCalmBotErgFollower
+      ? wdCfg.botErgPassSpeedDeltaMps
+      : isCalmPelotonDraftFollower
+      ? Math.max(WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS, 1.20)
+      : WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS;
+    const surgeHoldRequiredSec = isCalmBotErgFollower
+      ? wdCfg.botErgPassSustainSec
+      : WHEEL_LOCK_3D_SURGE_HOLD_SEC;
 
     if (accelDelta >= breakoutAccelThreshold) {
       self.wheelLockSurgeTimer = (self.wheelLockSurgeTimer ?? 0) + dt;
@@ -2866,9 +2887,10 @@ export function apply3DSoftWheelLockAndBlocking(
     const brokeOut =
       !isProtectedLeaderOnDomestique &&
       (playerDirectWattBreakout ||
-        accelDelta >= WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2 ||
-        (self.wheelLockSurgeTimer ?? 0) >= WHEEL_LOCK_3D_SURGE_HOLD_SEC ||
-        (closingSpeed >= WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS && accelDelta >= -0.05) ||
+        (!isCalmBotErgFollower && accelDelta >= WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2) ||
+        (isCalmBotErgFollower && accelDelta >= 0.72) ||
+        (self.wheelLockSurgeTimer ?? 0) >= surgeHoldRequiredSec ||
+        (closingSpeed >= breakoutSpeedThreshold && accelDelta >= -0.05) ||
         (bestLeader.isBonked && closingSpeed > 0.25));
 
     if (brokeOut) {
@@ -6807,7 +6829,12 @@ export function getLeaderProtectDomestiqueTarget(
   for (let i = 0; i < sameGroupRiders.length; i++) {
     const m = sameGroupRiders[i];
     if (m.id === leader.id || m.team !== leader.team) continue;
-    if (m.teamRole !== 'domestique' || m.stageJob !== protectJob) continue;
+    if (
+      m.teamRole !== 'domestique' ||
+      (m.stageJob !== protectJob && !(leader.teamRole === 'leader' && m.isHoldingLeaderNose))
+    ) {
+      continue;
+    }
     if (
       m.hasFinished ||
       m.isBonked ||
@@ -6830,6 +6857,99 @@ export function getLeaderProtectDomestiqueTarget(
   }
 
   return bestTarget;
+}
+
+export interface LeaderCruisingPositionEval {
+  wantsMoveUp: boolean;
+  rank: number;
+  packSize: number;
+  unhappyRank: number;
+  satisfiedRank: number;
+}
+
+/**
+ * Evaluates whether a cruising team leader is satisfied with their current pack depth
+ * using hysteresis (unhappy threshold vs satisfied threshold) to avoid restless yo-yo surging.
+ * Zero-allocation in hot AI/drafting loops.
+ */
+export function evaluateLeaderCruisingPosition(
+  leader: RiderState,
+  groupRiders: RiderState[],
+  racePhaseTension: number = leader.racePhaseTension ?? 0
+): LeaderCruisingPositionEval {
+  const cfg = PELOTON_POSITIONING_CONFIG.roleCruising;
+  let packSize = 0;
+  let aheadCount = 0;
+  for (let i = 0; i < groupRiders.length; i++) {
+    const m = groupRiders[i];
+    if (m.hasFinished || m.isBonked || isRiderRotatingOff(m)) continue;
+    packSize++;
+    if (m.id !== leader.id && m.distance > leader.distance) {
+      aheadCount++;
+    }
+  }
+
+  const rank = aheadCount + 1;
+  const clampedTension = Math.max(
+    0,
+    Math.min(1, Number.isFinite(racePhaseTension) ? racePhaseTension : 0)
+  );
+  const roleRelax =
+    leader.teamRole === 'secondary-leader' || leader.teamRole === 'third-leader'
+      ? cfg.secondaryLeaderRankRelaxFrac
+      : 0;
+  const unhappyFrac =
+    cfg.earlyUnhappyRankFrac +
+    (cfg.tenseUnhappyRankFrac - cfg.earlyUnhappyRankFrac) * clampedTension +
+    roleRelax;
+  const satisfiedFrac =
+    cfg.earlySatisfiedRankFrac +
+    (cfg.tenseSatisfiedRankFrac - cfg.earlySatisfiedRankFrac) * clampedTension +
+    roleRelax;
+
+  const unhappyRank = Math.max(
+    cfg.minComfortRankFloor + 2,
+    Math.round(packSize * unhappyFrac)
+  );
+  const satisfiedRank = Math.max(
+    cfg.minComfortRankFloor,
+    Math.min(unhappyRank - 1, Math.round(packSize * satisfiedFrac))
+  );
+
+  const wPrimeMax = Math.max(1, leader.wPrimeMax || 20000);
+  const wPrimeRatio = (leader.wPrimeBal ?? wPrimeMax) / wPrimeMax;
+  const isLeaderRole =
+    leader.teamRole === 'leader' ||
+    leader.teamRole === 'secondary-leader' ||
+    leader.teamRole === 'third-leader';
+  const eligibleToCruise =
+    isLeaderRole &&
+    packSize >= cfg.minPackSizeForPositioning &&
+    !leader.hasFinished &&
+    !leader.isBonked &&
+    leader.raceMode !== 'group-ride' &&
+    (leader.targetRole === 'draft' || leader.targetRole === undefined);
+
+  let wantsMoveUp = Boolean(leader.cruisingMoveUpActive);
+  if (!eligibleToCruise || wPrimeRatio < 0.35) {
+    wantsMoveUp = false;
+  } else if (wantsMoveUp) {
+    if (rank <= satisfiedRank) {
+      wantsMoveUp = false;
+    }
+  } else if (rank > unhappyRank && wPrimeRatio >= cfg.leaderMoveUpMinWPrimeRatio) {
+    wantsMoveUp = true;
+  }
+
+  leader.cruisingMoveUpActive = wantsMoveUp;
+
+  return {
+    wantsMoveUp,
+    rank,
+    packSize,
+    unhappyRank,
+    satisfiedRank,
+  };
 }
 
 /**
@@ -7631,6 +7751,8 @@ export function calculateTacticalWattage(
                 ? isLargeTeamPeloton && myGroupIdx > 0
                   ? 1.14
                   : 1.08
+                : preferredProtectDom?.isMovingUp && gap > 2.6
+                ? 1.04
                 : 0.98)
           )
         : stickingToPullingDom
@@ -7653,13 +7775,76 @@ export function calculateTacticalWattage(
         : Infinity;
       const distRemainingM = totalRouteDistM - rider.distance;
       let easingIntoDraft = false;
+      let cruisingMoveUpApplied = false;
+
+      const roleCfg = PELOTON_POSITIONING_CONFIG.roleCruising;
+      const isLeaderRole =
+        rider.teamRole === 'leader' ||
+        rider.teamRole === 'secondary-leader' ||
+        rider.teamRole === 'third-leader';
+      const isDomestiqueRole = rider.teamRole === 'domestique';
+      const isShieldingDomestique = isDomestiqueRole && Boolean(rider.isHoldingLeaderNose);
+
+      // Pillar 8: Leader cruising position satisfaction (hysteresis move-up when too far back)
+      if (
+        !rider.isPlayer &&
+        isLeaderRole &&
+        myGroup &&
+        myGroupRiders.length >= roleCfg.minPackSizeForPositioning &&
+        rider.raceMode !== 'group-ride' &&
+        !wheelIsAttacking &&
+        distRemainingM > 1200
+      ) {
+        const leaderPosEval = evaluateLeaderCruisingPosition(
+          rider,
+          myGroupRiders,
+          rider.racePhaseTension ?? 0
+        );
+        const hasNoseShieldDom = Boolean(
+          stickingToProtectDom && preferredProtectDom?.isHoldingLeaderNose
+        );
+        if (hasNoseShieldDom) {
+          // Follow our shielding domestique's wheel smoothly (they handle the escort lift if needed)
+          rider.isMovingUp = Boolean(preferredProtectDom?.isMovingUp);
+        } else if (leaderPosEval.wantsMoveUp && !rider.windSlotEaseBackActive) {
+          const targetMoveUpSpeed = groupPaceMps + roleCfg.leaderSoloMoveUpSpeedBonusMps;
+          const moveUpWatts = calculateRequiredPowerForSpeed({
+            currentSpeedMps: rider.speed || targetMoveUpSpeed,
+            targetSpeedMps: targetMoveUpSpeed,
+            totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+            gradient: rider.currentGradient || 0,
+            cdaBase: rider.cdaBase || 0.31,
+            draftReduction: rider.draftBenefit || 0,
+            posture: 'hoods',
+            accelTimeConstantSec: 2.8,
+            maxAccelMps2: 0.40,
+          });
+          const moveUpCapWatts = Math.round(
+            rider.criticalPower * roleCfg.leaderSoloMoveUpMaxCpRatio
+          );
+          const boundedMoveUp = Math.min(moveUpCapWatts, Math.max(regulatedDraftWatts, moveUpWatts));
+          if (boundedMoveUp > regulatedDraftWatts) {
+            regulatedDraftWatts = boundedMoveUp;
+            cruisingMoveUpApplied = true;
+          }
+          rider.isMovingUp = true;
+        } else {
+          rider.isMovingUp = false;
+        }
+      } else if (!rider.isPlayer && isLeaderRole) {
+        rider.cruisingMoveUpActive = false;
+        if (!stickingToProtectDom) {
+          rider.isMovingUp = false;
+        }
+      }
 
       if (
         myGroup &&
         myGroupRiders.length >= 2 &&
         groupPaceMps >= 8.0 &&
         !wheelIsAttacking &&
-        rider.speed >= groupPaceMps - 0.20 &&
+        !cruisingMoveUpApplied &&
+        rider.speed >= groupPaceMps - 0.25 &&
         distRemainingM > 1200
       ) {
         let activeGroupTailDist = Infinity;
@@ -7675,18 +7860,36 @@ export function calculateTacticalWattage(
           wheelToDraft.targetRole === 'pull' ||
           wheelToDraft.targetRole === 'bridge';
         const abreastOfPuller =
-          wheelIsWorking && gap < BIKE_LENGTH + 0.25 && curDraft < 0.16;
+          !isShieldingDomestique &&
+          wheelIsWorking &&
+          gap < BIKE_LENGTH + 0.25 &&
+          curDraft < 0.16;
+        const flankDraftThreshold = isLeaderRole
+          ? 0.18
+          : isDomestiqueRole
+          ? roleCfg.domestiqueWindToleranceMinWake * 0.5
+          : 0.12;
         const cond2OpenWindFlank =
+          !isShieldingDomestique &&
           typeof rider.lane3dM === 'number' &&
-          curDraft < 0.12 &&
+          curDraft < flankDraftThreshold &&
           myGroupRiders.length >= 2 &&
           gap <= 3.6 &&
           (!stickingToProtectDom || gap <= BIKE_LENGTH + 0.65) &&
           myGroup.leadDistance - rider.distance <= 6.0 &&
           (myGroupRiders.length === 2 || rider.distance > activeGroupTailDist + 1.5);
+        const cond3WindSlotEaseBack =
+          Boolean(rider.windSlotEaseBackActive) &&
+          !isShieldingDomestique &&
+          !rider.isMovingUp &&
+          rider.distance > activeGroupTailDist + 1.2;
 
-        if (abreastOfPuller || cond2OpenWindFlank) {
-          const dropOffsetMps = abreastOfPuller ? 0.65 : 0.45;
+        if (abreastOfPuller || cond2OpenWindFlank || cond3WindSlotEaseBack) {
+          const dropOffsetMps = abreastOfPuller
+            ? 0.65
+            : cond3WindSlotEaseBack
+            ? roleCfg.windEaseBackSpeedOffsetMps
+            : 0.45;
           const easeSpeedTarget = Math.max(
             4.0,
             Math.min(wheelToDraft.speed, groupPaceMps) - dropOffsetMps
@@ -7716,8 +7919,10 @@ export function calculateTacticalWattage(
       const leaderShortName = wheelToDraft.name ? wheelToDraft.name.split(' ')[0] : (wheelToDraft.id || 'Leader');
       let statusDesc = easingIntoDraft
         ? `Easing into draft behind #${wheelToDraft.bib ?? ''} ${leaderShortName}`
+        : cruisingMoveUpApplied
+        ? `Moving up into pack position`
         : `Drafting #${wheelToDraft.bib ?? ''} ${leaderShortName} (${gap.toFixed(1)}m gap)`;
-      if (!easingIntoDraft) {
+      if (!easingIntoDraft && !cruisingMoveUpApplied) {
         if (followResult.status === 'freewheeling') {
           statusDesc = `Coasting behind #${wheelToDraft.bib ?? ''} (${gap.toFixed(1)}m)`;
         } else if (followResult.status === 'braking') {
@@ -9567,7 +9772,7 @@ export function applyPacelineCollisionAutoBrake(
               ? -1
               : 1;
           const deflectGoal = Math.max(-1.50, Math.min(1.50, peerLane + pushDir * 0.80));
-          const maxDeflectStep = 5.2 * dt;
+          const maxDeflectStep = 1.25 * dt;
           const step = Math.max(
             -maxDeflectStep,
             Math.min(maxDeflectStep, deflectGoal - curLane)
@@ -9626,8 +9831,10 @@ export function applyPacelineCollisionAutoBrake(
             !!closestLeader.isPullOrderRecovering ||
             !!closestLeader.isBonked));
 
-      // Gentle lateral unstacking slide into a clear adjacent rail first so riders spread cleanly instead of piling up
-      if (!rider.followTargetId && (minGap < MIN_CENTER_DISTANCE * 0.96 || leaderIsDroppingObstacle)) {
+      // Pro wheel discipline: cruising followers ease speed longitudinally to hold the wheel ahead.
+      // Only step laterally inside the physics spacing pass when actively passing a dropping/bonked obstacle
+      // or surging past in manual trainer mode — and cap lateral velocity to smooth pro rates.
+      if (!rider.followTargetId && (leaderIsDroppingObstacle || trainerOvertaking)) {
         const nearby = sorted.slice(Math.max(0, i - 6), Math.min(sorted.length, i + 6));
         const leaderLane = closestLeader.lane3dM ?? 0;
         const stepSize = leaderIsDroppingObstacle ? 0.92 : 0.80;
@@ -9649,7 +9856,7 @@ export function applyPacelineCollisionAutoBrake(
           slideGoal = (rider.lane3dM ?? 0) <= leaderLane ? wideLeft : wideRight;
         }
 
-        const maxLateralStep = (trainerOvertaking ? 5.6 : leaderIsDroppingObstacle ? 4.6 : 3.2) * dt;
+        const maxLateralStep = (trainerOvertaking ? 1.35 : 1.15) * dt;
         const deltaLane = Math.max(-maxLateralStep, Math.min(maxLateralStep, slideGoal - (rider.lane3dM ?? 0)));
         rider.lane3dM = (rider.lane3dM ?? 0) + deltaLane;
       }

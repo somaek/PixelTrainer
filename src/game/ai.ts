@@ -44,6 +44,7 @@ import {
   getRiderByIdMap,
   getPelotonGroupLookup,
   PelotonGroupLookup,
+  evaluateLeaderCruisingPosition,
 } from './drafting.ts';
 
 export { isTopTenRatedInField };
@@ -5345,10 +5346,13 @@ function computeAiDecision(
       : new Set<string>();
     const isDesignatedPacer = controllingPacerIds.has(rider.id);
 
-    // Helper for positioning a protecting domestique directly on their protected leader's nose
-    // (feeding cleanly into `tetheredTeammateId` for human leaders) while modulating power smoothly
-    // without Z1 braking, shoulder swinging, or chasing down a late-race leader attack.
-    const computeProtectorEscortDecision = (targetLeader: RiderState) => {
+    // Helper for positioning a protecting or cruising domestique directly on their leader's nose
+    // (keeping the leader in their draft and smoothly lifting them up the pack when unhappy with position)
+    // while modulating power smoothly without Z1 braking, shoulder swinging, or chasing late-race attacks.
+    const computeProtectorEscortDecision = (
+      targetLeader: RiderState,
+      allowIdleShield: boolean = false
+    ) => {
       const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
       const signedGap = rider.distance - targetLeader.distance;
       const groupAvgSpeed = myGroup.avgSpeed || targetLeader.speed || rider.speed;
@@ -5367,12 +5371,14 @@ function computeAiDecision(
       const releaseLeaderAttackLate = isLateRaceWindow && leaderSurging;
 
       const protectCfg = TEAM_TACTICS_CONFIG.protect;
-      const noseSlotIdx = getProtectorNoseSlotIndex(rider, targetLeader, myGroupRiders);
-      const isUserNoseProtector = Boolean(
-        rider.isUserTeam && noseSlotIdx >= 0 && !releaseLeaderAttackLate && !targetLeaderPulling
+      const roleCfg = PELOTON_POSITIONING_CONFIG.roleCruising;
+      const rawNoseSlotIdx = getProtectorNoseSlotIndex(rider, targetLeader, myGroupRiders);
+      const noseSlotIdx = rawNoseSlotIdx >= 0 ? rawNoseSlotIdx : allowIdleShield ? 0 : -1;
+      const isActiveNoseProtector = Boolean(
+        noseSlotIdx >= 0 && !releaseLeaderAttackLate && !targetLeaderPulling
       );
 
-      if (isUserNoseProtector) {
+      if (isActiveNoseProtector) {
         const targetOffsetM =
           noseSlotIdx === 1 ? protectCfg.secondaryNoseOffsetM : protectCfg.primaryNoseOffsetM;
         const maxHoldBandM =
@@ -5380,8 +5386,36 @@ function computeAiDecision(
         const seatedOnNose = isProtectorSeatedOnLeaderNose(rider, targetLeader, noseSlotIdx);
         rider.isHoldingLeaderNose = seatedOnNose;
 
+        // Pillar 8: Check if our leader is unhappy with current pack position and needs a smooth tow up
+        const leaderPosEval = !targetLeader.isPlayer
+          ? evaluateLeaderCruisingPosition(
+              targetLeader,
+              myGroupRiders,
+              targetLeader.racePhaseTension ?? 0
+            )
+          : null;
+        const leaderWantsMoveUp = !targetLeader.isPlayer
+          ? Boolean(leaderPosEval?.wantsMoveUp)
+          : Boolean(targetLeader.cruisingMoveUpActive);
+        const canEscortLift =
+          seatedOnNose &&
+          leaderWantsMoveUp &&
+          wPrimeRatio >= 0.40 &&
+          !isAtPackNose &&
+          !rider.isBonked &&
+          myGroupRiders.length >= roleCfg.minPackSizeForPositioning;
+
         const leaderLane = targetLeader.pacelineLaneTargetM ?? targetLeader.lane3dM ?? 0.0;
-        if (seatedOnNose) {
+        if (canEscortLift) {
+          rider.isMovingUp = true;
+          // Guide leader smoothly up the open left move-up edge rather than plowing through pack center
+          rider.pacelineLaneTargetM = pickClearLaneOffset(
+            rider,
+            [-1.35, -1.05, -0.75, 1.15],
+            myGroupRiders
+          );
+        } else if (seatedOnNose) {
+          rider.isMovingUp = false;
           if (targetLeader.tetheredTeammateId === rider.id) {
             // Coupled Lateral Drift Guard: when the human player is actively tethered to this
             // seated protector, gently anchor the protector toward the pack's optimal draft/racing
@@ -5403,10 +5437,11 @@ function computeAiDecision(
             rider.pacelineLaneTargetM =
               optimalPackLine * 0.65 + currentProtectorLane * 0.20 + leaderLane * 0.15;
           } else {
-            // Seated cleanly inside the nose band: mirror leader lane so player can acquire tether cleanly
+            // Seated cleanly inside the nose band: mirror leader lane so leader sits squarely in our draft
             rider.pacelineLaneTargetM = leaderLane;
           }
         } else {
+          rider.isMovingUp = false;
           // Moving up from behind or easing back from too far ahead: use a clear escort lane so we never brake trailing wheels
           rider.pacelineLaneTargetM = pickClearLaneOffset(
             rider,
@@ -5420,6 +5455,8 @@ function computeAiDecision(
         const leaderSpeed = targetLeader.speed || groupAvgSpeed;
         const maxNoseSpeed = isAtPackNose
           ? groupAvgSpeed + 0.20
+          : canEscortLift
+          ? groupAvgSpeed + roleCfg.domestiqueLiftSpeedBonusMps
           : seatedOnNose
           ? groupAvgSpeed + 0.55
           : groupAvgSpeed + 0.85;
@@ -5427,9 +5464,19 @@ function computeAiDecision(
           4.0,
           groupAvgSpeed - (seatedOnNose ? 0.22 : 0.35)
         );
+        // When lifting the leader up, keep the leader inside our tow band (posErrM throttles if we stretch too far ahead)
+        const liftLeadNudge = canEscortLift && signedGap < maxHoldBandM - 0.35 ? 0.55 : 0.0;
         const desiredSpeed = Math.max(
           minNoseSpeed,
-          Math.min(maxNoseSpeed, leaderSpeed + protectCfg.noseSpeedKp * posErrM)
+          Math.min(
+            maxNoseSpeed,
+            canEscortLift
+              ? Math.min(
+                  groupAvgSpeed + roleCfg.domestiqueLiftSpeedBonusMps,
+                  leaderSpeed + protectCfg.noseSpeedKp * posErrM + liftLeadNudge
+                )
+              : leaderSpeed + protectCfg.noseSpeedKp * posErrM
+          )
         );
         const slotWatts = calculateRequiredPowerForSpeed({
           currentSpeedMps: rider.speed || desiredSpeed,
@@ -5453,7 +5500,13 @@ function computeAiDecision(
             : Math.round(rider.criticalPower * 0.72);
 
         let noseWatts: number;
-        if (seatedOnNose) {
+        if (canEscortLift) {
+          const maxLiftW = Math.round(rider.criticalPower * roleCfg.domestiqueLiftMaxCpRatio);
+          noseWatts = Math.max(
+            Math.max(floorWatts, Math.min(packCohesionFloor, maxLiftW)),
+            Math.min(maxLiftW, slotWatts)
+          );
+        } else if (seatedOnNose) {
           const maxNoseW = Math.round(rider.criticalPower * protectCfg.noseMaxPowerRatio);
           noseWatts = Math.max(
             Math.max(floorWatts, Math.min(packCohesionFloor, maxNoseW)),
@@ -6755,6 +6808,58 @@ function computeAiDecision(
           role: 'pull',
           triggerEmoji: '🚴',
         };
+      }
+      // Pillar 8: Cruising domestique without a front-work assignment steps onto their leader's
+      // nose to keep them in the draft (and lift them up if unhappy with position) whenever
+      // the leader has no teammate currently shielding them in this pack.
+      if (
+        myLeader &&
+        !myLeader.hasFinished &&
+        leaderGroupIdx === myGroupIdx &&
+        !rider.isBonked &&
+        wPrimeRatio >= 0.35
+      ) {
+        let leaderAlreadyShielded = false;
+        let bestIdleDomId: string | null = null;
+        let bestIdleDistDiff = Infinity;
+        let bestIdleBib = Infinity;
+        for (let i = 0; i < myGroupRiders.length; i++) {
+          const m = myGroupRiders[i];
+          if (m.team !== rider.team || m.hasFinished || m.isBonked || m.teamRole !== 'domestique') {
+            continue;
+          }
+          if (
+            m.id !== rider.id &&
+            (m.isHoldingLeaderNose || m.stageJob === 'protect-leader')
+          ) {
+            leaderAlreadyShielded = true;
+            break;
+          }
+          if (
+            controllingPacerIds.has(m.id) ||
+            m.targetRole === 'pull' ||
+            m.targetRole === 'attack' ||
+            m.targetRole === 'bridge' ||
+            m.targetRole === 'recover' ||
+            m.isPullOrderRecovering
+          ) {
+            continue;
+          }
+          const mWPrimeRatio = (m.wPrimeBal ?? m.wPrimeMax ?? 15000) / Math.max(1, m.wPrimeMax || 15000);
+          if (mWPrimeRatio < 0.35) continue;
+          const distDiff = Math.abs(m.distance - (myLeader.distance + 2.35));
+          if (
+            distDiff < bestIdleDistDiff - 0.01 ||
+            (Math.abs(distDiff - bestIdleDistDiff) <= 0.01 && m.bib < bestIdleBib)
+          ) {
+            bestIdleDistDiff = distDiff;
+            bestIdleBib = m.bib;
+            bestIdleDomId = m.id;
+          }
+        }
+        if (!leaderAlreadyShielded && bestIdleDomId === rider.id) {
+          return computeProtectorEscortDecision(myLeader, true);
+        }
       }
       const draftEval = calculateTacticalWattage(rider, 'draft', allRiders, groups);
       return {
