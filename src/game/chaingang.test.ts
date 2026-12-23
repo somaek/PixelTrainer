@@ -1072,4 +1072,105 @@ test('stepChaingangGroup preserves paceline style, pullDurationSec, pacelineOrde
   );
 });
 
+test('AI training chaingang bypasses hard blocked-power clamps, aligns 40% draft cap, and keeps smooth wattage transitions', () => {
+  const riders = buildChaingangTestSquad(6);
+  riders.forEach((r, idx) => {
+    r.isTrainerControlled = false;
+    r.distance = 1000 - idx * 2.35;
+    r.dist3dM = r.distance;
+    r.speed = 10.5;
+    r.lane3dM = 0;
+  });
 
+  let groups = [makeSimpleGroup(riders)];
+  let cgState = enterChaingangRegroup({ riders, groups, intensity: 'endurance' });
+  cgState = launchChaingangRoll({ riders, groups, intensity: 'endurance', prevState: cgState });
+
+  // Verify ADVANCING slot > 0 draft cap matches CROSSING_BOTTOM grace floor (0.40)
+  const advFollower = riders.find((r) => r.chaingangPhase === 'ADVANCING' && (r.chaingangSlot ?? 0) > 0)!;
+  const advLead = riders.find((r) => r.chaingangPhase === 'ADVANCING' && (r.chaingangSlot ?? 0) === 0)!;
+  advFollower.distance = advLead.distance - 2.35;
+  advFollower.dist3dM = advFollower.distance;
+  advFollower.lane3dM = CHAINGANG_ADVANCING_LANE_M;
+  advLead.lane3dM = CHAINGANG_ADVANCING_LANE_M;
+  updateAllRidersDraft(riders);
+  assert.ok(
+    advFollower.draftBenefit <= CHAINGANG_BOTTOM_GRACE_MIN_DRAFT + 1e-6,
+    `Expected ADVANCING draftBenefit <= ${CHAINGANG_BOTTOM_GRACE_MIN_DRAFT}, got ${advFollower.draftBenefit}`
+  );
+
+  const paceCar = createInactiveNeutralPaceCar();
+  const dt = 0.05;
+  let hardGovernorHits = 0;
+  let totalAbsWps = 0;
+  let samples = 0;
+
+  for (let step = 0; step < 600; step++) {
+    const grad = 0.02 * Math.sin(step * dt * 0.25);
+    for (const r of riders) r.currentGradient = grad;
+    groups = partitionPelotonGroups(riders, groups);
+    for (const g of groups) g.chaingangState = cgState;
+    updateAllRidersDraft(riders, { dtSeconds: dt });
+    const res = stepChaingangGroup({
+      riders,
+      groups,
+      prevState: cgState,
+      intensity: 'endurance',
+      dtSeconds: dt,
+    });
+    cgState = res.state;
+    for (const g of groups) g.chaingangState = cgState;
+
+    const decisions = riders.map((r) =>
+      updateAiRiderDecisions(r, riders, groups, dt, undefined, undefined, paceCar)
+    );
+    riders.forEach((r, idx) => {
+      const prevW = r.power || 200;
+      const dec = decisions[idx];
+      r.targetPower = dec.targetPower;
+      r.posture = dec.posture;
+      r.targetRole = dec.role;
+      r.power = stepAiPowerRamp({
+        currentPowerWatts: prevW,
+        targetPowerWatts: dec.targetPower,
+        dtSeconds: dt,
+        criticalPowerWatts: r.criticalPower,
+        maxSprintPowerWatts: r.maxSprintPower,
+        targetRole: dec.role,
+        posture: dec.posture,
+      });
+      r.desiredPowerWatts = r.targetPower;
+      if (step >= 60) {
+        totalAbsWps += Math.abs(r.power - prevW) / dt;
+        samples++;
+      }
+    });
+    applyBlockedPowerGovernor(riders, { dtSeconds: dt });
+    for (const r of riders) {
+      if (r.isBlockedPowerGoverned) hardGovernorHits++;
+      const phys = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: Math.max(0, r.power - (r.trafficPushTaxWatts || 0)),
+        gradient: r.currentGradient,
+        totalMassKg: (r.weightKg || 70) + (r.bikeWeightKg || 8),
+        cdaBase: r.cdaBase || 0.3,
+        posture: r.posture || 'hoods',
+        draftReduction: r.draftBenefit || 0,
+        dtSeconds: dt,
+      });
+      r.lastAccelMps2 = phys.acceleration;
+      r.speed = phys.nextSpeedMps;
+      r.distance += phys.distanceTraveledMeters;
+      r.dist3dM = r.distance;
+    }
+    apply3DSoftWheelLockAndBlocking(riders, dt, { raceTension: 0 });
+  }
+
+  const avgWps = totalAbsWps / Math.max(1, samples);
+  assert.equal(
+    hardGovernorHits,
+    0,
+    `Expected zero hard blocked-power clamps on AI chaingang riders, got ${hardGovernorHits}`
+  );
+  assert.ok(avgWps < 75, `Expected smooth average wattage ramp (< 75 W/s), got ${avgWps.toFixed(1)} W/s`);
+});

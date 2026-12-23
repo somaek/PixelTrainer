@@ -2559,14 +2559,9 @@ function evaluateBaseAiRiderDecision(
         const virtualGapM = Math.max(0.4, effectiveIdealDist + targetGapM - rider.distance);
         const closingMps = rider.speed - referenceSpeed;
         const gapErrorM = virtualGapM - targetGapM;
-        const refAccel =
-          typeof targetAheadRider?.lastAccelMps2 === 'number' &&
-          Number.isFinite(targetAheadRider.lastAccelMps2)
-            ? Math.max(-0.8, Math.min(0.8, targetAheadRider.lastAccelMps2))
-            : 0;
-        const refSpeedMps = Math.max(2.5, referenceSpeed + refAccel * 0.35);
+        const refSpeedMps = Math.max(2.5, referenceSpeed);
 
-        if (virtualGapM < BIKE_LENGTH + 0.12 && closingMps > 0.15) {
+        if (virtualGapM < BIKE_LENGTH + 0.02 && closingMps > 0.35) {
           return {
             targetPower: 0,
             posture: 'hoods',
@@ -2575,15 +2570,15 @@ function evaluateBaseAiRiderDecision(
         }
 
         // Smooth critically-damped PD headway controller keeps riders calmly on the exact 0.60m tire gap
-        // so single-file Regroup settles cleanly on the centerline (0.0m) without surging or clipping.
+        // so single-file Regroup settles cleanly on the centerline (0.0m) without surging, 0W cliffs, or clipping.
         const pTerm =
           gapErrorM >= 0
             ? gapErrorM * 0.55
-            : gapErrorM < -0.15
-            ? (gapErrorM + 0.15) * 0.85
+            : gapErrorM < -0.10
+            ? (gapErrorM + 0.10) * 1.15
             : 0;
-        const dTerm = -closingMps * 0.38;
-        const gapCorr = Math.max(-1.1, Math.min(1.15, pTerm + dTerm));
+        const dTerm = -closingMps * 0.48;
+        const gapCorr = Math.max(-1.05, Math.min(1.05, pTerm + dTerm));
         const followTargetSpeedMps = Math.max(2.5, refSpeedMps + gapCorr);
 
         const reqFollowWatts = calculateRequiredPowerForSpeed({
@@ -2594,7 +2589,7 @@ function evaluateBaseAiRiderDecision(
           cdaBase,
           draftReduction: draftBenefit,
           posture: virtualGapM > targetGapM + 2.5 && gradient <= 0.04 ? 'drops' : regroupPosture,
-          accelTimeConstantSec: 1.25,
+          accelTimeConstantSec: 1.55,
         });
         const maxCatchCap = Math.min(
           rider.maxSprintPower || Infinity,
@@ -2653,15 +2648,21 @@ function evaluateBaseAiRiderDecision(
       let role: TacticalRole = 'draft';
 
       if (phase === 'CROSSING_TOP' || phase === 'RECOVERING') {
-        // Keep the slow recovering lane consistently ~3 km/h slower than the live advancing line
-        // across flat, climbs, descents, and post-[6]-Roll accelerations.
-        const advLead = allRiders
-          .filter((o) => !o.hasFinished && o.chaingangPhase === 'ADVANCING')
-          .sort((a, b) => b.distance - a.distance)[0];
-        const liveSlowTarget = advLead
-          ? Math.max(2.5, advLead.speed - 2 * CHAINGANG_SPEED_DELTA_MPS)
-          : slowTargetSpeed;
-        targetSpeedMps = liveSlowTarget;
+        // Anchor recovery lane to the average advancing-line speed minus 3 km/h so rotations
+        // keep flowing smoothly over hills without chasing noisy single-rider ripples at the nose.
+        let advSpeedSum = 0;
+        let advCount = 0;
+        for (let i = 0; i < allRiders.length; i++) {
+          const o = allRiders[i];
+          if (!o.hasFinished && o.chaingangPhase === 'ADVANCING') {
+            advSpeedSum += o.speed;
+            advCount++;
+          }
+        }
+        targetSpeedMps =
+          advCount > 0
+            ? Math.max(2.5, advSpeedSum / advCount - 2 * CHAINGANG_SPEED_DELTA_MPS)
+            : slowTargetSpeed;
         posture =
           gradient < -0.045 && rider.speed > 15.0 ? 'super-tuck' : 'hoods';
         role = 'recover';
@@ -2681,17 +2682,18 @@ function evaluateBaseAiRiderDecision(
             recAhead &&
             recAhead.distance - rider.distance < BIKE_LENGTH + 1.2
           ) {
-            targetSpeedMps = Math.min(targetSpeedMps, recAhead.speed);
+            const recGapErr = recAhead.distance - rider.distance - (BIKE_LENGTH + 1.0);
+            const recTarget = recAhead.speed + Math.max(-0.45, Math.min(0.15, recGapErr * 0.45));
+            targetSpeedMps = Math.min(targetSpeedMps, Math.max(2.5, recTarget));
           }
         }
         // Smooth deceleration/acceleration over gradient changes in the slow lane
         targetSpeedMps = Math.max(
           2.5,
-          rider.speed + Math.max(-0.65, Math.min(0.45, targetSpeedMps - rider.speed))
+          rider.speed + Math.max(-0.55, Math.min(0.40, targetSpeedMps - rider.speed))
         );
       } else if (phase === 'CROSSING_BOTTOM') {
-        // Progressive tail speed-match: begin spinning up smoothly across the full -1.5m -> +1.75m pass
-        // while staying strictly slower (-0.55 -> -0.13 m/s) until advTail's rear wheel clears, then lock on.
+        // Smooth continuous tail speed-match across -1.5m -> +2.35m (no piecewise jumps).
         const advPeers = allRiders
           .filter(
             (o) =>
@@ -2704,25 +2706,27 @@ function evaluateBaseAiRiderDecision(
         if (advTail && !halfWheelHold) {
           const targetGapM = BIKE_LENGTH + CHAINGANG_ADVANCING_GAP_M; // 2.35m
           const distBehindTail = advTail.distance - rider.distance;
-          const tailAccel =
-            typeof advTail.lastAccelMps2 === 'number' && Number.isFinite(advTail.lastAccelMps2)
-              ? Math.max(-0.8, Math.min(0.8, advTail.lastAccelMps2))
-              : 0;
-          const tailRefSpeed = Math.max(2.5, advTail.speed + tailAccel * 0.35);
+          const tailRefSpeed = Math.max(2.5, advTail.speed);
 
-          if (distBehindTail < -1.5) {
-            targetSpeedMps = Math.max(2.5, tailRefSpeed - 0.65);
-          } else if (distBehindTail < BIKE_LENGTH) {
-            const passFrac = Math.max(0, Math.min(1, (distBehindTail + 1.5) / (BIKE_LENGTH + 1.5)));
-            const speedOffset = -0.55 + passFrac * 0.42;
-            targetSpeedMps = Math.max(2.5, tailRefSpeed + speedOffset);
+          // Stay strictly slower than advTail until rear wheel clears (+1.75m), then glide smoothly into PD wheel lock
+          const relSpeedMps = rider.speed - advTail.speed;
+          const gapErrorM = distBehindTail - targetGapM;
+          const pTerm =
+            gapErrorM >= 0
+              ? gapErrorM * 0.72
+              : gapErrorM < -0.05
+              ? (gapErrorM + 0.05) * 1.45
+              : 0;
+          const pdCorr = Math.max(-0.95, Math.min(1.05, pTerm - relSpeedMps * 0.55));
+          if (distBehindTail < BIKE_LENGTH) {
+            const passT = Math.max(0, Math.min(1, (distBehindTail + 1.5) / (BIKE_LENGTH + 1.5)));
+            const smoothT = passT * passT * (3 - 2 * passT);
+            targetSpeedMps = Math.max(2.5, tailRefSpeed + (-0.58 + smoothT * 0.46));
           } else {
-            // Clear behind advTail's rear wheel: glide cleanly onto exact 0.60m tire spacing
-            const gapErrorM = distBehindTail - targetGapM;
-            const relSpeedMps = rider.speed - advTail.speed;
-            const pTerm = gapErrorM >= 0 ? gapErrorM * 0.68 : Math.min(0, gapErrorM + 0.20) * 0.80;
-            const gapCorr = Math.max(-0.8, Math.min(1.05, pTerm - relSpeedMps * 0.30));
-            targetSpeedMps = Math.max(2.5, tailRefSpeed + gapCorr);
+            const mergeT = Math.max(0, Math.min(1, (distBehindTail - BIKE_LENGTH) / CHAINGANG_ADVANCING_GAP_M));
+            const smoothMerge = mergeT * mergeT * (3 - 2 * mergeT);
+            const mergeOffset = -0.12 * (1 - smoothMerge) + pdCorr * smoothMerge;
+            targetSpeedMps = Math.max(2.5, tailRefSpeed + mergeOffset);
           }
         } else {
           targetSpeedMps = fastTargetSpeed;
@@ -2799,7 +2803,8 @@ function evaluateBaseAiRiderDecision(
             const gapErrorM = gapM - targetGapM;
             const relSpeedMps = rider.speed - advAhead.speed;
 
-            if (gapM < BIKE_LENGTH + 0.12 && relSpeedMps > 0.15) {
+            // Only hard-freewheel if genuinely closing onto the rear tire; otherwise feather watts via PD.
+            if (gapM < BIKE_LENGTH + 0.12 && relSpeedMps > 0.22) {
               return {
                 targetPower: 0,
                 posture: 'hoods',
@@ -2807,23 +2812,17 @@ function evaluateBaseAiRiderDecision(
               };
             }
 
-            // Anticipate wheel-ahead acceleration/deceleration so zero gap opens on rollers or launches
-            const aheadAccel =
-              typeof advAhead.lastAccelMps2 === 'number' && Number.isFinite(advAhead.lastAccelMps2)
-                ? Math.max(-0.8, Math.min(0.8, advAhead.lastAccelMps2))
-                : 0;
-            const refSpeedMps = Math.max(2.5, advAhead.speed + aheadAccel * 0.45);
-
-            // Critically damped PD headway controller with small inner deadband (-0.22m..0m)
-            // so riders stay glued at ~0.4-0.7m tire spacing without cutting watts to 0W on rollers
+            // Critically damped PD headway controller with no accel-feedforward ripple amplification
+            // so riders track ~0.45-0.75m spacing smoothly over rolling hills with minimal oscillation.
+            const refSpeedMps = Math.max(2.5, advAhead.speed);
             const pTerm =
               gapErrorM >= 0
-                ? gapErrorM * 0.72
-                : gapErrorM < -0.22
-                ? (gapErrorM + 0.22) * 0.85
+                ? gapErrorM * 0.78
+                : gapErrorM < -0.08
+                ? (gapErrorM + 0.08) * 1.35
                 : 0;
-            const dTerm = -relSpeedMps * 0.35;
-            const gapCorr = Math.max(-1.1, Math.min(1.15, pTerm + dTerm));
+            const dTerm = -relSpeedMps * 0.58;
+            const gapCorr = Math.max(-1.05, Math.min(1.05, pTerm + dTerm));
             targetSpeedMps = Math.max(2.5, refSpeedMps + gapCorr);
           }
         }
@@ -2831,12 +2830,12 @@ function evaluateBaseAiRiderDecision(
 
       const accelTimeConstantSec =
         phase === 'CROSSING_BOTTOM'
-          ? 1.0
+          ? 1.25
           : phase === 'ADVANCING' && (rider.chaingangSlot ?? 0) > 0
-          ? 1.15
+          ? 1.30
           : phase === 'ADVANCING'
-          ? 2.4
-          : 2.8;
+          ? 1.9
+          : 2.0;
 
       const reqWatts = calculateRequiredPowerForSpeed({
         currentSpeedMps: rider.speed,
@@ -2859,7 +2858,7 @@ function evaluateBaseAiRiderDecision(
             : Math.max(0.85, meta.recoverCpRatio + 0.15)
           : phase === 'ADVANCING' && (rider.chaingangSlot ?? 0) === 0
           ? Math.max(1.05, baseEffortRatio + 0.15)
-          : Math.max(1.15, baseEffortRatio + 0.18);
+          : Math.max(1.12, baseEffortRatio + 0.16);
       const maxWatts = Math.min(
         rider.maxSprintPower || Infinity,
         Math.round(rider.criticalPower * effortCapRatio)

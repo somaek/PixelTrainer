@@ -58,6 +58,7 @@ import {
   updateGroupRideRegroupState,
 } from './groupRide.ts';
 import {
+  CHAINGANG_BOTTOM_GRACE_MIN_DRAFT,
   computeChaingangBottomGraceDraftFloor,
   isChaingangField,
 } from './chaingang.ts';
@@ -710,8 +711,8 @@ export function computeRealistic3DDraft(
 
     if (self.raceMode === 'group-ride' && self.chaingangPhase) {
       if (self.chaingangPhase === 'ADVANCING' && (self.chaingangSlot ?? 0) > 0) {
-        // Rotating two-lane chaingang fast lane: realistic ~36% fast-line cross-wash cap so Advancing effort stays in target Zone
-        rawTarget = Math.min(rawTarget, 0.36);
+        // Rotating two-lane chaingang fast lane: align 40% cap with CROSSING_BOTTOM grace floor for zero drag jump on merge
+        rawTarget = Math.min(rawTarget, CHAINGANG_BOTTOM_GRACE_MIN_DRAFT);
       }
       const bottomGraceFloor = computeChaingangBottomGraceDraftFloor(self, allRiders);
       if (bottomGraceFloor > rawTarget) {
@@ -1574,7 +1575,10 @@ export function applyBlockedPowerGovernor(
       isHardBraking ||
       isRiderRotatingOff(self) ||
       (self.raceMode === 'group-ride' &&
-        (self.chaingangPhase === 'CROSSING_TOP' || self.chaingangPhase === 'CROSSING_BOTTOM')) ||
+        self.chaingangPhase !== undefined &&
+        (!isManuallyPacedPlayer(self) ||
+          self.chaingangPhase === 'CROSSING_TOP' ||
+          self.chaingangPhase === 'CROSSING_BOTTOM')) ||
       self.sprintTrainStatus === 'PEELING_OFF' ||
       self.chaseStatus === 'PEELING_OFF' ||
       desiredWatts <= 0
@@ -2935,9 +2939,19 @@ export function apply3DSoftWheelLockAndBlocking(
     self.wheelLockLeaderId = bestLeader.id;
     self.wheelLockGapM = wheelGap > 0 ? wheelGap : 0;
 
-    // 1. Blocked behind the rear wheel ahead when closing without breaking out
-    if (wheelGap <= WHEEL_LOCK_3D_BLOCK_GAP_M) {
-      const gapErr = wheelGap - WHEEL_LOCK_3D_HOLD_GAP_M;
+    // 1. Blocked behind the rear wheel ahead when closing without breaking out.
+    //    For AI training chaingang riders locked on ±0.55m rails (target tire gap 0.60m),
+    //    shrink the block zone from 0.72m down to 0.22m so normal cruising is never trimmed,
+    //    while physical nose-to-wheel overlap remains impossible.
+    const isAiChaingangRailRider = Boolean(
+      self.raceMode === 'group-ride' &&
+        self.chaingangPhase !== undefined &&
+        !isManuallyPacedPlayer(self)
+    );
+    const effectiveBlockGapM = isAiChaingangRailRider ? 0.44 : WHEEL_LOCK_3D_BLOCK_GAP_M;
+    const effectiveHoldGapM = isAiChaingangRailRider ? 0.44 : WHEEL_LOCK_3D_HOLD_GAP_M;
+    if (wheelGap <= effectiveBlockGapM) {
+      const gapErr = wheelGap - effectiveHoldGapM;
       const speedMargin = Math.max(-0.55, Math.min(0.45, gapErr * 1.15));
       const maxAllowedSpeed = Math.max(0, bestLeader.speed + speedMargin);
 
@@ -2945,7 +2959,7 @@ export function apply3DSoftWheelLockAndBlocking(
         const speedBeforeCap = self.speed;
         // Zero dead-stop contact: smooth exponential speed-matching bounded by realistic deceleration
         const baseSmoothRate = 1 / Math.max(0.12, magneticCfg.speedMatchSmoothSec);
-        const tightnessT = Math.max(0, Math.min(1, 1 - wheelGap / WHEEL_LOCK_3D_BLOCK_GAP_M));
+        const tightnessT = Math.max(0, Math.min(1, 1 - wheelGap / Math.max(0.05, effectiveBlockGapM)));
         const blockRate = baseSmoothRate + tightnessT * 6.5;
         const blend = 1 - Math.exp(-blockRate * dt);
         const desiredDrop = (self.speed - maxAllowedSpeed) * blend;
