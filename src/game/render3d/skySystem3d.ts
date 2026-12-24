@@ -253,12 +253,12 @@ const BIOME_SKY_PALETTES: Record<SceneryBiomeId, BiomeSkyPalette> = {
     hemiGround: '#ccb67a',
   },
   desert: {
-    zenith: '#246bda',
-    mid: '#62a5f2',
-    horizon: '#bddffb',
-    ground: '#b4c4d0',
-    sun: '#ffedc0',
-    hemiGround: '#d6b67c',
+    zenith: '#2c72d8',
+    mid: '#72a8e4',
+    horizon: '#dbd0bc',
+    ground: '#cbb99e',
+    sun: '#ffebbd',
+    hemiGround: '#d0ab78',
   },
   'northern-classics': {
     zenith: '#2462be',
@@ -1270,26 +1270,45 @@ export class SkySystem3D {
       1
     );
 
-    // Light blue-tinted mountain aerial perspective derived dynamically from active biome & weather
+    // Light blue-tinted mountain aerial perspective for temperate/arid biomes vs warm dusty sand haze for desert
+    const isTrueDesertSky = this.biomeId === 'desert';
     const isWarmAridBiome = isDryAridBiome || this.biomeId === 'tuscany';
-    this.tmpColorA.set(isWarmAridBiome ? '#7aaed9' : '#6ca2de');
-    this.targetAtmo.hazeMidColor
-      .copy(this.targetAtmo.midSkyColor)
-      .lerp(this.targetAtmo.horizonColor, isWarmAridBiome ? 0.46 : 0.38)
-      .lerp(this.tmpColorA, 0.34 * profile.biomeRetention);
-    this.targetAtmo.hazeMidColor.lerp(this.targetAtmo.horizonColor, wMix * 0.45);
+    if (isTrueDesertSky) {
+      this.tmpColorA.set('#d7c5aa');
+      this.targetAtmo.hazeMidColor
+        .copy(this.targetAtmo.horizonColor)
+        .lerp(this.tmpColorA, 0.36 * (0.45 + 0.55 * profile.biomeRetention));
+      this.targetAtmo.hazeMidColor.lerp(this.targetAtmo.horizonColor, wMix * 0.45);
 
-    // Match the sky dome's crisp blue horizon color without white wash
-    this.tmpColorB.set('#c8e4fb');
-    this.targetAtmo.hazeHorizonColor
-      .copy(this.targetAtmo.horizonColor)
-      .lerp(this.tmpColorB, 0.04 * profile.mieIntensity);
+      this.tmpColorB.set('#e2d2b9');
+      this.targetAtmo.hazeHorizonColor
+        .copy(this.targetAtmo.horizonColor)
+        .lerp(this.tmpColorB, 0.24 + 0.16 * profile.mieIntensity);
 
-    // Low-lying valley mist: clean light sky-blue mist (never chalk-white wash in sunny weather)
-    this.tmpColorA.set(isWarmAridBiome ? '#c4ddf2' : '#bdddf7');
-    this.targetAtmo.valleyMistColor
-      .copy(this.targetAtmo.horizonColor)
-      .lerp(this.tmpColorA, 0.30 * (0.45 + 0.55 * profile.biomeRetention));
+      this.tmpColorA.set('#deceb5');
+      this.targetAtmo.valleyMistColor
+        .copy(this.targetAtmo.horizonColor)
+        .lerp(this.tmpColorA, 0.42 * (0.45 + 0.55 * profile.biomeRetention));
+    } else {
+      this.tmpColorA.set(isWarmAridBiome ? '#7aaed9' : '#6ca2de');
+      this.targetAtmo.hazeMidColor
+        .copy(this.targetAtmo.midSkyColor)
+        .lerp(this.targetAtmo.horizonColor, isWarmAridBiome ? 0.46 : 0.38)
+        .lerp(this.tmpColorA, 0.34 * profile.biomeRetention);
+      this.targetAtmo.hazeMidColor.lerp(this.targetAtmo.horizonColor, wMix * 0.45);
+
+      // Match the sky dome's crisp blue horizon color without white wash
+      this.tmpColorB.set('#c8e4fb');
+      this.targetAtmo.hazeHorizonColor
+        .copy(this.targetAtmo.horizonColor)
+        .lerp(this.tmpColorB, 0.04 * profile.mieIntensity);
+
+      // Low-lying valley mist: clean light sky-blue mist (never chalk-white wash in sunny weather)
+      this.tmpColorA.set(isWarmAridBiome ? '#c4ddf2' : '#bdddf7');
+      this.targetAtmo.valleyMistColor
+        .copy(this.targetAtmo.horizonColor)
+        .lerp(this.tmpColorA, 0.30 * (0.45 + 0.55 * profile.biomeRetention));
+    }
   }
 
   private snapToTargetAtmosphere(): void {

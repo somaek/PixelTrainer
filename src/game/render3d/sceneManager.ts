@@ -33,6 +33,7 @@ import {
   REALISTIC_3D_WAKE_SPREAD_PER_M,
 } from '../drafting.ts';
 import {
+  createSatelliteCoverSample,
   Terrain3D,
   type TerrainColorMode3D,
   type TerrainCoverKind,
@@ -945,6 +946,7 @@ export class ThreeSceneRenderer {
     if (this.terrain) {
       this.terrain.setTerrainColorMode(mode);
     }
+    this.courseMeshes?.setVergeSatelliteBlendEnabled(mode !== 'vertex');
     if (this.cameraRig.isInitialized() && this.renderer && !this.disposed) {
       this.renderer.render(this.scene, this.camera);
     }
@@ -1635,6 +1637,27 @@ export class ThreeSceneRenderer {
     const maxAniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
 
     const immediateClimate = getImmediateRouteClimateProfile(course, theme ?? course.theme);
+    const vergeSatScratch = createSatelliteCoverSample();
+    const sampleVergeSat = (
+      x: number,
+      z: number,
+      out: { r: number; g: number; b: number }
+    ): boolean => {
+      if (!nextTerrain.sampleSatelliteGroundCover(x, z, vergeSatScratch)) return false;
+      out.r = vergeSatScratch.r;
+      out.g = vergeSatScratch.g;
+      out.b = vergeSatScratch.b;
+      return true;
+    };
+    let lastVergeSatUpdateMs = 0;
+    const syncVergeSatelliteColors = (force = false) => {
+      if (isCancelled() || this.worldEngineV2 || !this.courseMeshes) return;
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      if (!force && lastVergeSatUpdateMs > 0 && nowMs - lastVergeSatUpdateMs < 350) return;
+      lastVergeSatUpdateMs = nowMs;
+      this.courseMeshes.updateVergeSatelliteColors(sampleVergeSat);
+      this.courseMeshes.setVergeSatelliteBlendEnabled(this.terrainColorMode !== 'vertex');
+    };
 
     void nextTerrain
       .buildForCourse(spline, course, theme ?? course.theme, isCancelled, {
@@ -1647,13 +1670,15 @@ export class ThreeSceneRenderer {
         onOverviewPixelsReady: () => {
           if (isCancelled()) return;
           this.roadsideClutter?.notifySatelliteOverviewReady();
+          syncVergeSatelliteColors(true);
         },
         onTextureUpdated: () => {
           if (isCancelled() || !this.cameraRig.isInitialized() || !this.renderer) return;
           const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          const isPaused = Boolean(this.lastFrameState?.isPaused);
+          syncVergeSatelliteColors(isPaused);
           // Trigger an immediate refresh ONLY when paused or idle (never synchronously
           // re-render inside an idle callback during active 3D racing frames).
-          const isPaused = Boolean(this.lastFrameState?.isPaused);
           if (isPaused || (this.lastRenderTimeMs > 0 && nowMs - this.lastRenderTimeMs > 250)) {
             this.renderer.render(this.scene, this.camera);
             this.renderOverlayHud();
@@ -1709,6 +1734,7 @@ export class ThreeSceneRenderer {
             (d) => initialOsm.sampleMetroIntensityAtDistance(d),
             createBridgeSpanChecker(spline, initialOsm, nextTerrain, course)
           );
+          syncVergeSatelliteColors(true);
         }
 
         const initialScenery = new SceneryInstancer3D();
@@ -2742,24 +2768,18 @@ export class ThreeSceneRenderer {
     // ~95% opacity roughly 40m BEFORE the hard scenery/segment cull distance (weather fog can be denser).
     const FOG_95_LEAD_M = 40;
     const fogScale = this.cameraRig.getEffectiveMode() === 'helicopter' ? HELICOPTER_FOG_SCALE : 1.0;
-    const weatherDensity = atmo.fogDensity / fogScale;
+    const weatherDensity = (atmo.fogDensity * presetCfg.fogDensityScale) / fogScale;
     const fog95TargetM = Math.max(
       FOG_ONSET_DIST_M + 120,
       presetCfg.sceneryDrawDistanceM - FOG_95_LEAD_M
     );
     const presetMatchedDensity = FOG_EXP2_95_DIST_FACTOR / (fog95TargetM - FOG_ONSET_DIST_M);
-    // Gentle midground silhouette haze so outer trees blend softly into the horizon at treeFadeEndM
-    // without crushing distant mountain visibility on High/Ultra.
-    const midgroundHazeDensity =
-      presetCfg.fogMidgroundStartM < presetCfg.treeFadeEndM
-        ? 0.22 / Math.max(120, presetCfg.treeFadeEndM - presetCfg.fogMidgroundStartM * 0.65)
-        : 0;
-    const effectiveDensity = Math.max(
-      1e-5,
-      weatherDensity,
-      presetMatchedDensity,
-      midgroundHazeDensity * Math.min(1, presetCfg.fogDensityScale) / fogScale
-    );
+    // On Low/Med (drawDistanceScale < 1.0), ensure fog obscures the shorter scenery draw horizon;
+    // on High/Ultra (drawDistanceScale >= 1.0), allow distant mountain vistas to extend cleanly out to 50-70km.
+    const effectiveDensity =
+      presetCfg.drawDistanceScale < 1.0
+        ? Math.max(1e-5, weatherDensity, presetMatchedDensity)
+        : Math.max(1e-5, weatherDensity);
     this.fog.density = effectiveDensity;
     this.activeFog92M = FOG_ONSET_DIST_M + FOG_EXP2_92_DIST_FACTOR / effectiveDensity;
     this.activeFog95M = FOG_ONSET_DIST_M + FOG_EXP2_95_DIST_FACTOR / effectiveDensity;

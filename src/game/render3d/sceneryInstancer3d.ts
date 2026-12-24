@@ -95,14 +95,15 @@ const CULL_BEHIND_ALLOWANCE_M = 75;
 const CULL_BEHIND_ALLOWANCE_REAR_M = 120;
 
 const MIN_CLEAR_TARMAC_M = 5.2;
+const MIN_CLEAR_SPECTATOR_M = 4.55;
 const MIN_CLEAR_TREE_M = 9.5;
 const MIN_CLEAR_BUILDING_M = 10.5;
 const MIN_CLEAR_BARRIER_M = 4.15;
 
 const PER_SEG_MAX_TREES = 1200;
 const PER_SEG_MAX_BUILDINGS = 1200;
-const PER_SEG_MAX_PROPS = 1100;
-const PER_SEG_MAX_SPECTATORS = 1200;
+const PER_SEG_MAX_PROPS = 1200;
+const PER_SEG_MAX_SPECTATORS = 1800;
 
 const UP_Y = new THREE.Vector3(0, 1, 0);
 
@@ -215,25 +216,147 @@ const BIOME_SCENERY_SPECS: Record<SceneryBiomeId, BiomeScenerySpec> = {
   },
 };
 
-const BARRIER_COLORS: readonly number[] = [
-  0xfacc15, // Tour Yellow
-  0xef4444, // KOM Red
-  0xf8fafc, // Crisp White
-  0x10b981, // Sprint Emerald
-  0x2563eb, // Team Royal Blue
-  0xf97316, // Warm Orange
-];
+/**
+ * Subtle, desaturated matte country/regional palettes for Start & Finish banner barriers.
+ * Designed to avoid flat toy-like blocks while subtly nodding to the host nation.
+ */
+const COUNTRY_BARRIER_PALETTES: Record<string, readonly number[]> = {
+  // France: muted slate-navy, warm stone-cream, dusty claret
+  FR: [0x3d4d63, 0xd8d3c8, 0x7c3e45],
+  // Belgium / Flanders: charcoal-slate, muted ochre-gold, dusty burgundy
+  BE: [0x363b42, 0xa88a44, 0x733a3a],
+  // Italy: dusty sage-olive, warm parchment, muted terracotta
+  IT: [0x4c6852, 0xdbd4c5, 0x8f493e],
+  // Spain: muted terracotta-crimson, warm ochre-sand, dusty charcoal
+  ES: [0x8c423b, 0xb8934b, 0x3f434a],
+  // Netherlands: muted burnt-ochre, slate-navy, warm cream
+  NL: [0xa66538, 0x3f5066, 0xd8d3c7],
+  // Great Britain / United States / Norway: muted slate-navy, stone-cream, dusty crimson
+  GB: [0x3b4d63, 0xd9d5cc, 0x7f3d42],
+  US: [0x3b4d63, 0xd9d5cc, 0x7f3d42],
+  NO: [0x3a4d61, 0xd9d5cc, 0x843e42],
+  // Switzerland / Denmark / Poland / Japan: muted crimson-slate, warm stone-cream
+  CH: [0x823e3e, 0xd9d4c9, 0x4b5159],
+  DK: [0x844143, 0xd9d4c9, 0x484f57],
+  PL: [0xd9d4c9, 0x844246, 0x4a515a],
+  JP: [0xdad5ca, 0x7c3d41, 0x3c434d],
+  KR: [0xdad5ca, 0x3f526b, 0x7d4346],
+  CN: [0x87433f, 0xb08a49, 0x454950],
+  // Germany: muted charcoal, dusty burgundy, muted ochre
+  DE: [0x353940, 0x783c3c, 0xa88a4a],
+  // Croatia: muted Adriatic navy, warm cream, dusty brick-red
+  HR: [0x3c4f66, 0xd8d3c8, 0x854340],
+  // Australia: muted eucalyptus-slate, warm sand-ochre, deep navy
+  AU: [0x384b61, 0xa89262, 0x4b6355],
+};
 
-const SPECTATOR_SHIRT_COLORS: readonly number[] = [
-  0xef4444,
-  0xfacc15,
-  0x38bdf8,
-  0xf97316,
-  0x22c55e,
-  0xe879f9,
-  0xf8fafc,
-  0x2563eb,
-  0xf43f5e,
+const DEFAULT_BARRIER_PALETTE: readonly number[] = [0x3e4c5e, 0xd6d1c6, 0x6f4346];
+
+/**
+ * Resolves a subtle, toned-down host-country banner barrier palette for Start & Finish chutes
+ * from route naming cues, coordinates, or active biome.
+ */
+export function resolveCourseBarrierPalette(
+  course: Pick<CourseRoute, 'id' | 'name' | 'description' | 'startLocation' | 'finishLocation' | 'raceSeriesName'> | null | undefined,
+  meanLat: number | undefined,
+  originLon: number | undefined,
+  biomeId: SceneryBiomeId
+): readonly number[] {
+  const text = `${course?.id ?? ''} ${course?.name ?? ''} ${course?.raceSeriesName ?? ''} ${course?.startLocation ?? ''} ${course?.finishLocation ?? ''} ${course?.description ?? ''}`;
+
+  let cc: string | undefined;
+  if (/\b(paris[- ]roubaix|roubaix|tour de france|tdff|dauphin[eé]|paris[- ]nice|ventoux|alpe d['’ ]huez|tourmalet|galibier|izoard|compi[eè]gne|bretagne|strasbourg|lyon|bordeaux|nice|france)\b/i.test(text)) {
+    cc = 'FR';
+  } else if (/\b(flanders|vlaanderen|ronde|gent[- ]wevelgem|omloop|kuurne|brussel|oudenaarde|muur|wallon|li[eè]ge|luik|ardennes|antwerp|waregem|belgium)\b/i.test(text)) {
+    cc = 'BE';
+  } else if (/\b(giro|strade bianche|sanremo|san remo|milano|milan|lombardia|stelvio|siena|tuscany|toscana|tirreno|italy|italia)\b/i.test(text)) {
+    cc = 'IT';
+  } else if (/\b(vuelta|catalunya|barcelona|madrid|bilbao|san sebasti[aá]n|angliru|spain|espa[nñ]a)\b/i.test(text)) {
+    cc = 'ES';
+  } else if (/\b(amstel|limburg|valkenburg|rotterdam|utrecht|amsterdam|netherlands)\b/i.test(text)) {
+    cc = 'NL';
+  } else if (/\b(britain|yorkshire|london|england|scotland|wales|united kingdom)\b/i.test(text)) {
+    cc = 'GB';
+  } else if (/\b(suisse|romandie|switzerland|zurich|zürich|geneva|lausanne)\b/i.test(text)) {
+    cc = 'CH';
+  } else if (/\b(deutschland|germany|hamburg|frankfurt|eschborn|munich|münchen)\b/i.test(text)) {
+    cc = 'DE';
+  } else if (/\b(poland|pologne|polska|warsaw|krakow|kraków)\b/i.test(text)) {
+    cc = 'PL';
+  } else if (/\b(cro race|croatia|zagreb|split|dubrovnik|istria)\b/i.test(text)) {
+    cc = 'HR';
+  } else if (/\b(arctic race|norway|norge|oslo|bergen|trondheim|troms[oø])\b/i.test(text)) {
+    cc = 'NO';
+  } else if (/\b(denmark|danmark|copenhagen|aarhus)\b/i.test(text)) {
+    cc = 'DK';
+  } else if (/\b(tour down under|tdu|willunga|adelaide|melbourne|sydney|australia)\b/i.test(text)) {
+    cc = 'AU';
+  } else if (/\b(kyushu|okinawa|tokyo|fuji|saga|fukuoka|osaka|japan)\b/i.test(text)) {
+    cc = 'JP';
+  } else if (/\b(gyeongnam|seoul|busan|korea)\b/i.test(text)) {
+    cc = 'KR';
+  } else if (/\b(poyang|beijing|shanghai|hainan|china)\b/i.test(text)) {
+    cc = 'CN';
+  } else if (/\b(california|colorado|utah|arizona|virginia|boulder|usa|united states)\b/i.test(text)) {
+    cc = 'US';
+  }
+
+  if (!cc && typeof meanLat === 'number' && typeof originLon === 'number' && Number.isFinite(meanLat) && Number.isFinite(originLon)) {
+    if (originLon >= 122 && originLon <= 148 && meanLat >= 24 && meanLat <= 46) cc = 'JP';
+    else if (originLon >= 124 && originLon <= 131 && meanLat >= 33 && meanLat <= 39) cc = 'KR';
+    else if (originLon >= 98 && originLon < 124 && meanLat >= 18 && meanLat <= 45) cc = 'CN';
+    else if (originLon >= 112 && originLon <= 155 && meanLat >= -44 && meanLat <= -10) cc = 'AU';
+    else if (originLon >= -130 && originLon <= -65 && meanLat >= 24 && meanLat <= 52) cc = 'US';
+    else if (originLon >= -8.5 && originLon <= 1.8 && meanLat >= 49.9 && meanLat <= 59.5) cc = 'GB';
+    else if (originLon >= 2.5 && originLon <= 6.4 && meanLat >= 49.5 && meanLat <= 51.45) cc = 'BE';
+    else if (originLon >= 3.3 && originLon <= 7.2 && meanLat > 51.45 && meanLat <= 53.6) cc = 'NL';
+    else if (originLon >= 8.0 && originLon <= 15.2 && meanLat >= 54.5 && meanLat <= 57.8) cc = 'DK';
+    else if (originLon >= 4.5 && originLon <= 31.0 && meanLat > 57.8 && meanLat <= 71.5) cc = 'NO';
+    else if (originLon >= -9.5 && originLon <= 3.3 && meanLat >= 36.0 && meanLat <= 43.8) cc = 'ES';
+    else if (originLon >= 6.0 && originLon <= 10.5 && meanLat >= 45.8 && meanLat <= 47.8) cc = 'CH';
+    else if (originLon >= 7.6 && originLon <= 18.6 && meanLat >= 36.6 && meanLat <= 46.8) cc = 'IT';
+    else if (originLon >= 13.5 && originLon <= 19.4 && meanLat >= 42.4 && meanLat <= 46.5) cc = 'HR';
+    else if (originLon >= 14.1 && originLon <= 24.1 && meanLat >= 49.0 && meanLat <= 54.9) cc = 'PL';
+    else if (originLon >= -5.2 && originLon <= 8.2 && meanLat >= 42.3 && meanLat <= 51.1) cc = 'FR';
+    else if (originLon >= 6.0 && originLon <= 15.1 && meanLat >= 47.3 && meanLat <= 55.0) cc = 'DE';
+  }
+
+  if (!cc) {
+    if (biomeId === 'northern-classics') cc = 'BE';
+    else if (biomeId === 'tuscany' || biomeId === 'mediterranean') cc = 'IT';
+    else if (biomeId === 'nordic') cc = 'NO';
+    else if (biomeId === 'east-asia') cc = 'JP';
+    else if (biomeId === 'arid' || biomeId === 'desert') cc = 'US';
+    else cc = 'FR';
+  }
+
+  return COUNTRY_BARRIER_PALETTES[cc] ?? DEFAULT_BARRIER_PALETTE;
+}
+
+/**
+ * Natural everyday spectator jacket/hoodie/coat wardrobe (~75% muted neutrals,
+ * ~20% muted team/fan colors, ~5% crisp cycling/hi-vis accent).
+ */
+export const SPECTATOR_WARDROBE_COLORS: readonly number[] = [
+  0x2c333d, // Charcoal coat
+  0x26354a, // Deep navy windbreaker
+  0x4b5563, // Slate fleece
+  0x3f4e3c, // Olive field jacket
+  0x9e886c, // Khaki / camel coat
+  0x5e4537, // Warm earth brown
+  0x767e89, // Heather grey hoodie
+  0x3c5875, // Denim / muted blue jacket
+  0xcfc8ba, // Natural cream knit
+  0x6b323a, // Muted burgundy jacket
+  0x333c48, // Dark slate shell
+  0x52606e, // Blue-grey rain jacket
+  0x857560, // Taupe parka
+  0x2c3b47, // Deep petrol jacket
+  0x963d3c, // Muted crimson fan jacket
+  0x3d5c8c, // Muted cobalt fan jacket
+  0x4d6b52, // Muted sage team hoodie
+  0xae8138, // Muted ochre / gold knit
+  0xbfb942, // Subtle hi-vis marshalling accent
 ];
 
 const FARM_BARN_WALL_PALETTE: readonly number[] = [
@@ -331,7 +454,7 @@ function estimateTerrainSlopeDeg(x: number, z: number, terrain: Terrain3D): numb
  * and an optional per-vertex `aTintMask` attribute when any part specifies `tint`).
  */
 function mergeColoredGeometries(
-  parts: Array<{ geom: THREE.BufferGeometry; color: number; tint?: number }>
+  parts: Array<{ geom: THREE.BufferGeometry; color: number; tint?: number; anim?: number }>
 ): THREE.BufferGeometry {
   const expanded: Array<{
     pos: Float32Array;
@@ -339,14 +462,14 @@ function mergeColoredGeometries(
     uv: Float32Array;
     col: Float32Array;
     tint: Float32Array | null;
+    anim: Float32Array | null;
   }> = [];
   let totalVerts = 0;
   let hasAnyTint = false;
+  let hasAnyAnim = false;
   for (let i = 0; i < parts.length; i++) {
-    if (parts[i].tint !== undefined) {
-      hasAnyTint = true;
-      break;
-    }
+    if (parts[i].tint !== undefined) hasAnyTint = true;
+    if (parts[i].anim !== undefined) hasAnyAnim = true;
   }
   const tmpColor = new THREE.Color();
 
@@ -366,6 +489,8 @@ function mergeColoredGeometries(
     const col = new Float32Array(count * 3);
     const tint = hasAnyTint ? new Float32Array(count) : null;
     if (tint) tint.fill(parts[i].tint ?? 0);
+    const anim = hasAnyAnim ? new Float32Array(count) : null;
+    if (anim) anim.fill(parts[i].anim ?? 0);
     tmpColor.setHex(parts[i].color);
 
     for (let v = 0; v < count; v++) {
@@ -389,7 +514,7 @@ function mergeColoredGeometries(
       col[k + 2] = tmpColor.b;
     }
 
-    expanded.push({ pos, norm, uv, col, tint });
+    expanded.push({ pos, norm, uv, col, tint, anim });
     totalVerts += count;
 
     if (src !== parts[i].geom) src.dispose();
@@ -401,6 +526,7 @@ function mergeColoredGeometries(
   const outUv = new Float32Array(totalVerts * 2);
   const outCol = new Float32Array(totalVerts * 3);
   const outTint = hasAnyTint ? new Float32Array(totalVerts) : null;
+  const outAnim = hasAnyAnim ? new Float32Array(totalVerts) : null;
 
   let off3 = 0;
   let off2 = 0;
@@ -412,6 +538,9 @@ function mergeColoredGeometries(
     outUv.set(expanded[i].uv, off2);
     if (outTint && expanded[i].tint) {
       outTint.set(expanded[i].tint!, off1);
+    }
+    if (outAnim && expanded[i].anim) {
+      outAnim.set(expanded[i].anim!, off1);
     }
     off3 += expanded[i].pos.length;
     off2 += expanded[i].uv.length;
@@ -425,6 +554,9 @@ function mergeColoredGeometries(
   merged.setAttribute('color', new THREE.BufferAttribute(outCol, 3));
   if (outTint) {
     merged.setAttribute('aTintMask', new THREE.BufferAttribute(outTint, 1));
+  }
+  if (outAnim) {
+    merged.setAttribute('aAnimMask', new THREE.BufferAttribute(outAnim, 1));
   }
   merged.computeBoundingSphere();
   return merged;
@@ -710,63 +842,271 @@ function createBushBoulderGeometry(isArid: boolean): THREE.BufferGeometry {
   return mergeColoredGeometries(parts);
 }
 
-function createRaceBarrierGeometry(): THREE.BufferGeometry {
-  const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
-  // Vertical metal end legs extending -0.25m into soil
-  for (const lz of [-1.05, 1.05]) {
-    const leg = new THREE.CylinderGeometry(0.04, 0.04, 1.32, 5);
-    leg.translate(0, 0.41, lz);
-    parts.push({ geom: leg, color: 0xcbd5e1 });
-  }
-  // Top & bottom metal frame rails
-  const topRail = new THREE.BoxGeometry(0.08, 0.07, 2.32);
-  topRail.translate(0, 1.06, 0);
-  parts.push({ geom: topRail, color: 0xe2e8f0 });
+function appendBarrierAFrameFeet(
+  parts: Array<{ geom: THREE.BufferGeometry; color: number; tint?: number }>
+): void {
+  // Grounded A-frame feet at both ends + subtle ground anchor pin so angled verges never float
+  for (const lz of [-1.04, 1.04]) {
+    const footFront = new THREE.CylinderGeometry(0.022, 0.024, 0.34, 5);
+    footFront.rotateZ(0.88);
+    footFront.translate(0.11, 0.10, lz);
+    parts.push({ geom: footFront, color: 0x8e97a1, tint: 0.0 });
 
-  // Sponsor advertising banner apron
-  const banner = new THREE.BoxGeometry(0.07, 0.68, 2.24);
-  banner.translate(0, 0.62, 0);
-  parts.push({ geom: banner, color: 0xffffff });
+    const footBack = new THREE.CylinderGeometry(0.022, 0.024, 0.34, 5);
+    footBack.rotateZ(-0.88);
+    footBack.translate(-0.11, 0.10, lz);
+    parts.push({ geom: footBack, color: 0x8e97a1, tint: 0.0 });
+
+    const baseSkid = new THREE.BoxGeometry(0.46, 0.03, 0.045);
+    baseSkid.translate(0, 0.015, lz);
+    parts.push({ geom: baseSkid, color: 0x2b3038, tint: 0.0 });
+
+    const anchorPin = new THREE.CylinderGeometry(0.024, 0.024, 0.22, 5);
+    anchorPin.translate(0, -0.09, lz);
+    parts.push({ geom: anchorPin, color: 0x767f89, tint: 0.0 });
+  }
+}
+
+/**
+ * Start & Finish chute barrier: realistic galvanized tubular steel frame with A-frame feet
+ * and a recessed matte fabric scrim (`aTintMask = 1.0`) tinted subtly by host country palette.
+ */
+export function createRaceBarrierGeometry(): THREE.BufferGeometry {
+  const parts: Array<{ geom: THREE.BufferGeometry; color: number; tint?: number }> = [];
+  appendBarrierAFrameFeet(parts);
+
+  // Galvanized tubular end uprights & continuous top/bottom rails
+  for (const lz of [-1.06, 1.06]) {
+    const upright = new THREE.CylinderGeometry(0.028, 0.028, 1.08, 6);
+    upright.translate(0, 0.54, lz);
+    parts.push({ geom: upright, color: 0x9ea7b1, tint: 0.0 });
+  }
+  const topRail = new THREE.CylinderGeometry(0.028, 0.028, 2.30, 6);
+  topRail.rotateX(Math.PI * 0.5);
+  topRail.translate(0, 1.06, 0);
+  parts.push({ geom: topRail, color: 0xb2bac4, tint: 0.0 });
+
+  const botRail = new THREE.CylinderGeometry(0.022, 0.022, 2.16, 5);
+  botRail.rotateX(Math.PI * 0.5);
+  botRail.translate(0, 0.30, 0);
+  parts.push({ geom: botRail, color: 0x8f98a2, tint: 0.0 });
+
+  // Matte scrim banner recessed cleanly inside the galvanized steel frame
+  const banner = new THREE.BoxGeometry(0.036, 0.60, 2.06);
+  banner.translate(0, 0.66, 0);
+  parts.push({ geom: banner, color: 0xf4f2ec, tint: 1.0 });
+
+  // Dark stitched upper/lower hem bands framing the country panel without hard neon edges
+  for (const hy of [0.38, 0.94]) {
+    const hem = new THREE.BoxGeometry(0.042, 0.032, 2.07);
+    hem.translate(0, hy, 0);
+    parts.push({ geom: hem, color: 0x2f3640, tint: 0.0 });
+  }
 
   return mergeColoredGeometries(parts);
 }
 
 /**
- * Low-poly standing racing spectator oriented facing +X (rotated onto road center),
- * with pants < 0.68m, tintable shirt/arms in [0.68..1.38]m, and head > 1.38m.
+ * Sprint & KOM open galvanized metal crowd barrier (`Vauban` style):
+ * wide transparent picket gaps reveal grass, dirt gutter, and spectator legs/shoes behind.
  */
-function createSpectatorGeometry(): THREE.BufferGeometry {
+export function createOpenBarrierGeometry(): THREE.BufferGeometry {
   const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
+  appendBarrierAFrameFeet(parts);
 
-  // Legs (-0.20m -> 0.66m)
-  for (const side of [-0.11, 0.11]) {
-    const leg = new THREE.CylinderGeometry(0.075, 0.065, 0.86, 5);
-    leg.translate(0, 0.23, side);
-    parts.push({ geom: leg, color: 0x1e293b });
+  // Outer tubular steel uprights
+  for (const lz of [-1.06, 1.06]) {
+    const upright = new THREE.CylinderGeometry(0.026, 0.026, 1.06, 6);
+    upright.translate(0, 0.53, lz);
+    parts.push({ geom: upright, color: 0xa2abb5 });
   }
 
-  // Torso (0.68m -> 1.34m) — shaded white so shader swaps in vibrant team/fan color
-  const torso = new THREE.CylinderGeometry(0.18, 0.14, 0.66, 6);
-  torso.scale(0.82, 1.0, 1.15);
-  torso.translate(0, 1.01, 0);
-  parts.push({ geom: torso, color: 0xffffff });
+  // Top & bottom horizontal rails
+  const topRail = new THREE.CylinderGeometry(0.026, 0.026, 2.30, 6);
+  topRail.rotateX(Math.PI * 0.5);
+  topRail.translate(0, 1.06, 0);
+  parts.push({ geom: topRail, color: 0xb5bdc7 });
 
-  // Raised cheering arms (0.98m -> 1.37m)
-  for (const side of [-1, 1]) {
-    const arm = new THREE.CylinderGeometry(0.055, 0.045, 0.46, 5);
-    arm.rotateX(side * -0.45);
-    arm.translate(0.08, 1.18, side * 0.25);
-    parts.push({ geom: arm, color: 0xf8fafc });
+  const botRail = new THREE.CylinderGeometry(0.022, 0.022, 2.16, 5);
+  botRail.rotateX(Math.PI * 0.5);
+  botRail.translate(0, 0.28, 0);
+  parts.push({ geom: botRail, color: 0x8d96a0 });
+
+  // 9 vertical galvanized steel pickets leaving ~85% see-through openness
+  for (let i = 0; i < 9; i++) {
+    const pz = -0.84 + i * 0.21;
+    const picket = new THREE.CylinderGeometry(0.013, 0.013, 0.78, 4);
+    picket.translate(0, 0.67, pz);
+    parts.push({ geom: picket, color: 0x929ba5 });
   }
 
-  // Head + cap (1.42m -> 1.72m)
-  const head = new THREE.IcosahedronGeometry(0.125, 0);
-  head.translate(0, 1.50, 0);
-  parts.push({ geom: head, color: 0xefc29e });
+  return mergeColoredGeometries(parts);
+}
 
-  const cap = new THREE.CylinderGeometry(0.12, 0.135, 0.08, 6);
-  cap.translate(0.02, 1.62, 0);
-  parts.push({ geom: cap, color: 0xfef08a });
+export type SpectatorPoseKind = 'stand' | 'lean' | 'cheerPhone';
+
+/**
+ * Natural low-poly racing spectator oriented facing +Z (toward road center, shoulders along ±X).
+ * Uses `aTintMask` (jacket/sleeves only) and `aAnimMask` (animated cheer/head sway)
+ * so legs, skin, hair, hats, and phones never receive shirt tinting.
+ */
+export function createSpectatorGeometry(pose: SpectatorPoseKind = 'stand'): THREE.BufferGeometry {
+  const parts: Array<{ geom: THREE.BufferGeometry; color: number; tint?: number; anim?: number }> = [];
+
+  if (pose === 'lean') {
+    // Grounded legs along ±X angled gently forward (+Z)
+    for (const sideX of [-0.105, 0.105]) {
+      const leg = new THREE.CylinderGeometry(0.072, 0.058, 0.88, 5);
+      leg.rotateX(0.08);
+      leg.translate(sideX, 0.28, 0.02);
+      parts.push({ geom: leg, color: 0x202733, tint: 0.0, anim: 0.0 });
+    }
+
+    // Forward-leaning jacket torso (wider across X shoulders, tilted toward +Z barrier)
+    const torso = new THREE.CylinderGeometry(0.165, 0.145, 0.62, 6);
+    torso.scale(1.18, 1.0, 0.84);
+    torso.rotateX(0.24);
+    torso.translate(0, 0.99, 0.10);
+    parts.push({ geom: torso, color: 0xf2f0eb, tint: 1.0, anim: 0.15 });
+
+    // Forearms reaching forward onto / over barrier top rail (+Z, y ~ 1.04m)
+    for (const sideX of [-1, 1]) {
+      const upperArm = new THREE.CylinderGeometry(0.054, 0.046, 0.34, 5);
+      upperArm.rotateX(-1.26);
+      upperArm.translate(sideX * 0.20, 1.10, 0.25);
+      parts.push({ geom: upperArm, color: 0xf2f0eb, tint: 1.0, anim: 0.15 });
+
+      const hand = new THREE.IcosahedronGeometry(0.042, 0);
+      hand.translate(sideX * 0.18, 1.04, 0.40);
+      parts.push({ geom: hand, color: 0xdca884, tint: 0.0, anim: 0.1 });
+    }
+
+    // Neck + head + cozy knit beanie angled toward the road
+    const neck = new THREE.CylinderGeometry(0.055, 0.065, 0.12, 5);
+    neck.rotateX(0.18);
+    neck.translate(0, 1.32, 0.18);
+    parts.push({ geom: neck, color: 0xdba783, tint: 0.0, anim: 0.2 });
+
+    const head = new THREE.IcosahedronGeometry(0.118, 0);
+    head.translate(0, 1.44, 0.21);
+    parts.push({ geom: head, color: 0xe3b18d, tint: 0.0, anim: 0.22 });
+
+    const beanie = new THREE.CylinderGeometry(0.088, 0.124, 0.11, 6);
+    beanie.rotateX(0.14);
+    beanie.translate(0, 1.54, 0.20);
+    parts.push({ geom: beanie, color: 0x3b434e, tint: 0.0, anim: 0.22 });
+  } else if (pose === 'cheerPhone') {
+    // Upright casual stance
+    for (const sideX of [-0.105, 0.105]) {
+      const leg = new THREE.CylinderGeometry(0.072, 0.06, 0.88, 5);
+      leg.translate(sideX, 0.28, 0);
+      parts.push({ geom: leg, color: 0x263245, tint: 0.0, anim: 0.0 });
+    }
+
+    // Tapered jacket torso
+    const torso = new THREE.CylinderGeometry(0.175, 0.145, 0.65, 6);
+    torso.scale(1.18, 1.0, 0.84);
+    torso.translate(0, 1.02, 0);
+    parts.push({ geom: torso, color: 0xf2f0eb, tint: 1.0, anim: 0.2 });
+
+    // Left arm raised up filming with a smartphone (-X shoulder, +Z forward)
+    const phoneSleeve = new THREE.CylinderGeometry(0.052, 0.044, 0.40, 5);
+    phoneSleeve.rotateX(0.82);
+    phoneSleeve.translate(-0.22, 1.33, 0.16);
+    parts.push({ geom: phoneSleeve, color: 0xf2f0eb, tint: 1.0, anim: 0.35 });
+
+    const phoneHand = new THREE.IcosahedronGeometry(0.040, 0);
+    phoneHand.translate(-0.21, 1.47, 0.29);
+    parts.push({ geom: phoneHand, color: 0xe6b692, tint: 0.0, anim: 0.35 });
+
+    const phone = new THREE.BoxGeometry(0.065, 0.115, 0.018);
+    phone.rotateX(-0.18);
+    phone.translate(-0.20, 1.52, 0.31);
+    parts.push({ geom: phone, color: 0x161a20, tint: 0.0, anim: 0.35 });
+
+    // Right arm pumping in the air cheering (+X side)
+    const cheerSleeve = new THREE.CylinderGeometry(0.052, 0.044, 0.44, 5);
+    cheerSleeve.rotateX(0.36);
+    cheerSleeve.rotateZ(-0.24);
+    cheerSleeve.translate(0.25, 1.40, 0.07);
+    parts.push({ geom: cheerSleeve, color: 0xf2f0eb, tint: 1.0, anim: 1.0 });
+
+    const cheerHand = new THREE.IcosahedronGeometry(0.042, 0);
+    cheerHand.translate(0.30, 1.61, 0.14);
+    parts.push({ geom: cheerHand, color: 0xe6b692, tint: 0.0, anim: 1.0 });
+
+    // Neck + head + dark baseball cap with forward (+Z) visor brim
+    const neck = new THREE.CylinderGeometry(0.055, 0.065, 0.12, 5);
+    neck.translate(0, 1.36, 0);
+    parts.push({ geom: neck, color: 0xdeb08d, tint: 0.0, anim: 0.2 });
+
+    const head = new THREE.IcosahedronGeometry(0.118, 0);
+    head.translate(0, 1.48, 0.01);
+    parts.push({ geom: head, color: 0xe6b692, tint: 0.0, anim: 0.22 });
+
+    const capCrown = new THREE.CylinderGeometry(0.105, 0.124, 0.085, 6);
+    capCrown.translate(0, 1.57, 0.01);
+    parts.push({ geom: capCrown, color: 0x2d3a4b, tint: 0.0, anim: 0.22 });
+
+    const capBrim = new THREE.BoxGeometry(0.16, 0.018, 0.12);
+    capBrim.rotateX(0.12);
+    capBrim.translate(0, 1.54, 0.11);
+    parts.push({ geom: capBrim, color: 0x25303f, tint: 0.0, anim: 0.22 });
+  } else {
+    // Relaxed standing spectator with dark denim, jacket collar, natural arms & bare hair
+    for (const sideX of [-0.105, 0.105]) {
+      const leg = new THREE.CylinderGeometry(0.072, 0.06, 0.88, 5);
+      leg.translate(sideX, 0.28, 0);
+      parts.push({ geom: leg, color: 0x232d3d, tint: 0.0, anim: 0.0 });
+    }
+
+    const torso = new THREE.CylinderGeometry(0.175, 0.145, 0.65, 6);
+    torso.scale(1.18, 1.0, 0.84);
+    torso.translate(0, 1.02, 0);
+    parts.push({ geom: torso, color: 0xf2f0eb, tint: 1.0, anim: 0.15 });
+
+    // Subtle collar / scarf trim
+    const collar = new THREE.CylinderGeometry(0.12, 0.145, 0.08, 6);
+    collar.scale(1.14, 1.0, 0.86);
+    collar.translate(0, 1.33, 0.01);
+    parts.push({ geom: collar, color: 0x414954, tint: 0.0, anim: 0.15 });
+
+    // Left arm resting casually down along jacket (-X)
+    const leftArm = new THREE.CylinderGeometry(0.052, 0.044, 0.48, 5);
+    leftArm.rotateZ(-0.10);
+    leftArm.rotateX(0.08);
+    leftArm.translate(-0.22, 1.04, 0.02);
+    parts.push({ geom: leftArm, color: 0xf2f0eb, tint: 1.0, anim: 0.15 });
+
+    const leftHand = new THREE.IcosahedronGeometry(0.040, 0);
+    leftHand.translate(-0.24, 0.79, 0.04);
+    parts.push({ geom: leftHand, color: 0xdeb08c, tint: 0.0, anim: 0.15 });
+
+    // Right arm gently bent / clapping softly forward (+X, +Z)
+    const rightArm = new THREE.CylinderGeometry(0.052, 0.044, 0.40, 5);
+    rightArm.rotateX(-0.55);
+    rightArm.rotateZ(0.16);
+    rightArm.translate(0.22, 1.12, 0.10);
+    parts.push({ geom: rightArm, color: 0xf2f0eb, tint: 1.0, anim: 0.35 });
+
+    const rightHand = new THREE.IcosahedronGeometry(0.040, 0);
+    rightHand.translate(0.19, 0.96, 0.21);
+    parts.push({ geom: rightHand, color: 0xdeb08c, tint: 0.0, anim: 0.35 });
+
+    // Neck + head + dark brown natural hair (no bright yellow disc hat!)
+    const neck = new THREE.CylinderGeometry(0.055, 0.065, 0.12, 5);
+    neck.translate(0, 1.36, 0);
+    parts.push({ geom: neck, color: 0xd9a884, tint: 0.0, anim: 0.18 });
+
+    const head = new THREE.IcosahedronGeometry(0.118, 0);
+    head.translate(0, 1.48, 0.01);
+    parts.push({ geom: head, color: 0xe4b490, tint: 0.0, anim: 0.20 });
+
+    const hair = new THREE.IcosahedronGeometry(0.122, 0);
+    hair.scale(1.04, 0.72, 1.02);
+    hair.translate(0, 1.545, -0.015);
+    parts.push({ geom: hair, color: 0x3b2b22, tint: 0.0, anim: 0.20 });
+  }
 
   return mergeColoredGeometries(parts);
 }
@@ -928,6 +1268,7 @@ export class SceneryInstancer3D {
   private activeBiomeId: SceneryBiomeId = 'french-countryside';
   private activeSpec: BiomeScenerySpec = BIOME_SCENERY_SPECS['french-countryside'];
   private activeRegionalPalette: RegionalCityPalette = REGIONAL_CITY_PALETTES['european-classic'];
+  private activeBarrierPalette: readonly number[] = DEFAULT_BARRIER_PALETTE;
   private activeSeed = 0;
   private activeTreelineM = 2250;
   private activeIsWesternMontane = false;
@@ -938,7 +1279,7 @@ export class SceneryInstancer3D {
   private activeClimateProfile: RouteClimateProfile | null = null;
   private maxSegIdx = -1;
   private circuitRejoinSegIdx = -1;
-  private barrierChutes: Array<{ startM: number; endM: number }> = [];
+  private barrierChutes: Array<{ startM: number; endM: number; kind: 'start' | 'finish' | 'sprint_kom' }> = [];
   private reservedChuteClearances: Array<{ startM: number; endM: number }> = [];
   private bridgeSpans: Array<{ startM: number; endM: number }> = [];
   private osmBuildingsBySeg = new Map<number, OsmBuildingFootprint3D[]>();
@@ -997,7 +1338,7 @@ export class SceneryInstancer3D {
       // On Low, keep sparse landmark trees & buildings (~22%) and suppress dense roadside clutter props
       if (
         slotKey === 'prop:cafetable' ||
-        slotKey === 'prop:spectator' ||
+        slotKey.startsWith('prop:spectator') ||
         slotKey === 'prop:bannerboard' ||
         slotKey === 'prop:streetlight'
       ) {
@@ -1218,11 +1559,13 @@ export class SceneryInstancer3D {
     });
     const lightG = createStreetLightGeometry();
     const barrierG = createRaceBarrierGeometry();
+    const openBarrierG = createOpenBarrierGeometry();
     const farmSiloG = createFarmSiloGeometry();
     const tractorG = createFarmTractorGeometry();
-    this.geometries.push(lightG, barrierG, farmSiloG, tractorG);
+    this.geometries.push(lightG, barrierG, openBarrierG, farmSiloG, tractorG);
     this.sharedGeoms.set('prop:streetLight', lightG);
     this.sharedGeoms.set('prop:barrier', barrierG);
+    this.sharedGeoms.set('prop:barrierOpen', openBarrierG);
     this.sharedGeoms.set('prop:farmSilo', farmSiloG);
     this.sharedGeoms.set('prop:tractor', tractorG);
 
@@ -1245,17 +1588,16 @@ export class SceneryInstancer3D {
       cacheKey: 'scenery-tractor',
     });
 
-    // Barrier shader preserves silver frame legs & top rail while tinting only the banner panel
+    // Barrier shader preserves galvanized frame & dark hem while tinting only the recessed scrim panel (`aTintMask`)
     const barrierMat = makeLambert(
       'barrier',
       { color: 0xffffff, vertexColors: true, fog: true },
       (shader) => {
-        shader.vertexShader = shader.vertexShader.replace(
+        shader.vertexShader = `attribute float aTintMask;\n${shader.vertexShader}`.replace(
           '#include <color_vertex>',
           `#include <color_vertex>
           #if defined( USE_COLOR ) && defined( USE_INSTANCING_COLOR )
-            float isBanner = step(0.24, position.y) * step(position.y, 0.98);
-            vColor.rgb = mix(color.rgb, instanceColor.rgb, isBanner);
+            vColor.rgb = mix(color.rgb, color.rgb * instanceColor.rgb, aTintMask);
           #endif`
         );
       }
@@ -1266,38 +1608,46 @@ export class SceneryInstancer3D {
       cacheKey: 'scenery-barrier',
     });
 
-    // 4. Spectators with zero-CPU GPU cheer animation & shirt-only team tinting
-    const specG = createSpectatorGeometry();
-    this.geometries.push(specG);
-    this.sharedGeoms.set('prop:spectator', specG);
+    // 4. Multi-pose spectators with zero-CPU GPU cheer sway (`aAnimMask`) & jacket-only wardrobe tinting (`aTintMask`)
+    const specStandG = createSpectatorGeometry('stand');
+    const specLeanG = createSpectatorGeometry('lean');
+    const specPhoneG = createSpectatorGeometry('cheerPhone');
+    this.geometries.push(specStandG, specLeanG, specPhoneG);
+    this.sharedGeoms.set('prop:spectator', specStandG);
+    this.sharedGeoms.set('prop:spectatorLean', specLeanG);
+    this.sharedGeoms.set('prop:spectatorPhone', specPhoneG);
 
     const timeUniform = this.spectatorTimeUniform;
-    makeLambert(
+    const spectatorMat = makeLambert(
       'spectator',
       { color: 0xffffff, vertexColors: true, fog: true },
       (shader) => {
         shader.uniforms.uSpectatorTime = timeUniform;
-        shader.vertexShader = `uniform float uSpectatorTime;\n${shader.vertexShader}`
+        shader.vertexShader = `uniform float uSpectatorTime;\nattribute float aTintMask;\nattribute float aAnimMask;\n${shader.vertexShader}`
           .replace(
             '#include <begin_vertex>',
             `#include <begin_vertex>
             #ifdef USE_INSTANCING
               float specPhase = instanceMatrix[3][0] * 0.43 + instanceMatrix[3][2] * 0.67;
-              float armMask = clamp((transformed.y - 1.08) * 3.5, 0.0, 1.0);
-              float wave = sin(uSpectatorTime * 5.6 + specPhase);
-              transformed.y += max(0.0, wave) * 0.14 * armMask + max(0.0, sin(uSpectatorTime * 2.9 + specPhase)) * 0.05;
+              float wave = sin(uSpectatorTime * 5.2 + specPhase);
+              float bob = sin(uSpectatorTime * 2.7 + specPhase * 1.3);
+              transformed.y += (max(0.0, wave) * 0.11 + max(0.0, bob) * 0.035) * aAnimMask;
             #endif`
           )
           .replace(
             '#include <color_vertex>',
             `#include <color_vertex>
             #if defined( USE_COLOR ) && defined( USE_INSTANCING_COLOR )
-              float isShirt = step(0.68, position.y) * step(position.y, 1.38);
-              vColor.rgb = mix(color.rgb, instanceColor.rgb, isShirt);
+              vColor.rgb = mix(color.rgb, color.rgb * instanceColor.rgb, aTintMask);
             #endif`
           );
       }
     );
+    applyDistanceFade(spectatorMat, {
+      mode: 'dither',
+      uniforms: this.heroTreeFadeUniforms,
+      cacheKey: 'scenery-spectator',
+    });
 
     void createRuralFenceGeometry;
     void createUtilityPoleGeometry;
@@ -1344,6 +1694,12 @@ export class SceneryInstancer3D {
     this.activeSpec = spec;
     this.activeRegionalPalette =
       REGIONAL_CITY_PALETTES[inferRegionalCityStyle(spline.meanLat, spline.originLon, biomeId)];
+    this.activeBarrierPalette = resolveCourseBarrierPalette(
+      course,
+      spline.meanLat,
+      spline.originLon,
+      biomeId
+    );
     this.activeSeed = hashString(course.id || course.name || biomeId);
     this.activeTreelineM = computeGeographicTreelineM(spline.meanLat, spline.originLon);
     this.activeIsWesternMontane = isWesternNA && !spec.isArid && spline.baseElevationM >= 1450;
@@ -1375,17 +1731,21 @@ export class SceneryInstancer3D {
     // On circuits, the finish chute lives in a dedicated toggleable group revealed only on the final lap,
     // and closed loops omit static start barriers so early laps pass cleanly through the shared Start/Finish arch.
     const banners = resolveRouteBanners(course);
-    const chutes: Array<{ startM: number; endM: number }> = [];
+    const chutes: Array<{ startM: number; endM: number; kind: 'start' | 'finish' | 'sprint_kom' }> = [];
     const clearances: Array<{ startM: number; endM: number }> = [];
 
     if (!spline.hasWrappedLeadIn) {
-      const startChute = { startM: -40, endM: 140 };
+      const startChute = { startM: -40, endM: 140, kind: 'start' as const };
       chutes.push(startChute);
       clearances.push(startChute);
     }
 
     if (!isCircuit) {
-      const finishChute = { startM: Math.max(0, totalDistM - 1200), endM: totalDistM + 60 };
+      const finishChute = {
+        startM: Math.max(0, totalDistM - 1200),
+        endM: totalDistM + 60,
+        kind: 'finish' as const,
+      };
       chutes.push(finishChute);
       clearances.push(finishChute);
     } else {
@@ -1424,7 +1784,7 @@ export class SceneryInstancer3D {
         }
       }
       if (!dup) {
-        const bc = { startM: bm - 65, endM: bm + 35 };
+        const bc = { startM: bm - 65, endM: bm + 35, kind: 'sprint_kom' as const };
         chutes.push(bc);
         clearances.push(bc);
       }
@@ -1971,8 +2331,12 @@ export class SceneryInstancer3D {
 
     const barrierMats: number[] = [];
     const barrierCols: number[] = [];
-    const specMats: number[] = [];
-    const specCols: number[] = [];
+    const specStandMats: number[] = [];
+    const specStandCols: number[] = [];
+    const specLeanMats: number[] = [];
+    const specLeanCols: number[] = [];
+    const specPhoneMats: number[] = [];
+    const specPhoneCols: number[] = [];
     let minX = Infinity;
     let maxX = -Infinity;
     let minZ = Infinity;
@@ -1986,7 +2350,7 @@ export class SceneryInstancer3D {
     };
 
     const tryPushChuteProp = (
-      isBarrier: boolean,
+      kind: 'prop:barrier' | 'prop:spectator' | 'prop:spectatorLean' | 'prop:spectatorPhone',
       px: number,
       pz: number,
       yawRad: number,
@@ -2013,16 +2377,23 @@ export class SceneryInstancer3D {
       tmpMat.compose(tmpPos, tmpQuat, tmpScale);
       recordBounds(px, pz);
       const e = tmpMat.elements;
-      if (isBarrier) {
+      if (kind === 'prop:barrier') {
         for (let i = 0; i < 16; i++) barrierMats.push(e[i]);
         barrierCols.push(color.r, color.g, color.b);
+      } else if (kind === 'prop:spectatorLean') {
+        for (let i = 0; i < 16; i++) specLeanMats.push(e[i]);
+        specLeanCols.push(color.r, color.g, color.b);
+      } else if (kind === 'prop:spectatorPhone') {
+        for (let i = 0; i < 16; i++) specPhoneMats.push(e[i]);
+        specPhoneCols.push(color.r, color.g, color.b);
       } else {
-        for (let i = 0; i < 16; i++) specMats.push(e[i]);
-        specCols.push(color.r, color.g, color.b);
+        for (let i = 0; i < 16; i++) specStandMats.push(e[i]);
+        specStandCols.push(color.r, color.g, color.b);
       }
       return true;
     };
 
+    const barrierPalette = this.activeBarrierPalette;
     const len = chuteEndM - chuteStartM;
     const barrierStep = len > 400 ? 2.6 : 2.4;
     let propCount = 0;
@@ -2046,10 +2417,10 @@ export class SceneryInstancer3D {
         if (!onRetainingWall && !tightFacingWall && propCount < 1400) {
           const bx = frame.position.x + frame.right.x * (side * 4.4);
           const bz = frame.position.z + frame.right.z * (side * 4.4);
-          tmpColor.setHex(BARRIER_COLORS[itemSeed % BARRIER_COLORS.length]);
+          tmpColor.setHex(barrierPalette[itemSeed % barrierPalette.length]);
           if (
             tryPushChuteProp(
-              true,
+              'prop:barrier',
               bx,
               bz,
               forwardYaw,
@@ -2064,67 +2435,101 @@ export class SceneryInstancer3D {
           }
         }
 
-        if (!onBridge && spectatorCount < 1600 && !tightFacingWall) {
-          const specLat1 = onRetainingWall
-            ? side * 4.12
-            : side * (5.35 + seededRand(seed, itemSeed * 11 + 1) * 0.35);
-          const sx1 = frame.position.x + frame.right.x * specLat1;
-          const sz1 = frame.position.z + frame.right.z * specLat1;
-          const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
-          const shirt1 =
-            SPECTATOR_SHIRT_COLORS[
-              Math.floor(seededRand(seed, itemSeed * 11 + 2) * SPECTATOR_SHIRT_COLORS.length)
-            ];
-          tmpColor.setHex(shirt1);
-          const sScale1 = 0.94 + seededRand(seed, itemSeed * 11 + 3) * 0.14;
-          const overrideY = onRetainingWall ? frame.position.y + ROAD_SURFACE_ELEV_M : undefined;
-          const minClear1 = onRetainingWall ? 3.95 : MIN_CLEAR_TARMAC_M;
-          if (
-            tryPushChuteProp(
-              false,
-              sx1,
-              sz1,
-              faceYaw + (seededRand(seed, itemSeed * 11 + 4) - 0.5) * 0.3,
-              sScale1,
-              minClear1,
-              tmpColor,
-              overrideY
-            )
-          ) {
-            spectatorCount++;
-          }
-        }
+        if (!onBridge && spectatorCount < 2200 && !tightFacingWall) {
+          const clusterWave = seededRand(seed, Math.floor(k / 2) * 19 + sIdx * 7 + 3);
+          const nearFinish = d > totalDistM - 450;
+          const pocketChance = nearFinish ? 0.90 : 0.68;
+          if (clusterWave < pocketChance) {
+            const frontCount =
+              nearFinish && seededRand(seed, itemSeed * 11 + 1) < 0.48
+                ? 3
+                : seededRand(seed, itemSeed * 11 + 2) < 0.65
+                  ? 2
+                  : 1;
+            const overrideY = onRetainingWall ? frame.position.y + ROAD_SURFACE_ELEV_M : undefined;
+            const minClear1 = onRetainingWall ? 3.95 : MIN_CLEAR_SPECTATOR_M;
+            const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
 
-        if (
-          !onBridge &&
-          !onRetainingWall &&
-          !tightFacingWall &&
-          spectatorCount < 1600 &&
-          d > totalDistM - 450 &&
-          seededRand(seed, itemSeed * 11 + 5) < 0.72
-        ) {
-          const specLat2 = side * (6.35 + seededRand(seed, itemSeed * 11 + 6) * 0.55);
-          const sx2 = frame.position.x + frame.right.x * specLat2;
-          const sz2 = frame.position.z + frame.right.z * specLat2;
-          const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
-          const shirt2 =
-            SPECTATOR_SHIRT_COLORS[
-              Math.floor(seededRand(seed, itemSeed * 11 + 7) * SPECTATOR_SHIRT_COLORS.length)
-            ];
-          tmpColor.setHex(shirt2);
-          const sScale2 = 0.94 + seededRand(seed, itemSeed * 11 + 8) * 0.14;
-          if (
-            tryPushChuteProp(
-              false,
-              sx2,
-              sz2,
-              faceYaw + (seededRand(seed, itemSeed * 11 + 9) - 0.5) * 0.4,
-              sScale2,
-              MIN_CLEAR_TARMAC_M,
-              tmpColor
-            )
-          ) {
-            spectatorCount++;
+            for (let p = 0; p < frontCount && spectatorCount < 2200; p++) {
+              const pSalt = itemSeed * 37 + p * 13;
+              const du =
+                frontCount === 1
+                  ? (seededRand(seed, pSalt + 1) - 0.5) * 0.9
+                  : (p - (frontCount - 1) * 0.5) * 0.66 + (seededRand(seed, pSalt + 1) - 0.5) * 0.18;
+              const posePick = seededRand(seed, pSalt + 2);
+              const poseKey: 'prop:spectatorLean' | 'prop:spectatorPhone' | 'prop:spectator' =
+                !onRetainingWall && posePick < 0.45
+                  ? 'prop:spectatorLean'
+                  : posePick < 0.77
+                    ? 'prop:spectatorPhone'
+                    : 'prop:spectator';
+              const latAbs = onRetainingWall
+                ? 4.08 + (seededRand(seed, pSalt + 3) - 0.5) * 0.14
+                : poseKey === 'prop:spectatorLean'
+                  ? 4.74 + seededRand(seed, pSalt + 3) * 0.14
+                  : 4.82 + seededRand(seed, pSalt + 3) * 0.24;
+              const sx = frame.position.x + frame.tangent.x * du + frame.right.x * (side * latAbs);
+              const sz = frame.position.z + frame.tangent.z * du + frame.right.z * (side * latAbs);
+              const jacketHex =
+                SPECTATOR_WARDROBE_COLORS[
+                  Math.floor(seededRand(seed, pSalt + 4) * SPECTATOR_WARDROBE_COLORS.length)
+                ];
+              tmpColor.setHex(jacketHex);
+              const sScale = 0.93 + seededRand(seed, pSalt + 5) * 0.15;
+              const yawJitter = (seededRand(seed, pSalt + 6) - 0.5) * 0.36;
+              if (
+                tryPushChuteProp(
+                  poseKey,
+                  sx,
+                  sz,
+                  faceYaw + yawJitter,
+                  sScale,
+                  minClear1,
+                  tmpColor,
+                  overrideY
+                )
+              ) {
+                spectatorCount++;
+              }
+            }
+
+            if (
+              !onRetainingWall &&
+              frontCount >= 2 &&
+              spectatorCount < 2200 &&
+              (nearFinish || seededRand(seed, itemSeed * 11 + 8) < 0.34)
+            ) {
+              const rearCount = nearFinish && seededRand(seed, itemSeed * 11 + 9) < 0.42 ? 2 : 1;
+              for (let r = 0; r < rearCount && spectatorCount < 2200; r++) {
+                const rSalt = itemSeed * 53 + r * 17 + 7;
+                const du =
+                  (r - (rearCount - 1) * 0.5) * 0.72 + (seededRand(seed, rSalt + 1) - 0.5) * 0.45;
+                const latAbs = 5.36 + seededRand(seed, rSalt + 2) * 0.42;
+                const sx2 = frame.position.x + frame.tangent.x * du + frame.right.x * (side * latAbs);
+                const sz2 = frame.position.z + frame.tangent.z * du + frame.right.z * (side * latAbs);
+                const rearPose: 'prop:spectatorPhone' | 'prop:spectator' =
+                  seededRand(seed, rSalt + 3) < 0.58 ? 'prop:spectatorPhone' : 'prop:spectator';
+                const jacketHex2 =
+                  SPECTATOR_WARDROBE_COLORS[
+                    Math.floor(seededRand(seed, rSalt + 4) * SPECTATOR_WARDROBE_COLORS.length)
+                  ];
+                tmpColor.setHex(jacketHex2);
+                const sScale2 = 0.94 + seededRand(seed, rSalt + 5) * 0.14;
+                if (
+                  tryPushChuteProp(
+                    rearPose,
+                    sx2,
+                    sz2,
+                    faceYaw + (seededRand(seed, rSalt + 6) - 0.5) * 0.42,
+                    sScale2,
+                    MIN_CLEAR_SPECTATOR_M,
+                    tmpColor
+                  )
+                ) {
+                  spectatorCount++;
+                }
+              }
+            }
           }
         }
       }
@@ -2139,7 +2544,7 @@ export class SceneryInstancer3D {
     group.updateMatrix();
 
     const addChuteMesh = (
-      slotKey: 'prop:barrier' | 'prop:spectator',
+      slotKey: 'prop:barrier' | 'prop:spectator' | 'prop:spectatorLean' | 'prop:spectatorPhone',
       matKey: 'barrier' | 'spectator',
       mats: number[],
       cols: number[]
@@ -2167,7 +2572,9 @@ export class SceneryInstancer3D {
     };
 
     addChuteMesh('prop:barrier', 'barrier', barrierMats, barrierCols);
-    addChuteMesh('prop:spectator', 'spectator', specMats, specCols);
+    addChuteMesh('prop:spectator', 'spectator', specStandMats, specStandCols);
+    addChuteMesh('prop:spectatorLean', 'spectator', specLeanMats, specLeanCols);
+    addChuteMesh('prop:spectatorPhone', 'spectator', specPhoneMats, specPhoneCols);
 
     this.finishChuteGroup = group;
     this.finishChuteCenterX = Number.isFinite(minX) ? (minX + maxX) * 0.5 : 0;
@@ -3329,11 +3736,14 @@ export class SceneryInstancer3D {
     }
 
     // =========================================================================
-    // 2. Band C1: Sponsor Barriers & Chute Crowds FIRST (never starved!)
+    // 2. Band C1: Sponsor/Open Barriers & Clustered Chute Crowds FIRST
     // =========================================================================
+    const barrierPalette = this.activeBarrierPalette;
     for (let c = 0; c < this.barrierChutes.length; c++) {
       const chute = this.barrierChutes[c];
       if (chute.endM < segStartM || chute.startM > segEndM) continue;
+      const isOpenChute = chute.kind === 'sprint_kom';
+      const barrierSlot = isOpenChute ? 'prop:barrierOpen' : 'prop:barrier';
       const len = chute.endM - chute.startM;
       const barrierStep = len > 400 ? 2.6 : 2.4;
       const firstStep = Math.max(0, Math.ceil((segStartM - chute.startM) / barrierStep));
@@ -3352,16 +3762,20 @@ export class SceneryInstancer3D {
           const onRetainingWall = sb.hasRetainingWall;
           const facingUpperWall = !onRetainingWall && (sb.hasUpperRoad || sb.clearanceM < 18.0);
 
-          // Skip sponsor barriers on top of a stone retaining-wall parapet (the parapet is the barrier)
+          // Skip barriers on top of a stone retaining-wall parapet (the parapet is the barrier)
           // and on tight lower-switchback inner shoulders facing an upper battered retaining wall.
           const tightFacingWall = facingUpperWall && sb.clearanceM < 12.0;
           if (!onRetainingWall && !tightFacingWall && propCount < PER_SEG_MAX_PROPS) {
             const bx = frame.position.x + frame.right.x * (side * 4.4);
             const bz = frame.position.z + frame.right.z * (side * 4.4);
-            tmpColor.setHex(BARRIER_COLORS[itemSeed % BARRIER_COLORS.length]);
+            if (isOpenChute) {
+              tmpColor.copy(whiteColor);
+            } else {
+              tmpColor.setHex(barrierPalette[itemSeed % barrierPalette.length]);
+            }
             if (
               addPropAt(
-                'prop:barrier',
+                barrierSlot,
                 bx,
                 bz,
                 forwardYaw,
@@ -3377,66 +3791,103 @@ export class SceneryInstancer3D {
           }
 
           if (!onBridge && spectatorCount < PER_SEG_MAX_SPECTATORS && !tightFacingWall) {
-            const specLat1 = onRetainingWall
-              ? side * 4.12
-              : side * (5.35 + seededRand(seed, itemSeed * 11 + 1) * 0.35);
-            const sx1 = frame.position.x + frame.right.x * specLat1;
-            const sz1 = frame.position.z + frame.right.z * specLat1;
-            const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
-            const shirt1 =
-              SPECTATOR_SHIRT_COLORS[
-                Math.floor(seededRand(seed, itemSeed * 11 + 2) * SPECTATOR_SHIRT_COLORS.length)
-              ];
-            tmpColor.setHex(shirt1);
-            const sScale1 = 0.94 + seededRand(seed, itemSeed * 11 + 3) * 0.14;
-            const overrideY = onRetainingWall ? frame.position.y + ROAD_SURFACE_ELEV_M : undefined;
-            const minClear1 = onRetainingWall ? 3.95 : MIN_CLEAR_TARMAC_M;
-            if (
-              addPropAt(
-                'prop:spectator',
-                sx1,
-                sz1,
-                faceYaw + (seededRand(seed, itemSeed * 11 + 4) - 0.5) * 0.3,
-                sScale1,
-                minClear1,
-                tmpColor,
-                overrideY
-              )
-            ) {
-              spectatorCount++;
-            }
-          }
+            const nearFinishOrApex =
+              (chute.kind === 'finish' && d > totalDistM - 450) ||
+              (isOpenChute && d > chute.endM - 48) ||
+              (chute.kind === 'start' && d < 65);
+            const clusterWave = seededRand(seed, Math.floor(k / 2) * 19 + sIdx * 7 + (c + 1) * 31);
+            const pocketChance = nearFinishOrApex ? 0.88 : isOpenChute ? 0.68 : 0.66;
+            if (clusterWave < pocketChance) {
+              const frontCount =
+                nearFinishOrApex && seededRand(seed, itemSeed * 11 + 1) < 0.48
+                  ? 3
+                  : seededRand(seed, itemSeed * 11 + 2) < 0.62
+                    ? 2
+                    : 1;
+              const overrideY = onRetainingWall ? frame.position.y + ROAD_SURFACE_ELEV_M : undefined;
+              const minClear1 = onRetainingWall ? 3.95 : MIN_CLEAR_SPECTATOR_M;
+              const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
 
-          if (
-            !onBridge &&
-            !onRetainingWall &&
-            !tightFacingWall &&
-            spectatorCount < PER_SEG_MAX_SPECTATORS &&
-            (d > totalDistM - 450 || len <= 120) &&
-            seededRand(seed, itemSeed * 11 + 5) < 0.72
-          ) {
-            const specLat2 = side * (6.35 + seededRand(seed, itemSeed * 11 + 6) * 0.55);
-            const sx2 = frame.position.x + frame.right.x * specLat2;
-            const sz2 = frame.position.z + frame.right.z * specLat2;
-            const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
-            const shirt2 =
-              SPECTATOR_SHIRT_COLORS[
-                Math.floor(seededRand(seed, itemSeed * 11 + 7) * SPECTATOR_SHIRT_COLORS.length)
-              ];
-            tmpColor.setHex(shirt2);
-            const sScale2 = 0.94 + seededRand(seed, itemSeed * 11 + 8) * 0.14;
-            if (
-              addPropAt(
-                'prop:spectator',
-                sx2,
-                sz2,
-                faceYaw + (seededRand(seed, itemSeed * 11 + 9) - 0.5) * 0.4,
-                sScale2,
-                MIN_CLEAR_TARMAC_M,
-                tmpColor
-              )
-            ) {
-              spectatorCount++;
+              for (let p = 0; p < frontCount && spectatorCount < PER_SEG_MAX_SPECTATORS; p++) {
+                const pSalt = itemSeed * 37 + p * 13;
+                const du =
+                  frontCount === 1
+                    ? (seededRand(seed, pSalt + 1) - 0.5) * 0.9
+                    : (p - (frontCount - 1) * 0.5) * 0.66 + (seededRand(seed, pSalt + 1) - 0.5) * 0.18;
+                const posePick = seededRand(seed, pSalt + 2);
+                const poseKey: 'prop:spectatorLean' | 'prop:spectatorPhone' | 'prop:spectator' =
+                  !onRetainingWall && posePick < 0.45
+                    ? 'prop:spectatorLean'
+                    : posePick < 0.77
+                      ? 'prop:spectatorPhone'
+                      : 'prop:spectator';
+                const latAbs = onRetainingWall
+                  ? 4.08 + (seededRand(seed, pSalt + 3) - 0.5) * 0.14
+                  : poseKey === 'prop:spectatorLean'
+                    ? 4.74 + seededRand(seed, pSalt + 3) * 0.14
+                    : 4.82 + seededRand(seed, pSalt + 3) * 0.24;
+                const sx = frame.position.x + frame.tangent.x * du + frame.right.x * (side * latAbs);
+                const sz = frame.position.z + frame.tangent.z * du + frame.right.z * (side * latAbs);
+                const jacketHex =
+                  SPECTATOR_WARDROBE_COLORS[
+                    Math.floor(seededRand(seed, pSalt + 4) * SPECTATOR_WARDROBE_COLORS.length)
+                  ];
+                tmpColor.setHex(jacketHex);
+                const sScale = 0.93 + seededRand(seed, pSalt + 5) * 0.15;
+                const yawJitter = (seededRand(seed, pSalt + 6) - 0.5) * 0.38;
+                if (
+                  addPropAt(
+                    poseKey,
+                    sx,
+                    sz,
+                    faceYaw + yawJitter,
+                    sScale,
+                    minClear1,
+                    tmpColor,
+                    overrideY
+                  )
+                ) {
+                  spectatorCount++;
+                }
+              }
+
+              if (
+                !onRetainingWall &&
+                frontCount >= 2 &&
+                spectatorCount < PER_SEG_MAX_SPECTATORS &&
+                (nearFinishOrApex || seededRand(seed, itemSeed * 11 + 8) < 0.30)
+              ) {
+                const rearCount = nearFinishOrApex && seededRand(seed, itemSeed * 11 + 9) < 0.40 ? 2 : 1;
+                for (let r = 0; r < rearCount && spectatorCount < PER_SEG_MAX_SPECTATORS; r++) {
+                  const rSalt = itemSeed * 53 + r * 17 + 7;
+                  const du =
+                    (r - (rearCount - 1) * 0.5) * 0.72 + (seededRand(seed, rSalt + 1) - 0.5) * 0.45;
+                  const latAbs = 5.36 + seededRand(seed, rSalt + 2) * 0.42;
+                  const sx2 = frame.position.x + frame.tangent.x * du + frame.right.x * (side * latAbs);
+                  const sz2 = frame.position.z + frame.tangent.z * du + frame.right.z * (side * latAbs);
+                  const rearPose: 'prop:spectatorPhone' | 'prop:spectator' =
+                    seededRand(seed, rSalt + 3) < 0.58 ? 'prop:spectatorPhone' : 'prop:spectator';
+                  const jacketHex2 =
+                    SPECTATOR_WARDROBE_COLORS[
+                      Math.floor(seededRand(seed, rSalt + 4) * SPECTATOR_WARDROBE_COLORS.length)
+                    ];
+                  tmpColor.setHex(jacketHex2);
+                  const sScale2 = 0.94 + seededRand(seed, rSalt + 5) * 0.14;
+                  if (
+                    addPropAt(
+                      rearPose,
+                      sx2,
+                      sz2,
+                      faceYaw + (seededRand(seed, rSalt + 6) - 0.5) * 0.42,
+                      sScale2,
+                      MIN_CLEAR_SPECTATOR_M,
+                      tmpColor
+                    )
+                  ) {
+                    spectatorCount++;
+                  }
+                }
+              }
             }
           }
         }
@@ -3537,13 +3988,17 @@ export class SceneryInstancer3D {
       const spawnProb = isSteep ? 0.58 : 0.28;
       if (seededRand(seed, pocketSeed * 31 + 1) > spawnProb) continue;
 
-      const clusterCount = isSteep ? 3 : 2;
+      const clusterCount = isSteep ? 4 : 3;
+      const pocketSide: -1 | 1 = seededRand(seed, pocketSeed * 31 + 3) < 0.5 ? -1 : 1;
       for (let k = 0; k < clusterCount && spectatorCount < PER_SEG_MAX_SPECTATORS; k++) {
         const sd =
-          d + (k - 1) * 1.9 + (seededRand(seed, pocketSeed * 31 + k + 2) - 0.5) * 0.6;
+          d + (k - (clusterCount - 1) * 0.5) * 0.78 + (seededRand(seed, pocketSeed * 31 + k + 2) - 0.5) * 0.24;
         if (this.isOnBridgeSpan(sd)) continue;
         spline.sampleRoadFrame(sd, 0, frame);
-        let side: -1 | 1 = seededRand(seed, pocketSeed * 31 + k + 6) < 0.5 ? -1 : 1;
+        let side: -1 | 1 =
+          k === clusterCount - 1 && seededRand(seed, pocketSeed * 31 + k + 6) < 0.25
+            ? (-pocketSide as -1 | 1)
+            : pocketSide;
         let sb = spline.sampleSwitchbackSideAtDistance(sd, side, this.tmpSwitchback);
 
         // On lower switchback leg facing an upper retaining wall, move spectator to the solid outside shoulder
@@ -3560,27 +4015,34 @@ export class SceneryInstancer3D {
 
         const onRetainingWall = sb.hasRetainingWall;
         const lat = onRetainingWall
-          ? side * 4.12
-          : side * (5.3 + seededRand(seed, pocketSeed * 31 + k + 10) * 1.1);
+          ? side * (4.08 + (seededRand(seed, pocketSeed * 31 + k + 9) - 0.5) * 0.14)
+          : side * (4.68 + seededRand(seed, pocketSeed * 31 + k + 10) * 0.78);
         const sx = frame.position.x + frame.right.x * lat;
         const sz = frame.position.z + frame.right.z * lat;
         if (!onRetainingWall && spline.isPointInSwitchbackDropZone(sx, sz, null, 28.0)) continue;
 
         const faceYaw = Math.atan2(-side * frame.right.x, -side * frame.right.z);
-        const shirt =
-          SPECTATOR_SHIRT_COLORS[
-            Math.floor(seededRand(seed, pocketSeed * 31 + k + 14) * SPECTATOR_SHIRT_COLORS.length)
+        const jacketHex =
+          SPECTATOR_WARDROBE_COLORS[
+            Math.floor(seededRand(seed, pocketSeed * 31 + k + 14) * SPECTATOR_WARDROBE_COLORS.length)
           ];
-        tmpColor.setHex(shirt);
+        tmpColor.setHex(jacketHex);
+        const posePick = seededRand(seed, pocketSeed * 31 + k + 22);
+        const poseSlot: 'prop:spectatorPhone' | 'prop:spectator' | 'prop:spectatorLean' =
+          posePick < 0.42
+            ? 'prop:spectatorPhone'
+            : posePick < 0.78
+              ? 'prop:spectator'
+              : 'prop:spectatorLean';
         const overrideY = onRetainingWall ? frame.position.y + ROAD_SURFACE_ELEV_M : undefined;
-        const minClearSpec = onRetainingWall ? 3.95 : MIN_CLEAR_TARMAC_M;
+        const minClearSpec = onRetainingWall ? 3.95 : MIN_CLEAR_SPECTATOR_M;
         if (
           addPropAt(
-            'prop:spectator',
+            poseSlot,
             sx,
             sz,
-            faceYaw,
-            0.96 + seededRand(seed, pocketSeed * 31 + k + 18) * 0.12,
+            faceYaw + (seededRand(seed, pocketSeed * 31 + k + 18) - 0.5) * 0.42,
+            0.94 + seededRand(seed, pocketSeed * 31 + k + 20) * 0.14,
             minClearSpec,
             tmpColor,
             overrideY
@@ -3895,7 +4357,7 @@ export class SceneryInstancer3D {
       if (slotKey.endsWith(':wall')) return this.sharedMats.get('buildingWall')!;
       if (slotKey.endsWith(':roof')) return this.sharedMats.get('buildingRoof')!;
       if (slotKey === 'prop:barrier') return this.sharedMats.get('barrier')!;
-      if (slotKey === 'prop:spectator') return this.sharedMats.get('spectator')!;
+      if (slotKey.startsWith('prop:spectator')) return this.sharedMats.get('spectator')!;
       if (slotKey === 'prop:tractor') return this.sharedMats.get('tractor')!;
       return this.sharedMats.get('prop')!;
     };
@@ -3966,7 +4428,7 @@ export class SceneryInstancer3D {
         baseSlotKey.endsWith(':wall') ||
         baseSlotKey.endsWith(':roof') ||
         baseSlotKey === 'prop:barrier' ||
-        baseSlotKey === 'prop:spectator' ||
+        baseSlotKey.startsWith('prop:spectator') ||
         baseSlotKey === 'prop:tractor';
 
       // Coprime golden-ratio stride distributes thinned counts evenly over the sub-chunk/segment

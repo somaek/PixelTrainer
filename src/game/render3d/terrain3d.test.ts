@@ -1654,8 +1654,13 @@ test('3-mode terrain coloring (Full Satellite default -> Blended 500m-1000m -> V
   scrubGeo.dispose();
 
   const midOutcropGeo = buildMidgroundOutcropScrubGeo(911);
+  midOutcropGeo.computeBoundingBox();
   const midOutcropTris = midOutcropGeo.getAttribute('position').count / 3;
   assert.equal(midOutcropTris, 18, `expected 18-triangle midground outcrop silhouette, got ${midOutcropTris}`);
+  assert.ok(
+    midOutcropGeo.boundingBox!.max.y <= 0.5,
+    `expected flattened midground hummock peak <= 0.5m, got ${midOutcropGeo.boundingBox!.max.y}`
+  );
   midOutcropGeo.dispose();
 
   // 3. Build an arid Mojave desert route (~600m elevation, 36.1N, -115.2W) and verify:
@@ -1779,6 +1784,23 @@ test('3-mode terrain coloring (Full Satellite default -> Blended 500m-1000m -> V
     stats.outcrops + stats.rocks + stats.desertScrub > stats.trees * 3,
     `expected arid rock/outcrop/desert-scrub clutter to outnumber trees by >3x, got rocks+scrub=${stats.outcrops + stats.rocks + stats.desertScrub} vs trees=${stats.trees}`
   );
+  const desertPosts = desertClutter.root.getObjectByName('clutter-posts') as THREE.InstancedMesh | undefined;
+  const desertFences = desertClutter.root.getObjectByName('clutter-fences') as THREE.InstancedMesh | undefined;
+  const countActive = (mesh: THREE.InstancedMesh | undefined): number => {
+    if (!mesh || !mesh.visible) return 0;
+    const mat = new THREE.Matrix4();
+    let active = 0;
+    for (let i = 0; i < mesh.count; i++) {
+      mesh.getMatrixAt(i, mat);
+      const e = mat.elements;
+      if (e[0] * e[0] + e[1] * e[1] + e[2] * e[2] > 1e-6) active++;
+    }
+    return active;
+  };
+  const visibleDesertPosts = countActive(desertPosts);
+  const visibleDesertFences = countActive(desertFences);
+  assert.equal(visibleDesertPosts, 0, `expected open desert highway to suppress delineator/milepost markers, got ${visibleDesertPosts}`);
+  assert.equal(visibleDesertFences, 0, `expected open desert highway to suppress pastoral farm fences, got ${visibleDesertFences}`);
 
   desertClutter.dispose();
   terrain.dispose();

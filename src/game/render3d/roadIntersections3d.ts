@@ -666,9 +666,22 @@ function buildSingleJunctionSurfaceMeshes(
 
   if (vIndices.length > 0) {
     const collarGeom = new THREE.BufferGeometry();
+    const collarVertCount = Math.floor(vPositions.length / 3);
     collarGeom.setAttribute('position', new THREE.Float32BufferAttribute(vPositions, 3));
     collarGeom.setAttribute('color', new THREE.Float32BufferAttribute(vColors, 3));
     collarGeom.setAttribute('uv', new THREE.Float32BufferAttribute(vUvs, 2));
+    collarGeom.setAttribute(
+      'aSatColor',
+      new THREE.BufferAttribute(new Float32Array(collarVertCount * 3), 3)
+    );
+    collarGeom.setAttribute(
+      'aSatBlend',
+      new THREE.BufferAttribute(new Float32Array(collarVertCount), 1)
+    );
+    collarGeom.setAttribute(
+      'aGutterDirt',
+      new THREE.BufferAttribute(new Float32Array(collarVertCount), 1)
+    );
     collarGeom.setIndex(vIndices);
     collarGeom.computeVertexNormals();
     collarGeom.computeBoundingSphere();

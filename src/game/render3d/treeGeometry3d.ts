@@ -1811,7 +1811,7 @@ export function buildMidgroundOutcropScrubGeo(seed = 911): THREE.BufferGeometry 
     );
   };
 
-  // 3 irregular rounded dome mounds (3 x 6 tris = 18 triangles total)
+  // 3 irregular low rounded hummock mounds (3 x 6 tris = 18 triangles total)
   const mounds: Array<{
     cx: number;
     cz: number;
@@ -1822,9 +1822,9 @@ export function buildMidgroundOutcropScrubGeo(seed = 911): THREE.BufferGeometry 
     apexZ: number;
     lum: number;
   }> = [
-    { cx: -0.10, cz: 0.04, rx: 1.55, rz: 1.28, h: 0.86, apexX: 0.22, apexZ: -0.14, lum: 0.96 },
-    { cx: 1.18, cz: 0.36, rx: 1.12, rz: 0.96, h: 0.56, apexX: -0.14, apexZ: 0.12, lum: 0.88 },
-    { cx: -1.16, cz: -0.44, rx: 0.98, rz: 0.88, h: 0.48, apexX: 0.16, apexZ: -0.10, lum: 0.90 },
+    { cx: -0.10, cz: 0.04, rx: 1.78, rz: 1.48, h: 0.44, apexX: 0.24, apexZ: -0.14, lum: 0.96 },
+    { cx: 1.24, cz: 0.38, rx: 1.32, rz: 1.12, h: 0.30, apexX: -0.16, apexZ: 0.14, lum: 0.89 },
+    { cx: -1.22, cz: -0.46, rx: 1.18, rz: 1.04, h: 0.26, apexX: 0.18, apexZ: -0.12, lum: 0.91 },
   ];
 
   const sides = 6;

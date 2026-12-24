@@ -24,6 +24,10 @@ import {
 } from './roadIntersections3d.ts';
 import { mergePartGeometries } from './cyclistGeometry3d.ts';
 import { isAustraliaRegion } from './treeGeometry3d.ts';
+import {
+  buildNormalMapFromHeightfield,
+  buildVergeNormalMap,
+} from './terrainNormalMaps3d.ts';
 
 export const ROAD_WIDTH_METERS = 7.5;
 export const ROAD_HALF_WIDTH_METERS = ROAD_WIDTH_METERS * 0.5; // 3.75m
@@ -329,6 +333,10 @@ export interface BuiltCourseMeshes {
   ) => void;
   applyMaxAnisotropy: (maxAnisotropy: number) => void;
   setV2AsphaltMode: (enabled: boolean) => void;
+  updateVergeSatelliteColors: (
+    sampler: ((x: number, z: number, out: { r: number; g: number; b: number }) => boolean) | null
+  ) => number;
+  setVergeSatelliteBlendEnabled: (enabled: boolean) => void;
   dispose: () => void;
 }
 
@@ -575,17 +583,162 @@ function createGuardrailTexture(isTimber: boolean): THREE.CanvasTexture {
   return finalizeTileTexture(canvas);
 }
 
+interface CobbleStoneDef {
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+  uCenter: number;
+  nCol: number;
+  nShade: number;
+  grassTuft: number;
+}
+
+const COBBLE_ROWS = 40;
+
 /**
- * Generates high-detail 256x256 classic Northern European crowned cobblestone pavé texture:
- * irregular hand-laid multi-tone granite/sandstone/porphyry blocks, dark earthy-mossy mortar,
- * worn crown highlights along the center, and damp muddy shoulder encroachment along both edges.
+ * Shared deterministic Northern France / Flanders pavé stone layout (smaller ~16-18cm worn stones)
+ * so both `createCobblesTexture()` albedo and `buildCobblesNormalMap()` align pixel-for-pixel.
+ */
+function buildCobbleLayout(size: number): CobbleStoneDef[] {
+  const stones: CobbleStoneDef[] = [];
+  const scale = size / 256;
+  const rowH = size / COBBLE_ROWS;
+
+  for (let r = 0; r < COBBLE_ROWS; r++) {
+    const yBase = r * rowH;
+    let xCursor = -((r * 5 + Math.floor(deterministicNoise(r, 3, 67) * 7)) % 11) * scale;
+    let colIdx = 0;
+
+    while (xCursor < size + 12 * scale) {
+      const nW = deterministicNoise(colIdx, r, 101);
+      const nCol = deterministicNoise(colIdx + 31, r, 109);
+      const nShade = deterministicNoise(colIdx + 71, r, 113);
+      const nY = deterministicNoise(colIdx + 19, r, 127) - 0.5;
+      const nGrass = deterministicNoise(colIdx + 53, r + 11, 149);
+
+      // Smaller irregular hand-laid Belgian/French pavé (~24-28 stones across 4.4m track)
+      const cellW = (8.0 + nW * 4.8) * scale;
+      const gapX = (1.15 + (nShade > 0.62 ? 0.55 : 0)) * scale;
+      const gapY = (1.1 + (nW < 0.28 ? 0.5 : 0)) * scale;
+
+      const sx = xCursor + gapX * 0.5;
+      const sy = yBase + gapY * 0.5 + nY * 0.75 * scale;
+      const sw = Math.max(3.8 * scale, cellW - gapX);
+      const sh = Math.max(3.2 * scale, rowH - gapY);
+      const uCenter = Math.max(0, Math.min(1, (sx + sw * 0.5) / size));
+
+      // Subtle grass encroachment in outer joints & sparse worn center-seam tufts
+      const edgeProx = Math.max(0, 1 - Math.min(uCenter, 1 - uCenter) / 0.26);
+      const centerProx = Math.max(0, 1 - Math.abs(uCenter - 0.5) / 0.14);
+      const grassTuft =
+        edgeProx > 0.15 && nGrass > 0.56
+          ? Math.min(1, edgeProx * 1.15)
+          : centerProx > 0.25 && nGrass > 0.88
+            ? 0.55
+            : 0;
+
+      stones.push({ sx, sy, sw, sh, uCenter, nCol, nShade, grassTuft });
+      xCursor += cellW;
+      colIdx++;
+    }
+  }
+  return stones;
+}
+
+/**
+ * Generates a tileable linear tangent-space normal map (`THREE.NoColorSpace`) matching
+ * `createCobblesTexture()`'s smaller irregular pavé stones so overcast sunlight sculpts
+ * rounded stone domes instead of relying on harsh painted black outlines.
+ */
+export function buildCobblesNormalMap(size = 256): THREE.DataTexture {
+  const heights = new Float32Array(size * size);
+
+  // Base sandy mortar bed height
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const grit = (deterministicNoise(x, y, 41) - 0.5) * 0.08;
+      const grain = (deterministicNoise(x >> 1, y >> 1, 29) - 0.5) * 0.06;
+      heights[y * size + x] = 0.20 + grit + grain;
+    }
+  }
+
+  const stones = buildCobbleLayout(size);
+  for (let i = 0; i < stones.length; i++) {
+    const st = stones[i];
+    const x0 = Math.max(0, Math.floor(st.sx));
+    const x1 = Math.min(size - 1, Math.ceil(st.sx + st.sw));
+    const y0 = Math.max(0, Math.floor(st.sy));
+    const y1 = Math.min(size - 1, Math.ceil(st.sy + st.sh));
+    const crownBoost = 0.62 + (st.nShade - 0.5) * 0.18;
+    const hw = Math.max(1, st.sw * 0.5);
+    const hh = Math.max(1, st.sh * 0.5);
+    const cx = st.sx + hw;
+    const cy = st.sy + hh;
+
+    for (let y = y0; y <= y1; y++) {
+      const dy = (y - cy) / hh;
+      const dy2 = dy * dy;
+      if (dy2 >= 1.0) continue;
+      for (let x = x0; x <= x1; x++) {
+        const dx = (x - cx) / hw;
+        const dx2 = dx * dx;
+        if (dx2 >= 1.0) continue;
+        // Soft worn pillowed dome (flatter across worn top, gently rounded shoulders)
+        const edgeX = Math.max(0, 1 - dx2 * dx2);
+        const edgeY = Math.max(0, 1 - dy2 * dy2);
+        const dome = Math.sqrt(Math.max(0, edgeX * edgeY));
+        const micro = (deterministicNoise(x, y, 173) - 0.5) * 0.04;
+        const h = 0.24 + dome * crownBoost + micro;
+        const idx = y * size + x;
+        if (h > heights[idx]) heights[idx] = h;
+      }
+    }
+  }
+
+  // Recessed roadside dirt-gutter rim + grass-tuft micro-relief along creeping outer cobble edges
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / (size - 1);
+      const edgeDist = Math.min(u, 1 - u);
+      const waveLo = valueNoise2DPeriodic(u * 4, v * 8, 4, 8, 223) - 0.5;
+      const waveHi = valueNoise2DPeriodic(u * 12, v * 20, 12, 20, 239) - 0.5;
+      const gutterEdge = 0.036 + waveLo * 0.024 + waveHi * 0.014;
+      if (edgeDist < gutterEdge) {
+        const gT = smoothstep01(1 - edgeDist / Math.max(0.01, gutterEdge));
+        const clod = (deterministicNoise(x >> 1, y >> 1, 283) - 0.5) * 0.16;
+        heights[y * size + x] = heights[y * size + x] * (1 - gT * 0.65) + (0.14 + clod) * (gT * 0.65);
+      } else if (edgeDist < 0.16) {
+        const blade = (deterministicNoise(x, y >> 1, 271) - 0.5) * 0.16;
+        const edgeT = smoothstep01(1 - edgeDist / 0.16);
+        heights[y * size + x] += Math.max(0, blade) * edgeT;
+      }
+    }
+  }
+
+  const resScale = size / 256;
+  return buildNormalMapFromHeightfield(
+    heights,
+    size,
+    5.8 * resScale,
+    THREE.RepeatWrapping,
+    THREE.RepeatWrapping
+  );
+}
+
+/**
+ * Generates high-detail 256x256 Northern France / Flanders (Mons-en-Pévèle style) pavé texture:
+ * smaller irregular worn sandy-beige sandstone & granite stones set in pale dusty earth mortar,
+ * dry ochre wheel-track dust wash, and creeping bright spring-green grass tufts along both edges
+ * and sparse worn center seams.
  */
 function createCobblesTexture(): THREE.CanvasTexture {
   const size = 256;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
 
-  // Damp earthy-mossy mortar bed
+  // Pale dusty sandy-earth mortar bed (never harsh black grout)
   const bgImg = ctx.createImageData(size, size);
   const bg = bgImg.data;
   for (let y = 0; y < size; y++) {
@@ -594,24 +747,22 @@ function createCobblesTexture(): THREE.CanvasTexture {
       const fine = deterministicNoise(x, y, 41) - 0.5;
       const moss = deterministicNoise(x >> 2, y >> 2, 59) > 0.72 ? 1 : 0;
       const idx = (y * size + x) * 4;
-      bg[idx] = clampByte(50 + n * 16 + fine * 8 - moss * 8);
-      bg[idx + 1] = clampByte(45 + n * 14 + fine * 8 + moss * 9);
-      bg[idx + 2] = clampByte(38 + n * 12 + fine * 6 - moss * 6);
+      bg[idx] = clampByte(142 + n * 18 + fine * 10 - moss * 26);
+      bg[idx + 1] = clampByte(130 + n * 16 + fine * 9 + moss * 12);
+      bg[idx + 2] = clampByte(106 + n * 12 + fine * 8 - moss * 24);
       bg[idx + 3] = 255;
     }
   }
   ctx.putImageData(bgImg, 0, 0);
 
-  // Irregular hand-laid granite, slate, buff sandstone, and weathered reddish porphyry stones
-  const rows = 24;
-  const rowH = size / rows;
+  // Warm dust-coated sandstone, beige-grey granite, and worn buff ochre stones
   const stonePalette: ReadonlyArray<[number, number, number]> = [
-    [136, 134, 128], // classic weathered grey granite
-    [122, 128, 134], // cool blue-slate cobble
-    [148, 138, 122], // warm buff sandstone
-    [142, 120, 110], // weathered reddish-brown porphyry accent
-    [114, 113, 108], // dark basaltic stone
-    [156, 152, 144], // sun-bleached crown granite
+    [178, 168, 146], // warm sandy-beige granite
+    [164, 156, 138], // pale buff sandstone
+    [150, 146, 136], // dusty neutral grey granite
+    [188, 176, 150], // sun-bleached dusty crown stone
+    [158, 144, 126], // weathered ochre stone
+    [138, 132, 120], // muted darker worn cobble
   ];
 
   const drawRoundedStone = (
@@ -621,7 +772,7 @@ function createCobblesTexture(): THREE.CanvasTexture {
     sh: number,
     rad: number
   ) => {
-    const r = Math.min(rad, sw * 0.35, sh * 0.35);
+    const r = Math.min(rad, sw * 0.38, sh * 0.38);
     ctx.beginPath();
     ctx.moveTo(sx + r, sy);
     ctx.lineTo(sx + sw - r, sy);
@@ -635,90 +786,110 @@ function createCobblesTexture(): THREE.CanvasTexture {
     ctx.closePath();
   };
 
-  for (let r = 0; r < rows; r++) {
-    const yBase = r * rowH;
-    // Slight deterministic stagger per course so seams never align vertically
-    let xCursor = -((r * 7 + Math.floor(deterministicNoise(r, 3, 67) * 9)) % 18);
-    let colIdx = 0;
+  const stones = buildCobbleLayout(size);
+  for (let i = 0; i < stones.length; i++) {
+    const st = stones[i];
+    const crownDust = Math.sin(st.uCenter * Math.PI);
+    const edgeFade = Math.max(0, 1 - Math.min(st.uCenter, 1 - st.uCenter) / 0.14);
 
-    while (xCursor < size + 20) {
-      const nW = deterministicNoise(colIdx, r, 101);
-      const nCol = deterministicNoise(colIdx + 31, r, 109);
-      const nShade = deterministicNoise(colIdx + 71, r, 113);
-      const nY = deterministicNoise(colIdx + 19, r, 127) - 0.5;
+    const baseTone = stonePalette[Math.floor(st.nCol * stonePalette.length) % stonePalette.length];
+    const shadeJitter = (st.nShade - 0.5) * 24 + crownDust * 12 - edgeFade * 10;
+    const sr = clampByte(baseTone[0] + shadeJitter);
+    const sg = clampByte(baseTone[1] + shadeJitter - edgeFade * 2);
+    const sb = clampByte(baseTone[2] + shadeJitter - edgeFade * 8);
 
-      const cellW = 14 + nW * 8; // irregular 14..22px stones across the 4.4m track
-      const gapX = 2.0 + (nShade > 0.65 ? 1.0 : 0);
-      const gapY = 1.9 + (nW < 0.25 ? 0.8 : 0);
+    // Subtle soft soil-recess shadow (replaces harsh dark comic outlines)
+    drawRoundedStone(st.sx + 0.45, st.sy + 0.6, st.sw, st.sh, 1.8);
+    ctx.fillStyle = 'rgba(72, 60, 44, 0.24)';
+    ctx.fill();
 
-      const sx = xCursor + gapX * 0.5;
-      const sy = yBase + gapY * 0.5 + nY * 1.1;
-      const sw = Math.max(7, cellW - gapX);
-      const sh = Math.max(5.5, rowH - gapY);
+    // Main worn stone face
+    drawRoundedStone(st.sx, st.sy, st.sw, st.sh, 1.8);
+    ctx.fillStyle = `rgb(${sr}, ${sg}, ${sb})`;
+    ctx.fill();
 
-      const uCenter = Math.max(0, Math.min(1, (sx + sw * 0.5) / size));
-      // Worn lighter polished crown along center of the pavé, darker/dirtier near muddy gutters
-      const crownPolish = Math.sin(uCenter * Math.PI);
-      const edgeDirt = Math.max(0, 1 - Math.min(uCenter, 1 - uCenter) / 0.16);
+    // Subtle sun-dusted crown dome highlight
+    ctx.fillStyle = `rgba(240, 232, 210, ${0.14 + crownDust * 0.10 + st.nShade * 0.06})`;
+    ctx.fillRect(st.sx + 1.0, st.sy + 0.7, Math.max(1.5, st.sw - 2.0), Math.max(1.0, st.sh * 0.28));
 
-      const baseTone = stonePalette[Math.floor(nCol * stonePalette.length) % stonePalette.length];
-      const shadeJitter = (nShade - 0.5) * 28 + crownPolish * 14 - edgeDirt * 24;
-      const sr = clampByte(baseTone[0] + shadeJitter - edgeDirt * 6);
-      const sg = clampByte(baseTone[1] + shadeJitter - edgeDirt * 10);
-      const sb = clampByte(baseTone[2] + shadeJitter - edgeDirt * 16);
-
-      // Deep dark crevice drop-shadow under stone
-      drawRoundedStone(sx + 0.8, sy + 1.1, sw, sh, 2.4);
-      ctx.fillStyle = 'rgba(18, 15, 12, 0.52)';
-      ctx.fill();
-
-      // Main stone face
-      drawRoundedStone(sx, sy, sw, sh, 2.4);
-      ctx.fillStyle = `rgb(${sr}, ${sg}, ${sb})`;
-      ctx.fill();
-
-      // Top-left weathered highlight bevel catching sunlight on stone dome
-      ctx.fillStyle = `rgba(244, 240, 230, ${0.14 + crownPolish * 0.14 + nShade * 0.08})`;
-      ctx.fillRect(sx + 2, sy + 1, Math.max(2, sw - 4), Math.max(1.5, sh * 0.26));
-
-      // Inner pebble speck / mineral variation
-      ctx.fillStyle = `rgba(38, 34, 28, ${0.12 + (1 - nShade) * 0.12})`;
-      ctx.fillRect(sx + 2, sy + sh - 2.2, Math.max(2, sw - 3), 1.6);
-
-      xCursor += cellW;
-      colIdx++;
+    // Subtle muted moss/earth specks strictly tucked along stone joint seams (no bright green wash on stones)
+    if (st.grassTuft > 0.35) {
+      const gx = st.sx - 0.5 + (st.nCol > 0.5 ? st.sw * 0.88 : 0);
+      const gy = st.sy + st.sh * 0.45;
+      ctx.fillStyle = `rgba(${96 + Math.round(st.nShade * 20)}, ${112 + Math.round(st.nCol * 18)}, ${58}, ${0.32 + st.grassTuft * 0.22})`;
+      ctx.fillRect(gx, gy, 1.6, 1.4);
     }
   }
 
-  // Irregular damp muddy/earthy gutter encroachment along both outer edges (matches Roubaix/Flanders pavé)
+  // Dry sandy wheel-track dust wash + local roadside dirt bleeding unevenly inward from the outer gutter
   const finalImg = ctx.getImageData(0, 0, size, size);
   const px = finalImg.data;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const u = x / (size - 1);
+      const v = y / size;
       const edgeDist = Math.min(u, 1 - u);
-      const roughEdge =
-        0.095 +
-        (deterministicNoise(x >> 2, y >> 2, 223) - 0.5) * 0.045 +
-        (deterministicNoise(x >> 3, y >> 3, 239) - 0.5) * 0.04;
-      const mudMask = edgeDist < roughEdge ? smoothstep01(1 - edgeDist / Math.max(0.02, roughEdge)) : 0;
+      const waveLo = valueNoise2DPeriodic(u * 4, v * 8, 4, 8, 223) - 0.5;
+      const waveHi = valueNoise2DPeriodic(u * 12, v * 20, 12, 20, 239) - 0.5;
       const fineNoise = (deterministicNoise(x, y, 263) - 0.5) * 14;
-      const idx = (y * size + x) * 4;
 
-      if (mudMask > 0.01) {
-        const mudR = 72 + fineNoise;
-        const mudG = 60 + fineNoise * 0.85;
-        const mudB = 46 + fineNoise * 0.65;
-        const m = mudMask * 0.86;
-        px[idx] = clampByte(px[idx] * (1 - m) + mudR * m);
-        px[idx + 1] = clampByte(px[idx + 1] * (1 - m) + mudG * m);
-        px[idx + 2] = clampByte(px[idx + 2] * (1 - m) + mudB * m);
-      } else {
-        // Subtle natural dust/grit scatter across all stones
-        px[idx] = clampByte(px[idx] + fineNoise * 0.45);
-        px[idx + 1] = clampByte(px[idx + 1] + fineNoise * 0.45);
-        px[idx + 2] = clampByte(px[idx + 2] + fineNoise * 0.42);
+      // Irregular roadside dirt gutter along the outermost ~2..5% rim, softening into dusty brown earth inward (~5..12%)
+      const gutterReach = 0.030 + waveLo * 0.022 + waveHi * 0.014;
+      const gutterMask =
+        edgeDist < gutterReach
+          ? smoothstep01(1 - edgeDist / Math.max(0.01, gutterReach))
+          : 0;
+      const dirtBleedReach = 0.095 + waveLo * 0.055 + waveHi * 0.035;
+      const dirtBleed =
+        edgeDist < dirtBleedReach
+          ? smoothstep01(1 - edgeDist / Math.max(0.02, dirtBleedReach)) * (0.48 + waveHi * 0.24)
+          : 0;
+
+      // Dry ochre dust wash across the worn center/ruts (strongest on tracks & center)
+      const rutL = Math.exp(-Math.pow((u - 0.32) / 0.18, 2));
+      const rutR = Math.exp(-Math.pow((u - 0.68) / 0.18, 2));
+      const dustPatch = 0.55 + waveLo * 0.55 + waveHi * 0.28;
+      const dustAlpha = Math.max(0, Math.min(0.48, (0.20 + (rutL + rutR) * 0.14) * dustPatch));
+
+      const idx = (y * size + x) * 4;
+      let r = px[idx] * (1 - dustAlpha) + (186 + fineNoise) * dustAlpha;
+      let g = px[idx + 1] * (1 - dustAlpha) + (170 + fineNoise * 0.9) * dustAlpha;
+      let b = px[idx + 2] * (1 - dustAlpha) + (136 + fineNoise * 0.72) * dustAlpha;
+
+      // Sparse muted moss/grass specks tucked strictly in the center crown seam
+      const centerCrack = Math.exp(-Math.pow((u - 0.5) / 0.055, 2));
+      const centerTuft = centerCrack > 0.42 && waveHi > 0.18 && fineNoise > 2.5 ? 0.52 : 0;
+      if (centerTuft > 0.01) {
+        const grassR = 92 + waveLo * 20 + fineNoise * 0.4;
+        const grassG = 120 + waveLo * 22 + fineNoise * 0.45;
+        const grassB = 54 + waveLo * 10;
+        r = r * (1 - centerTuft) + grassR * centerTuft;
+        g = g * (1 - centerTuft) + grassG * centerTuft;
+        b = b * (1 - centerTuft) + grassB * centerTuft;
       }
+
+      // Warm soil-dust & dark damp dirt gutter bleeding inward from the roadside edge (zero green bleed)
+      const clodN = (deterministicNoise(x >> 1, y >> 1, 283) - 0.5) * 18;
+      if (dirtBleed > 0.01) {
+        const bleedR = 116 + clodN * 0.7 + fineNoise * 0.85;
+        const bleedG = 98 + clodN * 0.6 + fineNoise * 0.72;
+        const bleedB = 72 + clodN * 0.45 + fineNoise * 0.55;
+        r = r * (1 - dirtBleed) + bleedR * dirtBleed;
+        g = g * (1 - dirtBleed) + bleedG * dirtBleed;
+        b = b * (1 - dirtBleed) + bleedB * dirtBleed;
+      }
+      if (gutterMask > 0.01) {
+        const dirtR = 80 + clodN + fineNoise * 0.85;
+        const dirtG = 65 + clodN * 0.85 + fineNoise * 0.70;
+        const dirtB = 46 + clodN * 0.65 + fineNoise * 0.52;
+        r = r * (1 - gutterMask) + dirtR * gutterMask;
+        g = g * (1 - gutterMask) + dirtG * gutterMask;
+        b = b * (1 - gutterMask) + dirtB * gutterMask;
+      }
+
+      px[idx] = clampByte(r);
+      px[idx + 1] = clampByte(g);
+      px[idx + 2] = clampByte(b);
     }
   }
   ctx.putImageData(finalImg, 0, 0);
@@ -778,8 +949,33 @@ export interface BiomeVergeGrassRGB {
 export function computeBiomeVergeGrassRGB(
   landColorHex: string,
   isAridShoulder = false,
-  isAustralia = false
+  isAustralia = false,
+  biomeId?: string
 ): BiomeVergeGrassRGB {
+  // Northern Classics (Flanders / Mons-en-Pévèle) fallback grass for Vertex Colors mode
+  if (!isAridShoulder && !isAustralia && biomeId === 'northern-classics') {
+    return {
+      lr: 102,
+      lg: 132,
+      lb: 66,
+      patchR: 118,
+      patchG: 134,
+      patchB: 70,
+    };
+  }
+
+  // Mediterranean coastal hills/shrubs: avoid mixing ocean-blue landColor (#0369a1) into teal
+  if (!isAridShoulder && !isAustralia && biomeId === 'mediterranean') {
+    return {
+      lr: 126,
+      lg: 132,
+      lb: 74,
+      patchR: 146,
+      patchG: 136,
+      patchB: 82,
+    };
+  }
+
   const [rawR, rawG, rawB] = parseHexColor(landColorHex);
 
   const grassTargetR = isAustralia ? 196 : isAridShoulder ? 186 : 114;
@@ -800,10 +996,10 @@ export function computeBiomeVergeGrassRGB(
     ? grassTargetB
     : isAridShoulder
       ? rawB * 0.45 + grassTargetB * 0.55
-      : Math.min(lg * 0.85, rawB * 0.68 + grassTargetB * 0.32);
+      : Math.min(lg * 0.72, rawB * 0.68 + grassTargetB * 0.32);
 
-  const patchR = isAustralia ? 156 : isAridShoulder ? 158 : 88;
-  const patchG = isAustralia ? 142 : isAridShoulder ? 132 : 108;
+  const patchR = isAustralia ? 156 : isAridShoulder ? 158 : 96;
+  const patchG = isAustralia ? 142 : isAridShoulder ? 132 : 112;
   const patchB = isAustralia ? 92 : isAridShoulder ? 88 : 66;
 
   return { lr, lg, lb, patchR, patchG, patchB };
@@ -1054,26 +1250,30 @@ function createVergeTexture(
   landColorHex: string,
   isAridShoulder = false,
   isAustralia = false,
-  omitGravelLip = false
+  omitGravelLip = false,
+  biomeId?: string
 ): THREE.CanvasTexture {
   const size = 256;
   const canvas = createCanvas(size, size);
   const ctx = canvas.getContext('2d')!;
+  const isNorthernClassics = biomeId === 'northern-classics';
   const { lr, lg, lb, patchR, patchG, patchB } = computeBiomeVergeGrassRGB(
     landColorHex,
     isAridShoulder,
-    isAustralia
+    isAustralia,
+    biomeId
   );
 
-  // Compacted dusty limestone / warm ochre gravel shoulder right outside white edge line
-  const gravelBaseR = isAustralia ? 198 : isAridShoulder ? 192 : 166;
-  const gravelBaseG = isAustralia ? 182 : isAridShoulder ? 166 : 155;
-  const gravelBaseB = isAustralia ? 150 : isAridShoulder ? 132 : 134;
+  const isDesertHardpan = isAridShoulder && !isAustralia && biomeId === 'desert';
+  // Compacted dusty limestone / warm reddish-ochre hardpan shoulder right outside white edge line
+  const gravelBaseR = isAustralia ? 194 : isDesertHardpan ? 178 : isAridShoulder ? 186 : 144;
+  const gravelBaseG = isAustralia ? 176 : isDesertHardpan ? 136 : isAridShoulder ? 160 : 132;
+  const gravelBaseB = isAustralia ? 142 : isDesertHardpan ? 100 : isAridShoulder ? 124 : 110;
 
   // Soft warm soil-dust whisper hugging the inner edge of unpaved tracks (ribinou/sterrato)
-  const dustR = isAustralia ? 182 : isAridShoulder ? 174 : 142;
-  const dustG = isAustralia ? 166 : isAridShoulder ? 148 : 130;
-  const dustB = isAustralia ? 124 : isAridShoulder ? 108 : 96;
+  const dustR = isAustralia ? 182 : isDesertHardpan ? 168 : isAridShoulder ? 174 : 142;
+  const dustG = isAustralia ? 166 : isDesertHardpan ? 128 : isAridShoulder ? 148 : 130;
+  const dustB = isAustralia ? 124 : isDesertHardpan ? 92 : isAridShoulder ? 108 : 96;
 
   const img = ctx.createImageData(size, size);
   const data = img.data;
@@ -1120,12 +1320,15 @@ function createVergeTexture(
         continue;
       }
 
-      // Organic wavy boundary between dusty gravel shoulder (u ~ 0..0.11) and encroaching grass
+      // Organic wavy boundary between dusty gravel shoulder and encroaching grass
+      // (tighter on Northern Classics so spring grass hugs the pavé/road edge)
       const edgeWave =
         (valueNoise2DPeriodic(0.3, v * 7, 4, 7, 263) - 0.5) * 0.048 +
         (valueNoise2DPeriodic(0.7, v * 19, 4, 19, 277) - 0.5) * 0.026;
-      const gravelEnd = 0.095 + edgeWave;
-      const gravelFade = 0.095;
+      const gravelEnd =
+        (isNorthernClassics ? 0.032 : isDesertHardpan ? 0.145 : 0.095) +
+        edgeWave * (isNorthernClassics ? 0.5 : 1.0);
+      const gravelFade = isNorthernClassics ? 0.055 : isDesertHardpan ? 0.13 : 0.095;
       const gravelBlend =
         u <= gravelEnd
           ? 1.0
@@ -1141,11 +1344,12 @@ function createVergeTexture(
       const gg = gravelBaseG + medClump * 14 + fineGrit * 15 + pebbleShade * 0.94;
       const gb = gravelBaseB + medClump * 12 + fineGrit * 12 + pebbleShade * 0.84;
 
-      // Subtle warm dirt/root transition band right along the grass-gravel seam
-      const seamBand = Math.exp(-Math.pow((u - (gravelEnd + 0.04)) / 0.045, 2));
-      br = br * (1 - seamBand * 0.18) + (gravelBaseR - 18) * (seamBand * 0.18);
-      bg = bg * (1 - seamBand * 0.18) + (gravelBaseG - 22) * (seamBand * 0.18);
-      bb = bb * (1 - seamBand * 0.18) + (gravelBaseB - 24) * (seamBand * 0.18);
+      // Recessed dirt/root transition band right along the grass-gravel seam
+      const seamWeight = isNorthernClassics ? 0.24 : 0.30;
+      const seamBand = Math.exp(-Math.pow((u - (gravelEnd + 0.035)) / 0.042, 2));
+      br = br * (1 - seamBand * seamWeight) + (gravelBaseR - 42) * (seamBand * seamWeight);
+      bg = bg * (1 - seamBand * seamWeight) + (gravelBaseG - 44) * (seamBand * seamWeight);
+      bb = bb * (1 - seamBand * seamWeight) + (gravelBaseB - 42) * (seamBand * seamWeight);
 
       data[idx] = clampByte(br * (1 - gravelBlend) + gr * gravelBlend);
       data[idx + 1] = clampByte(bg * (1 - gravelBlend) + gg * gravelBlend);
@@ -2970,7 +3174,11 @@ function buildVergeAndEmbankmentChunkGeometry(
       segMatIdx = 1;
     } else {
       sampleRoadProfileAtDistance(midDist, course, segProfile);
-      if (segProfile.ribinouWeight >= 0.35 || segProfile.dirtWeight >= 0.35) {
+      if (
+        segProfile.ribinouWeight >= 0.35 ||
+        segProfile.dirtWeight >= 0.35 ||
+        resolveSurfaceIndex(midDist, course) === 1
+      ) {
         segMatIdx = 2;
       }
     }
@@ -3014,6 +3222,11 @@ function buildVergeAndEmbankmentChunkGeometry(
   const normals = new Float32Array(localRows * vertsPerRow * 3);
   const colors = new Float32Array(localRows * vertsPerRow * 3);
   const uvs = new Float32Array(localRows * vertsPerRow * 2);
+  const satColors = new Float32Array(localRows * vertsPerRow * 3);
+  const satBlends = new Float32Array(localRows * vertsPerRow);
+  const gutterDirt = new Float32Array(localRows * vertsPerRow);
+  const satSampleXZ = new Float32Array(localRows * vertsPerRow * 2);
+  const satEligible = new Uint8Array(localRows * vertsPerRow);
 
   // Clamped [0..1] U coordinates across the apron:
   // [0.0 .. 0.11] = ±roadEdge..±5.10m dusty gravel shoulder (#9d927e)
@@ -3035,9 +3248,9 @@ function buildVergeAndEmbankmentChunkGeometry(
     [0.84, 0.85, 0.82], // outer grass
   ];
 
-  // Muddy gutter tint beside narrow cobbles (rich damp earth/mud banks)
-  const cobbleInnerRGB: readonly [number, number, number] = [0.48, 0.42, 0.34];
-  const cobbleMidRGB: readonly [number, number, number] = [0.76, 0.72, 0.64];
+  // Bright green grass bank right outside the shader-driven organic dirt gutter seam beside cobbles
+  const cobbleInnerRGB: readonly [number, number, number] = [0.92, 0.94, 0.88];
+  const cobbleMidRGB: readonly [number, number, number] = [0.95, 0.97, 0.92];
 
   // Soft grass-matched shoulder tint beside dirt/sterrato roads (eliminates flat light lip seam)
   const dirtInnerRGB: readonly [number, number, number] = isTuscanyDirt
@@ -3327,6 +3540,19 @@ function buildVergeAndEmbankmentChunkGeometry(
       const uvIdx = vIdx * 2;
       uvs[uvIdx] = uCoords[k];
       uvs[uvIdx + 1] = vCoord;
+
+      // Sample adjacent field/pasture color safely outside the road tarmac corridor on the matching side
+      const outSign = isLeft ? -1 : 1;
+      const sideInnerW = isLeft ? leftInnerW : rightInnerW;
+      const sampleLat = outSign * Math.max(Math.abs(lat), sideInnerW + 9.5);
+      satSampleXZ[uvIdx] = px + rx * sampleLat;
+      satSampleXZ[uvIdx + 1] = pz + rz * sampleLat;
+      const isRural = !(sideUrban || (isLeft ? leftWallInterior : rightWallInterior));
+      satEligible[vIdx] = isRural ? 1 : 0;
+      if (isRural) {
+        const tarmacW = Math.max(0, 1 - cw - dw - rw);
+        gutterDirt[vIdx] = Math.min(1, cw * 1.0 + tarmacW * 0.68 + dw * 0.34 + rw * 0.28);
+      }
     }
 
     // Analytical smooth curve normals per cross-section strip:
@@ -3398,6 +3624,11 @@ function buildVergeAndEmbankmentChunkGeometry(
   geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geom.setAttribute('aSatColor', new THREE.BufferAttribute(satColors, 3));
+  geom.setAttribute('aSatBlend', new THREE.BufferAttribute(satBlends, 1));
+  geom.setAttribute('aGutterDirt', new THREE.BufferAttribute(gutterDirt, 1));
+  geom.userData.vergeSatSampleXZ = satSampleXZ;
+  geom.userData.vergeSatEligible = satEligible;
   for (let g = 0; g < groups.length; g++) {
     geom.addGroup(groups[g].start, groups[g].count, groups[g].matIdx);
   }
@@ -4202,10 +4433,14 @@ function buildWallSkirtAndTransitionChunkGeometry(
   }
 
   const geom = new THREE.BufferGeometry();
+  const skirtVertCount = Math.floor(posOut.length / 3);
   geom.setAttribute('position', new THREE.Float32BufferAttribute(posOut, 3));
   geom.setAttribute('normal', new THREE.Float32BufferAttribute(normOut, 3));
   geom.setAttribute('color', new THREE.Float32BufferAttribute(colOut, 3));
   geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvOut, 2));
+  geom.setAttribute('aSatColor', new THREE.BufferAttribute(new Float32Array(skirtVertCount * 3), 3));
+  geom.setAttribute('aSatBlend', new THREE.BufferAttribute(new Float32Array(skirtVertCount), 1));
+  geom.setAttribute('aGutterDirt', new THREE.BufferAttribute(new Float32Array(skirtVertCount), 1));
   if (vergeIdxOut.length > 0) {
     geom.addGroup(0, vergeIdxOut.length, 0);
   }
@@ -5263,14 +5498,28 @@ export function buildCourseRoadMeshes(
     climateEst.meanAridityIndex < 22 || biomeId === 'arid' || biomeId === 'desert' || isAustralia;
   const isSunlitRoadBiome =
     isAridShoulder || biomeId === 'mediterranean' || biomeId === 'tuscany';
-  const vergeGrassRGB = computeBiomeVergeGrassRGB(landColorHex, isAridShoulder, isAustralia);
+  const vergeGrassRGB = computeBiomeVergeGrassRGB(
+    landColorHex,
+    isAridShoulder,
+    isAustralia,
+    biomeId
+  );
   const tarmacTex = createTarmacTexture(isSunlitRoadBiome);
   const cobblesTex = createCobblesTexture();
+  const cobblesNormalMap = buildCobblesNormalMap(256);
   const sterratoTex = createSterratoTexture(biomeId, vergeGrassRGB);
   const ribinouTex = createRibinouTexture(biomeId, isAridShoulder, vergeGrassRGB);
   const markingsTex = createRoadMarkingsTexture();
   const guardrailTex = createGuardrailTexture(biomeId === 'nordic');
-  textures.push(tarmacTex, cobblesTex, sterratoTex, ribinouTex, markingsTex, guardrailTex);
+  textures.push(
+    tarmacTex,
+    cobblesTex,
+    cobblesNormalMap,
+    sterratoTex,
+    ribinouTex,
+    markingsTex,
+    guardrailTex
+  );
 
   const v2WeatheredTarmacUniform = { value: 0.0 };
   let v2ModeActive = false;
@@ -5360,6 +5609,8 @@ if (uV2WeatheredTarmac > 0.5) {
   };
   const cobblesMat = new THREE.MeshLambertMaterial({
     map: cobblesTex,
+    normalMap: cobblesNormalMap,
+    normalScale: new THREE.Vector2(0.95, 0.95),
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -2,
@@ -5449,19 +5700,144 @@ if (uV2WeatheredTarmac > 0.5) {
   const roadSurfaceMaterials = [tarmacMat, cobblesMat, sterratoMat, ribinouMat];
 
   // 2. Dynamic-Edge Grassy/Muddy/Dusty Verge Apron Material
-  const vergeTex = createVergeTexture(landColorHex, isAridShoulder, isAustralia, false);
-  const unpavedVergeTex = createVergeTexture(landColorHex, isAridShoulder, isAustralia, true);
-  textures.push(vergeTex, unpavedVergeTex);
+  const vergeTex = createVergeTexture(landColorHex, isAridShoulder, isAustralia, false, biomeId);
+  const unpavedVergeTex = createVergeTexture(landColorHex, isAridShoulder, isAustralia, true, biomeId);
+  const vergeNormalMap = buildVergeNormalMap({
+    isAridShoulder,
+    isAustralia,
+    omitGravelLip: false,
+  });
+  const unpavedVergeNormalMap = buildVergeNormalMap({
+    isAridShoulder,
+    isAustralia,
+    omitGravelLip: true,
+  });
+  textures.push(vergeTex, unpavedVergeTex, vergeNormalMap, unpavedVergeNormalMap);
+  const vergeSatEnabledUniform = { value: 1.0 };
+  const gutterEarthSrgb: readonly [number, number, number] = isAustralia
+    ? [142, 92, 60]
+    : isAridShoulder
+      ? [138, 112, 78]
+      : biomeId === 'tuscany' || biomeId === 'mediterranean'
+        ? [122, 100, 72]
+        : [80, 65, 46];
+  const gutterEarthLinear = new THREE.Color().setRGB(
+    gutterEarthSrgb[0] / 255,
+    gutterEarthSrgb[1] / 255,
+    gutterEarthSrgb[2] / 255,
+    THREE.SRGBColorSpace
+  );
+  const gutterEarthUniform = { value: gutterEarthLinear };
+  const applyVergeSatelliteBlendShader = (
+    mat: THREE.MeshLambertMaterial,
+    cacheKey: string
+  ) => {
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uVergeSatEnabled = vergeSatEnabledUniform;
+      shader.uniforms.uGutterEarthColor = gutterEarthUniform;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute vec3 aSatColor;
+attribute float aSatBlend;
+attribute float aGutterDirt;
+varying vec2 vVergeWorldXZ;
+varying float vVergeU;
+varying vec3 vVergeSatColor;
+varying float vVergeSatBlend;
+varying float vVergeGutter;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vec4 vergeWorldPos = modelMatrix * vec4(transformed, 1.0);
+vVergeWorldXZ = vergeWorldPos.xz;
+vVergeU = uv.x;
+vVergeSatColor = aSatColor;
+vVergeSatBlend = aSatBlend;
+vVergeGutter = aGutterDirt;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uVergeSatEnabled;
+uniform vec3 uGutterEarthColor;
+varying vec2 vVergeWorldXZ;
+varying float vVergeU;
+varying vec3 vVergeSatColor;
+varying float vVergeSatBlend;
+varying float vVergeGutter;
+float vergeHash2(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+float vergeNoise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = vergeHash2(i);
+  float b = vergeHash2(i + vec2(1.0, 0.0));
+  float c = vergeHash2(i + vec2(0.0, 1.0));
+  float d = vergeHash2(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+if (uVergeSatEnabled > 0.5 && vVergeSatBlend > 0.001) {
+  float satMix = clamp(vVergeSatBlend, 0.0, 1.0);
+  float texLum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+  float satMicro = (vergeNoise2(vVergeWorldXZ * 3.8) - 0.5) * 0.10 + (vergeNoise2(vVergeWorldXZ * 14.5) - 0.5) * 0.08;
+  float normGrain = clamp(1.0 + clamp(texLum - 0.22, -0.14, 0.14) * 0.75 + satMicro, 0.78, 1.22);
+  float edgeGrain = mix(normGrain, 1.0, smoothstep(0.45, 0.92, vVergeU));
+  vec3 matchedSat = vVergeSatColor * edgeGrain;
+  diffuseColor.rgb = mix(diffuseColor.rgb, matchedSat, satMix);
+}
+if (vVergeGutter > 0.001 && vVergeU < 0.095) {
+  float gLo = vergeNoise2(vVergeWorldXZ * 0.48 + vec2(5.1, 19.3));
+  float gMid = vergeNoise2(vVergeWorldXZ * 1.85 + vec2(31.7, 11.9));
+  float gFine = vergeNoise2(vVergeWorldXZ * 7.2 + vec2(2.3, 47.1));
+  float gSpeck = vergeNoise2(vVergeWorldXZ * 22.0 + vec2(17.9, 61.3));
+  float gStr = clamp(vVergeGutter, 0.0, 1.0);
+  float gutterEdge = 0.018 + 0.016 * gStr
+    + (gLo - 0.5) * 0.014 + (gMid - 0.5) * 0.012 + (gFine - 0.5) * 0.008;
+  float gutterMask = (1.0 - smoothstep(max(0.004, gutterEdge - 0.014), gutterEdge + 0.008, vVergeU)) * gStr;
+  float troughCenter = max(0.006, gutterEdge * 0.46);
+  float troughAO = exp(-pow((vVergeU - troughCenter) / max(0.008, gutterEdge * 0.42), 2.0));
+  float bankLipShadow = exp(-pow((vVergeU - gutterEdge) / 0.012, 2.0)) * gStr;
+  vec3 baseGutterEarth = uGutterEarthColor;
+  if (uVergeSatEnabled > 0.5 && vVergeSatBlend > 0.001) {
+    vec3 localSatEarth = vVergeSatColor * vec3(0.62, 0.54, 0.40);
+    baseGutterEarth = mix(uGutterEarthColor, localSatEarth, smoothstep(0.0, 0.045, vVergeU) * 0.42 * clamp(vVergeSatBlend, 0.0, 1.0));
+  }
+  vec3 earthMottle = baseGutterEarth * (0.76 + gMid * 0.34 + gSpeck * 0.24 - troughAO * 0.22);
+  vec3 sandyGrit = baseGutterEarth * vec3(1.38, 1.32, 1.18);
+  earthMottle = mix(earthMottle, sandyGrit, smoothstep(0.68, 0.92, gFine * 0.4 + gSpeck * 0.6) * 0.45);
+  diffuseColor.rgb *= (1.0 - bankLipShadow * 0.24);
+  diffuseColor.rgb = mix(diffuseColor.rgb, earthMottle, gutterMask);
+}`
+        );
+    };
+  };
   const vergeMat = new THREE.MeshLambertMaterial({
     map: vergeTex,
+    normalMap: vergeNormalMap,
+    normalScale: new THREE.Vector2(0.85, 0.85),
     vertexColors: true,
     fog: true,
   });
   const unpavedVergeMat = new THREE.MeshLambertMaterial({
     map: unpavedVergeTex,
+    normalMap: unpavedVergeNormalMap,
+    normalScale: new THREE.Vector2(0.75, 0.75),
     vertexColors: true,
     fog: true,
   });
+  applyVergeSatelliteBlendShader(vergeMat, 'chasse-verge-sat-blend-v3');
+  applyVergeSatelliteBlendShader(unpavedVergeMat, 'chasse-unpaved-verge-sat-blend-v3');
   materials.push(vergeMat, unpavedVergeMat);
 
   // 2A-urban. Crisp Concrete/Limestone Sidewalk & Granite Curb Material
@@ -5697,6 +6073,69 @@ roughnessFactor = mix(0.96, 0.84, clamp(vSkirtUrbanMix, 0.0, 1.0));`
   let activeUrbanSampler = options?.urbanIntensitySampler;
   let activeMetroSampler = options?.metroIntensitySampler;
   let activeBridgeSpanChecker = options?.bridgeSpanChecker;
+  let activeVergeSatSampler:
+    | ((x: number, z: number, out: { r: number; g: number; b: number }) => boolean)
+    | null = null;
+  const vergeSatSampleScratch = { r: 0, g: 0, b: 0 };
+  const vergeSatTmpColor = new THREE.Color();
+
+  const applyVergeSatelliteColors = (
+    sampler: ((x: number, z: number, out: { r: number; g: number; b: number }) => boolean) | null
+  ): number => {
+    activeVergeSatSampler = sampler;
+    let updatedVerts = 0;
+    for (let i = 0; i < vergeChunksGroup.children.length; i++) {
+      const obj = vergeChunksGroup.children[i];
+      if (!(obj instanceof THREE.Mesh)) continue;
+      const geom = obj.geometry;
+      const satColorAttr = geom.getAttribute('aSatColor') as THREE.BufferAttribute | undefined;
+      const satBlendAttr = geom.getAttribute('aSatBlend') as THREE.BufferAttribute | undefined;
+      const sampleXZ = geom.userData?.vergeSatSampleXZ as Float32Array | undefined;
+      const eligible = geom.userData?.vergeSatEligible as Uint8Array | undefined;
+      if (!satColorAttr || !satBlendAttr || !sampleXZ || !eligible) continue;
+
+      const colorArr = satColorAttr.array as Float32Array;
+      const blendArr = satBlendAttr.array as Float32Array;
+      const vertCount = eligible.length;
+      let dirty = false;
+
+      for (let v = 0; v < vertCount; v++) {
+        if (!sampler || eligible[v] === 0) {
+          if (blendArr[v] !== 0) {
+            blendArr[v] = 0;
+            dirty = true;
+          }
+          continue;
+        }
+        const sx = sampleXZ[v * 2];
+        const sz = sampleXZ[v * 2 + 1];
+        if (sampler(sx, sz, vergeSatSampleScratch)) {
+          vergeSatTmpColor.setRGB(
+            vergeSatSampleScratch.r / 255,
+            vergeSatSampleScratch.g / 255,
+            vergeSatSampleScratch.b / 255,
+            THREE.SRGBColorSpace
+          );
+          const cIdx = v * 3;
+          colorArr[cIdx] = vergeSatTmpColor.r;
+          colorArr[cIdx + 1] = vergeSatTmpColor.g;
+          colorArr[cIdx + 2] = vergeSatTmpColor.b;
+          blendArr[v] = 1.0;
+          updatedVerts++;
+          dirty = true;
+        } else if (blendArr[v] !== 0) {
+          blendArr[v] = 0;
+          dirty = true;
+        }
+      }
+
+      if (dirty) {
+        satColorAttr.needsUpdate = true;
+        satBlendAttr.needsUpdate = true;
+      }
+    }
+    return updatedVerts;
+  };
 
   let roadStations = spline.buildAdaptiveStations({
     qualityTier: currentQualityTier,
@@ -5967,6 +6406,9 @@ roughnessFactor = mix(0.96, 0.84, clamp(vSkirtUrbanMix, 0.0, 1.0));`
     maxV2SkirtDepthM = skirtStats.maxSkirtDepthM;
     chunkCounts.wall = nextWallChunkCount;
     chunkCounts.rail = nextGuardrailChunkCount;
+    if (activeVergeSatSampler) {
+      applyVergeSatelliteColors(activeVergeSatSampler);
+    }
     syncResultCounts();
   };
 
@@ -6208,6 +6650,9 @@ roughnessFactor = mix(0.96, 0.84, clamp(vSkirtUrbanMix, 0.0, 1.0));`
     chunkCounts.road = roadChunks.length;
     chunkCounts.wall = nextWallChunkCount;
     chunkCounts.rail = nextGuardrailChunkCount;
+    if (activeVergeSatSampler) {
+      applyVergeSatelliteColors(activeVergeSatSampler);
+    }
     syncResultCounts();
   };
 
@@ -6583,6 +7028,14 @@ roughnessFactor = mix(0.96, 0.84, clamp(vSkirtUrbanMix, 0.0, 1.0));`
     },
     updateVisibility,
     applyMaxAnisotropy,
+    updateVergeSatelliteColors(
+      sampler: ((x: number, z: number, out: { r: number; g: number; b: number }) => boolean) | null
+    ): number {
+      return applyVergeSatelliteColors(sampler);
+    },
+    setVergeSatelliteBlendEnabled(enabled: boolean) {
+      vergeSatEnabledUniform.value = enabled ? 1.0 : 0.0;
+    },
     setV2AsphaltMode(enabled: boolean) {
       v2ModeActive = enabled;
       v2WeatheredTarmacUniform.value = enabled ? 1.0 : 0.0;

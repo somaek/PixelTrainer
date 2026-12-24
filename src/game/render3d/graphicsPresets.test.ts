@@ -196,6 +196,12 @@ test('graphicsPresets defines high, medium, and low tiers with DPR caps, shadows
     45
   );
 
+  assert.ok(GRAPHICS_PRESETS.ultra.fogDensityScale < GRAPHICS_PRESETS.high.fogDensityScale);
+  assert.equal(GRAPHICS_PRESETS.ultra.fogDensityScale, 0.58);
+  assert.equal(GRAPHICS_PRESETS.high.fogDensityScale, 1.0);
+  assert.ok(GRAPHICS_PRESETS.medium.fogDensityScale > GRAPHICS_PRESETS.high.fogDensityScale);
+  assert.ok(GRAPHICS_PRESETS.low.fogDensityScale > GRAPHICS_PRESETS.medium.fogDensityScale);
+
   assert.equal(getGraphicsPresetConfig('ultra').tier, 'ultra');
   assert.equal(getGraphicsPresetConfig('high').tier, 'high');
   assert.equal(getGraphicsPresetConfig('medium').tier, 'medium');

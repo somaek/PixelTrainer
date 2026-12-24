@@ -58,6 +58,12 @@ import {
   classifySatelliteRgbGroundCover,
   type SatelliteGroundCoverKind,
 } from '../routeClimate.ts';
+import {
+  buildTerrainNormalMapPair,
+  resolveTerrainNormalBiomeFamily,
+  type TerrainNormalBiomeFamily,
+  type TerrainNormalMapPair,
+} from './terrainNormalMaps3d.ts';
 
 export type { SatelliteGroundCoverKind };
 
@@ -434,6 +440,7 @@ interface BiomeTerrainPalette {
   water: string;
   arid: string;
   isAridRegion?: boolean;
+  isDesertRegion?: boolean;
   isCoastalRegion?: boolean;
   isCityRegion?: boolean;
   syntheticReliefScale: number;
@@ -477,14 +484,15 @@ const BIOME_TERRAIN_PALETTES: Record<SceneryBiomeId, BiomeTerrainPalette> = {
     syntheticRidgeScale: 90,
   },
   desert: {
-    meadow: '#b8945c',
-    forest: '#5a7347',
-    farmland: '#b8a25e',
-    rock: '#b55b3c',
-    snow: '#f1ece4',
+    meadow: '#c19c68',
+    forest: '#857752',
+    farmland: '#c2a668',
+    rock: '#bf6c49',
+    snow: '#efe6d8',
     water: '#2a7899',
-    arid: '#d8a566',
+    arid: '#d8ab74',
     isAridRegion: true,
+    isDesertRegion: true,
     syntheticReliefScale: 0.65,
     syntheticRidgeScale: 230,
   },
@@ -814,6 +822,7 @@ function buildPaletteColorTable(palette: BiomeTerrainPalette): PaletteColorTable
 const _smoothSatColor = new THREE.Color();
 const _smoothSlateRockColor = new THREE.Color('#6b7b90');
 const _smoothAlpineMistColor = new THREE.Color('#8699ad');
+const _smoothDesertMistColor = new THREE.Color('#d2be9e');
 const _smoothUrbanConcreteColor = new THREE.Color('#8b8d8e');
 const _smoothUrbanPlazaColor = new THREE.Color('#a3a098');
 const _smoothUrbanParkColor = new THREE.Color('#538843');
@@ -879,15 +888,17 @@ function computeSmoothTerrainVertexColor(
     }
   } else if (palette.isAridRegion) {
     // Smooth arid/scrub/meadow/forest gradient without binary step transitions
-    const meadowMix = smoothstep01((patchNoise - 0.35) / 0.42) * 0.65;
+    const meadowMix = smoothstep01((patchNoise - 0.35) / 0.42) * (palette.isDesertRegion ? 0.50 : 0.65);
     outColor.copy(cArid).lerp(cMeadow, meadowMix);
-    const gullyForestMix =
-      (1 - smoothstep01((patchNoise - 0.18) / 0.28)) *
-      smoothstep01((slopeDeg - 6) / 16) *
-      0.55 *
-      belowTreelineT;
-    if (gullyForestMix > 0.001) {
-      outColor.lerp(cForest, gullyForestMix);
+    if (!palette.isDesertRegion) {
+      const gullyForestMix =
+        (1 - smoothstep01((patchNoise - 0.18) / 0.28)) *
+        smoothstep01((slopeDeg - 6) / 16) *
+        0.55 *
+        belowTreelineT;
+      if (gullyForestMix > 0.001) {
+        outColor.lerp(cForest, gullyForestMix);
+      }
     }
   } else {
     // Smooth valley farmland -> meadow -> forested slope gradient
@@ -909,8 +920,8 @@ function computeSmoothTerrainVertexColor(
     }
   }
 
-  // Smooth cliff & alpine rock strata ramp across slope (18°..34°) and elevation near treeline
-  const slopeRockT = smoothstep01((slopeDeg - 18) / 16);
+  // Smooth cliff & alpine rock strata ramp across slope (12°..28° in desert sandstone, 18°..34° elsewhere)
+  const slopeRockT = smoothstep01((slopeDeg - (palette.isDesertRegion ? 12 : 18)) / 16);
   const alpineRockT = smoothstep01((absElevM - (treelineM - 140)) / 300);
   const rockT = Math.max(slopeRockT, alpineRockT);
   if (rockT > 0.001) {
@@ -946,10 +957,10 @@ function computeSmoothTerrainVertexColor(
     outColor.lerp(_smoothSatColor, satBlend);
   }
 
-  // Subtle static alpine tint on outer Tier 3 rim (main depth/valley haze is computed per-pixel in shader)
+  // Subtle static rim tint on outer Tier 3 rim (warm desert dust vs alpine slate mist)
   if (ultraFarAtmoT > 0.001) {
     const atmoMix = clamp(ultraFarAtmoT * 0.08 * (1 - snowT * 0.7), 0, 0.09);
-    outColor.lerp(_smoothAlpineMistColor, atmoMix);
+    outColor.lerp(palette.isDesertRegion ? _smoothDesertMistColor : _smoothAlpineMistColor, atmoMix);
   }
 }
 
@@ -1480,6 +1491,8 @@ export class Terrain3D {
   private groundDetailTex: THREE.DataTexture;
   private aridGroundDetailTex: THREE.DataTexture;
   private rockBankDetailTex: THREE.DataTexture;
+  private normalMapPairs = new Map<TerrainNormalBiomeFamily, TerrainNormalMapPair>();
+  private activeNormalFamily: TerrainNormalBiomeFamily = 'temperate';
   private activeIsAridGround = false;
   private readonly detailCamPosUniform = { value: new THREE.Vector3() };
   private readonly nearDetailEnabledUniform = { value: 1.0 };
@@ -1518,6 +1531,19 @@ export class Terrain3D {
       aridGroundDetailTex: this.aridGroundDetailTex,
       rockBankDetailTex: this.rockBankDetailTex,
     };
+  }
+
+  private getOrCreateNormalMapPair(family: TerrainNormalBiomeFamily): TerrainNormalMapPair {
+    let pair = this.normalMapPairs.get(family);
+    if (!pair) {
+      pair = buildTerrainNormalMapPair(family);
+      this.normalMapPairs.set(family, pair);
+    }
+    return pair;
+  }
+
+  public getActiveNormalMapPair(): TerrainNormalMapPair {
+    return this.getOrCreateNormalMapPair(this.activeNormalFamily);
   }
 
   /**
@@ -1712,6 +1738,7 @@ export class Terrain3D {
     this.activeStylization = stylization;
     this.activeSeed = seed;
     this.activeIsAridGround = Boolean(palette.isAridRegion);
+    this.activeNormalFamily = resolveTerrainNormalBiomeFamily(biomeId);
 
     // 1. Build Tier 1 Near Corridor Chunks (480m x 480m, 20m spacing, triangle-safe road trench + UVs)
     this.buildNearChunks(
@@ -2238,6 +2265,11 @@ export class Terrain3D {
     this.groundDetailTex.dispose();
     this.aridGroundDetailTex.dispose();
     this.rockBankDetailTex.dispose();
+    this.normalMapPairs.forEach((pair) => {
+      pair.groundNormalMap.dispose();
+      pair.rockNormalMap.dispose();
+    });
+    this.normalMapPairs.clear();
   }
 
   private createTerrainMaterial(isNearTier1 = false): THREE.MeshLambertMaterial {
@@ -2253,6 +2285,7 @@ export class Terrain3D {
 
     const groundTex = this.activeIsAridGround ? this.aridGroundDetailTex : this.groundDetailTex;
     const rockTex = this.rockBankDetailTex;
+    const normalPair = isNearTier1 ? this.getOrCreateNormalMapPair(this.activeNormalFamily) : null;
     const camPosUni = this.detailCamPosUniform;
     const nearDetailUni = this.nearDetailEnabledUniform;
     const colorModeUni = this.terrainColorModeUniform;
@@ -2260,9 +2293,11 @@ export class Terrain3D {
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTerrainColorMode = colorModeUni;
       shader.uniforms.uDetailCamPos = camPosUni;
-      if (isNearTier1) {
+      if (isNearTier1 && normalPair) {
         shader.uniforms.uGroundDetailTex = { value: groundTex };
         shader.uniforms.uRockBankDetailTex = { value: rockTex };
+        shader.uniforms.uGroundNormalMap = { value: normalPair.groundNormalMap };
+        shader.uniforms.uRockNormalMap = { value: normalPair.rockNormalMap };
         shader.uniforms.uNearDetailEnabled = nearDetailUni;
       }
 
@@ -2282,7 +2317,7 @@ export class Terrain3D {
         );
 
       const nearFragHeader = isNearTier1
-        ? `uniform sampler2D uGroundDetailTex;\nuniform sampler2D uRockBankDetailTex;\nuniform float uNearDetailEnabled;\nvarying vec3 vTerrainWorldNormal;\nvarying float vFarmland;\n`
+        ? `uniform sampler2D uGroundDetailTex;\nuniform sampler2D uRockBankDetailTex;\nuniform sampler2D uGroundNormalMap;\nuniform sampler2D uRockNormalMap;\nuniform float uNearDetailEnabled;\nvarying vec3 vTerrainWorldNormal;\nvarying float vFarmland;\n`
         : '';
       const nearMicroDetailBlock = isNearTier1
         ? `
@@ -2330,6 +2365,47 @@ export class Terrain3D {
           }`
         : '';
 
+      const nearNormalPerturbBlock = isNearTier1
+        ? `#include <normal_fragment_maps>
+            if (uNearDetailEnabled > 0.5 && camDist < 720.0) {
+              vec3 wN = normalize(vTerrainWorldNormal);
+              float nFarmMask = clamp(vFarmland, 0.0, 1.0);
+              float nSteep = clamp(1.0 - abs(wN.y), 0.0, 1.0);
+              float nRockMix = smoothstep(0.055, 0.28, nSteep) * (1.0 - nFarmMask * 0.85);
+              float nFineFade = 1.0 - smoothstep(90.0, 220.0, camDist);
+              float nMacroFade = 1.0 - smoothstep(280.0, 720.0, camDist);
+              vec2 triW = wN.xz * wN.xz;
+              triW /= max(triW.x + triW.y, 1e-4);
+              vec3 worldPerturb = vec3(0.0);
+              if (nFineFade > 0.001) {
+                vec3 gNFine = texture2D(uGroundNormalMap, vTerrainWorldPos.xz * 0.095).xyz * 2.0 - 1.0;
+                vec3 gPerturbFine = vec3(gNFine.x, 0.0, gNFine.y);
+                vec3 rPerturbFine = vec3(0.0);
+                if (nRockMix > 0.005) {
+                  vec3 rNFineZY = texture2D(uRockNormalMap, vec2(vTerrainWorldPos.z * 0.095, vTerrainWorldPos.y * 0.115)).xyz * 2.0 - 1.0;
+                  vec3 rNFineXY = texture2D(uRockNormalMap, vec2(vTerrainWorldPos.x * 0.095, vTerrainWorldPos.y * 0.115)).xyz * 2.0 - 1.0;
+                  rPerturbFine = vec3(0.0, rNFineZY.y, rNFineZY.x) * triW.x + vec3(rNFineXY.x, rNFineXY.y, 0.0) * triW.y;
+                }
+                worldPerturb += mix(gPerturbFine, rPerturbFine, nRockMix) * (nFineFade * 0.62 * (1.0 - nFarmMask * 0.45));
+              }
+              if (nMacroFade > 0.001) {
+                vec3 gNMacro = texture2D(uGroundNormalMap, vTerrainWorldPos.xz * 0.019).xyz * 2.0 - 1.0;
+                vec3 gPerturbMacro = vec3(gNMacro.x, 0.0, gNMacro.y);
+                vec3 rPerturbMacro = vec3(0.0);
+                if (nRockMix > 0.005) {
+                  vec3 rNMacroZY = texture2D(uRockNormalMap, vec2(vTerrainWorldPos.z * 0.019, vTerrainWorldPos.y * 0.024)).xyz * 2.0 - 1.0;
+                  vec3 rNMacroXY = texture2D(uRockNormalMap, vec2(vTerrainWorldPos.x * 0.019, vTerrainWorldPos.y * 0.024)).xyz * 2.0 - 1.0;
+                  rPerturbMacro = vec3(0.0, rNMacroZY.y, rNMacroZY.x) * triW.x + vec3(rNMacroXY.x, rNMacroXY.y, 0.0) * triW.y;
+                }
+                float slopeBoost = 0.56 + nSteep * 0.52;
+                worldPerturb += mix(gPerturbMacro, rPerturbMacro, nRockMix) * (nMacroFade * slopeBoost * (1.0 - nFarmMask * 0.50));
+              }
+              vec3 tangentDelta = worldPerturb - wN * dot(worldPerturb, wN);
+              vec3 perturbedWorldN = normalize(wN + tangentDelta);
+              normal = normalize((viewMatrix * vec4(perturbedWorldN, 0.0)).xyz);
+            }`
+        : '#include <normal_fragment_maps>';
+
       shader.fragmentShader =
         `uniform float uTerrainColorMode;\nuniform vec3 uDetailCamPos;\nvarying vec3 vTerrainWorldPos;\n${nearFragHeader}` +
         shader.fragmentShader
@@ -2367,11 +2443,12 @@ export class Terrain3D {
               diffuseColor.rgb *= terrainVertColor;
             }
             ${nearMicroDetailBlock}`
-          );
+          )
+          .replace('#include <normal_fragment_maps>', nearNormalPerturbBlock);
     };
 
     mat.customProgramCacheKey = () =>
-      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-blend-v6-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
+      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-blend-v7-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
 
     return mat;
   }

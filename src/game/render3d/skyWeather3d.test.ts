@@ -519,6 +519,36 @@ test('SkySystem3D renders atmospheric shader clouds only with spotless clear sky
   sky.dispose();
 });
 
+test('Desert biome renders warm dusty sand horizon haze while keeping overhead zenith blue', () => {
+  const sky = new SkySystem3D();
+  sky.setBiome('desert', true);
+  sky.setWeather(createManualWeatherState('clear'), true);
+  sky.update(new THREE.Vector3(0, 500, 0), 1 / 60);
+
+  const atmo = sky.getAtmosphere();
+  assert.ok(
+    atmo.horizonColor.r > atmo.horizonColor.b,
+    `desert clear horizonColor should read warm sand-tinted (r=${atmo.horizonColor.r.toFixed(3)}, b=${atmo.horizonColor.b.toFixed(3)})`
+  );
+  assert.ok(
+    atmo.hazeMidColor.r > atmo.hazeMidColor.b,
+    `desert clear hazeMidColor should read warm dusty sandstone haze (r=${atmo.hazeMidColor.r.toFixed(3)}, b=${atmo.hazeMidColor.b.toFixed(3)})`
+  );
+  assert.ok(
+    atmo.valleyMistColor.r > atmo.valleyMistColor.b,
+    `desert clear valleyMistColor should read warm sand haze (r=${atmo.valleyMistColor.r.toFixed(3)}, b=${atmo.valleyMistColor.b.toFixed(3)})`
+  );
+  const skyDome = sky.root.getObjectByName('sky-dome-3d') as THREE.Mesh;
+  const skyMat = skyDome.material as THREE.ShaderMaterial;
+  const zenithColor = skyMat.uniforms.uZenithColor.value as THREE.Color;
+  assert.ok(
+    zenithColor.b > zenithColor.r * 2.0,
+    `desert clear zenithColor should stay crisp blue overhead (r=${zenithColor.r.toFixed(3)}, b=${zenithColor.b.toFixed(3)})`
+  );
+
+  sky.dispose();
+});
+
 
 
 
