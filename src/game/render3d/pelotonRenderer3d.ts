@@ -15,6 +15,10 @@ import {
   type TurnCurvatureSample3D,
 } from './courseSpline3d.ts';
 import { PackPositioning3D, type PackRiderPlacement3D } from './packPositioning3d.ts';
+import {
+  createGuidanceScratch,
+  type RacingLineGuidance,
+} from '../../engine/racingLineSolver.ts';
 import { applySteerVelocityDeadband } from '../pelotonPositioningConfig.ts';
 export { applySteerVelocityDeadband };
 import {
@@ -231,7 +235,7 @@ export const MAX_PELOTON_INSTANCES = 256;
 // Corner lean, heading yaw, front-wheel steer, and render-framerate wheel spin smoothing constants
 const TWO_PI = Math.PI * 2;
 const DEG_TO_RAD = Math.PI / 180;
-const LEAN_SMOOTH_RATE = 3.4;
+const LEAN_SPRING_OMEGA = 4.6;
 const YAW_SMOOTH_RATE = 9.5;
 const STEER_SMOOTH_RATE = 7.5;
 const SPEED_SMOOTH_RATE = 10.0;
@@ -1077,6 +1081,7 @@ export interface RiderVisualState {
   smoothLaneM: number;
   laneVelMps: number;
   currentLean: number;
+  leanVelRadPerSec: number;
   cornerTuckActive: boolean;
   cornerTuckWeight: number;
   cornerTurnDir: number;
@@ -1402,6 +1407,7 @@ export class PelotonRenderer3D {
   private readonly tmpFrontFrame: RoadFrame3D = createRoadFrame3D();
   private readonly tmpRearFrame: RoadFrame3D = createRoadFrame3D();
   private readonly tmpTurnCurv: TurnCurvatureSample3D = createTurnCurvatureSample3D();
+  private readonly tmpRacingGuidance: RacingLineGuidance = createGuidanceScratch();
   private readonly tmpLeftAxis = new THREE.Vector3();
   private readonly tmpUpAxis = new THREE.Vector3();
   private readonly tmpFwdAxis = new THREE.Vector3();
@@ -1825,7 +1831,7 @@ export class PelotonRenderer3D {
     }
 
     const wheelDt = isPaused ? 0 : Math.min(safeDt, MAX_WHEEL_SPIN_DT_SEC);
-    const alphaLean = safeDt > 0 ? 1 - Math.exp(-LEAN_SMOOTH_RATE * safeDt) : 0;
+    const leanSpringExp = safeDt > 0 ? Math.exp(-LEAN_SPRING_OMEGA * safeDt) : 1;
     const alphaYaw = safeDt > 0 ? 1 - Math.exp(-YAW_SMOOTH_RATE * safeDt) : 0;
     const alphaSteer = safeDt > 0 ? 1 - Math.exp(-STEER_SMOOTH_RATE * safeDt) : 0;
     const alphaSpeed = safeDt > 0 ? 1 - Math.exp(-SPEED_SMOOTH_RATE * safeDt) : 0;
@@ -1932,6 +1938,7 @@ export class PelotonRenderer3D {
       const speed = Math.max(0, rider.speed || 0);
       if (Math.abs(visualDistM - state.smoothDistM) > 8.0) {
         state.currentLean = 0;
+        state.leanVelRadPerSec = 0;
         state.cornerTuckActive = false;
         state.cornerTuckWeight = 0;
         state.cornerTurnDir = 0;
@@ -2156,14 +2163,26 @@ export class PelotonRenderer3D {
 
       // Update lookahead corner-tuck & braking state for ALL riders (even off-camera) before culling
       // so simulation 0W power cutoff stays in frame-exact sync with the parked-crank animation.
+      const hasEffectiveKappa =
+        typeof rider.effectiveCurvatureRadPerM === 'number' &&
+        Number.isFinite(rider.effectiveCurvatureRadPerM);
+      const hasRacingGuidance =
+        typeof spline.sampleRacingLineGuidance === 'function' && speed > 1.5;
+      const guidance = hasRacingGuidance
+        ? spline.sampleRacingLineGuidance(
+            state.smoothDistM,
+            speed,
+            1.0,
+            this.tmpRacingGuidance,
+            CORNER_TUCK_ENTER_LEAN_RAD
+          )
+        : null;
+
       let turnCurvature: number;
       let aheadCurvature: number;
       let anticipatedCurvature: number;
-      if (
-        typeof rider.effectiveCurvatureRadPerM === 'number' &&
-        Number.isFinite(rider.effectiveCurvatureRadPerM)
-      ) {
-        turnCurvature = rider.effectiveCurvatureRadPerM;
+      if (hasEffectiveKappa) {
+        turnCurvature = rider.effectiveCurvatureRadPerM!;
         aheadCurvature =
           typeof rider.effectiveCurvatureAheadRadPerM === 'number' &&
           Number.isFinite(rider.effectiveCurvatureAheadRadPerM)
@@ -2186,6 +2205,19 @@ export class PelotonRenderer3D {
         );
         turnCurvature = this.tmpTurnCurv.current;
         aheadCurvature = this.tmpTurnCurv.ahead;
+        if (guidance) {
+          const v2 = speed * speed;
+          const guidanceCurv = (Math.tan(guidance.targetLeanRad) * GRAVITY_MPS2) / Math.max(2.25, v2);
+          turnCurvature = turnCurvature * 0.35 + guidanceCurv * 0.65;
+          if (turnCurvature * aheadCurvature >= 0) {
+            anticipatedCurvature =
+              Math.abs(aheadCurvature) > Math.abs(turnCurvature)
+                ? 0.42 * turnCurvature + 0.58 * aheadCurvature
+                : 0.78 * turnCurvature + 0.22 * aheadCurvature;
+          } else {
+            anticipatedCurvature = 0.72 * turnCurvature + 0.28 * aheadCurvature;
+          }
+        }
       }
 
       const rawBrakeIntensity =
@@ -2231,13 +2263,15 @@ export class PelotonRenderer3D {
           ? rider.currentGradient
           : 0;
       const climbGrade = Math.max(simGrade, this.tmpFwdAxis.y);
+      const guidanceOutsideFootDown =
+        !hasEffectiveKappa && guidance !== null && guidance.outsideFootDown;
 
       // Hysteresis gate: enter tight-corner tuck above ~22° (>6.5 m/s) on flats/descents only (< +2.0% climb),
       // exit below ~17.5° (<5.6 m/s), immediately on unwinding exit as bike starts standing up, or on climbs (>= +2.8% grade).
       if (state.cornerTuckActive) {
         if (
           speed < CORNER_TUCK_EXIT_SPEED_MPS ||
-          absTriggerLean < CORNER_TUCK_EXIT_LEAN_RAD ||
+          (absTriggerLean < CORNER_TUCK_EXIT_LEAN_RAD && !guidanceOutsideFootDown) ||
           (isUnwinding && Math.abs(targetLean) < CORNER_TUCK_EXIT_LEAN_RAD + 0.035) ||
           climbGrade >= CORNER_TUCK_FORCE_EXIT_GRADIENT
         ) {
@@ -2245,16 +2279,23 @@ export class PelotonRenderer3D {
         }
       } else if (
         speed > CORNER_TUCK_MIN_SPEED_MPS &&
-        absTriggerLean >= CORNER_TUCK_ENTER_LEAN_RAD &&
+        (absTriggerLean >= CORNER_TUCK_ENTER_LEAN_RAD || (guidanceOutsideFootDown && !isUnwinding)) &&
         climbGrade < CORNER_TUCK_MAX_ENTER_GRADIENT
       ) {
         state.cornerTuckActive = true;
       }
 
       if (state.cornerTuckActive) {
-        const dirSource = Math.abs(triggerLean) > 0.02 ? triggerLean : targetLean;
-        if (dirSource > 0.005) state.cornerTurnDir = 1;
-        else if (dirSource < -0.005) state.cornerTurnDir = -1;
+        if (!hasEffectiveKappa && guidance && guidance.turnDirection !== 0) {
+          state.cornerTurnDir = guidance.turnDirection;
+        } else {
+          const dirSource = Math.abs(triggerLean) > 0.02 ? triggerLean : targetLean;
+          if (dirSource > 0.005) state.cornerTurnDir = 1;
+          else if (dirSource < -0.005) state.cornerTurnDir = -1;
+          else if (guidance && guidance.turnDirection !== 0) {
+            state.cornerTurnDir = guidance.turnDirection;
+          }
+        }
       }
 
       const targetCornerTuckWeight = state.cornerTuckActive ? 1 : 0;
@@ -2288,7 +2329,12 @@ export class PelotonRenderer3D {
         MAX_FRONT_STEER_RAD
       );
       if (safeDt > 0) {
-        state.currentLean += (targetLean - state.currentLean) * alphaLean;
+        // Analytical critically damped spring (zeta = 1.0, strictly dt-independent, zero overshoot)
+        const leanDiff = state.currentLean - targetLean;
+        const leanTemp = (state.leanVelRadPerSec + LEAN_SPRING_OMEGA * leanDiff) * safeDt;
+        state.leanVelRadPerSec =
+          (state.leanVelRadPerSec - LEAN_SPRING_OMEGA * leanTemp) * leanSpringExp;
+        state.currentLean = targetLean + (leanDiff + leanTemp) * leanSpringExp;
       }
       if (!state.steerInit) {
         state.smoothSteerAngleRad = targetSteerAngle;
@@ -3652,6 +3698,7 @@ export class PelotonRenderer3D {
         smoothLaneM: initialLaneM,
         laneVelMps: 0,
         currentLean: 0,
+        leanVelRadPerSec: 0,
         cornerTuckActive: false,
         cornerTuckWeight: 0,
         cornerTurnDir: 0,

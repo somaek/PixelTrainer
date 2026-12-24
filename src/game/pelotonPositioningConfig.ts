@@ -402,6 +402,42 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** Target longitudinal bike-to-bike spacing per row inside a stretched peloton (m) */
     queueRowSpacingM: 2.45,
   },
+
+  /** Pillar 10: Pro Peloton Right-of-Way, Clear-the-Wheel Exits & Player Line Stability */
+  rightOfWay: {
+    /** Minimum longitudinal center-to-center gap (m) before a trailing AI may cross laterally past a rider ahead */
+    clearWheelLongM: 1.80,
+    /** Rearward longitudinal overlap window (m) where an established rider blocks an immediate lateral cut across them */
+    clearWheelRearOverlapM: 0.28,
+    /** Lateral clearance corridor (m) from a blocking rider's centerline required to treat lateral exit path as clear */
+    clearWheelLatClearanceM: 0.72,
+    /** Maximum smooth longitudinal ease-back offset (m) an AI uses to drop behind a wheel before peeling out */
+    clearWheelMaxEaseBackM: 1.25,
+    /** Rate at which clear-the-wheel longitudinal ease-back engages (m/s) */
+    clearWheelEaseRateMps: 1.95,
+    /** Rate at which clear-the-wheel longitudinal ease-back releases once clear (m/s) */
+    clearWheelReleaseRateMps: 1.35,
+    /** Hold timer (s) keeping clear-the-wheel lateral gate stable without frame-to-frame twitching */
+    clearWheelHoldSec: 0.30,
+    /** Front-wheel advantage (m) granting established-rider right of way over a rear AI overtaker */
+    frontWheelLeadMinM: 0.25,
+    /** Pass 3 lateral collision share absorbed by an established rider ahead vs a rear non-train AI mover */
+    establishedAheadWeightVsRearMover: 0.06,
+    /** Hard-Core minimum separation share absorbed by an established rider ahead vs a rear non-train AI mover */
+    establishedAheadHardCoreMinWeight: 0.08,
+    /** Pass 3 soft separation share absorbed by the human player holding line vs non-sprint-train AI */
+    playerLineHoldWeightVsAi: 0.04,
+    /** Hard-Core minimum separation share absorbed by the human player holding line vs non-sprint-train AI */
+    playerLineHoldHardCoreMinWeight: 0.06,
+    /** Moderated Pass 3 separation share absorbed by the human player vs a cohesive full sprint train */
+    playerYieldWeightVsSprintTrain: 0.58,
+    /** Moderated Hard-Core minimum share absorbed by a cohesive sprint train when brushing the human player */
+    playerSprintTrainHardCoreMinWeight: 0.22,
+    /** Moderated Pass 3 separation share absorbed by a passive AI rider ahead vs a cohesive full sprint train */
+    aiYieldWeightVsSprintTrain: 0.76,
+    /** Maximum lateral step (m) the human player will gently yield when directly in a cohesive sprint train's rail */
+    playerSprintTrainMaxYieldStepM: 0.45,
+  },
 } as const;
 
 export interface RacePhaseTensionInput {

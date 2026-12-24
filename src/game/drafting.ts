@@ -2582,6 +2582,26 @@ export function applyBlockedPowerGovernor(
       self.trafficPushTaxWatts = 0;
     }
 
+    // Clear-the-wheel pedal ease: when an AI rider behind is easing off slightly to clear an
+    // established rider's rear wheel before swinging into the outside channel, gently ease watts
+    // for that brief half-second so they don't surge into the blocker's hip before clearing.
+    if (
+      !self.isPlayer &&
+      self.wheelClearEaseActive &&
+      !isActiveSprintTrainMember &&
+      !isSprinting
+    ) {
+      const easeCapW =
+        forwardBlockerId !== null && Number.isFinite(forwardMatchWatts)
+          ? Math.max(0, forwardMatchWatts * 0.25)
+          : Math.max(0, Math.min(self.power * 0.18, 35));
+      if (easeCapW < self.power) {
+        self.power = easeCapW;
+        self.physioPowerWatts = Math.min(self.physioPowerWatts ?? self.power, easeCapW);
+        self.trafficPushTaxWatts = 0;
+      }
+    }
+
     // Post-physics wheel-lock speed-cap parity: caps ONLY `physioPowerWatts` (for W'/metabolism),
     // NEVER `self.power` in `stepPhysics`, so the rider can still exceed breakout acceleration.
     if (self.wasSpeedCappedByLock && Number.isFinite(self.speedCapMatchWatts)) {

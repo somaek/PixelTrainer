@@ -16,6 +16,10 @@ import {
   createRacingLineSample3D,
   type RacingLineSample3D,
 } from './render3d/courseSpline3d.ts';
+import {
+  createGuidanceScratch,
+  type RacingLineGuidance,
+} from '../engine/racingLineSolver.ts';
 
 export const CORNER_GRAVITY_MPS2 = 9.81;
 
@@ -250,6 +254,7 @@ export class CorneringPhysicsSolver {
   private handlingCache = new Map<string, number>();
 
   private readonly tmpLine: RacingLineSample3D = createRacingLineSample3D();
+  private readonly tmpGuidance: RacingLineGuidance = createGuidanceScratch();
   private readonly tmpEff: EffectiveCurvatureResult = {
     effectiveKappa: 0,
     laneKappa: 0,
@@ -676,6 +681,27 @@ export class CorneringPhysicsSolver {
         );
         if (vAllowable < vCornerLimit) {
           vCornerLimit = vAllowable;
+        }
+      }
+
+      // 2C-bis. World Engine v1 Precomputed Backward Feathered Braking Envelope (zero allocations):
+      // Smoothly integrates grade-adjusted, traction-circle-tapered speed limits across L_brake
+      // without overriding compromised-line inside-rail penalties computed above.
+      if (
+        typeof spline.sampleRacingLineGuidance === 'function' &&
+        typeof spline.getRacingLineLUT === 'function'
+      ) {
+        const guidance = spline.sampleRacingLineGuidance(
+          dist,
+          speed,
+          handlingMult,
+          this.tmpGuidance
+        );
+        const lutMu = Math.max(0.25, spline.getRacingLineLUT().aLatMax / CORNER_GRAVITY_MPS2);
+        const gripRatio = Math.sqrt(Math.max(0.25, muNow / lutMu));
+        const featheredLimit = guidance.maxCornerSpeed * gripRatio;
+        if (featheredLimit < vCornerLimit) {
+          vCornerLimit = featheredLimit;
         }
       }
 

@@ -32,8 +32,6 @@ function makeRichSampleRoute(): CourseRoute {
     totalAscentMeters: 1120,
     maxGradient: 0.052,
     theme: 'northern-classics',
-    farLayerOverride: '/assets/far-northern-classics.png',
-    midLayerOverride: '/assets/mid-french-countryside.png',
     roadsideTextureOverride: 'roubaix',
     startLocation: 'Compiègne',
     finishLocation: 'Roubaix Velodrome',
@@ -121,8 +119,6 @@ test('serializeCourseRouteToJson and parseCourseRouteFromJson preserve surfaces,
   assert.equal(restored.sectors[0].roadType, 'tarmac');
   assert.equal(restored.sectors[1].roadType, 'cobbles');
   assert.equal(restored.sectors[2].roadType, 'sterrato');
-  assert.equal(restored.farLayerOverride, '/assets/far-northern-classics.png');
-  assert.equal(restored.midLayerOverride, '/assets/mid-french-countryside.png');
   assert.equal(restored.roadsideTextureOverride, 'roubaix');
   assert.equal(restored.lapCount, 2);
   assert.equal(restored.singleLapDistanceKm, 75);

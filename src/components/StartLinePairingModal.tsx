@@ -141,9 +141,6 @@ interface StartLinePairingModalProps {
   onBack: () => void;
   graphicsPreset?: GraphicsPresetTier;
   onChangeGraphicsPreset?: (tier: GraphicsPresetTier) => void;
-  worldEngineV2?: boolean;
-  worldEngineV2QueryOverride?: boolean | null;
-  onChangeWorldEngineV2?: (enabled: boolean) => void;
 }
 
 const CP_PRESETS = [
@@ -171,9 +168,6 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
   onBack,
   graphicsPreset = 'high',
   onChangeGraphicsPreset,
-  worldEngineV2 = false,
-  worldEngineV2QueryOverride = null,
-  onChangeWorldEngineV2,
 }) => {
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [cpDraft, setCpDraft] = useState<string>(String(profile.userCpWatts));
@@ -1108,35 +1102,6 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                         );
                       })}
                     </div>
-                    {onChangeWorldEngineV2 && (
-                      <div className="mt-2 pt-2 border-t border-[#2C3B59]/70 flex items-center justify-between gap-2 text-[10px] font-mono">
-                        <span className="text-slate-300 font-bold">
-                          World Engine V2 (Worker Pipeline)
-                          {worldEngineV2QueryOverride !== null && (
-                            <span className="ml-1 text-emerald-300 font-normal">
-                              (?v2={worldEngineV2QueryOverride ? '1' : '0'})
-                            </span>
-                          )}
-                        </span>
-                        <button
-                          type="button"
-                          data-testid="startline-world-engine-v2-toggle"
-                          aria-label="World Engine V2"
-                          aria-pressed={worldEngineV2}
-                          onClick={() => {
-                            soundManager.playClick();
-                            onChangeWorldEngineV2(!worldEngineV2);
-                          }}
-                          className={`px-2 py-0.5 border font-bold cursor-pointer transition-colors ${
-                            worldEngineV2
-                              ? 'bg-emerald-400 text-[#121824] border-emerald-200'
-                              : 'bg-[#121824] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]'
-                          }`}
-                        >
-                          {worldEngineV2 ? 'ON' : 'OFF'}
-                        </button>
-                      </div>
-                    )}
                   </div>
                 )}
 

@@ -414,3 +414,209 @@ test('player applying lateral steering inside RACE_CHAINGANG immediately detache
     `expected AI conveyor riders to stay on recovering left lane (<0m), got ${teammates[0].lane3dM.toFixed(3)}m`
   );
 });
+
+function buildRightBendCourse(bendRadiusM = 45): CourseRoute {
+  const gpxPoints: GpxTrackPoint[] = [];
+  const baseLat = 45.0;
+  const baseLon = 6.0;
+  const mPerDegLat = 111194.9;
+  const mPerDegLon = mPerDegLat * Math.cos((baseLat * Math.PI) / 180);
+  const stepM = 5;
+  let x = 0; // East (+right when heading North)
+  let y = 0; // North
+  let heading = 0; // 0 = North, + = turning East (Right)
+  let dist = 0;
+
+  const straight1 = 300;
+  const arcLen = bendRadiusM * (Math.PI / 2);
+  const straight2 = 300;
+  const totalLen = straight1 + arcLen + straight2;
+
+  gpxPoints.push({
+    lat: baseLat,
+    lon: baseLon,
+    ele: 200,
+    cumulativeDistanceMeters: 0,
+  });
+
+  while (dist < totalLen) {
+    const s = Math.min(stepM, totalLen - dist);
+    const mid = dist + 0.5 * s;
+    const kappa = mid >= straight1 && mid <= straight1 + arcLen ? 1 / bendRadiusM : 0;
+    heading += kappa * s * 0.5;
+    x += Math.sin(heading) * s;
+    y += Math.cos(heading) * s;
+    heading += kappa * s * 0.5;
+    dist += s;
+    gpxPoints.push({
+      lat: baseLat + y / mPerDegLat,
+      lon: baseLon + x / mPerDegLon,
+      ele: 200,
+      cumulativeDistanceMeters: dist,
+    });
+  }
+
+  return {
+    id: 'right-bend-rf3d',
+    name: 'Right Bend RF3D',
+    description: 'Flat course with a 90-degree right bend for race formation cornering tests',
+    theme: 'meadow',
+    totalDistanceKm: totalLen / 1000,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'sec-1',
+        name: 'Flat Bend',
+        startKm: 0,
+        endKm: totalLen / 1000,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        roadType: 'tarmac',
+        terrainStyle: 'steady',
+        widthMeters: 7.5,
+      },
+    ],
+    gpxTrackPoints: gpxPoints,
+  } as unknown as CourseRoute;
+}
+
+test('RACE_PACELINE player leader and RACE_CHAINGANG carve corners along apexLineM instead of centerline', () => {
+  const course = buildRightBendCourse(35);
+  const spline = new CourseSpline3D(course, {
+    stepMeters: 3.0,
+    leadInMeters: 0,
+    leadOutMeters: 0,
+  });
+
+  // Find actual right-turn apex distance along the smoothed spline
+  let apexDist = 300;
+  let maxCurv = 0;
+  for (let d = 250; d <= 420; d += 2) {
+    const k = spline.sampleRoadCurvature(d);
+    if (k > maxCurv) {
+      maxCurv = k;
+      apexDist = d;
+    }
+  }
+  assert.ok(maxCurv > 0.015, `expected strong right turn curvature (>0.015), got ${maxCurv}`);
+
+  // 1. RACE_PACELINE: player leading at the front of a 3-rider group rides through the right-hand bend
+  const plSolver = new PackPositioning3D();
+  const speed = 13.5;
+  const startDist = apexDist - 90;
+  const player = makeRider({
+    id: 'player',
+    isPlayer: true,
+    distance: startDist,
+    speed,
+    lane3dM: 0,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    pacelineRotationState: 'WORKING_LINE',
+    raceFormationMode: 'RACE_PACELINE',
+    raceFormationBucket: 'working',
+    raceFormationPhase: 'pulling',
+    raceFormationLaneOffsetM: 0,
+    raceFormationFollowRiderId: null,
+  });
+  const f1 = makeRider({
+    id: 'f1',
+    distance: startDist - 2.4,
+    speed,
+    lane3dM: 0,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    pacelineRotationState: 'WORKING_LINE',
+    raceFormationMode: 'RACE_PACELINE',
+    raceFormationBucket: 'working',
+    raceFormationPhase: 'drafting',
+    raceFormationLaneOffsetM: 0,
+    raceFormationFollowRiderId: 'player',
+  });
+  const f2 = makeRider({
+    id: 'f2',
+    distance: startDist - 4.8,
+    speed,
+    lane3dM: 0,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    pacelineRotationState: 'WORKING_LINE',
+    raceFormationMode: 'RACE_PACELINE',
+    raceFormationBucket: 'working',
+    raceFormationPhase: 'drafting',
+    raceFormationLaneOffsetM: 0,
+    raceFormationFollowRiderId: 'f1',
+  });
+
+  const plRiders = [player, f1, f2];
+  let maxPlayerRightApexM = -Infinity;
+  const dt = 0.05;
+  for (let i = 0; i < Math.round(9.0 / dt); i++) {
+    for (const r of plRiders) r.distance += speed * dt;
+    plSolver.update(plRiders, spline, dt, course.totalDistanceKm * 1000, false, [], null);
+    for (let j = 0; j < plRiders.length; j++) {
+      const p = plSolver.getPlacementByIndex(j);
+      if (p) plRiders[j].lane3dM = p.laneM;
+    }
+    if (player.distance >= apexDist - 15 && player.distance <= apexDist + 25) {
+      maxPlayerRightApexM = Math.max(maxPlayerRightApexM, player.lane3dM);
+    }
+  }
+  assert.ok(
+    maxPlayerRightApexM > 0.6,
+    `expected RACE_PACELINE player leader to carve right apex (>0.6m), got max ${maxPlayerRightApexM.toFixed(3)}m`
+  );
+
+  // 2. RACE_CHAINGANG: advancing & recovering riders shift onto the right apex while keeping column separation
+  const cgSolver = new PackPositioning3D();
+  const adv = makeRider({
+    id: 'adv',
+    distance: startDist,
+    speed,
+    lane3dM: RACE_CHAINGANG_ADVANCING_LANE_M,
+    targetRole: 'pull',
+    raceFormationMode: 'RACE_CHAINGANG',
+    raceFormationBucket: 'working',
+    raceFormationPhase: 'chaingang_advancing',
+    raceFormationLaneOffsetM: RACE_CHAINGANG_ADVANCING_LANE_M,
+    raceFormationFollowRiderId: null,
+  });
+  const rec = makeRider({
+    id: 'rec',
+    distance: startDist - 0.1,
+    speed,
+    lane3dM: RACE_CHAINGANG_RECOVERING_LANE_M,
+    targetRole: 'draft',
+    raceFormationMode: 'RACE_CHAINGANG',
+    raceFormationBucket: 'working',
+    raceFormationPhase: 'chaingang_recovering',
+    raceFormationLaneOffsetM: RACE_CHAINGANG_RECOVERING_LANE_M,
+    raceFormationFollowRiderId: null,
+  });
+  const cgRiders = [adv, rec];
+  let maxAdvApexM = -Infinity;
+  let minPairSepAtApexM = Infinity;
+  for (let i = 0; i < Math.round(9.0 / dt); i++) {
+    for (const r of cgRiders) r.distance += speed * dt;
+    cgSolver.update(cgRiders, spline, dt, course.totalDistanceKm * 1000, false, [], null);
+    for (let j = 0; j < cgRiders.length; j++) {
+      const p = cgSolver.getPlacementByIndex(j);
+      if (p) cgRiders[j].lane3dM = p.laneM;
+    }
+    if (adv.distance >= apexDist - 15 && adv.distance <= apexDist + 25) {
+      maxAdvApexM = Math.max(maxAdvApexM, adv.lane3dM);
+      minPairSepAtApexM = Math.min(minPairSepAtApexM, adv.lane3dM - rec.lane3dM);
+    }
+  }
+  assert.ok(
+    maxAdvApexM > 1.2,
+    `expected RACE_CHAINGANG advancing lane to carve right apex (>1.2m), got max ${maxAdvApexM.toFixed(3)}m`
+  );
+  assert.ok(
+    minPairSepAtApexM > 0.75,
+    `expected RACE_CHAINGANG columns to stay separated near apex (>0.75m), got min ${minPairSepAtApexM.toFixed(3)}m`
+  );
+});
+

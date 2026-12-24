@@ -560,6 +560,7 @@ export interface RiderState {
   isInOutsideWind?: boolean; // True when riding outside the sheltered pack band in the exposed passing lane
   cruisingMoveUpActive?: boolean; // Hysteresis flag: true when a cruising leader is unhappy with pack rank and deliberately moving up
   windSlotEaseBackActive?: boolean; // Synced from 3D wind survey: exposed rider blocked laterally eases back slightly to tuck into a pocket behind
+  wheelClearEaseActive?: boolean; // Synced from 3D right-of-way gate: rear AI eases off slightly to clear an established wheel ahead before steering laterally out
   pacelineLaneTargetM?: number; // Authoritative still-air lateral lane target in meters from road center
   pacelinePhase?: 'pulling' | 'rotating-off' | 'following' | 'solo';
   pacelineState?: RiderPacelineState; // Authoritative 7-state Still-Air Paceline Coordinator state
@@ -765,37 +766,6 @@ export interface UrbanZone {
   name?: string;
 }
 
-export type MidLandCover = 'forest' | 'meadow' | 'farmland' | 'rock' | 'snow' | 'water' | 'arid';
-
-export interface MidTerrainBand {
-  offsetKm: number;           // 1.1, 0.45, 0.15
-  distM: number[];            // world-space distance from -midLeadInM to courseLen + midLeadOutM
-  elevationsM: number[];      // meters above sea level (NaN gaps interpolated, never 0m fallback)
-  roadElevM: number[];        // corresponding road elevation at each distM (extrapolated smoothly on wings)
-  tintColors: string[];       // heavily smoothed satellite RGB hex (3-5 sample box-smoothed to prevent striping)
-  cover: MidLandCover[];      // classified land cover per sample
-}
-
-export interface FarTerrainBand {
-  offsetKm: number;           // e.g. 2.5, 6, 14, 28
-  elevationsM: number[];      // meters above sea level per sample index
-  colors: string[];           // quantized hex RGB sampled from satellite imagery
-  isWater: boolean[];         // true for sea/lake samples
-}
-
-export interface FarTerrainProfile {
-  version?: number;           // schema version (3 = includes 25 km far wings + elevation-informed midBands)
-  startOffsetM?: number;      // negative meters before KM 0 (e.g. -25000)
-  sampleStepM: number;        // e.g. 250
-  lookSide: 1 | -1;           // chosen dominant scenic side
-  bands: FarTerrainBand[];    // ordered farthest -> nearest (28, 14, 6, 2.5)
-  meanLat?: number;           // average route latitude for regional treeline/snowline estimation
-  midSampleStepM?: number;    // 125
-  midLeadInM?: number;        // geographic lead-in wing in meters before KM 0 (e.g. 2000)
-  midLeadOutM?: number;       // geographic lead-out wing in meters past Finish (e.g. 2000)
-  midBands?: MidTerrainBand[];// ordered farthest -> nearest (1.1, 0.45, 0.15)
-}
-
 export type RaceClassification = 'stage-race' | 'classic';
 
 export interface CourseRoute {
@@ -810,17 +780,12 @@ export interface CourseRoute {
   sourceOrigin?: 'github' | 'upload' | 'preset' | 'saved';
   updatedAt?: number;
   theme?: RouteTheme;           // default route visual environment
-  /** Optional manual override for Far Background PNG path (e.g. '/assets/far-alpine.png') */
-  farLayerOverride?: string;
-  /** Optional manual override for Midground PNG path (e.g. '/assets/mid-french-countryside.png') */
-  midLayerOverride?: string;
   /** Optional manual override for preserved Roadside Texture ID */
   roadsideTextureOverride?: RoadsideTextureId;
   feedStationsKm?: number[];    // Optional explicit feed station positions in km (sorted ascending)
   banners?: CourseBanner[];     // Placed KOM & Intermediate Sprint banners
   urbanZones?: UrbanZone[];     // Optional populated stretches along the route (meters)
-  geoPoints?: [number, number][]; // Downsampled [lat, lon] spine (~every 250m) for far-terrain sampling
-  farTerrain?: FarTerrainProfile; // Optional real-world far-terrain elevation & satellite color strips
+  geoPoints?: [number, number][]; // Downsampled [lat, lon] spine (~every 250m) for terrain sampling
   finishPointsType?: FinishPointsType; // Points awarded at stage finish ('sprint' | 'kom' | 'neither')
   finishKomCategory?: KomCategory; // Category used when finishPointsType === 'kom'
   gpxUrl?: string;

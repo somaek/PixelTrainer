@@ -7,6 +7,13 @@ import * as THREE from 'three';
 import type { CourseRoute, GpxTrackPoint } from '../types.ts';
 import { getElevationAtDistance } from '../track.ts';
 import type { GraphicsPresetTier } from './graphicsPresets.ts';
+import {
+  buildRacingLineLUTFromArrays,
+  DEFAULT_RACING_LINE_CONFIG,
+  sampleRacingLineGuidance as sampleRacingLineGuidanceLUT,
+  type RacingLineGuidance,
+  type RacingLineLUT,
+} from '../../engine/racingLineSolver.ts';
 
 export const DEFAULT_SPLINE_STEP_METERS = 2.5;
 export const DEFAULT_LEAD_IN_METERS = 150;
@@ -160,6 +167,7 @@ export interface CourseSplineOptions {
   stepMeters?: number;
   leadInMeters?: number;
   leadOutMeters?: number;
+  wetness?: number;
 }
 
 export type RoadSubdivisionQuality = GraphicsPresetTier;
@@ -1435,6 +1443,8 @@ export class CourseSpline3D {
   private readonly roadCurvatureArr: Float32Array;
   private readonly idealCurvatureArr: Float32Array;
   private readonly idealOffsetArr: Float32Array;
+  private racingLineLUT!: RacingLineLUT;
+  private racingLineWetness = 0;
 
   private readonly overlapTypeArr: Uint8Array;
   private readonly isCanonicalPassArr: Uint8Array;
@@ -1483,6 +1493,10 @@ export class CourseSpline3D {
 
   constructor(course: CourseRoute, options: CourseSplineOptions = {}) {
     this.courseId = course.id;
+    this.racingLineWetness = Math.max(
+      0,
+      Math.min(1, Number.isFinite(options.wetness) ? options.wetness! : 0)
+    );
     const stepM = Math.max(1, options.stepMeters ?? DEFAULT_SPLINE_STEP_METERS);
     const requestedLeadInM = Math.max(
       0,
@@ -3313,14 +3327,50 @@ export class CourseSpline3D {
     }
     smoothGaussian5TapInPlace(rawUsableHalfW, 3);
 
+    const lutHalfWidthL = new Float32Array(n);
+    const lutHalfWidthR = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const usableW = rawUsableHalfW[i];
       const twoWay = this.twoWayBlendArr[i];
       const widthScale = usableW / 3.15;
       const minL = (-3.15 + (0.48 - -3.15) * twoWay) * widthScale;
       const maxL = usableW;
-      minOff[i] = Math.min(minL, maxL - 0.1);
+      const bMin = Math.min(minL, maxL - 0.1);
+      minOff[i] = bMin;
       maxOff[i] = maxL;
+      lutHalfWidthL[i] = -bMin + EDGE_MARGIN_M;
+      lutHalfWidthR[i] = maxL + EDGE_MARGIN_M;
+    }
+
+    // 2B. Synchronously build World Engine v1 Two-Line Racing LUT (dShort + dFast + feathered braking envelopes)
+    this.racingLineLUT = buildRacingLineLUTFromArrays(
+      this.posX,
+      this.posY,
+      this.posZ,
+      lutHalfWidthL,
+      lutHalfWidthR,
+      stepM,
+      {
+        ds: stepM,
+        edgeMargin: EDGE_MARGIN_M,
+        wetness: this.racingLineWetness,
+      }
+    );
+    if (isClosedLoop || isApproachCircuit) {
+      const targetIdx = isClosedLoop ? coreStart : rejoinIdx;
+      const copyEnd = Math.min(coreEnd, endCoreIdx + 1);
+      const lut = this.racingLineLUT;
+      for (let i = endCoreIdx; i <= copyEnd; i++) {
+        const src = Math.min(coreEnd, targetIdx + (i - endCoreIdx));
+        if (i < lut.sampleCount && src < lut.sampleCount) {
+          lut.dFast[i] = lut.dFast[src];
+          lut.dShort[i] = lut.dShort[src];
+          lut.kappaFast[i] = lut.kappaFast[src];
+          lut.kappaShort[i] = lut.kappaShort[src];
+          lut.maxSpeedFast[i] = lut.maxSpeedFast[src];
+          lut.maxSpeedShort[i] = lut.maxSpeedShort[src];
+        }
+      }
     }
 
     // Detect pure straightaway stations (>55m from any bend) so straight sections stay cleanly centered
@@ -5136,6 +5186,99 @@ export class CourseSpline3D {
     out.idealCurvature = this.idealCurvatureArr[i0] * invT + this.idealCurvatureArr[i1] * t;
     out.idealOffset = this.idealOffsetArr[i0] * invT + this.idealOffsetArr[i1] * t;
     return out;
+  }
+
+  /**
+   * Returns the synchronously precomputed World Engine v1 Two-Line Racing LUT.
+   */
+  public getRacingLineLUT(): RacingLineLUT {
+    return this.racingLineLUT;
+  }
+
+  /**
+   * Updates weather wetness [0..1] on the precomputed RacingLineLUT synchronously when
+   * wetness changes materially (e.g., transitioning between dry and rain weather).
+   */
+  public setRacingLineWetness(wetness: number): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(wetness) ? wetness : 0));
+    if (Math.abs(clamped - this.racingLineWetness) < 0.05) return;
+    this.racingLineWetness = clamped;
+    const prevLut = this.racingLineLUT;
+    this.racingLineLUT = buildRacingLineLUTFromArrays(
+      this.posX,
+      this.posY,
+      this.posZ,
+      prevLut.halfWidthL,
+      prevLut.halfWidthR,
+      this.stepM,
+      {
+        ds: this.stepM,
+        edgeMargin: 0.60,
+        wetness: clamped,
+      }
+    );
+    const isClosedLoop = this.circuitMode === 'closed-loop' && this.circuitLoopLengthM > 0;
+    const isApproachCircuit =
+      this.circuitMode === 'approach-circuit' && this.circuitLoopLengthM > 0;
+    if (isClosedLoop || isApproachCircuit) {
+      const targetIdx = isClosedLoop ? this.coreStartIdx : this.circuitRejoinSampleIdx;
+      const copyEnd = Math.min(this.coreEndIdx, this.endCoreSampleIdx + 1);
+      const lut = this.racingLineLUT;
+      for (let i = this.endCoreSampleIdx; i <= copyEnd; i++) {
+        const src = Math.min(this.coreEndIdx, targetIdx + (i - this.endCoreSampleIdx));
+        if (i < lut.sampleCount && src < lut.sampleCount) {
+          lut.dFast[i] = lut.dFast[src];
+          lut.dShort[i] = lut.dShort[src];
+          lut.kappaFast[i] = lut.kappaFast[src];
+          lut.kappaShort[i] = lut.kappaShort[src];
+          lut.maxSpeedFast[i] = lut.maxSpeedFast[src];
+          lut.maxSpeedShort[i] = lut.maxSpeedShort[src];
+        }
+      }
+    }
+  }
+
+  /**
+   * Zero-allocation three-horizon racing-line guidance query at course distance `distM`.
+   * Wraps circuit distances and translates `minDistM` lead-in offset automatically.
+   */
+  public sampleRacingLineGuidance(
+    distM: number,
+    speedMs: number,
+    riderDescendSkill: number,
+    out: RacingLineGuidance,
+    pedalStrikeAngleRad: number = DEFAULT_RACING_LINE_CONFIG.pedalStrikeAngleRad
+  ): RacingLineGuidance {
+    const wrapped = this.wrapCourseDistance(distM);
+    const s = wrapped - this.minDistM;
+    return sampleRacingLineGuidanceLUT(
+      this.racingLineLUT,
+      s,
+      speedMs,
+      riderDescendSkill,
+      out,
+      pedalStrikeAngleRad
+    );
+  }
+
+  /**
+   * Zero-allocation O(1) lookup of the speed-blended lateral offset `(1 - lambda) * dShort + lambda * dFast`
+   * at exact course station `distM`.
+   */
+  public sampleBlendedRacingOffset(distM: number, blendLambda: number): number {
+    const lut = this.racingLineLUT;
+    const maxIdx = lut.sampleCount - 1;
+    if (maxIdx <= 0) return 0;
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / lut.ds;
+    const i0 = fIdx <= 0 ? 0 : fIdx >= maxIdx ? maxIdx : Math.floor(fIdx);
+    const i1 = i0 < maxIdx ? i0 + 1 : maxIdx;
+    const t = fIdx <= 0 ? 0 : fIdx >= maxIdx ? 0 : fIdx - i0;
+    const invT = 1 - t;
+    const dShort = lut.dShort[i0] * invT + lut.dShort[i1] * t;
+    const dFast = lut.dFast[i0] * invT + lut.dFast[i1] * t;
+    const lam = blendLambda < 0 ? 0 : blendLambda > 1 ? 1 : blendLambda;
+    return dShort * (1 - lam) + dFast * lam;
   }
 
   /**

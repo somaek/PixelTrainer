@@ -215,8 +215,6 @@ export function buildCustomizedRoute(
     uciCategory?: UciRaceCategory;
     stageNumber?: number;
     raceSeriesName?: string;
-    farLayerOverride?: string;
-    midLayerOverride?: string;
     roadsideTextureOverride?: CourseRoute['roadsideTextureOverride'];
   }
 ): CourseRoute {
@@ -264,10 +262,6 @@ export function buildCustomizedRoute(
     'stageNumber' in params ? params.stageNumber : baseRoute.stageNumber;
   const nextRaceSeriesName =
     'raceSeriesName' in params ? params.raceSeriesName : baseRoute.raceSeriesName;
-  const nextFarLayerOverride =
-    'farLayerOverride' in params ? params.farLayerOverride : baseRoute.farLayerOverride;
-  const nextMidLayerOverride =
-    'midLayerOverride' in params ? params.midLayerOverride : baseRoute.midLayerOverride;
   const nextRoadsideTextureOverride =
     'roadsideTextureOverride' in params
       ? params.roadsideTextureOverride
@@ -280,8 +274,6 @@ export function buildCustomizedRoute(
     description: params.description ?? baseRoute.description,
     sectors: clonedSectors,
     theme: dominantTheme,
-    farLayerOverride: nextFarLayerOverride || undefined,
-    midLayerOverride: nextMidLayerOverride || undefined,
     roadsideTextureOverride: nextRoadsideTextureOverride || undefined,
     ...(nextFeedStations !== undefined ? { feedStationsKm: nextFeedStations } : {}),
     ...(nextBanners !== undefined ? { banners: nextBanners } : {}),

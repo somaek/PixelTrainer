@@ -51,11 +51,6 @@
     letter-spacing: -0.04em;
   }
 
-  .font-silkscreen {
-    font-family: 'JetBrains Mono', 'DejaVu Sans Mono', monospace;
-    font-weight: 700;
-  }
-
   .font-outfit {
     font-family: 'DejaVu Sans', system-ui, sans-serif;
   }
@@ -67,36 +62,10 @@
     background-color: #f8fafc;
   }
 
-  .pixel-box-sm {
-    border: 2px solid #121824;
-    box-shadow: 2px 2px 0px #070b14;
-    background-color: #f8fafc;
-  }
-
   /* Deep retro navy arcade surfaces matching the Chasse Patate logo */
   .pixel-box-navy {
     border: 3px solid #2c3b59;
     box-shadow: 4px 4px 0px #070b14;
-    background-color: #1a2234;
-    color: #f1f5f9;
-  }
-
-  .pixel-box-navy-sm {
-    border: 2px solid #2c3b59;
-    box-shadow: 2px 2px 0px #070b14;
-    background-color: #121824;
-    color: #f1f5f9;
-  }
-
-  .pixel-box-gold {
-    border: 3px solid #b45309;
-    box-shadow: 3px 3px 0px #070b14;
-    background: linear-gradient(180deg, #ffd700 0%, #ff9900 100%);
-  }
-
-  .pixel-box-dark {
-    border: 3px solid #2c3b59;
-    box-shadow: 3px 3px 0px #070b14;
     background-color: #1a2234;
     color: #f1f5f9;
   }
@@ -128,13 +97,6 @@
       linear-gradient(-45deg, transparent 75%, #e2e8f0 75%);
     background-size: 8px 8px;
     background-position: 0 0, 0 4px, 4px -4px, -4px 0;
-  }
-
-  .cp-gold-heading {
-    background: linear-gradient(180deg, #ffd700 0%, #ff8c00 65%, #ff5500 100%);
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
   }
 
   .pixel-btn {

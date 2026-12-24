@@ -1216,22 +1216,6 @@ export function computeTargetElevRatio(
 }
 
 /**
- * Linearly interpolates (lerps) the smoothed elevation ratio toward targetRatio each frame
- * so vertical camera parallax movement is silky smooth and ignores noisy GPX spikes.
- */
-export function stepSmoothedElevRatio(
-  currentRatio: number,
-  targetRatio: number,
-  lerpFactor: number = 0.08
-): number {
-  const safeCurrent = Number.isFinite(currentRatio) ? Math.max(0, Math.min(1, currentRatio)) : 0;
-  const safeTarget = Number.isFinite(targetRatio) ? Math.max(0, Math.min(1, targetRatio)) : 0;
-  const alpha = Number.isFinite(lerpFactor) ? Math.max(0.001, Math.min(1, lerpFactor)) : 0.08;
-  const next = safeCurrent + (safeTarget - safeCurrent) * alpha;
-  return Math.max(0, Math.min(1, next));
-}
-
-/**
  * Locks camera distance at the finish line once the active/viewed rider finishes
  * so the viewport remains stationary to watch the rest of the field cross the line.
  */

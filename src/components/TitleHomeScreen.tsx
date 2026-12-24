@@ -86,9 +86,6 @@ interface TitleHomeScreenProps {
   onOpenCloudSync?: () => void;
   graphicsPreset?: GraphicsPresetTier;
   onChangeGraphicsPreset?: (tier: GraphicsPresetTier) => void;
-  worldEngineV2?: boolean;
-  worldEngineV2QueryOverride?: boolean | null;
-  onChangeWorldEngineV2?: (enabled: boolean) => void;
 }
 
 export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
@@ -127,9 +124,6 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   onOpenCloudSync,
   graphicsPreset = 'high',
   onChangeGraphicsPreset,
-  worldEngineV2 = false,
-  worldEngineV2QueryOverride = null,
-  onChangeWorldEngineV2,
 }) => {
   const [confirmDeleteCareerIdx, setConfirmDeleteCareerIdx] = React.useState<number | null>(null);
   const ratingInfo = calculateRiderRating(selectedPlayerRider, tourDivision);
@@ -194,31 +188,6 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     })}
                   </div>
                 </div>
-              )}
-              {onChangeWorldEngineV2 && (
-                <button
-                  type="button"
-                  data-testid="title-world-engine-v2-toggle"
-                  aria-label="World Engine V2"
-                  aria-pressed={worldEngineV2}
-                  title={
-                    worldEngineV2QueryOverride !== null
-                      ? `World Engine V2 (${worldEngineV2 ? 'ON' : 'OFF'} via ?v2=${worldEngineV2QueryOverride ? '1' : '0'})`
-                      : 'Toggle experimental World Engine V2 terrain worker pipeline'
-                  }
-                  onClick={() => {
-                    soundManager.playClick();
-                    onChangeWorldEngineV2(!worldEngineV2);
-                  }}
-                  className={`px-2 py-0.5 border-2 font-mono text-[10px] font-bold cursor-pointer transition-colors whitespace-nowrap shadow-[2px_2px_0px_#070B14] ${
-                    worldEngineV2
-                      ? 'bg-emerald-400 text-[#121824] border-emerald-200'
-                      : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:text-white hover:bg-[#243049]'
-                  }`}
-                >
-                  World V2: {worldEngineV2 ? 'ON' : 'OFF'}
-                  {worldEngineV2QueryOverride !== null ? ' (URL)' : ''}
-                </button>
               )}
             </div>
 
