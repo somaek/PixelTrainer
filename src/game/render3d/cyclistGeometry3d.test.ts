@@ -2648,6 +2648,33 @@ test('PelotonRenderer3D tight-cornering rig: anticipation lookahead, crank lock,
     `Low preset distant rider must gate off head horizon counter-roll (got ${lowRes.headRollRad.toFixed(4)} rad)`
   );
   assert.ok(CORNER_TUCK_ENTER_LEAN_RAD > CORNER_TUCK_EXIT_LEAN_RAD, 'hysteresis enter threshold must exceed exit threshold');
+  assert.ok(
+    Math.abs((CORNER_TUCK_ENTER_LEAN_RAD * 180) / Math.PI - 22.0) < 0.2,
+    `CORNER_TUCK_ENTER_LEAN_RAD must be ~22.0° (got ${((CORNER_TUCK_ENTER_LEAN_RAD * 180) / Math.PI).toFixed(1)}°)`
+  );
+  assert.ok(
+    Math.abs((CORNER_TUCK_EXIT_LEAN_RAD * 180) / Math.PI - 17.5) < 0.2,
+    `CORNER_TUCK_EXIT_LEAN_RAD must be ~17.5° (got ${((CORNER_TUCK_EXIT_LEAN_RAD * 180) / Math.PI).toFixed(1)}°)`
+  );
+
+  // Moderate curve (producing ~20.5° lean) must NOT trigger corner tuck so riders maintain continuous pedaling
+  const modSpline = rightSpline;
+  const modRider = makeProTestRider({
+    id: 'mod-curve-rider',
+    distance: 120,
+    speed: 9.7, // 9.7 m/s into R=26m produces ~20.2° lean (< 22.0° threshold)
+    power: 250,
+    cadence: 90,
+    pedalAngle: 1.0,
+  });
+  let modEverTucked = false;
+  for (let f = 0; f < 180; f++) {
+    modRider.distance += modRider.speed * dt;
+    modRider.pedalAngle = (modRider.pedalAngle + simCadenceStep) % (Math.PI * 2);
+    renderer.update([modRider], modSpline, modRider.id, dt, false, null, modSpline.totalDistanceM, [], null, rightCourse);
+    if (modRider.isCornerCoasting) modEverTucked = true;
+  }
+  assert.equal(modEverTucked, false, 'moderate ~20° lean curve must keep pedaling and NEVER trigger corner tuck');
 
   // F. Frame-exact isCornerCoasting sync: true while cranks are parked (even for culled off-camera riders), false on straight exit
   renderer.resetState();

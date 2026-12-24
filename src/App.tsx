@@ -9820,8 +9820,9 @@ export default function App() {
                 });
               }
 
+              const isExitBoost = (rider.cornerExitBoostTimerSec ?? 0) > 0;
               const manualPowerStep =
-                (effectiveManualWatts - rider.power) * Math.min(1.0, 9.0 * simDt);
+                (effectiveManualWatts - rider.power) * Math.min(1.0, (isExitBoost ? 14.0 : 9.0) * simDt);
               rider.power =
                 effectiveManualWatts === 0 && rider.power < 4
                   ? 0
@@ -9974,6 +9975,7 @@ export default function App() {
                   posture: rider.posture,
                   isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0 || Boolean(rider.contestingBannerId),
                   isBonked: rider.isBonked,
+                  isCornerExit: (rider.cornerExitBoostTimerSec ?? 0) > 0,
                 });
               }
             }
@@ -9982,27 +9984,32 @@ export default function App() {
             rider.desiredPowerWatts = rider.targetPower;
 
             // Tight-cornering animation power cutoff & feathered corner braking drive cutoff:
-            // - While cranks are parked in corner tuck, cut both AI and human power to 0W.
-            // - While actively braking (brakeIntensity > 0.15), AI riders coast at 0W; for player/trainer
-            //   riders, mechanical drive is scrubbed by the brakes in stepPhysics while exposing clean status.
+            // - While cranks are parked in corner tuck, cut both AI and human power to 0W and arm the exit boost.
+            // - When cranks unpark on exit, decay cornerExitBoostTimerSec while powering out of the turn.
             if (rider.isCornerCoasting && !rider.hasFinished) {
               rider.targetPower = 0;
               rider.power = 0;
               rider.desiredPowerWatts = 0;
+              rider.cornerExitBoostTimerSec = 1.6;
               if (rider.isPlayer && isTrainerRiderNow) {
                 simRef.current.tacticalStatusText = 'Smart Trainer: CORNERING · 0W (Coasting)';
               } else if (rider.isPlayer && simPowerModeRef.current === 'manual') {
                 simRef.current.tacticalStatusText = `Manual Sim (${effectiveSimSpeed}x): CORNERING · 0W`;
               }
-            } else if (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15 && !rider.hasFinished) {
-              if (!rider.isPlayer || (!isTrainerRiderNow && simPowerModeRef.current !== 'manual')) {
-                rider.targetPower = 0;
-                rider.power = 0;
-                rider.desiredPowerWatts = 0;
-              } else if (isTrainerRiderNow) {
-                simRef.current.tacticalStatusText = `Smart Trainer: BRAKING · ${rider.realTrainerWatts ?? 0}W Scrubbed`;
-              } else if (simPowerModeRef.current === 'manual') {
-                simRef.current.tacticalStatusText = `Manual Sim (${effectiveSimSpeed}x): BRAKING · 0W Drive`;
+            } else {
+              if (rider.cornerExitBoostTimerSec && rider.cornerExitBoostTimerSec > 0) {
+                rider.cornerExitBoostTimerSec = Math.max(0, rider.cornerExitBoostTimerSec - simDt);
+              }
+              if (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15 && !rider.hasFinished) {
+                if (!rider.isPlayer || (!isTrainerRiderNow && simPowerModeRef.current !== 'manual')) {
+                  rider.targetPower = 0;
+                  rider.power = 0;
+                  rider.desiredPowerWatts = 0;
+                } else if (isTrainerRiderNow) {
+                  simRef.current.tacticalStatusText = `Smart Trainer: BRAKING · ${rider.realTrainerWatts ?? 0}W Scrubbed`;
+                } else if (simPowerModeRef.current === 'manual') {
+                  simRef.current.tacticalStatusText = `Manual Sim (${effectiveSimSpeed}x): BRAKING · 0W Drive`;
+                }
               }
             }
           }

@@ -243,14 +243,14 @@ export const MAX_CORNER_LEAN_RAD = 42.0 * DEG_TO_RAD; // ~0.7330 rad (~42°)
 
 // High-speed tight-cornering tuck state (descending/cornering coasting overlay)
 export const CORNER_TUCK_LOOKAHEAD_M = 12.5;
-export const CORNER_TUCK_ENTER_LEAN_RAD = 19.0 * DEG_TO_RAD;
-export const CORNER_TUCK_EXIT_LEAN_RAD = 14.0 * DEG_TO_RAD;
+export const CORNER_TUCK_ENTER_LEAN_RAD = 22.0 * DEG_TO_RAD; // ~0.3840 rad (~22.0°, nudged up from 19.0°)
+export const CORNER_TUCK_EXIT_LEAN_RAD = 17.5 * DEG_TO_RAD; // ~0.3054 rad (~17.5°, nudged up from 14.0°)
 export const CORNER_TUCK_MIN_SPEED_MPS = 6.5; // ~23.4 km/h
 export const CORNER_TUCK_EXIT_SPEED_MPS = 5.6; // ~20.2 km/h (hysteresis)
 export const CORNER_TUCK_MAX_ENTER_GRADIENT = 0.02; // Disable tight-cornering tuck on climbs >= +2.0% grade
 export const CORNER_TUCK_FORCE_EXIT_GRADIENT = 0.028; // Hysteresis exit when entering a climb >= +2.8% grade
 export const CORNER_TUCK_BLEND_IN_RATE = 6.5;
-export const CORNER_TUCK_BLEND_OUT_RATE = 4.5;
+export const CORNER_TUCK_BLEND_OUT_RATE = 9.0; // Snappy exit blend-out (down from lingering 4.5)
 export const CRANK_PARK_DAMP_RATE = 10.0;
 export const CORNER_HIP_SHIFT_MAX_M = 0.050; // 5.0 cm lateral hip shift toward outside of turn
 export const CORNER_TORSO_COUNTER_ROLL_RATIO = 0.25; // 25% of bikeLeanAngle back toward vertical
@@ -1087,6 +1087,13 @@ export interface RiderVisualState {
   crankCapture: CrankCaptureState;
   smoothBaseQuat: THREE.Quaternion;
   headingInit: boolean;
+  hasWorldPos: boolean;
+  prevWorldX: number;
+  prevWorldZ: number;
+  hasTravelDir: boolean;
+  smoothTravelDirX: number;
+  smoothTravelDirZ: number;
+  smoothRealizedCurvature: number;
   steerInit: boolean;
   smoothSteerAngleRad: number;
   smoothSpeedMps: number;
@@ -1934,6 +1941,9 @@ export class PelotonRenderer3D {
         state.prevSimPedalAngle = pedalAngle;
         state.crankAngleInit = false;
         state.headingInit = false;
+        state.hasWorldPos = false;
+        state.hasTravelDir = false;
+        state.smoothRealizedCurvature = 0;
         state.steerInit = false;
         state.smoothSteerAngleRad = 0;
         state.wheelSpinAngle = (((visualDistM / WHEEL_RADIUS_M) % TWO_PI) + TWO_PI) % TWO_PI;
@@ -1957,15 +1967,27 @@ export class PelotonRenderer3D {
       state.smoothDistM = visualDistM;
       state.prevTargetLaneM = targetLaneM;
 
+      // Lateral travel slope dL/ds lets front & rear tire contact points follow the rider's actual
+      // diagonal chord across the road (automatically accounting for Frenet arc-length scaling 1 - κ·L).
+      const rollingSpeedMps = speed;
+      const speedBlend = clamp(speed / 2.0, 0, 1);
+      const deadbandedLaneVel = applySteerVelocityDeadband(state.laneVelMps);
+      const laneSlopePerM = clamp(
+        (deadbandedLaneVel / Math.max(3.0, speed)) * speedBlend,
+        -0.52,
+        0.52
+      );
+      const halfSpanLaneDelta = laneSlopePerM * BIKE_HALF_WHEELBASE_M;
+
       spline.sampleRoadFrame(state.smoothDistM, state.smoothLaneM, this.tmpFrame);
       spline.sampleRoadFrame(
         state.smoothDistM + BIKE_HALF_WHEELBASE_M,
-        state.smoothLaneM,
+        state.smoothLaneM + halfSpanLaneDelta,
         this.tmpFrontFrame
       );
       spline.sampleRoadFrame(
         state.smoothDistM - BIKE_HALF_WHEELBASE_M,
-        state.smoothLaneM,
+        state.smoothLaneM - halfSpanLaneDelta,
         this.tmpRearFrame
       );
 
@@ -1977,16 +1999,95 @@ export class PelotonRenderer3D {
       const midY = 0.5 * (ff.position.y + rf.position.y);
       const midZ = 0.5 * (ff.position.z + rf.position.z);
 
-      // Right-handed 1.0m wheelbase basis aligned across front & rear tire contact points:
-      // local +Z = forward (front - rear), local +Y = averaged road normal, local +X = rider-left
+      // Right-handed 1.0m wheelbase basis aligned along the rider's true world-space travel arc:
+      // local +Z = forward travel vector (blending sloped wheelbase chord with real world displacement),
+      // local +Y = averaged road normal, local +X = rider-left.
       const fwdDx = ff.position.x - rf.position.x;
       const fwdDy = ff.position.y - rf.position.y;
       const fwdDz = ff.position.z - rf.position.z;
-      if (fwdDx * fwdDx + fwdDz * fwdDz > 1e-4) {
-        this.tmpFwdAxis.set(fwdDx, fwdDy, fwdDz).normalize();
+      const chordHorizLen = Math.hypot(fwdDx, fwdDz);
+      let chordHorizX: number;
+      let chordHorizZ: number;
+      if (chordHorizLen > 1e-4) {
+        chordHorizX = fwdDx / chordHorizLen;
+        chordHorizZ = fwdDz / chordHorizLen;
       } else {
-        this.tmpFwdAxis.set(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
+        const fHorizLen = Math.hypot(f.tangent.x, f.tangent.z) || 1;
+        chordHorizX = f.tangent.x / fHorizLen;
+        chordHorizZ = f.tangent.z / fHorizLen;
       }
+      const chordTotalLen = Math.hypot(chordHorizLen, fwdDy);
+      const roadPitchSin =
+        chordTotalLen > 1e-4 ? clamp(fwdDy / chordTotalLen, -0.35, 0.35) : clamp(f.tangent.y, -0.35, 0.35);
+
+      let travelDirX = chordHorizX;
+      let travelDirZ = chordHorizZ;
+      let hasRealizedArcMove = false;
+
+      if (state.hasWorldPos && safeDt > 0) {
+        const moveDx = midX - state.prevWorldX;
+        const moveDz = midZ - state.prevWorldZ;
+        const moveHorizDist = Math.hypot(moveDx, moveDz);
+        if (moveHorizDist > 0.015 && moveHorizDist < 6.0 && speed > 1.5) {
+          const dispX = moveDx / moveHorizDist;
+          const dispZ = moveDz / moveHorizDist;
+          if (dispX * chordHorizX + dispZ * chordHorizZ > 0.35) {
+            const bx = chordHorizX * 0.42 + dispX * 0.58;
+            const bz = chordHorizZ * 0.42 + dispZ * 0.58;
+            const bLen = Math.hypot(bx, bz);
+            if (bLen > 1e-5) {
+              travelDirX = bx / bLen;
+              travelDirZ = bz / bLen;
+              hasRealizedArcMove = true;
+            }
+          }
+        }
+      }
+      state.prevWorldX = midX;
+      state.prevWorldZ = midZ;
+      state.hasWorldPos = true;
+
+      if (!state.hasTravelDir) {
+        state.smoothTravelDirX = travelDirX;
+        state.smoothTravelDirZ = travelDirZ;
+        state.smoothRealizedCurvature = 0;
+        state.hasTravelDir = true;
+      } else if (safeDt > 0) {
+        const prevDirX = state.smoothTravelDirX;
+        const prevDirZ = state.smoothTravelDirZ;
+        const dirAlpha = 1 - Math.exp(-11.5 * safeDt);
+        const nx = prevDirX + (travelDirX - prevDirX) * dirAlpha;
+        const nz = prevDirZ + (travelDirZ - prevDirZ) * dirAlpha;
+        const nLen = Math.hypot(nx, nz);
+        if (nLen > 1e-5) {
+          state.smoothTravelDirX = nx / nLen;
+          state.smoothTravelDirZ = nz / nLen;
+        }
+        if (hasRealizedArcMove) {
+          const stepDistM = Math.max(0.05, speed * safeDt);
+          const turnCross =
+            prevDirX * state.smoothTravelDirZ - prevDirZ * state.smoothTravelDirX;
+          const turnDot =
+            prevDirX * state.smoothTravelDirX + prevDirZ * state.smoothTravelDirZ;
+          const deltaHeadingRad = Math.atan2(turnCross, turnDot);
+          const instCurv = clamp(deltaHeadingRad / stepDistM, -0.12, 0.12);
+          const curvAlpha = 1 - Math.exp(-5.5 * safeDt);
+          state.smoothRealizedCurvature +=
+            (instCurv - state.smoothRealizedCurvature) * curvAlpha;
+        } else {
+          const decayAlpha = 1 - Math.exp(-4.0 * safeDt);
+          state.smoothRealizedCurvature *= 1 - decayAlpha;
+        }
+      }
+
+      const horizPitchCos = Math.sqrt(Math.max(1e-6, 1 - roadPitchSin * roadPitchSin));
+      this.tmpFwdAxis
+        .set(
+          state.smoothTravelDirX * horizPitchCos,
+          roadPitchSin,
+          state.smoothTravelDirZ * horizPitchCos
+        )
+        .normalize();
 
       this.tmpUpAxis.set(ff.up.x + rf.up.x, ff.up.y + rf.up.y, ff.up.z + rf.up.z);
       if (this.tmpUpAxis.lengthSq() > 1e-8) {
@@ -2006,22 +2107,15 @@ export class PelotonRenderer3D {
       this.tmpBasisMat.makeBasis(this.tmpLeftAxis, this.tmpUpAxis, this.tmpFwdAxis);
       this.tmpTargetRootQuat.setFromRotationMatrix(this.tmpBasisMat);
 
-      // Subtle forward-looking steering yaw coupled to deadbanded lateral velocity
-      const rollingSpeedMps = speed;
-      const speedBlend = clamp(speed / 2.0, 0, 1);
-      const deadbandedLaneVel = applySteerVelocityDeadband(state.laneVelMps);
+      // Front-wheel fork steering yaw reference (frame heading already follows the true travel chord)
       const smoothedLaneYaw = clamp(
         (deadbandedLaneVel / Math.max(4.5, speed)) * speedBlend,
-        -0.15,
-        0.15
+        -0.20,
+        0.20
       );
       const steerYaw = placement
         ? 0.60 * smoothedLaneYaw + 0.40 * placement.steerYawRad
         : smoothedLaneYaw;
-      if (Math.abs(steerYaw) > 0.0005) {
-        this.tmpYawQuat.setFromAxisAngle(UP_Y, -steerYaw);
-        this.tmpTargetRootQuat.multiply(this.tmpYawQuat);
-      }
 
       // Exponentially smooth visual heading quaternion and integrate wheel spin at render framerate
       if (!state.headingInit) {
@@ -2108,12 +2202,27 @@ export class PelotonRenderer3D {
         state.smoothBrakeIntensity = rawBrakeIntensity;
       }
 
+      // Synchronize lean and front-wheel steer with the realized curvature of the rider's actual
+      // smooth travel arc when moving, while preserving full effectiveCurvature responsiveness.
+      if (hasRealizedArcMove && speed > 2.5) {
+        const realizedWeight = clamp((speed - 2.5) / 5.5, 0, 1) * 0.45;
+        anticipatedCurvature =
+          anticipatedCurvature * (1 - realizedWeight) +
+          state.smoothRealizedCurvature * realizedWeight;
+        turnCurvature =
+          turnCurvature * (1 - realizedWeight * 0.75) +
+          state.smoothRealizedCurvature * (realizedWeight * 0.75);
+      }
+
       const targetLean = computePhysicsTargetLeanRad(speed, anticipatedCurvature);
       const nowLean = computePhysicsTargetLeanRad(speed, turnCurvature);
       const aheadLean = computePhysicsTargetLeanRad(speed, aheadCurvature);
+      const isUnwinding = Math.abs(aheadLean) < Math.abs(nowLean) * 0.90;
       const triggerLean =
         Math.abs(aheadLean) > Math.abs(nowLean)
           ? 0.35 * nowLean + 0.65 * aheadLean
+          : isUnwinding
+          ? 0.70 * aheadLean + 0.30 * nowLean
           : nowLean;
       const absTriggerLean = Math.abs(triggerLean);
 
@@ -2123,12 +2232,13 @@ export class PelotonRenderer3D {
           : 0;
       const climbGrade = Math.max(simGrade, this.tmpFwdAxis.y);
 
-      // Hysteresis gate: enter tight-corner tuck above ~19° (>6.5 m/s) on flats/descents only (< +2.0% climb),
-      // exit below ~14° (<5.6 m/s) or on climbs (>= +2.8% grade) so riders keep pedaling uphill.
+      // Hysteresis gate: enter tight-corner tuck above ~22° (>6.5 m/s) on flats/descents only (< +2.0% climb),
+      // exit below ~17.5° (<5.6 m/s), immediately on unwinding exit as bike starts standing up, or on climbs (>= +2.8% grade).
       if (state.cornerTuckActive) {
         if (
           speed < CORNER_TUCK_EXIT_SPEED_MPS ||
           absTriggerLean < CORNER_TUCK_EXIT_LEAN_RAD ||
+          (isUnwinding && Math.abs(targetLean) < CORNER_TUCK_EXIT_LEAN_RAD + 0.035) ||
           climbGrade >= CORNER_TUCK_FORCE_EXIT_GRADIENT
         ) {
           state.cornerTuckActive = false;
@@ -2161,7 +2271,9 @@ export class PelotonRenderer3D {
         }
       }
 
-      const isCornerCrankParked = state.cornerTuckWeight > 0.1 && state.cornerTurnDir !== 0;
+      // Cranks unpark immediately as the bike begins standing up out of the lean (unwinding exit threshold 0.22 vs 0.10 steady)
+      const exitWeightThreshold = isUnwinding ? 0.22 : 0.10;
+      const isCornerCrankParked = state.cornerTuckWeight > exitWeightThreshold && state.cornerTurnDir !== 0;
       const isBrakeCoasting =
         rawBrakeIntensity > BRAKE_POSE_THRESHOLD ||
         state.smoothBrakeIntensity > BRAKE_POSE_THRESHOLD;
@@ -3550,6 +3662,13 @@ export class PelotonRenderer3D {
         crankCapture: createCrankCaptureState(Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0),
         smoothBaseQuat: new THREE.Quaternion(),
         headingInit: false,
+        hasWorldPos: false,
+        prevWorldX: 0,
+        prevWorldZ: 0,
+        hasTravelDir: false,
+        smoothTravelDirX: 0,
+        smoothTravelDirZ: -1,
+        smoothRealizedCurvature: 0,
         steerInit: false,
         smoothSteerAngleRad: 0,
         smoothSpeedMps: initSpeed,

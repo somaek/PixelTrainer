@@ -507,6 +507,7 @@ export interface RiderState {
   dist3dM?: number;       // Physical 3D longitudinal position in meters (smoothBaseDistM + visualDistOffsetM)
   lastAccelMps2?: number; // Instantaneous longitudinal acceleration from last physics step (m/s^2)
   isCornerCoasting?: boolean; // True while 3D tight-cornering animation has parked cranks and paused pedaling (0W cutoff)
+  cornerExitBoostTimerSec?: number; // Remaining seconds of post-corner acceleration surge to get back up to speed
   isBraking?: boolean; // True when corner/traffic/manual braking envelope is actively decelerating the rider
   brakeIntensity?: number; // 0..1 progressive feathered braking intensity
   isManualBraking?: boolean; // True while player is holding B for manual feathered brakes

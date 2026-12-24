@@ -3361,7 +3361,7 @@ export class CourseSpline3D {
     const stages: Array<{ h: number; passes: number }> = [
       { h: strideCoarse, passes: 30 },
       { h: strideMed, passes: 35 },
-      { h: 1, passes: 50 },
+      { h: 1, passes: 65 },
     ];
 
     for (let stg = 0; stg < stages.length; stg++) {
@@ -3399,7 +3399,13 @@ export class CourseSpline3D {
               (2.0 * curKappa[i]) / (d * d) +
               curKappa[iP1] / (dP * dP)) *
             invL2;
-          let candidateOff = yOff[i] - alpha * grad;
+          // Local Lipschitz-safe step scaling: the adjoint biharmonic Hessian scales as 1 / d^4,
+          // so damping alpha by min(1, dMin)^4 eliminates sharp-vertex oscillation/ringing while
+          // keeping full convergence speed on smooth sweeping curves.
+          const dMin = dM < d ? (dM < dP ? dM : dP) : d < dP ? d : dP;
+          const dScale = dMin < 1.0 ? dMin : 1.0;
+          const dScale2 = dScale * dScale;
+          let candidateOff = yOff[i] - alpha * dScale2 * dScale2 * grad;
 
           // Gentle centering decay only on pure straightaways far from any bend
           if (bendProximity[i] < 0.0018) {
@@ -3430,9 +3436,13 @@ export class CourseSpline3D {
       }
     }
 
-    // Store clamped ideal lateral offset directly (C² smooth from fine stage without blunting apex)
+    // Light 1-pass 3-tap polish removes any residual single-sample kink at hard boundary clamps
+    // on sharp angular vertices without blunting the outside -> apex -> outside geometry.
     for (let i = 0; i < n; i++) {
-      const clamped = Math.max(minOff[i], Math.min(maxOff[i], off[i]));
+      const iM1 = wrapSampleIdx(i - 1);
+      const iP1 = wrapSampleIdx(i + 1);
+      const smoothed = 0.15 * off[iM1] + 0.70 * off[i] + 0.15 * off[iP1];
+      const clamped = Math.max(minOff[i], Math.min(maxOff[i], smoothed));
       this.idealOffsetArr[i] = clamped;
       lineX[i] = this.posX[i] + clamped * this.rightX[i];
       lineZ[i] = this.posZ[i] + clamped * this.rightZ[i];

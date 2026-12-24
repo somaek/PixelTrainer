@@ -768,3 +768,233 @@ test('PelotonRenderer3D couples realized effectiveKappa to lean/tuck and brakeIn
 
   renderer.dispose();
 });
+
+test('Sharp 90-degree street corner: oscillation-free racing line, true apex phase, parallel peloton arcs, and smooth world heading & lean', () => {
+  // Tight 9m radius 90-degree urban corner (high localized curvature |κ| ~ 0.11 rad/m)
+  const sharpCourse = buildBendCourse({
+    id: 'sharp-90-urban',
+    radiusM: 9,
+    arcAngleRad: Math.PI / 2,
+    roadType: 'tarmac',
+  });
+  const spline = new CourseSpline3D(sharpCourse, {
+    stepMeters: 3.0,
+    leadInMeters: 0,
+    leadOutMeters: 0,
+  });
+
+  // 1. Verify racing-line solver converges smoothly without Gibbs ringing/oscillation at the sharp vertex
+  let peakRoadCurv = 0;
+  let apexDist = 0;
+  let peakIdealCurv = 0;
+  let maxSecondDiff = 0;
+  const samples: number[] = [];
+  for (let d = 0; d <= spline.totalDistanceM; d += 3.0) {
+    const rk = spline.sampleRoadCurvature(d);
+    const ik = spline.sampleIdealCurvature(d);
+    const off = spline.sampleIdealLateralOffset(d);
+    samples.push(off);
+    if (rk > peakRoadCurv) {
+      peakRoadCurv = rk;
+      apexDist = d;
+    }
+    if (Math.abs(ik) > peakIdealCurv) peakIdealCurv = Math.abs(ik);
+  }
+  let zigzagCount = 0;
+  for (let i = 1; i < samples.length - 1; i++) {
+    const dPrev = samples[i] - samples[i - 1];
+    const dNext = samples[i + 1] - samples[i];
+    const d2 = Math.abs(dNext - dPrev);
+    if (d2 > maxSecondDiff) maxSecondDiff = d2;
+    if (
+      i >= 2 &&
+      Math.abs(dPrev) > 0.05 &&
+      Math.abs(dNext) > 0.05 &&
+      dPrev * dNext < 0 &&
+      Math.abs(samples[i - 1] - samples[i - 2]) > 0.05 &&
+      (samples[i - 1] - samples[i - 2]) * dPrev < 0
+    ) {
+      zigzagCount++;
+    }
+  }
+  assert.ok(
+    maxSecondDiff < 0.75 && zigzagCount === 0,
+    `sharp-angle idealOffsetArr must stay smooth without node-to-node oscillation (maxSecondDiff=${maxSecondDiff.toFixed(3)}m, zigzags=${zigzagCount})`
+  );
+  assert.ok(
+    peakIdealCurv < peakRoadCurv * 0.88,
+    `sharp-angle racing line must strictly reduce peak curvature (ideal=${peakIdealCurv.toFixed(4)} vs road=${peakRoadCurv.toFixed(4)})`
+  );
+
+  // 2. Solo rider approaching sharp 90-degree bend stays in true phase:
+  //    wide BEFORE turn-in, inside AT apex, unwinding AFTER apex, with bounded lateral velocity change.
+  const packSolo = new PackPositioning3D();
+  const dt = 1 / 30;
+  const solo = makeCornerTestRider({
+    id: 'sharp-solo',
+    distance: Math.max(20, apexDist - 70),
+    speed: 11.0,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+    lane3dM: 0,
+  });
+
+  let preTurnInMinLane = 0;
+  let atApexMaxLane = -99;
+  let prevLane = 0;
+  let prevVel = 0;
+  let maxRealizedLatAccel = 0;
+  let initializedSolo = false;
+
+  for (let f = 0; f < 360 && solo.distance < apexDist + 55; f++) {
+    solo.distance += solo.speed * dt;
+    packSolo.update([solo], spline, dt, spline.totalDistanceM);
+    const l = solo.lane3dM ?? 0;
+    if (initializedSolo) {
+      const vel = (l - prevLane) / dt;
+      const accel = Math.abs(vel - prevVel) / dt;
+      if (accel > maxRealizedLatAccel) maxRealizedLatAccel = accel;
+      prevVel = vel;
+    }
+    prevLane = l;
+    initializedSolo = true;
+
+    if (solo.distance < apexDist - 14 && l < preTurnInMinLane) {
+      preTurnInMinLane = l;
+    }
+    if (Math.abs(solo.distance - apexDist) <= 9 && l > atApexMaxLane) {
+      atApexMaxLane = l;
+    }
+  }
+
+  assert.ok(
+    preTurnInMinLane < -0.5,
+    `solo rider must drift wide BEFORE sharp 90° turn-in (preTurnInMinLane=${preTurnInMinLane.toFixed(2)}m)`
+  );
+  assert.ok(
+    atApexMaxLane > 1.5,
+    `solo rider must hit inside apex IN PHASE right at the sharp vertex (atApexMaxLane=${atApexMaxLane.toFixed(2)}m)`
+  );
+  assert.ok(
+    maxRealizedLatAccel < 6.0,
+    `realized lateral acceleration through sharp corner must stay smoothly bounded (max=${maxRealizedLatAccel.toFixed(2)} m/s²)`
+  );
+
+  // 3. Multi-rider peloton carves parallel arcs across the full usable road width with clean spacing
+  const packGroup = new PackPositioning3D();
+  const peloton: RiderState[] = [];
+  for (let r = 0; r < 8; r++) {
+    const row = Math.floor(r / 4);
+    const col = r % 4;
+    peloton.push(
+      makeCornerTestRider({
+        id: `sharp-pack-${r}`,
+        bib: r + 1,
+        distance: Math.max(20, apexDist - 65) - row * 2.6,
+        speed: 10.5,
+        targetRole: row === 0 ? 'pull' : 'draft',
+        lane3dM: -1.95 + col * 1.3,
+      })
+    );
+  }
+  let apexSpanM = 0;
+  let minPairLatClearance = Infinity;
+  for (let f = 0; f < 300; f++) {
+    for (const r of peloton) r.distance += r.speed * dt;
+    packGroup.update(peloton, spline, dt, spline.totalDistanceM);
+    const leadDist = peloton[0].distance;
+    if (Math.abs(leadDist - apexDist) <= 6) {
+      let minL = Infinity;
+      let maxL = -Infinity;
+      for (const r of peloton) {
+        const l = r.lane3dM ?? 0;
+        if (l < minL) minL = l;
+        if (l > maxL) maxL = l;
+      }
+      apexSpanM = Math.max(apexSpanM, maxL - minL);
+      for (let i = 0; i < peloton.length; i++) {
+        for (let j = i + 1; j < peloton.length; j++) {
+          const dLong = Math.abs((peloton[i].dist3dM ?? 0) - (peloton[j].dist3dM ?? 0));
+          const dLat = Math.abs((peloton[i].lane3dM ?? 0) - (peloton[j].lane3dM ?? 0));
+          if (dLong < 1.45 && dLat < minPairLatClearance) {
+            minPairLatClearance = dLat;
+          }
+        }
+      }
+    }
+  }
+  assert.ok(
+    apexSpanM >= 2.2,
+    `peloton should carve parallel arcs using broad road width through sharp 90° bend (apexSpanM=${apexSpanM.toFixed(2)}m)`
+  );
+  assert.ok(
+    minPairLatClearance >= 0.65,
+    `parallel-arc peloton must preserve clean side-by-side clearance through sharp vertex (minLat=${minPairLatClearance.toFixed(2)}m)`
+  );
+
+  // 4. PelotonRenderer3D smoothly rotates bike world heading and leans along realized travel arc
+  const renderer = new PelotonRenderer3D(4);
+  const renderDt = 1 / 60;
+  const renderRider = makeCornerTestRider({
+    id: 'sharp-render-rider',
+    distance: Math.max(20, apexDist - 55),
+    speed: 10.5,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+    lane3dM: 0,
+  });
+
+  const prevFwd = new THREE.Vector3();
+  const curFwd = new THREE.Vector3();
+  let hasPrevFwd = false;
+  let maxHeadingStepRad = 0;
+  let peakRightLeanRad = 0;
+  let minOppositeLeanRad = 0;
+
+  for (let f = 0; f < 660 && renderRider.distance < apexDist + 55; f++) {
+    renderRider.distance += renderRider.speed * renderDt;
+    renderRider.pedalAngle = (renderRider.pedalAngle + (85 / 60) * Math.PI * 2 * renderDt) % (Math.PI * 2);
+    renderer.update(
+      [renderRider],
+      spline,
+      renderRider.id,
+      renderDt,
+      false,
+      null,
+      spline.totalDistanceM,
+      [],
+      null,
+      sharpCourse
+    );
+    const st = renderer.getRiderVisualState(renderRider.id)!;
+    curFwd.set(0, 0, 1).applyQuaternion(st.smoothBaseQuat);
+    curFwd.y = 0;
+    curFwd.normalize();
+    if (hasPrevFwd) {
+      const dot = Math.max(-1, Math.min(1, prevFwd.dot(curFwd)));
+      const stepAngle = Math.acos(dot);
+      if (stepAngle > maxHeadingStepRad) maxHeadingStepRad = stepAngle;
+    }
+    prevFwd.copy(curFwd);
+    hasPrevFwd = true;
+
+    if (st.currentLean > peakRightLeanRad) peakRightLeanRad = st.currentLean;
+    if (st.currentLean < minOppositeLeanRad) minOppositeLeanRad = st.currentLean;
+  }
+
+  assert.ok(
+    maxHeadingStepRad < 0.06,
+    `world-space bike heading must rotate smoothly without snapping at sharp vertex (maxStep=${(maxHeadingStepRad * 180 / Math.PI).toFixed(2)}°/frame)`
+  );
+  assert.ok(
+    peakRightLeanRad > 0.22,
+    `rider carving sharp 90° right corner must lean visibly into the turn (peakLean=${(peakRightLeanRad * 180 / Math.PI).toFixed(1)}°)`
+  );
+  assert.ok(
+    minOppositeLeanRad > -0.10,
+    `rider must not suffer violent opposite-direction lean twitch at sharp vertex (minOppositeLean=${(minOppositeLeanRad * 180 / Math.PI).toFixed(1)}°)`
+  );
+
+  renderer.dispose();
+});
+

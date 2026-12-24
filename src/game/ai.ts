@@ -119,6 +119,7 @@ export interface AiPowerRampParams {
   posture?: AeroPosture;
   isSprinting?: boolean;
   isBonked?: boolean;
+  isCornerExit?: boolean;
 }
 
 /**
@@ -127,6 +128,7 @@ export interface AiPowerRampParams {
  * - Steady pacing / drafting adjustments: smooth ~2–3s ramp (prevents robotic instant lurches)
  * - Attacks / bridges / lead-outs: crisp ~1.2–1.6s neuromuscular surge
  * - Full sprints / standing accelerations: explosive ~1.0–1.4s launch
+ * - Corner exit acceleration: crisp ~0.4s neuromuscular surge to get back up to pack speed
  * - Easing off / coasting / bonking: natural cadence roll-off & freewheel disengagement
  */
 export function stepAiPowerRamp(params: AiPowerRampParams): number {
@@ -162,6 +164,7 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
         params.targetRole === 'bridge' ||
         params.targetRole === 'follow-attack' ||
         target >= cp * 1.25);
+    const isCornerExitSurge = !isSprintSurge && !isAttackSurge && params.isCornerExit === true;
 
     if (isSprintSurge) {
       // Explosive standing sprint / banner launch: ~1.0–1.4s neuromuscular ramp
@@ -171,6 +174,10 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
       // Attack, counter-attack, bridge, or sharp lead-out acceleration: ~1.2–1.6s ramp
       tauSec = 0.48;
       maxRateWps = Math.max(520, cp * 1.65);
+    } else if (isCornerExitSurge) {
+      // Crisp corner exit acceleration: ~0.4s neuromuscular surge to get back up to pack speed
+      tauSec = 0.40;
+      maxRateWps = Math.max(480, cp * 1.45);
     } else {
       // Steady peloton pacing, draft closing, rotating onto front: ~2.0–3.0s smooth ramp
       tauSec = 0.90;
