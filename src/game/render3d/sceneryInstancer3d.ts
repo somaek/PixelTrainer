@@ -49,12 +49,15 @@ import {
   attachFoliageWindShader,
   buildMidgroundTreeSilhouetteGeo,
   buildPairedTreeGeometry,
+  buildStylizedConiferVariantGeometry,
   composeNaturalTreeMatrix,
   computeGeographicTreelineM,
   computeSubalpineTreelineTaper,
+  createOpaqueConiferMaterial,
   getFoliageTextureFamilyForTree,
   isAustraliaRegion,
   isWesternNorthAmerica,
+  sampleConiferFoliageColor,
   sampleTreeFoliageColor,
   type MidgroundTreeSilhouetteStyle,
 } from './treeGeometry3d.ts';
@@ -1471,9 +1474,39 @@ export class SceneryInstancer3D {
     }
     this.sharedMats.set('treeFoliage', this.sharedMats.get('treeFoliage:broadleaf')!);
 
+    // Opaque single-draw-call stylized conifer material (wrap-lit, 50m sway cutoff, vertex scale pop-in fade, zero alpha overdraw)
+    const coniferOpaqueMat = createOpaqueConiferMaterial(
+      this.spectatorTimeUniform,
+      this.heroTreeFadeUniforms,
+      'scenery-conifer-opaque'
+    );
+    this.materials.push(coniferOpaqueMat);
+    this.lambertMaterials.push(coniferOpaqueMat);
+    this.sharedMats.set('treeConiferOpaque', coniferOpaqueMat);
+
+    // 3 distinct stacked scalloped 3D conifer variants batched as 1 opaque mesh each (trunk + foliage combined)
+    const pineSpruceGeo = buildStylizedConiferVariantGeometry(0, 401, false);
+    const pineClassicGeo = buildStylizedConiferVariantGeometry(1, 404, false);
+    const pineFirGeo = buildStylizedConiferVariantGeometry(2, 409, false);
+    const snowSpruceGeo = buildStylizedConiferVariantGeometry(0, 461, true);
+    const snowClassicGeo = buildStylizedConiferVariantGeometry(1, 464, true);
+    const snowFirGeo = buildStylizedConiferVariantGeometry(2, 469, true);
+    this.geometries.push(
+      pineSpruceGeo,
+      pineClassicGeo,
+      pineFirGeo,
+      snowSpruceGeo,
+      snowClassicGeo,
+      snowFirGeo
+    );
+    this.sharedGeoms.set('tree:pine-spruce:foliage', pineSpruceGeo);
+    this.sharedGeoms.set('tree:pine:foliage', pineClassicGeo);
+    this.sharedGeoms.set('tree:pine-fir:foliage', pineFirGeo);
+    this.sharedGeoms.set('tree:snowPine-spruce:foliage', snowSpruceGeo);
+    this.sharedGeoms.set('tree:snowPine:foliage', snowClassicGeo);
+    this.sharedGeoms.set('tree:snowPine-fir:foliage', snowFirGeo);
+
     for (const v of [
-      'pine',
-      'snowPine',
       'deciduous',
       'aspen',
       'cypress',
@@ -3148,20 +3181,34 @@ export class SceneryInstancer3D {
       if (tz < subMinZ[subIdx]) subMinZ[subIdx] = tz;
       if (tz > subMaxZ[subIdx]) subMaxZ[subIdx] = tz;
 
-      tmpColor.copy(whiteColor);
-      pushLocal(`tree:c${subIdx}:${variant}:trunk`, tx, tz);
+      if (variant === 'pine' || variant === 'snowPine') {
+        const coniferRoll = seededRand(seed, salt * 29 + 7);
+        const coniferSlotVariant = isIrrigatedYard
+          ? variant
+          : coniferRoll < 0.36
+            ? `${variant}-spruce`
+            : coniferRoll < 0.72
+              ? variant
+              : `${variant}-fir`;
+        sampleConiferFoliageColor(seed, salt, tmpColor);
+        // Single-draw-call opaque conifer (trunk + scalloped bough tiers merged; bark unshifted via aFoliageMask)
+        pushLocal(`tree:c${subIdx}:${coniferSlotVariant}:foliage`, tx, tz);
+      } else {
+        tmpColor.copy(whiteColor);
+        pushLocal(`tree:c${subIdx}:${variant}:trunk`, tx, tz);
 
-      sampleTreeFoliageColor(
-        biomeId,
-        seed,
-        salt,
-        tmpColor,
-        variant === 'aspen',
-        isWesternMontane,
-        isIrrigatedYard,
-        this.activeIsAustralia && variant === 'eucalyptus'
-      );
-      pushLocal(`tree:c${subIdx}:${variant}:foliage`, tx, tz);
+        sampleTreeFoliageColor(
+          biomeId,
+          seed,
+          salt,
+          tmpColor,
+          variant === 'aspen',
+          isWesternMontane,
+          isIrrigatedYard,
+          this.activeIsAustralia && variant === 'eucalyptus'
+        );
+        pushLocal(`tree:c${subIdx}:${variant}:foliage`, tx, tz);
+      }
 
       // Matching 18-tri far LOD silhouette in the same 250m sub-chunk for distances > TREE_HERO_LOD_DIST_M
       const lodStyle = getLodStyleForTreeVariant(variant);
@@ -4345,6 +4392,9 @@ export class SceneryInstancer3D {
       }
       if (slotKey.endsWith(':trunk')) return this.sharedMats.get('treeTrunk')!;
       if (slotKey.startsWith('tree:') && slotKey.endsWith(':foliage')) {
+        if (slotKey.startsWith('tree:pine') || slotKey.startsWith('tree:snowPine')) {
+          return this.sharedMats.get('treeConiferOpaque')!;
+        }
         const variant = slotKey.slice(5, -8) as TreeVariantId;
         const fam = getFoliageTextureFamilyForTree(variant);
         return this.sharedMats.get(`treeFoliage:${fam}`) ?? this.sharedMats.get('treeFoliage')!;

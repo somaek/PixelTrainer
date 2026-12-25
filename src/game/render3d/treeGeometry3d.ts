@@ -6,6 +6,47 @@
 import * as THREE from 'three';
 import type { SceneryBiomeId } from '../types.ts';
 import type { FoliageTextureFamily } from './foliageTextures3d.ts';
+import type { DistanceFadeUniforms } from './distanceFadeShader.ts';
+
+export type ConiferVariantIndex = 0 | 1 | 2;
+
+/**
+ * Exposed tuning constants for the stylized opaque stacked scalloped 3D conifers:
+ * silhouette tiers, drooping lobe scalloping, conical normal blending, wrap lighting,
+ * alpine foliage palette, distance-gated wind sway, and horizon pop-in scale fade.
+ */
+export const CONIFER_STYLE_TUNING = {
+  /** Number of distinct stylized conifer silhouette variants (tall spruce, classic pine, mountain fir). */
+  variantCount: 3 as const,
+  /** Stacked bough-tier counts per variant (tall slender spruce: 6, classic pine: 5, mountain fir: 4). */
+  tierCounts: [6, 5, 4] as readonly [number, number, number],
+  /** Alternating scalloped lobes per tier rim (7-9 lobes: drooping outer tips + tucked-in notches). */
+  scallopLobes: [7, 8, 9] as readonly [number, number, number],
+  /** Radial indent fraction for tucked-in notches relative to outer drooping branch tips. */
+  scallopDepth: 0.30,
+  /** Downward droop of outer branch tips relative to tier vertical span. */
+  droopAmount: 0.24,
+  /** Vertical overlap fraction of each upper tier over the tier beneath it (35-40%). */
+  tierOverlap: 0.38,
+  /** Blend factor of outward-upward conical normals vs crisp facet normals (70% conical / 30% facet). */
+  conicalNormalBlend: 0.70,
+  /** Wrap diffuse lighting factor: max(0.0, (NdotL + wrap) / (1.0 + wrap)). */
+  wrapLightingFactor: 0.35,
+  /** Cool alpine forest-green / pine-teal shadow irradiance floor so backlit trees never turn black. */
+  coolShadowFloor: [0.075, 0.145, 0.125] as readonly [number, number, number],
+  /** Subtle warm sun-through-needles rim lift strength on sun-facing silhouette edges. */
+  sunRimStrength: 0.18,
+  /** Alpine conifer foliage tint palette applied only to foliage vertices (`aFoliageMask = 1`). */
+  foliagePaletteHexes: ['#23422b', '#25453d', '#2f502c', '#385230'] as readonly string[],
+  /** Per-instance brightness jitter (±10%). */
+  brightnessJitter: 0.10,
+  /** Distance (m) from camera beyond which conifer vertex wind sway smoothly reaches 0.0. */
+  swayCutoffDistM: 50.0,
+  /** Distance (m) from camera where conifer wind sway begins ramping down toward cutoff. */
+  swayFadeStartDistM: 32.0,
+  /** Vertex scale-to-zero pop-in fade span (m) across the final stretch before the draw horizon. */
+  popInFadeSpanM: 45.0,
+} as const;
 
 export type TreeArchetypeId =
   | 'broadleaf'
@@ -1126,69 +1167,451 @@ export function buildUmbrellaPineTreeGeometry(seed = 303): PairedTreeGeometry {
   return { trunkGeo, foliageGeo };
 }
 
+interface StylizedConiferVariantSpec {
+  readonly totalHeight: number;
+  readonly visibleTrunkFrac: number;
+  readonly baseRadius: number;
+  readonly trunkBaseRadius: number;
+  readonly tierCount: number;
+  readonly tierLobes: readonly number[];
+  readonly undersideTiers: number;
+  readonly maxTiltDeg: number;
+  readonly radiusProfilePow: number;
+  readonly irregularJitter: number;
+}
+
+const CONIFER_VARIANT_SPECS: readonly [
+  StylizedConiferVariantSpec,
+  StylizedConiferVariantSpec,
+  StylizedConiferVariantSpec,
+] = [
+  // Variant 0: Tall slender alpine spruce (6 tiers, 149 tris: 25 trunk + 124 foliage)
+  {
+    totalHeight: 9.0,
+    visibleTrunkFrac: 0.175,
+    baseRadius: 1.62,
+    trunkBaseRadius: 0.27,
+    tierCount: CONIFER_STYLE_TUNING.tierCounts[0],
+    tierLobes: [7, 7, 7, 7, 7, 6],
+    undersideTiers: 3,
+    maxTiltDeg: 3.4,
+    radiusProfilePow: 1.12,
+    irregularJitter: 0.09,
+  },
+  // Variant 1: Fuller classic alpine pine (5 tiers, 145 tris: 25 trunk + 120 foliage)
+  {
+    totalHeight: 8.2,
+    visibleTrunkFrac: 0.185,
+    baseRadius: 2.02,
+    trunkBaseRadius: 0.30,
+    tierCount: CONIFER_STYLE_TUNING.tierCounts[1],
+    tierLobes: [8, 8, 7, 7, 7],
+    undersideTiers: 3,
+    maxTiltDeg: 4.0,
+    radiusProfilePow: 1.04,
+    irregularJitter: 0.10,
+  },
+  // Variant 2: Medium irregular mountain fir (4 tiers, 143 tris: 25 trunk + 118 foliage)
+  {
+    totalHeight: 7.4,
+    visibleTrunkFrac: 0.20,
+    baseRadius: 2.18,
+    trunkBaseRadius: 0.31,
+    tierCount: CONIFER_STYLE_TUNING.tierCounts[2],
+    tierLobes: [9, 9, 8, 7],
+    undersideTiers: 3,
+    maxTiltDeg: 4.8,
+    radiusProfilePow: 0.96,
+    irregularJitter: 0.13,
+  },
+];
+
+const GOLDEN_ANGLE_RAD = 2.399963229728653;
+
+function buildStylizedConiferParts(
+  variantIndex: ConiferVariantIndex,
+  seed: number,
+  snowTipped: boolean
+): PairedTreeGeometry {
+  const spec = CONIFER_VARIANT_SPECS[variantIndex];
+  const scallopDepth = CONIFER_STYLE_TUNING.scallopDepth;
+  const droopAmount = CONIFER_STYLE_TUNING.droopAmount;
+  const overlap = CONIFER_STYLE_TUNING.tierOverlap;
+  const conicalBlend = CONIFER_STYLE_TUNING.conicalNormalBlend;
+
+  const crownBottomY = spec.totalHeight * spec.visibleTrunkFrac;
+  const crownSpanY = spec.totalHeight - crownBottomY;
+  const tierH = crownSpanY / (1 + (spec.tierCount - 1) * (1 - overlap));
+
+  // --- 1. Tapered 5-sided trunk with root flare at y=0, -1.4m hillside skirt, and narrow inner crown core ---
+  const trunkSides = 5;
+  const trunkPos: number[] = [];
+  const trunkNorm: number[] = [];
+  const trunkCol: number[] = [];
+  const trunkMask: number[] = [];
+
+  const baseBark = new THREE.Color(0x634530);
+  const visibleTopY = crownBottomY + 0.18;
+  const coreTipY = spec.totalHeight * 0.56;
+
+  // 3 full rings + needle apex inside crown = 25 tris (zero bare thick stick in upper foliage)
+  const rings: Array<{ y: number; r: number; ao: number }> = [
+    { y: -1.4, r: spec.trunkBaseRadius * 1.24, ao: 0.76 }, // Hillside anchor skirt
+    { y: 0.0, r: spec.trunkBaseRadius * 1.15, ao: 1.02 }, // Subtle ground root flare
+    { y: visibleTopY, r: spec.trunkBaseRadius * 0.62, ao: 0.65 }, // Contact AO directly beneath lowest bough tier
+  ];
+
+  const ringPts: Array<Array<[number, number, number]>> = [];
+  for (let ri = 0; ri < rings.length; ri++) {
+    const ring = rings[ri];
+    const pts: Array<[number, number, number]> = [];
+    for (let si = 0; si < trunkSides; si++) {
+      const ang = (si / trunkSides) * Math.PI * 2 + seededRand(seed, 31 + ri * 7 + si) * 0.12;
+      const radJitter = 0.94 + seededRand(seed, 71 + ri * 11 + si) * 0.12;
+      const r = ring.r * radJitter;
+      pts.push([Math.cos(ang) * r, ring.y, Math.sin(ang) * r]);
+    }
+    ringPts.push(pts);
+  }
+  const coreApex: [number, number, number] = [0, coreTipY, 0];
+
+  const pushTrunkTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    aoA: number,
+    aoB: number,
+    aoC: number
+  ): void => {
+    const e1x = b[0] - a[0];
+    const e1y = b[1] - a[1];
+    const e1z = b[2] - a[2];
+    const e2x = c[0] - a[0];
+    const e2y = c[1] - a[1];
+    const e2z = c[2] - a[2];
+    let fx = e1y * e2z - e1z * e2y;
+    let fy = e1z * e2x - e1x * e2z;
+    let fz = e1x * e2y - e1y * e2x;
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    fx /= fl;
+    fy /= fl;
+    fz /= fl;
+
+    const verts: Array<[[number, number, number], number]> = [
+      [a, aoA],
+      [b, aoB],
+      [c, aoC],
+    ];
+    for (let vi = 0; vi < 3; vi++) {
+      const [p, ao] = verts[vi];
+      trunkPos.push(p[0], p[1], p[2]);
+      const rl = Math.hypot(p[0], 0.08, p[2]) || 1;
+      const rx = p[0] / rl;
+      const ry = 0.08 / rl;
+      const rz = p[2] / rl;
+      let nx = fx * 0.35 + rx * 0.65;
+      let ny = fy * 0.35 + ry * 0.65;
+      let nz = fz * 0.35 + rz * 0.65;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      trunkNorm.push(nx / nl, ny / nl, nz / nl);
+      trunkCol.push(baseBark.r * ao, baseBark.g * ao, baseBark.b * ao);
+      trunkMask.push(0.0);
+    }
+  };
+
+  for (let ri = 0; ri < rings.length - 1; ri++) {
+    const lo = ringPts[ri];
+    const hi = ringPts[ri + 1];
+    const aoLo = rings[ri].ao;
+    const aoHi = rings[ri + 1].ao;
+    for (let si = 0; si < trunkSides; si++) {
+      const sn = (si + 1) % trunkSides;
+      // Outward winding: (L0, U0, L1) & (U0, U1, L1)
+      pushTrunkTri(lo[si], hi[si], lo[sn], aoLo, aoHi, aoLo);
+      pushTrunkTri(hi[si], hi[sn], lo[sn], aoHi, aoHi, aoLo);
+    }
+  }
+  const topRing = ringPts[rings.length - 1];
+  const topRingAo = rings[rings.length - 1].ao;
+  for (let si = 0; si < trunkSides; si++) {
+    const sn = (si + 1) % trunkSides;
+    pushTrunkTri(topRing[si], coreApex, topRing[sn], topRingAo, 0.55, topRingAo);
+  }
+
+  const trunkGeo = new THREE.BufferGeometry();
+  trunkGeo.setAttribute('position', new THREE.Float32BufferAttribute(trunkPos, 3));
+  trunkGeo.setAttribute('normal', new THREE.Float32BufferAttribute(trunkNorm, 3));
+  trunkGeo.setAttribute('color', new THREE.Float32BufferAttribute(trunkCol, 3));
+  trunkGeo.setAttribute('aFoliageMask', new THREE.Float32BufferAttribute(trunkMask, 1));
+  trunkGeo.computeBoundingBox();
+  trunkGeo.computeBoundingSphere();
+
+  // --- 2. Stacked overlapping scalloped bough tiers + crisp pointed spire ---
+  const folPos: number[] = [];
+  const folNorm: number[] = [];
+  const folCol: number[] = [];
+  const folMask: number[] = [];
+
+  const baseYaw = seededRand(seed, 101 + variantIndex * 17) * Math.PI * 2;
+
+  const pushFoliageTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    colA: [number, number, number],
+    colB: [number, number, number],
+    colC: [number, number, number],
+    tierMidY: number,
+    isUnderside: boolean
+  ): void => {
+    const e1x = b[0] - a[0];
+    const e1y = b[1] - a[1];
+    const e1z = b[2] - a[2];
+    const e2x = c[0] - a[0];
+    const e2y = c[1] - a[1];
+    const e2z = c[2] - a[2];
+    let fx = e1y * e2z - e1z * e2y;
+    let fy = e1z * e2x - e1x * e2z;
+    let fz = e1x * e2y - e1y * e2x;
+    const fl = Math.hypot(fx, fy, fz) || 1;
+    fx /= fl;
+    fy /= fl;
+    fz /= fl;
+
+    const verts: Array<[[number, number, number], [number, number, number]]> = [
+      [a, colA],
+      [b, colB],
+      [c, colC],
+    ];
+    for (let vi = 0; vi < 3; vi++) {
+      const [p, col] = verts[vi];
+      folPos.push(p[0], p[1], p[2]);
+
+      // Conical outward-and-upward smooth normal blended 70% with crisp geometric facet normal (30%)
+      let cx = p[0];
+      let cy = isUnderside ? -0.38 : (p[1] - tierMidY) * 0.4 + 0.35;
+      let cz = p[2];
+      const cl = Math.hypot(cx, cy, cz);
+      if (cl > 1e-4) {
+        cx /= cl;
+        cy /= cl;
+        cz /= cl;
+      } else {
+        cx = 0;
+        cy = isUnderside ? -1 : 1;
+        cz = 0;
+      }
+
+      let nx = fx * (1 - conicalBlend) + cx * conicalBlend;
+      let ny = fy * (1 - conicalBlend) + cy * conicalBlend;
+      let nz = fz * (1 - conicalBlend) + cz * conicalBlend;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      folNorm.push(nx / nl, ny / nl, nz / nl);
+
+      folCol.push(col[0], col[1], col[2]);
+      folMask.push(1.0);
+    }
+  };
+
+  for (let ti = 0; ti < spec.tierCount; ti++) {
+    const tFrac = spec.tierCount > 1 ? ti / (spec.tierCount - 1) : 1;
+    const isSpire = ti === spec.tierCount - 1;
+    const lobes = spec.tierLobes[ti];
+    const rimCount = lobes * 2;
+
+    const yBase = crownBottomY + ti * tierH * (1 - overlap);
+    // Give the topmost spire tier slightly extra vertical reach for a crisp alpine peak
+    const yTop = isSpire ? spec.totalHeight : yBase + tierH * (1.03 - tFrac * 0.04);
+    const tierSpan = yTop - yBase;
+    const tierMidY = (yBase + yTop) * 0.5;
+
+    // Taper radius cleanly from broad lower skirt up to narrow ruffled spire base
+    const radiusScale = Math.pow(1 - tFrac * 0.74, spec.radiusProfilePow);
+    const outerRadius = spec.baseRadius * radiusScale;
+
+    // Golden-angle stagger + subtle organic tier tilt (±3–5°)
+    const tierYaw = baseYaw + ti * GOLDEN_ANGLE_RAD + (seededRand(seed, 200 + ti * 13) - 0.5) * 0.25;
+    const tiltRad =
+      (seededRand(seed, 250 + ti * 17) - 0.5) * 2 * spec.maxTiltDeg * DEG_TO_RAD * (isSpire ? 0.35 : 1.0);
+    const tiltAz = seededRand(seed, 290 + ti * 19) * Math.PI * 2;
+    const tiltCos = Math.cos(tiltAz);
+    const tiltSin = Math.sin(tiltAz);
+    const sinTilt = Math.sin(tiltRad);
+
+    // Slight horizontal centroid offset on middle tiers for organic non-robotic breakup
+    const offMag = isSpire ? 0.02 : (seededRand(seed, 310 + ti * 23) - 0.5) * 0.14 * (1 - tFrac * 0.5);
+    const offAng = seededRand(seed, 340 + ti * 29) * Math.PI * 2;
+    const offX = Math.cos(offAng) * offMag;
+    const offZ = Math.sin(offAng) * offMag;
+
+    const apex: [number, number, number] = [offX * 0.35, yTop, offZ * 0.35];
+    const innerCollar: [number, number, number] = [offX * 0.2, yBase + tierSpan * 0.20, offZ * 0.2];
+
+    const rimPts: Array<[number, number, number]> = [];
+    const rimTopCols: Array<[number, number, number]> = [];
+    const rimUnderCols: Array<[number, number, number]> = [];
+
+    for (let ri = 0; ri < rimCount; ri++) {
+      const isOuterTip = ri % 2 === 0;
+      const angJitter = (seededRand(seed, 500 + ti * 97 + ri * 7) - 0.5) * (Math.PI / lobes) * 0.18;
+      const ang = tierYaw + (ri / rimCount) * Math.PI * 2 + angJitter;
+      const rJitter = 1.0 + (seededRand(seed, 600 + ti * 89 + ri * 11) - 0.5) * 2 * spec.irregularJitter;
+      const yJitter = (seededRand(seed, 700 + ti * 83 + ri * 13) - 0.5) * tierSpan * 0.11;
+
+      const rBase = isOuterTip
+        ? outerRadius
+        : outerRadius * (1 - scallopDepth * (isSpire ? 0.72 : 1.0));
+      const r = rBase * rJitter;
+
+      const droopDelta = isOuterTip
+        ? -droopAmount * tierSpan * (isSpire ? 0.55 : 1.0)
+        : droopAmount * 0.42 * tierSpan;
+
+      const lx = Math.cos(ang) * r;
+      const lz = Math.sin(ang) * r;
+      const tiltY = (lx * tiltCos + lz * tiltSin) * sinTilt;
+      const y = yBase + droopDelta + tiltY + yJitter;
+
+      rimPts.push([lx + offX, y, lz + offZ]);
+
+      // Baked AO vertex colors:
+      // - Outer branch tips & upper crown lifted (1.05..1.15)
+      // - Tucked-in notches & lower crown softly shaded (0.72..0.90)
+      // - Underside soffits darkened (0.54..0.65)
+      const tipAo = 1.04 + tFrac * 0.10 + (seededRand(seed, 800 + ti * 53 + ri) - 0.5) * 0.03;
+      const notchAo = 0.70 + tFrac * 0.16;
+      const topAo = isOuterTip ? tipAo : notchAo;
+
+      if (snowTipped && isOuterTip && tFrac >= 0.45) {
+        const snowMix = clamp((tFrac - 0.35) * 0.85, 0.15, 0.55);
+        const rCol = topAo * (1.03 * (1 - snowMix) + 1.02 * snowMix);
+        const gCol = topAo * (1.01 * (1 - snowMix) + 1.05 * snowMix);
+        const bCol = topAo * (0.96 * (1 - snowMix) + 1.10 * snowMix);
+        rimTopCols.push([rCol, gCol, bCol]);
+      } else if (isOuterTip) {
+        // Warm sunlit needle-tip lift
+        rimTopCols.push([topAo * 1.03, topAo * 1.01, topAo * 0.96]);
+      } else {
+        // Slightly cooler recessed bough notch
+        rimTopCols.push([topAo * 0.96, topAo * 1.00, topAo * 1.04]);
+      }
+
+      const underAo = 0.55 + tFrac * 0.09 + (isOuterTip ? 0.04 : -0.02);
+      rimUnderCols.push([underAo * 0.93, underAo * 1.00, underAo * 1.07]);
+    }
+
+    const apexAo = isSpire ? 1.14 : 0.78 + tFrac * 0.16;
+    const apexCol: [number, number, number] =
+      snowTipped && tFrac >= 0.5
+        ? [apexAo * 1.00, apexAo * 1.03, apexAo * 1.07]
+        : isSpire
+          ? [apexAo * 1.03, apexAo * 1.01, apexAo * 0.96]
+          : [apexAo * 0.97, apexAo * 1.00, apexAo * 1.03];
+
+    const collarAo = 0.54 + tFrac * 0.06;
+    const collarCol: [number, number, number] = [collarAo * 0.92, collarAo * 1.00, collarAo * 1.08];
+
+    const hasUnderside = ti < spec.undersideTiers && !isSpire;
+    for (let ri = 0; ri < rimCount; ri++) {
+      const rn = (ri + 1) % rimCount;
+      // Top umbrella cone face (outward & upward winding: P0, Apex, P1)
+      pushFoliageTri(
+        rimPts[ri],
+        apex,
+        rimPts[rn],
+        rimTopCols[ri],
+        apexCol,
+        rimTopCols[rn],
+        tierMidY,
+        false
+      );
+      // Watertight dark-AO underside soffit (downward winding: P0, P1, InnerCollar)
+      if (hasUnderside) {
+        pushFoliageTri(
+          rimPts[ri],
+          rimPts[rn],
+          innerCollar,
+          rimUnderCols[ri],
+          rimUnderCols[rn],
+          collarCol,
+          tierMidY,
+          true
+        );
+      }
+    }
+  }
+
+  const foliageGeo = new THREE.BufferGeometry();
+  foliageGeo.setAttribute('position', new THREE.Float32BufferAttribute(folPos, 3));
+  foliageGeo.setAttribute('normal', new THREE.Float32BufferAttribute(folNorm, 3));
+  foliageGeo.setAttribute('color', new THREE.Float32BufferAttribute(folCol, 3));
+  foliageGeo.setAttribute('aFoliageMask', new THREE.Float32BufferAttribute(folMask, 1));
+  foliageGeo.computeBoundingBox();
+  foliageGeo.computeBoundingSphere();
+
+  return { trunkGeo, foliageGeo };
+}
+
+/**
+ * Builds a single merged, non-indexed opaque BufferGeometry for 1-draw-call instancing
+ * of a stylized alpine conifer variant (0 = tall slender spruce, 1 = classic full pine,
+ * 2 = medium irregular mountain fir). Batches trunk (`aFoliageMask = 0`) + stacked
+ * scalloped bough tiers (`aFoliageMask = 1`) together with baked AO and conical normals.
+ */
+export function buildStylizedConiferVariantGeometry(
+  variantIndex: ConiferVariantIndex,
+  seed = 404 + variantIndex * 97,
+  snowTipped = false
+): THREE.BufferGeometry {
+  const { trunkGeo, foliageGeo } = buildStylizedConiferParts(variantIndex, seed, snowTipped);
+
+  const tPos = trunkGeo.getAttribute('position') as THREE.BufferAttribute;
+  const fPos = foliageGeo.getAttribute('position') as THREE.BufferAttribute;
+  const tNorm = trunkGeo.getAttribute('normal') as THREE.BufferAttribute;
+  const fNorm = foliageGeo.getAttribute('normal') as THREE.BufferAttribute;
+  const tCol = trunkGeo.getAttribute('color') as THREE.BufferAttribute;
+  const fCol = foliageGeo.getAttribute('color') as THREE.BufferAttribute;
+  const tMask = trunkGeo.getAttribute('aFoliageMask') as THREE.BufferAttribute;
+  const fMask = foliageGeo.getAttribute('aFoliageMask') as THREE.BufferAttribute;
+
+  const totalVerts = tPos.count + fPos.count;
+  const posArr = new Float32Array(totalVerts * 3);
+  const normArr = new Float32Array(totalVerts * 3);
+  const colArr = new Float32Array(totalVerts * 3);
+  const maskArr = new Float32Array(totalVerts);
+
+  posArr.set(tPos.array as Float32Array, 0);
+  posArr.set(fPos.array as Float32Array, tPos.count * 3);
+  normArr.set(tNorm.array as Float32Array, 0);
+  normArr.set(fNorm.array as Float32Array, tNorm.count * 3);
+  colArr.set(tCol.array as Float32Array, 0);
+  colArr.set(fCol.array as Float32Array, tCol.count * 3);
+  maskArr.set(tMask.array as Float32Array, 0);
+  maskArr.set(fMask.array as Float32Array, tMask.count);
+
+  trunkGeo.dispose();
+  foliageGeo.dispose();
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  merged.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+  merged.setAttribute('aFoliageMask', new THREE.BufferAttribute(maskArr, 1));
+  merged.computeBoundingBox();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
 /**
  * 4. Conifer (Alpine / Nordic Spruce & Pine):
- * Tapered trunk supporting layered horizontal/drooping feathered pine-bough clusters
- * tapering organically to a soft spruce apex.
+ * Tapered root-flared trunk supporting stacked, overlapping scalloped drooping
+ * 3D bough tiers capped by a crisp alpine spire (paired split view for legacy callers/tests).
  */
 export function buildConiferTreeGeometry(
   seed = 404,
   snowTipped = false
 ): PairedTreeGeometry {
-  const trunkGeo = buildOrganicTrunk(
-    4.8,
-    0.32,
-    0.12,
-    0.12,
-    -0.08,
-    [
-      {
-        startFrac: 0.35,
-        length: 1.15,
-        radiusBottom: 0.12,
-        radiusTop: 0.05,
-        yawRad: 0.6,
-        tiltRad: 1.18,
-      },
-      {
-        startFrac: 0.52,
-        length: 0.95,
-        radiusBottom: 0.10,
-        radiusTop: 0.04,
-        yawRad: 2.8,
-        tiltRad: 1.12,
-      },
-      {
-        startFrac: 0.68,
-        length: 0.78,
-        radiusBottom: 0.09,
-        radiusTop: 0.04,
-        yawRad: 4.9,
-        tiltRad: 1.05,
-      },
-    ],
-    0x4d3625,
-    0x694b35
-  );
-
-  const clusters: LeafClusterCardSpec[] = [
-    // Lower broad bough skirt (y = 2.1..2.6m) — 9 trimmed clusters = 36 alpha-test tris
-    { x: 1.16, y: 2.28, z: 0.42, radiusXZ: 1.64, radiusY: 1.08, tiltBias: 0.42 },
-    { x: -1.04, y: 2.22, z: 0.72, radiusXZ: 1.62, radiusY: 1.06, tiltBias: 0.42 },
-    { x: -0.12, y: 2.34, z: -1.18, radiusXZ: 1.60, radiusY: 1.06, tiltBias: 0.42 },
-    // Mid-lower boughs (y = 3.5..3.8m)
-    { x: -0.96, y: 3.52, z: -0.44, radiusXZ: 1.48, radiusY: 1.04, tiltBias: 0.40 },
-    { x: 0.92, y: 3.60, z: 0.48, radiusXZ: 1.46, radiusY: 1.04, tiltBias: 0.40 },
-    // Mid-upper whorls (y = 4.9..5.6m)
-    { x: 0.42, y: 4.92, z: -0.52, radiusXZ: 1.38, radiusY: 1.02, tiltBias: 0.36 },
-    { x: -0.34, y: 5.45, z: 0.36, radiusXZ: 1.36, radiusY: 1.02, tiltBias: 0.34 },
-    // Upper tapered leader & spire (y = 6.5..7.9m)
-    { x: -0.14, y: 6.55, z: -0.10, radiusXZ: 1.08, radiusY: 1.02, tiltBias: 0.26 },
-    { x: 0.06, y: 7.82, z: 0.04, radiusXZ: 0.66, radiusY: 0.92, tiltBias: 0.16 },
-  ];
-
-  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, snowTipped);
-  return { trunkGeo, foliageGeo };
+  return buildStylizedConiferParts(1, seed, snowTipped);
 }
 
 /**
@@ -2184,4 +2607,170 @@ export function attachDistanceDitherShader(
       );
   };
   material.customProgramCacheKey = () => `${cacheKey}-bayer4`;
+}
+
+// Pre-parsed alpine conifer palette colors for zero-GC per-instance tinting
+const CONIFER_PALETTE_COLORS: readonly THREE.Color[] =
+  CONIFER_STYLE_TUNING.foliagePaletteHexes.map((hex) => new THREE.Color(hex));
+
+/**
+ * Deterministically samples a deep alpine conifer foliage color from
+ * `CONIFER_STYLE_TUNING.foliagePaletteHexes` with ±10% brightness jitter
+ * into `outColor` (zero heap allocations). Bark vertices remain unaffected
+ * because the conifer shader masks instance color by `aFoliageMask`.
+ */
+export function sampleConiferFoliageColor(
+  seed: number,
+  salt: number,
+  outColor: THREE.Color
+): THREE.Color {
+  const idx =
+    Math.floor(seededRand(seed, salt * 17 + 5) * CONIFER_PALETTE_COLORS.length) %
+    CONIFER_PALETTE_COLORS.length;
+  outColor.copy(CONIFER_PALETTE_COLORS[idx]);
+
+  const jitter = CONIFER_STYLE_TUNING.brightnessJitter;
+  const brightMul = 1.0 + (seededRand(seed, salt * 17 + 9) * 2.0 - 1.0) * jitter;
+  outColor.r = clamp(outColor.r * brightMul, 0.01, 1.0);
+  outColor.g = clamp(outColor.g * brightMul, 0.01, 1.0);
+  outColor.b = clamp(outColor.b * brightMul, 0.01, 1.0);
+  return outColor;
+}
+
+/**
+ * Creates a single opaque `MeshLambertMaterial` (`transparent: false`, `alphaTest: 0`,
+ * `depthWrite: true`, `side: THREE.FrontSide`) for stylized 1-draw-call conifers:
+ * - Masks `instanceColor` strictly to foliage vertices (`aFoliageMask = 1.0`), leaving bark untouched.
+ * - Distance-gated vertex wind sway ONLY on upper/outer foliage, smoothly fading to 0.0 beyond 50m.
+ * - Smooth vertex scale-to-zero horizon pop-in fade across the last 45m before `uFadeEnd` (no discard/overdraw).
+ * - Wrap diffuse lighting (`wrapFactor = 0.35`), cool forest-green/pine-teal ambient shadow floor,
+ *   and subtle warm sun-through-needles silhouette rim highlight.
+ */
+export function createOpaqueConiferMaterial(
+  timeUniform: { value: number },
+  fadeUniforms: DistanceFadeUniforms,
+  cacheKey = 'stylized-conifer-opaque-v1'
+): THREE.MeshLambertMaterial {
+  const material = new THREE.MeshLambertMaterial({
+    color: 0xffffff,
+    transparent: false,
+    alphaTest: 0,
+    depthWrite: true,
+    side: THREE.FrontSide,
+    vertexColors: true,
+    flatShading: false,
+    fog: true,
+  });
+
+  const shadowFloorVec = new THREE.Vector3(
+    CONIFER_STYLE_TUNING.coolShadowFloor[0],
+    CONIFER_STYLE_TUNING.coolShadowFloor[1],
+    CONIFER_STYLE_TUNING.coolShadowFloor[2]
+  );
+
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = timeUniform;
+    shader.uniforms.uConiferFadeEnd = fadeUniforms.uFadeEnd;
+    shader.uniforms.uConiferJitterM = fadeUniforms.uJitterM;
+    shader.uniforms.uConiferPopInSpan = { value: CONIFER_STYLE_TUNING.popInFadeSpanM };
+    shader.uniforms.uConiferSwayFadeStart = { value: CONIFER_STYLE_TUNING.swayFadeStartDistM };
+    shader.uniforms.uConiferSwayCutoff = { value: CONIFER_STYLE_TUNING.swayCutoffDistM };
+    shader.uniforms.uConiferWrap = { value: CONIFER_STYLE_TUNING.wrapLightingFactor };
+    shader.uniforms.uConiferSunRim = { value: CONIFER_STYLE_TUNING.sunRimStrength };
+    shader.uniforms.uConiferShadowFloor = { value: shadowFloorVec };
+
+    shader.vertexShader =
+      `attribute float aFoliageMask;\n` +
+      `varying float vFoliageMask;\n` +
+      `uniform float uTime;\n` +
+      `uniform float uConiferFadeEnd;\n` +
+      `uniform float uConiferJitterM;\n` +
+      `uniform float uConiferPopInSpan;\n` +
+      `uniform float uConiferSwayFadeStart;\n` +
+      `uniform float uConiferSwayCutoff;\n` +
+      shader.vertexShader
+        .replace(
+          '#include <color_vertex>',
+          `#if defined( USE_COLOR ) || defined( USE_COLOR_ALPHA ) || defined( USE_INSTANCING_COLOR ) || defined( USE_BATCHING_COLOR )
+            vColor = vec4( 1.0 );
+          #endif
+          #ifdef USE_COLOR_ALPHA
+            vColor *= color;
+          #elif defined( USE_COLOR )
+            vColor.rgb *= color;
+          #endif
+          #ifdef USE_INSTANCING_COLOR
+            vColor.rgb = mix( vColor.rgb, vColor.rgb * instanceColor.rgb, aFoliageMask );
+          #endif
+          #ifdef USE_BATCHING_COLOR
+            vColor *= getBatchingColor( getIndirectIndex( gl_DrawID ) );
+          #endif
+          vFoliageMask = aFoliageMask;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          vec4 _cfOriginLocal = vec4( 0.0, 0.0, 0.0, 1.0 );
+          #ifdef USE_INSTANCING
+            _cfOriginLocal = instanceMatrix * _cfOriginLocal;
+          #endif
+          vec3 _cfOriginWorld = ( modelMatrix * _cfOriginLocal ).xyz;
+          float _cfHash = fract( sin( dot( _cfOriginWorld.xz, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
+          float _cfJitter = ( _cfHash * 2.0 - 1.0 ) * uConiferJitterM;
+          float _cfCamDist = length( _cfOriginWorld - cameraPosition );
+          float _cfFadeEnd = max( 40.0, uConiferFadeEnd + _cfJitter );
+          float _cfFadeStart = max( 0.0, _cfFadeEnd - uConiferPopInSpan );
+          float _cfInstScale = 1.0 - smoothstep( _cfFadeStart, _cfFadeEnd, _cfCamDist );
+          if ( _cfInstScale <= 0.002 ) {
+            transformed = vec3( 0.0 );
+          } else {
+            float _cfSwayDistFade = 1.0 - smoothstep( uConiferSwayFadeStart, uConiferSwayCutoff, _cfCamDist );
+            if ( aFoliageMask > 0.5 && _cfSwayDistFade > 0.001 ) {
+              float _cfCrownFlex = clamp( ( position.y - 1.40 ) * 0.16, 0.0, 1.0 );
+              float _cfRadialFlex = clamp( length( position.xz ) * 0.42 + 0.35, 0.35, 1.25 );
+              float _cfFlex = _cfCrownFlex * _cfRadialFlex * _cfSwayDistFade * aFoliageMask;
+              float _cfPhase = uTime * 1.42 + _cfOriginWorld.x * 0.19 + _cfOriginWorld.z * 0.15;
+              float _cfGustX = sin( _cfPhase ) * 0.085 + cos( _cfPhase * 0.67 + position.y * 0.45 ) * 0.038;
+              float _cfGustZ = sin( _cfPhase * 0.83 + position.z * 0.65 ) * 0.068;
+              transformed.x += _cfGustX * _cfFlex;
+              transformed.z += _cfGustZ * _cfFlex;
+            }
+            transformed *= _cfInstScale;
+          }`
+        );
+
+    shader.fragmentShader =
+      `varying float vFoliageMask;\n` +
+      `uniform float uConiferWrap;\n` +
+      `uniform float uConiferSunRim;\n` +
+      `uniform vec3 uConiferShadowFloor;\n` +
+      shader.fragmentShader.replace(
+        '#include <lights_lambert_pars_fragment>',
+        `varying vec3 vViewPosition;
+        struct LambertMaterial {
+          vec3 diffuseColor;
+          float specularStrength;
+        };
+        void RE_Direct_Lambert( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
+          float rawDotNL = dot( geometryNormal, directLight.direction );
+          float wrapDotNL = max( 0.0, ( rawDotNL + uConiferWrap ) / ( 1.0 + uConiferWrap ) );
+          vec3 irradiance = wrapDotNL * directLight.color;
+          reflectedLight.directDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );
+          float rimFresnel = pow( 1.0 - saturate( dot( geometryNormal, geometryViewDir ) ), 2.25 );
+          float sunRimGate = saturate( rawDotNL * 0.55 + 0.45 ) * rimFresnel * vFoliageMask;
+          vec3 warmNeedleRim = vec3( 1.12, 1.04, 0.76 );
+          reflectedLight.directDiffuse += ( sunRimGate * uConiferSunRim ) * directLight.color * warmNeedleRim * BRDF_Lambert( material.diffuseColor );
+        }
+        void RE_IndirectDiffuse_Lambert( const in vec3 irradiance, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
+          vec3 coolAlpineFloor = uConiferShadowFloor * PI * mix( 0.50, 1.0, vFoliageMask );
+          vec3 liftedIrradiance = max( irradiance, coolAlpineFloor ) + coolAlpineFloor * ( 0.35 * vFoliageMask );
+          reflectedLight.indirectDiffuse += liftedIrradiance * BRDF_Lambert( material.diffuseColor );
+        }
+        #define RE_Direct RE_Direct_Lambert
+        #define RE_IndirectDiffuse RE_IndirectDiffuse_Lambert`
+      );
+  };
+
+  material.customProgramCacheKey = () => cacheKey;
+  return material;
 }

@@ -60,12 +60,15 @@ import {
   buildMidgroundOutcropScrubGeo,
   buildMidgroundTreeSilhouetteGeo,
   buildPairedTreeGeometry,
+  buildStylizedConiferVariantGeometry,
   composeNaturalTreeMatrix,
   computeGeographicTreelineM,
   computeSubalpineTreelineTaper,
+  createOpaqueConiferMaterial,
   getFoliageTextureFamilyForTree,
   isAustraliaRegion,
   isWesternNorthAmerica,
+  sampleConiferFoliageColor,
   sampleTreeFoliageColor,
   type MidgroundTreeSilhouetteStyle,
 } from './treeGeometry3d.ts';
@@ -190,6 +193,7 @@ const MIDGROUND_TREE_PER_SLICE = 40; // Single-draw-call 18-tri midground forest
 const OUTCROP_PER_SLICE = 22; // Multi-slab layered rock outcrops for dry/semi-arid/cut-bank/tundra slopes
 const DESERT_SCRUB_PER_SLICE = 42; // Splayed desert scrub / creosote / sagebrush / yucca clusters (-28m..+165m)
 const MIDGROUND_OUTCROP_PER_SLICE = 40; // Single-draw-call midground rock-outcrop + scrub silhouette carpet
+const CONIFER_VAR_PER_SLICE = 8; // Additional stylized conifer silhouette variants (tall spruce & mountain fir)
 
 const LAYER_GRASS = 0;
 const LAYER_FLOWER = 1;
@@ -207,7 +211,9 @@ const LAYER_MIDGROUND_TREE = 12;
 const LAYER_OUTCROP = 13;
 const LAYER_DESERT_SCRUB = 14;
 const LAYER_MIDGROUND_OUTCROP = 15;
-const LAYER_COUNT = 16;
+const LAYER_CONIFER_SPRUCE = 16;
+const LAYER_CONIFER_FIR = 17;
+const LAYER_COUNT = 18;
 
 const TIER_GRASS = 0;
 const TIER_NEAR = 1;
@@ -230,6 +236,8 @@ const LAYER_TIER: readonly number[] = [
   TIER_FAR, // 13: multi-slab layered rock outcrops
   TIER_NEAR, // 14: splayed desert scrub (-28m..+165m)
   TIER_FAR, // 15: midground rock-outcrop + scrub silhouette carpet
+  TIER_NEAR, // 16: opaque stylized tall spruce conifer variant (1 draw call, trunk+foliage merged)
+  TIER_NEAR, // 17: opaque stylized mountain fir conifer variant (1 draw call, trunk+foliage merged)
 ];
 
 const PER_SLICE_CAPS: readonly number[] = [
@@ -249,6 +257,8 @@ const PER_SLICE_CAPS: readonly number[] = [
   OUTCROP_PER_SLICE,
   DESERT_SCRUB_PER_SLICE,
   MIDGROUND_OUTCROP_PER_SLICE,
+  CONIFER_VAR_PER_SLICE,
+  CONIFER_VAR_PER_SLICE,
 ];
 
 const ZERO_MATRIX = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -1094,12 +1104,17 @@ export class RoadsideClutter3D {
   private readonly treeDitherUniforms = createDistanceFadeUniforms(210, 295, 28, 0.55);
   private treePrimaryMat: THREE.MeshLambertMaterial | null = null;
   private treeSecondaryMat: THREE.MeshLambertMaterial | null = null;
+  private coniferOpaqueMat: THREE.MeshLambertMaterial | null = null;
   private midgroundTreeMat: THREE.MeshLambertMaterial | null = null;
   private treeTrunkMat: THREE.MeshLambertMaterial | null = null;
   private treePrimaryGeom: THREE.BufferGeometry | null = null;
   private treeSecondaryGeom: THREE.BufferGeometry | null = null;
   private treePrimaryTrunkGeom: THREE.BufferGeometry | null = null;
   private treeSecondaryTrunkGeom: THREE.BufferGeometry | null = null;
+  private coniferSpruceGeom: THREE.BufferGeometry | null = null;
+  private coniferFirGeom: THREE.BufferGeometry | null = null;
+  private treeAIsConifer = false;
+  private treeBIsConifer = false;
   private midgroundTreeGeom: THREE.BufferGeometry | null = null;
   private outcropGeom: THREE.BufferGeometry | null = null;
   private desertScrubGeom: THREE.BufferGeometry | null = null;
@@ -1416,17 +1431,29 @@ export class RoadsideClutter3D {
     this.treeTrunkMat = treeTrunkMat;
     this.materials.push(treeTrunkMat);
 
+    const coniferOpaqueMat = createOpaqueConiferMaterial(
+      this.foliageTimeUniform,
+      this.treeDitherUniforms,
+      'clutter-conifer-opaque'
+    );
+    this.coniferOpaqueMat = coniferOpaqueMat;
+    this.materials.push(coniferOpaqueMat);
+
     const pairA = buildPairedTreeGeometry('deciduous');
     const pairB = buildPairedTreeGeometry('pine');
     this.treePrimaryGeom = pairA.foliageGeo;
     this.treeSecondaryGeom = pairB.foliageGeo;
     this.treePrimaryTrunkGeom = pairA.trunkGeo;
     this.treeSecondaryTrunkGeom = pairB.trunkGeo;
+    this.coniferSpruceGeom = buildStylizedConiferVariantGeometry(0, 401, false);
+    this.coniferFirGeom = buildStylizedConiferVariantGeometry(2, 409, false);
 
     makeRingMesh('clutter-trees-a', LAYER_TREE_A, this.treePrimaryGeom, treePrimaryMat);
     makeRingMesh('clutter-trees-b', LAYER_TREE_B, this.treeSecondaryGeom, treeSecondaryMat);
     makeRingMesh('clutter-trees-a-trunk', LAYER_TREE_A_TRUNK, this.treePrimaryTrunkGeom, treeTrunkMat);
     makeRingMesh('clutter-trees-b-trunk', LAYER_TREE_B_TRUNK, this.treeSecondaryTrunkGeom, treeTrunkMat);
+    makeRingMesh('clutter-conifer-spruce', LAYER_CONIFER_SPRUCE, this.coniferSpruceGeom, coniferOpaqueMat);
+    makeRingMesh('clutter-conifer-fir', LAYER_CONIFER_FIR, this.coniferFirGeom, coniferOpaqueMat);
 
     // 6B. Single-draw-call Biome-Aware Midground Forest Silhouette Carpet (dithered smoothly into fog)
     const midgroundTreeMat = new THREE.MeshLambertMaterial({
@@ -1571,8 +1598,14 @@ export class RoadsideClutter3D {
           ? 'snowPine'
           : nextSpec.treeSecondary;
 
-    const pairA = buildPairedTreeGeometry(treeA);
-    const pairB = buildPairedTreeGeometry(treeB);
+    const treeAIsConifer = treeA === 'pine' || treeA === 'snowPine';
+    const treeBIsConifer = treeB === 'pine' || treeB === 'snowPine';
+    this.treeAIsConifer = treeAIsConifer;
+    this.treeBIsConifer = treeBIsConifer;
+    const coniferSnow = treeA === 'snowPine' || treeB === 'snowPine';
+
+    const pairA = treeAIsConifer ? null : buildPairedTreeGeometry(treeA);
+    const pairB = treeBIsConifer ? null : buildPairedTreeGeometry(treeB);
     const effectiveRailKind: RailArchetype =
       this.isWesternMontane || biomeId === 'alpine' ? 'metal' : nextSpec.railKind;
     const effectiveFenceKind: FenceArchetype = this.isAustralia ? 'postFence' : nextSpec.fenceKind;
@@ -1591,13 +1624,23 @@ export class RoadsideClutter3D {
           ? 'mediterranean'
           : 'broadleaf';
 
-    if (this.treePrimaryMat) {
-      this.treePrimaryMat.map = this.foliageAtlases.get(getFoliageTextureFamilyForTree(treeA))!;
-      this.treePrimaryMat.needsUpdate = true;
+    if (this.treePrimaryMat && this.coniferOpaqueMat) {
+      if (treeAIsConifer) {
+        this.layerMeshes[LAYER_TREE_A].material = this.coniferOpaqueMat;
+      } else {
+        this.treePrimaryMat.map = this.foliageAtlases.get(getFoliageTextureFamilyForTree(treeA))!;
+        this.treePrimaryMat.needsUpdate = true;
+        this.layerMeshes[LAYER_TREE_A].material = this.treePrimaryMat;
+      }
     }
-    if (this.treeSecondaryMat) {
-      this.treeSecondaryMat.map = this.foliageAtlases.get(getFoliageTextureFamilyForTree(treeB))!;
-      this.treeSecondaryMat.needsUpdate = true;
+    if (this.treeSecondaryMat && this.coniferOpaqueMat) {
+      if (treeBIsConifer) {
+        this.layerMeshes[LAYER_TREE_B].material = this.coniferOpaqueMat;
+      } else {
+        this.treeSecondaryMat.map = this.foliageAtlases.get(getFoliageTextureFamilyForTree(treeB))!;
+        this.treeSecondaryMat.needsUpdate = true;
+        this.layerMeshes[LAYER_TREE_B].material = this.treeSecondaryMat;
+      }
     }
     if (this.midgroundTreeMat) {
       this.midgroundTreeMat.map = this.foliageAtlases.get(midAtlasFamily)!;
@@ -1611,10 +1654,38 @@ export class RoadsideClutter3D {
       'postMeshGeom'
     );
     this.swapLayerGeometry(LAYER_FENCE, createFenceOrWallGeometry(effectiveFenceKind), 'fenceMeshGeom');
-    this.swapLayerGeometry(LAYER_TREE_A, pairA.foliageGeo, 'treePrimaryGeom');
-    this.swapLayerGeometry(LAYER_TREE_B, pairB.foliageGeo, 'treeSecondaryGeom');
-    this.swapLayerGeometry(LAYER_TREE_A_TRUNK, pairA.trunkGeo, 'treePrimaryTrunkGeom');
-    this.swapLayerGeometry(LAYER_TREE_B_TRUNK, pairB.trunkGeo, 'treeSecondaryTrunkGeom');
+    if (treeAIsConifer) {
+      this.swapLayerGeometry(
+        LAYER_TREE_A,
+        buildStylizedConiferVariantGeometry(1, treeA === 'snowPine' ? 464 : 404, treeA === 'snowPine'),
+        'treePrimaryGeom'
+      );
+    } else if (pairA) {
+      this.swapLayerGeometry(LAYER_TREE_A, pairA.foliageGeo, 'treePrimaryGeom');
+      this.swapLayerGeometry(LAYER_TREE_A_TRUNK, pairA.trunkGeo, 'treePrimaryTrunkGeom');
+    }
+    if (treeBIsConifer) {
+      this.swapLayerGeometry(
+        LAYER_TREE_B,
+        buildStylizedConiferVariantGeometry(0, treeB === 'snowPine' ? 461 : 401, treeB === 'snowPine'),
+        'treeSecondaryGeom'
+      );
+    } else if (pairB) {
+      this.swapLayerGeometry(LAYER_TREE_B, pairB.foliageGeo, 'treeSecondaryGeom');
+      this.swapLayerGeometry(LAYER_TREE_B_TRUNK, pairB.trunkGeo, 'treeSecondaryTrunkGeom');
+    }
+    if (treeAIsConifer || treeBIsConifer) {
+      this.swapLayerGeometry(
+        LAYER_CONIFER_SPRUCE,
+        buildStylizedConiferVariantGeometry(0, coniferSnow ? 461 : 401, coniferSnow),
+        'coniferSpruceGeom'
+      );
+      this.swapLayerGeometry(
+        LAYER_CONIFER_FIR,
+        buildStylizedConiferVariantGeometry(2, coniferSnow ? 469 : 409, coniferSnow),
+        'coniferFirGeom'
+      );
+    }
     this.swapLayerGeometry(
       LAYER_MIDGROUND_TREE,
       buildMidgroundTreeSilhouetteGeo(707, midStyle),
@@ -1723,6 +1794,8 @@ export class RoadsideClutter3D {
       | 'treeSecondaryGeom'
       | 'treePrimaryTrunkGeom'
       | 'treeSecondaryTrunkGeom'
+      | 'coniferSpruceGeom'
+      | 'coniferFirGeom'
       | 'midgroundTreeGeom'
       | 'desertScrubGeom'
   ): void {
@@ -2304,7 +2377,9 @@ export class RoadsideClutter3D {
       bushes += bCount + dsCount;
       trees +=
         this.nearSlotActiveCounts[off + LAYER_TREE_A] +
-        this.nearSlotActiveCounts[off + LAYER_TREE_B];
+        this.nearSlotActiveCounts[off + LAYER_TREE_B] +
+        this.nearSlotActiveCounts[off + LAYER_CONIFER_SPRUCE] +
+        this.nearSlotActiveCounts[off + LAYER_CONIFER_FIR];
     }
 
     for (let slot = 0; slot < SLICE_RING_COUNT; slot++) {
@@ -2386,6 +2461,10 @@ export class RoadsideClutter3D {
     this.treePrimaryTrunkGeom = null;
     this.treeSecondaryTrunkGeom?.dispose();
     this.treeSecondaryTrunkGeom = null;
+    this.coniferSpruceGeom?.dispose();
+    this.coniferSpruceGeom = null;
+    this.coniferFirGeom?.dispose();
+    this.coniferFirGeom = null;
     this.desertScrubGeom?.dispose();
     this.desertScrubGeom = null;
     this.midgroundTreeGeom?.dispose();
@@ -2409,6 +2488,7 @@ export class RoadsideClutter3D {
     this.materials.length = 0;
     this.treePrimaryMat = null;
     this.treeSecondaryMat = null;
+    this.coniferOpaqueMat = null;
     this.midgroundTreeMat = null;
     this.treeTrunkMat = null;
 
@@ -3673,6 +3753,30 @@ export class RoadsideClutter3D {
         ageMultiplier: number,
         isIrrigatedYard = false
       ): boolean => {
+        const isConiferInstance = (!useSecondary && this.treeAIsConifer) || (useSecondary && this.treeBIsConifer);
+        if (isConiferInstance) {
+          const baseLayer = useSecondary ? LAYER_TREE_B : LAYER_TREE_A;
+          const variantRoll = seededRand(seed, tSalt * 19 + 11);
+          let targetLayer =
+            variantRoll < 0.36
+              ? LAYER_CONIFER_SPRUCE
+              : variantRoll < 0.72
+                ? baseLayer
+                : LAYER_CONIFER_FIR;
+          if (this.sliceWriteCursors[targetLayer] >= PER_SLICE_CAPS[targetLayer]) {
+            if (this.sliceWriteCursors[baseLayer] < PER_SLICE_CAPS[baseLayer]) {
+              targetLayer = baseLayer;
+            } else {
+              return false;
+            }
+          }
+          composeNaturalTreeMatrix(wx, gy, wz, seed, tSalt, this.tmpMat, ageMultiplier);
+          sampleConiferFoliageColor(seed, tSalt, this.tmpColor);
+          // Single opaque draw call per conifer variant (no separate trunk push!)
+          this.pushSliceInstanceColor(targetLayer, nearSlot, this.tmpMat, this.tmpColor);
+          return true;
+        }
+
         const foliageLayer = useSecondary ? LAYER_TREE_B : LAYER_TREE_A;
         const trunkLayer = useSecondary ? LAYER_TREE_B_TRUNK : LAYER_TREE_A_TRUNK;
         if (this.sliceWriteCursors[foliageLayer] >= PER_SLICE_CAPS[foliageLayer]) return false;

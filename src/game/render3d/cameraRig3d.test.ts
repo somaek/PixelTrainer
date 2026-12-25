@@ -598,3 +598,193 @@ test('Mode switches and look-back cleanly reset FOV and roll, and projection upd
   assert.ok(Math.abs(new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion).y) < 1e-4);
 });
 
+function makeHairpinCourse(radiusM: number, turnSign: 1 | -1 = 1): CourseRoute {
+  // Build a straight entry (150m), a 180° circular hairpin of radius `radiusM`, and a straight exit (150m)
+  const originLat = 45.08;
+  const originLon = 6.06;
+  const metersPerDegLat = 111194.92664455873;
+  const cosLat = Math.cos((originLat * Math.PI) / 180);
+
+  const pts: Array<{ lat: number; lon: number; ele: number; cumulativeDistanceMeters: number }> = [];
+  const pushXZ = (x: number, z: number, cumDist: number) => {
+    const lat = originLat - z / metersPerDegLat;
+    const lon = originLon + x / (metersPerDegLat * cosLat);
+    pts.push({ lat, lon, ele: 1200 + cumDist * 0.04, cumulativeDistanceMeters: cumDist });
+  };
+
+  let dist = 0;
+  // Entry straight heading -Z (North)
+  const straightLen = 150;
+  const stepM = 2.0;
+  for (let s = 0; s <= straightLen; s += stepM) {
+    pushXZ(0, -s, dist);
+    dist += stepM;
+  }
+  dist = straightLen;
+
+  // 180° hairpin arc of radius radiusM:
+  // Right turn (turnSign = +1): center at (+radiusM, -straightLen), sweeps from angle π -> 0 in (x, -z)
+  // Left turn (turnSign = -1): center at (-radiusM, -straightLen)
+  const arcLen = Math.PI * radiusM;
+  const arcSteps = Math.max(24, Math.round(arcLen / 1.5));
+  for (let i = 1; i <= arcSteps; i++) {
+    const theta = (i / arcSteps) * Math.PI;
+    const x = turnSign * radiusM * (1 - Math.cos(theta));
+    const z = -straightLen - radiusM * Math.sin(theta);
+    dist = straightLen + (i / arcSteps) * arcLen;
+    pushXZ(x, z, dist);
+  }
+
+  // Exit straight heading +Z (South)
+  const exitX = turnSign * 2 * radiusM;
+  for (let s = stepM; s <= straightLen; s += stepM) {
+    pushXZ(exitX, -straightLen + s, straightLen + arcLen + s);
+  }
+
+  const totalDistM = straightLen + arcLen + straightLen;
+  return {
+    id: `hairpin-r${radiusM}-${turnSign > 0 ? 'right' : 'left'}`,
+    name: `Hairpin R=${radiusM}m`,
+    description: 'Synthetic 180° mountain switchback test route',
+    totalDistanceKm: totalDistM / 1000,
+    totalAscentMeters: totalDistM * 0.04,
+    maxGradient: 0.04,
+    sectors: [
+      {
+        id: 's1',
+        name: 'Switchback',
+        startKm: 0,
+        endKm: totalDistM / 1000,
+        description: '',
+        avgGradient: 0.04,
+        maxGradient: 0.04,
+        terrainStyle: 'steady',
+      },
+    ],
+    banners: [],
+    gpxTrackPoints: pts,
+  };
+}
+
+test('Chase camera eliminates 180° hairpin yaw lag, peeks into corner exit, and applies outside-orbit rear-3/4 offset', () => {
+  for (const turnSign of [1, -1] as const) {
+    const radiusM = 14;
+    const course = makeHairpinCourse(radiusM, turnSign);
+    const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+    const rig = new CameraRig3D();
+    const camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.9, 16000);
+    rig.setMode('chase');
+
+    const dt = 1 / 60;
+    const speedMps = 10.0; // 36 km/h through tight R=14m hairpin
+    const speedKmh = speedMps * 3.6;
+    let distM = 80;
+
+    // Warm up on entry straight
+    rig.update(camera, { ...makeParams(spline, distM), speedKmh });
+
+    const frame = createRoadFrame3D();
+    const camDir = new THREE.Vector3();
+    const riderProj = new THREE.Vector3();
+    let maxYawLagDeg = 0;
+    let maxOutsideLatM = 0;
+    let maxExitAbsNdcX = 0;
+    let sawExitPeek = false;
+
+    const arcStart = 150;
+    const arcMid = 150 + (Math.PI * radiusM) * 0.5;
+    const arcEnd = 150 + Math.PI * radiusM;
+
+    while (distM < arcEnd + 45) {
+      distM += speedMps * dt;
+      rig.update(camera, { ...makeParams(spline, distM), speedKmh, dt });
+
+      if (distM >= arcStart + 4 && distM <= arcEnd + 15) {
+        spline.sampleRoadFrame(distM, 0, frame);
+        camera.updateMatrixWorld(true);
+        camera.getWorldDirection(camDir);
+
+        if (distM >= arcMid) {
+          riderProj.set(frame.position.x, frame.position.y + 1.1, frame.position.z).project(camera);
+          if (Math.abs(riderProj.x) > maxExitAbsNdcX) {
+            maxExitAbsNdcX = Math.abs(riderProj.x);
+          }
+        }
+      }
+
+      if (distM >= arcStart + 4 && distM <= arcEnd - 2) {
+        // Horizontal camera look direction vs rider road tangent
+        const cLen = Math.hypot(camDir.x, camDir.z) || 1;
+        const tLen = Math.hypot(frame.tangent.x, frame.tangent.z) || 1;
+        const cx = camDir.x / cLen;
+        const cz = camDir.z / cLen;
+        const tx = frame.tangent.x / tLen;
+        const tz = frame.tangent.z / tLen;
+        const dot = Math.max(-1, Math.min(1, cx * tx + cz * tz));
+        const cross = tx * cz - tz * cx; // + = camera looks further right than tangent
+        const signedAheadDeg = (Math.atan2(cross, dot) * 180) / Math.PI;
+
+        // Lag behind the turn direction would be negative signedAheadDeg * turnSign
+        const lagDeg = -signedAheadDeg * turnSign;
+        if (lagDeg > maxYawLagDeg) maxYawLagDeg = lagDeg;
+        if (signedAheadDeg * turnSign > 6.0) sawExitPeek = true;
+
+        // Lateral offset of camera relative to rider along road right vector:
+        // Right turn (+1) -> outside is -right; Left turn (-1) -> outside is +right.
+        const relX = camera.position.x - frame.position.x;
+        const relZ = camera.position.z - frame.position.z;
+        const camLatOnRight = relX * frame.right.x + relZ * frame.right.z;
+        const outsideOffset = -turnSign * camLatOnRight;
+        if (outsideOffset > maxOutsideLatM) maxOutsideLatM = outsideOffset;
+      }
+    }
+
+    assert.ok(
+      maxYawLagDeg < 15,
+      `turnSign=${turnSign}: chase camera must not lag behind hairpin heading (maxLag=${maxYawLagDeg.toFixed(1)}°)`
+    );
+    assert.ok(
+      sawExitPeek,
+      `turnSign=${turnSign}: chase lookahead must visibly peek into hairpin apex/exit`
+    );
+    assert.ok(
+      maxOutsideLatM >= 0.25 && maxOutsideLatM <= 2.0,
+      `turnSign=${turnSign}: chase camera must frame rear-3/4 outside view in hairpin without over-orbit (outsideLat=${maxOutsideLatM.toFixed(2)}m)`
+    );
+    assert.ok(
+      maxExitAbsNdcX < 0.42,
+      `turnSign=${turnSign}: rider must stay well-centered through hairpin second half and exit without far-edge over-lead (maxExitAbsNdcX=${maxExitAbsNdcX.toFixed(3)})`
+    );
+  }
+});
+
+test('CameraRig3D exposes chase tuning defaults, updates, and reset', () => {
+  const rig = new CameraRig3D();
+  assert.equal(rig.getChaseTuning().camLookaheadScale, 0.8);
+  assert.equal(rig.getChaseTuning().camCurvatureYawBoost, 3.0);
+  assert.equal(rig.getChaseTuning().camAzimuthBiasBase, 0.15);
+  assert.equal(rig.getChaseTuning().camAzimuthBiasMax, 0.36);
+  assert.equal(rig.getChaseTuning().camOutsideOrbitMaxM, 0.40);
+
+  rig.setChaseTuning({
+    camLookaheadScale: 1.1,
+    camCurvatureYawBoost: 4.5,
+    camAzimuthBiasBase: 0.20,
+    camAzimuthBiasMax: 0.45,
+    camOutsideOrbitMaxM: 0.55,
+  });
+  assert.equal(rig.getChaseTuning().camLookaheadScale, 1.1);
+  assert.equal(rig.getChaseTuning().camCurvatureYawBoost, 4.5);
+  assert.equal(rig.getChaseTuning().camAzimuthBiasBase, 0.20);
+  assert.equal(rig.getChaseTuning().camAzimuthBiasMax, 0.45);
+  assert.equal(rig.getChaseTuning().camOutsideOrbitMaxM, 0.55);
+
+  rig.resetChaseTuning();
+  assert.equal(rig.getChaseTuning().camLookaheadScale, 0.8);
+  assert.equal(rig.getChaseTuning().camCurvatureYawBoost, 3.0);
+  assert.equal(rig.getChaseTuning().camAzimuthBiasBase, 0.15);
+  assert.equal(rig.getChaseTuning().camAzimuthBiasMax, 0.36);
+  assert.equal(rig.getChaseTuning().camOutsideOrbitMaxM, 0.40);
+});
+
+

@@ -235,7 +235,6 @@ export const MAX_PELOTON_INSTANCES = 256;
 // Corner lean, heading yaw, front-wheel steer, and render-framerate wheel spin smoothing constants
 const TWO_PI = Math.PI * 2;
 const DEG_TO_RAD = Math.PI / 180;
-const LEAN_SPRING_OMEGA = 4.6;
 const YAW_SMOOTH_RATE = 9.5;
 const STEER_SMOOTH_RATE = 7.5;
 const SPEED_SMOOTH_RATE = 10.0;
@@ -244,6 +243,44 @@ const MAX_WHEEL_SPIN_DT_SEC = 0.05;
 const TURN_CURVATURE_LOOKAHEAD_M = 6.5;
 const GRAVITY_MPS2 = 9.81;
 export const MAX_CORNER_LEAN_RAD = 42.0 * DEG_TO_RAD; // ~0.7330 rad (~42°)
+
+// Curvature-lookahead lean, low-speed hairpin floor, and asymmetric exponential damping tuning
+export interface RiderLeanTuning {
+  leanLookaheadSec: number;
+  leanTauIn: number;
+  leanTauOut: number;
+}
+
+export const DEFAULT_RIDER_LEAN_TUNING: Readonly<RiderLeanTuning> = Object.freeze({
+  leanLookaheadSec: 0.30,
+  leanTauIn: 0.28,
+  leanTauOut: 0.14,
+});
+
+const LEAN_LOOKAHEAD_MIN_M = 2.5;
+const LEAN_LOOKAHEAD_MAX_M = 10.0;
+const LOW_SPEED_LEAN_FLOOR_MAX_RAD = 11.0 * DEG_TO_RAD; // ~0.1920 rad (11°)
+const LOW_SPEED_LEAN_FLOOR_DEADZONE = 0.006;            // rad/m (R >= 167m stays 0°)
+const LOW_SPEED_LEAN_FLOOR_GAIN = 3.7;                  // rad / (rad/m): R=20m -> ~9.3°, R<=17m -> 11°
+
+// Exit-lean alignment constants: prevent sustained lean opposite lateral exit unwind on straights
+export const EXIT_LEAN_STRAIGHT_DEADZONE = LOW_SPEED_LEAN_FLOOR_DEADZONE; // 0.006 rad/m
+export const EXIT_LEAN_UNWIND_VEL_MIN_MPS = 0.15;
+export const EXIT_LEAN_UNWIND_VEL_FULL_MPS = 0.85;
+export const EXIT_LEAN_TAU_OUT_MIN_SEC = 0.060; // Smooth upright settle during straight exit unwind (no snap)
+
+// Outside-foot-down corner coasting posture (player + AI, instanced with zero extra draw calls)
+export const CORNER_COAST_MIN_SPEED_MPS = 2.0;
+export const CORNER_COAST_ENTER_LEAN_RAD = 14.0 * DEG_TO_RAD; // ~0.2443 rad (14°)
+export const CORNER_COAST_EXIT_LEAN_RAD = 10.0 * DEG_TO_RAD;  // ~0.1745 rad (10°)
+export const CORNER_COAST_BRAKE_CURV_RAD_PER_M = 0.015;       // |κ_local| > 0.015 rad/m while braking
+export const CORNER_COAST_CRANK_TAU_SEC = 0.12;               // Exponential shortest-path BDC settle
+export const CORNER_COAST_BLEND_IN_RATE = 7.5;
+export const CORNER_COAST_BLEND_OUT_RATE = 9.5;
+export const CORNER_COAST_HEAD_YAW_MIN_RAD = 8.0 * DEG_TO_RAD;
+export const CORNER_COAST_HEAD_YAW_MAX_RAD = 14.0 * DEG_TO_RAD;
+export const CORNER_COAST_RIGHT_TURN_CRANK_RAD = 0;           // Right turn (+κ): left foot at 6 o'clock (BDC)
+export const CORNER_COAST_LEFT_TURN_CRANK_RAD = Math.PI;      // Left turn (-κ): right foot at 6 o'clock (BDC)
 
 // High-speed tight-cornering tuck state (descending/cornering coasting overlay)
 export const CORNER_TUCK_LOOKAHEAD_M = 12.5;
@@ -347,14 +384,190 @@ export function wrapShortestAngleDelta(deltaRad: number): number {
 }
 
 /**
- * Physics-based steady-state bicycle corner lean angle `atan(v^2 * curvature / g)` clamped to `±42°`.
+ * Physics-based steady-state bicycle corner lean angle `atan2(v^2 * curvature, g)` clamped to `±42°`.
  * Positive curvature = right turn -> positive lean around local `+Z` (leaning into `-X` rider-right).
  */
 export function computePhysicsTargetLeanRad(speedMps: number, curvatureRadPerM: number): number {
   const v = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
   const k = Number.isFinite(curvatureRadPerM) ? curvatureRadPerM : 0;
-  const rawLean = Math.atan((v * v * k) / GRAVITY_MPS2);
+  const rawLean = Math.atan2(v * v * k, GRAVITY_MPS2);
   return clamp(rawLean, -MAX_CORNER_LEAN_RAD, MAX_CORNER_LEAN_RAD);
+}
+
+/**
+ * Combines physics lean `atan2(v^2 * κ, g)` with a curvature-driven low-speed hairpin floor
+ * (up to ±11° on tight switchbacks of R ≈ 12–20m, ~0° on straight/gentle curves), takes the
+ * larger magnitude preserving the sign of `κ`, fades smoothly to 0 below 1.0 m/s, and clamps
+ * to `±maxLeanRad`.
+ */
+export function computeTargetLeanWithFloorRad(
+  speedMps: number,
+  curvatureRadPerM: number,
+  maxLeanRad = MAX_CORNER_LEAN_RAD
+): number {
+  const v = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
+  const k = Number.isFinite(curvatureRadPerM) ? curvatureRadPerM : 0;
+  if (v <= 1e-4 || Math.abs(k) <= 1e-6) return 0;
+
+  const thetaPhys = Math.atan2(v * v * k, GRAVITY_MPS2);
+  const absK = Math.abs(k);
+  const effectiveFloorK =
+    absK > LOW_SPEED_LEAN_FLOOR_DEADZONE ? absK - LOW_SPEED_LEAN_FLOOR_DEADZONE : 0;
+  const floorMag = Math.min(
+    LOW_SPEED_LEAN_FLOOR_MAX_RAD,
+    effectiveFloorK * LOW_SPEED_LEAN_FLOOR_GAIN
+  );
+
+  const combinedMag = Math.max(Math.abs(thetaPhys), floorMag);
+  const speedFade = v < 1.0 ? v * v * (3 - 2 * v) : 1.0;
+  const sign = k > 0 ? 1 : -1;
+  return clamp(sign * combinedMag * speedFade, -maxLeanRad, maxLeanRad);
+}
+
+/**
+ * Asymmetric framerate-independent exponential damping for bike lean:
+ * - Lean-in (same sign as current lean and `|target| > |current|`): `tauIn` (default 0.28 s)
+ * - Recovery upright or S-curve sign-flip: `tauOut` (default 0.14 s)
+ */
+export function stepAsymmetricLeanRad(
+  currentLeanRad: number,
+  targetLeanRad: number,
+  dtSec: number,
+  tauInSec = DEFAULT_RIDER_LEAN_TUNING.leanTauIn,
+  tauOutSec = DEFAULT_RIDER_LEAN_TUNING.leanTauOut
+): number {
+  if (!(dtSec > 0)) return currentLeanRad;
+  const isLeaningIn =
+    currentLeanRad * targetLeanRad >= 0 && Math.abs(targetLeanRad) > Math.abs(currentLeanRad);
+  const tau = Math.max(1e-4, isLeaningIn ? tauInSec : tauOutSec);
+  const alpha = 1 - Math.exp(-dtSec / tau);
+  return currentLeanRad + (targetLeanRad - currentLeanRad) * alpha;
+}
+
+function smoothstep01Unit(t: number): number {
+  const c = clamp(t, 0, 1);
+  return c * c * (3 - 2 * c);
+}
+
+/**
+ * Aligns target lean angle with lateral exit unwinding so bikes never sustain lean opposite
+ * their outward exit sweep on a straight segment (`|κ(s)| < 0.006 rad/m`), while preserving the
+ * low-speed hairpin lean floor inside active turns (`|κ(s)| >= 0.026 rad/m`).
+ */
+export function computeExitAlignedTargetLeanRad(
+  speedMps: number,
+  leanTargetCurvature: number,
+  roadCurvNow: number,
+  roadCurvLook: number,
+  laneVelMps: number,
+  maxLeanRad = MAX_CORNER_LEAN_RAD
+): number {
+  const rawTarget = computeTargetLeanWithFloorRad(speedMps, leanTargetCurvature, maxLeanRad);
+  if (Math.abs(rawTarget) <= 1e-5) return 0;
+
+  const absLaneVel = Math.abs(laneVelMps);
+  // Lateral unwind opposing lean: e.g., right turn (+lean) sweeping back left (laneVelMps < 0)
+  if (laneVelMps * rawTarget < 0 && absLaneVel > EXIT_LEAN_UNWIND_VEL_MIN_MPS) {
+    const absNow = Math.abs(roadCurvNow);
+    const absLook = Math.abs(roadCurvLook);
+    if (absNow < EXIT_LEAN_STRAIGHT_DEADZONE && absLook < EXIT_LEAN_STRAIGHT_DEADZONE) {
+      return 0;
+    }
+    const isCurvDecaying = absLook < absNow * 0.85 || absNow < EXIT_LEAN_STRAIGHT_DEADZONE;
+    if (isCurvDecaying) {
+      const straightness = 1 - smoothstep01Unit((absNow - EXIT_LEAN_STRAIGHT_DEADZONE) / 0.020);
+      const unwindStrength = smoothstep01Unit(
+        (absLaneVel - EXIT_LEAN_UNWIND_VEL_MIN_MPS) /
+          (EXIT_LEAN_UNWIND_VEL_FULL_MPS - EXIT_LEAN_UNWIND_VEL_MIN_MPS)
+      );
+      return rawTarget * (1 - straightness * unwindStrength);
+    }
+  }
+  return rawTarget;
+}
+
+/**
+ * Smoothly tightens upright recovery time constant `tauOut` (from default 0.14s down to 0.060s)
+ * when a rider is unwinding laterally back toward the outside on a straightening exit while
+ * still carrying residual opposite lean, eliminating crabby/sideways exit drift with zero snap.
+ */
+export function computeExitAlignedTauOutSec(
+  baseTauOutSec: number,
+  currentLeanRad: number,
+  roadCurvNow: number,
+  roadCurvLook: number,
+  laneVelMps: number
+): number {
+  const absLaneVel = Math.abs(laneVelMps);
+  if (
+    currentLeanRad * laneVelMps < 0 &&
+    absLaneVel > EXIT_LEAN_UNWIND_VEL_MIN_MPS &&
+    Math.abs(roadCurvLook) < EXIT_LEAN_STRAIGHT_DEADZONE
+  ) {
+    const straightness =
+      1 - smoothstep01Unit((Math.abs(roadCurvNow) - EXIT_LEAN_STRAIGHT_DEADZONE) / 0.018);
+    const unwindFactor = smoothstep01Unit(
+      (absLaneVel - EXIT_LEAN_UNWIND_VEL_MIN_MPS) /
+        (EXIT_LEAN_UNWIND_VEL_FULL_MPS - EXIT_LEAN_UNWIND_VEL_MIN_MPS)
+    );
+    const tighten = straightness * unwindFactor;
+    const minTau = Math.min(baseTauOutSec, EXIT_LEAN_TAU_OUT_MIN_SEC);
+    return baseTauOutSec + (minTau - baseTauOutSec) * tighten;
+  }
+  return baseTauOutSec;
+}
+
+/**
+ * Per-rider outside-foot-down corner coasting hysteresis gate:
+ * - Enter when `speedMps > 2.0` and (`|currentLeanRad| > 14°` or `isBraking && |κ_local| > 0.015`).
+ * - Exit when `speedMps <= 2.0` or (`|currentLeanRad| < 10°` and not hard corner braking).
+ */
+export function stepCornerCoastHysteresis(
+  wasCoasting: boolean,
+  speedMps: number,
+  currentLeanRad: number,
+  isBraking: boolean,
+  localCurvatureRadPerM: number,
+  climbGrade = 0
+): boolean {
+  if (!(speedMps > CORNER_COAST_MIN_SPEED_MPS)) return false;
+  const absLean = Math.abs(currentLeanRad);
+  const isHardCornerBraking =
+    isBraking && Math.abs(localCurvatureRadPerM) > CORNER_COAST_BRAKE_CURV_RAD_PER_M;
+  if (climbGrade >= CORNER_TUCK_MAX_ENTER_GRADIENT && !isHardCornerBraking) {
+    return false;
+  }
+  if (wasCoasting) {
+    return !(absLean < CORNER_COAST_EXIT_LEAN_RAD && !isHardCornerBraking);
+  }
+  return absLean > CORNER_COAST_ENTER_LEAN_RAD || isHardCornerBraking;
+}
+
+/**
+ * Target crank phase for outside-foot-down corner coasting:
+ * - Right turn (`turnDir > 0`, `+κ`): `0 rad` (left/outside foot at 6 o'clock BDC, right knee raised 12 o'clock).
+ * - Left turn (`turnDir < 0`, `-κ`): `π rad` (right/outside foot at 6 o'clock BDC, left knee raised 12 o'clock).
+ */
+export function getCornerCoastTargetCrankRad(turnDir: number): number {
+  return turnDir >= 0 ? CORNER_COAST_RIGHT_TURN_CRANK_RAD : CORNER_COAST_LEFT_TURN_CRANK_RAD;
+}
+
+/**
+ * Smoothly rotates the rider's crank angle along the shortest angular path toward the target
+ * outside-foot-down BDC phase using framerate-independent exponential damping (`tau ≈ 0.12 s`).
+ */
+export function stepCornerCoastCrankRad(
+  currentAngleRad: number,
+  turnDir: number,
+  dtSec: number,
+  tauSec = CORNER_COAST_CRANK_TAU_SEC
+): number {
+  const cur = normalizeAngleRad(currentAngleRad);
+  if (!(dtSec > 0) || turnDir === 0) return cur;
+  const target = getCornerCoastTargetCrankRad(turnDir);
+  const shortestDelta = wrapShortestAngleDelta(target - cur);
+  const alpha = 1 - Math.exp(-dtSec / Math.max(1e-4, tauSec));
+  return normalizeAngleRad(cur + shortestDelta * alpha);
 }
 
 /**
@@ -467,9 +680,8 @@ const BIKE_HALF_WHEELBASE_M = 0.55;
 const REAR_HUB_Z = -0.50;
 const FRONT_HUB_Z = 0.50;
 const BIKE_WHEELBASE_M = FRONT_HUB_Z - REAR_HUB_Z;
-const FRONT_STEER_CURVATURE_GAIN = 1.35;
 const FRONT_STEER_LANE_GAIN = 0.42;
-const MAX_FRONT_STEER_RAD = 0.34;
+const MAX_FRONT_STEER_RAD = 24.0 * DEG_TO_RAD; // ~0.4189 rad (±24°)
 const HUB_Y = WHEEL_RADIUS_M; // 0.35m
 const BB_Z = -0.06;
 const BB_Y = 0.28;
@@ -1085,6 +1297,9 @@ export interface RiderVisualState {
   cornerTuckActive: boolean;
   cornerTuckWeight: number;
   cornerTurnDir: number;
+  cornerCoastActive: boolean;
+  cornerCoastWeight: number;
+  cornerCoastDir: number;
   smoothBrakeIntensity: number;
   visualCrankAngle: number;
   prevSimPedalAngle: number;
@@ -1445,6 +1660,13 @@ export class PelotonRenderer3D {
     POSE_DESCRIPTORS.steady
   );
 
+  // Configurable rider lean lookahead & asymmetric damping tuning
+  private readonly leanTuning: RiderLeanTuning = {
+    leanLookaheadSec: DEFAULT_RIDER_LEAN_TUNING.leanLookaheadSec,
+    leanTauIn: DEFAULT_RIDER_LEAN_TUNING.leanTauIn,
+    leanTauOut: DEFAULT_RIDER_LEAN_TUNING.leanTauOut,
+  };
+
   // Zero-GC surface profile & rattle scratch state
   private activeCourse: CourseRoute | null = null;
   private readonly tmpPackProfile: RoadProfileSample3D = createRoadProfileSample3D();
@@ -1787,6 +2009,28 @@ export class PelotonRenderer3D {
     return this.cameraRiderTelemetry;
   }
 
+  public getLeanTuning(): Readonly<RiderLeanTuning> {
+    return this.leanTuning;
+  }
+
+  public setLeanTuning(partial: Partial<RiderLeanTuning>): void {
+    if (typeof partial.leanLookaheadSec === 'number' && Number.isFinite(partial.leanLookaheadSec)) {
+      this.leanTuning.leanLookaheadSec = clamp(partial.leanLookaheadSec, 0.0, 1.0);
+    }
+    if (typeof partial.leanTauIn === 'number' && Number.isFinite(partial.leanTauIn)) {
+      this.leanTuning.leanTauIn = clamp(partial.leanTauIn, 0.04, 1.0);
+    }
+    if (typeof partial.leanTauOut === 'number' && Number.isFinite(partial.leanTauOut)) {
+      this.leanTuning.leanTauOut = clamp(partial.leanTauOut, 0.04, 1.0);
+    }
+  }
+
+  public resetLeanTuning(): void {
+    this.leanTuning.leanLookaheadSec = DEFAULT_RIDER_LEAN_TUNING.leanLookaheadSec;
+    this.leanTuning.leanTauIn = DEFAULT_RIDER_LEAN_TUNING.leanTauIn;
+    this.leanTuning.leanTauOut = DEFAULT_RIDER_LEAN_TUNING.leanTauOut;
+  }
+
   public resetState(): void {
     this.riderStateMap.clear();
     this.packPositioning.reset();
@@ -1831,7 +2075,6 @@ export class PelotonRenderer3D {
     }
 
     const wheelDt = isPaused ? 0 : Math.min(safeDt, MAX_WHEEL_SPIN_DT_SEC);
-    const leanSpringExp = safeDt > 0 ? Math.exp(-LEAN_SPRING_OMEGA * safeDt) : 1;
     const alphaYaw = safeDt > 0 ? 1 - Math.exp(-YAW_SMOOTH_RATE * safeDt) : 0;
     const alphaSteer = safeDt > 0 ? 1 - Math.exp(-STEER_SMOOTH_RATE * safeDt) : 0;
     const alphaSpeed = safeDt > 0 ? 1 - Math.exp(-SPEED_SMOOTH_RATE * safeDt) : 0;
@@ -1942,6 +2185,9 @@ export class PelotonRenderer3D {
         state.cornerTuckActive = false;
         state.cornerTuckWeight = 0;
         state.cornerTurnDir = 0;
+        state.cornerCoastActive = false;
+        state.cornerCoastWeight = 0;
+        state.cornerCoastDir = 0;
         state.smoothBrakeIntensity = 0;
         resetCrankCaptureState(state.crankCapture, pedalAngle);
         state.visualCrankAngle = state.crankCapture.angleRad;
@@ -2180,7 +2426,6 @@ export class PelotonRenderer3D {
 
       let turnCurvature: number;
       let aheadCurvature: number;
-      let anticipatedCurvature: number;
       if (hasEffectiveKappa) {
         turnCurvature = rider.effectiveCurvatureRadPerM!;
         aheadCurvature =
@@ -2188,16 +2433,8 @@ export class PelotonRenderer3D {
           Number.isFinite(rider.effectiveCurvatureAheadRadPerM)
             ? rider.effectiveCurvatureAheadRadPerM
             : turnCurvature;
-        if (turnCurvature * aheadCurvature >= 0) {
-          anticipatedCurvature =
-            Math.abs(aheadCurvature) > Math.abs(turnCurvature)
-              ? 0.42 * turnCurvature + 0.58 * aheadCurvature
-              : 0.78 * turnCurvature + 0.22 * aheadCurvature;
-        } else {
-          anticipatedCurvature = 0.72 * turnCurvature + 0.28 * aheadCurvature;
-        }
       } else {
-        anticipatedCurvature = spline.sampleAnticipatedTurnCurvature(
+        spline.sampleAnticipatedTurnCurvature(
           state.smoothDistM,
           CORNER_TUCK_LOOKAHEAD_M,
           TURN_CURVATURE_LOOKAHEAD_M,
@@ -2209,14 +2446,6 @@ export class PelotonRenderer3D {
           const v2 = speed * speed;
           const guidanceCurv = (Math.tan(guidance.targetLeanRad) * GRAVITY_MPS2) / Math.max(2.25, v2);
           turnCurvature = turnCurvature * 0.35 + guidanceCurv * 0.65;
-          if (turnCurvature * aheadCurvature >= 0) {
-            anticipatedCurvature =
-              Math.abs(aheadCurvature) > Math.abs(turnCurvature)
-                ? 0.42 * turnCurvature + 0.58 * aheadCurvature
-                : 0.78 * turnCurvature + 0.22 * aheadCurvature;
-          } else {
-            anticipatedCurvature = 0.72 * turnCurvature + 0.28 * aheadCurvature;
-          }
         }
       }
 
@@ -2234,19 +2463,42 @@ export class PelotonRenderer3D {
         state.smoothBrakeIntensity = rawBrakeIntensity;
       }
 
-      // Synchronize lean and front-wheel steer with the realized curvature of the rider's actual
-      // smooth travel arc when moving, while preserving full effectiveCurvature responsiveness.
-      if (hasRealizedArcMove && speed > 2.5) {
-        const realizedWeight = clamp((speed - 2.5) / 5.5, 0, 1) * 0.45;
-        anticipatedCurvature =
-          anticipatedCurvature * (1 - realizedWeight) +
-          state.smoothRealizedCurvature * realizedWeight;
-        turnCurvature =
-          turnCurvature * (1 - realizedWeight * 0.75) +
-          state.smoothRealizedCurvature * (realizedWeight * 0.75);
+      // Curvature-lookahead lean target: sample signed spline curvature ahead of each rider
+      // (`s + clamp(v * leanLookaheadSec, 2.5, 10.0)`) so bikes initiate lean before the apex
+      // and recover cleanly before exiting onto the straight (zero backward realized-arc lag).
+      const leanLookaheadDist = clamp(
+        speed * this.leanTuning.leanLookaheadSec,
+        LEAN_LOOKAHEAD_MIN_M,
+        LEAN_LOOKAHEAD_MAX_M
+      );
+      const roadCurvNow = spline.sampleRoadCurvature(state.smoothDistM);
+      const roadCurvLook = spline.sampleRoadCurvature(state.smoothDistM + leanLookaheadDist);
+      let leanTargetCurvature: number;
+      if (hasEffectiveKappa) {
+        const roadCurvAhead = spline.sampleRoadCurvature(state.smoothDistM + CORNER_TUCK_LOOKAHEAD_M);
+        if (Math.abs(roadCurvLook) > 1e-4 || Math.abs(roadCurvNow) > 1e-4) {
+          const effScale =
+            Math.abs(roadCurvNow) > 1e-4
+              ? clamp(turnCurvature / roadCurvNow, 0.35, 2.0)
+              : Math.abs(roadCurvAhead) > 1e-4
+                ? clamp(aheadCurvature / roadCurvAhead, 0.35, 2.0)
+                : 1.0;
+          leanTargetCurvature = roadCurvLook * effScale;
+        } else {
+          const u = clamp(leanLookaheadDist / CORNER_TUCK_LOOKAHEAD_M, 0, 1);
+          leanTargetCurvature = turnCurvature + (aheadCurvature - turnCurvature) * u;
+        }
+      } else {
+        leanTargetCurvature = roadCurvLook;
       }
 
-      const targetLean = computePhysicsTargetLeanRad(speed, anticipatedCurvature);
+      const targetLean = computeExitAlignedTargetLeanRad(
+        speed,
+        leanTargetCurvature,
+        roadCurvNow,
+        roadCurvLook,
+        state.laneVelMps
+      );
       const nowLean = computePhysicsTargetLeanRad(speed, turnCurvature);
       const aheadLean = computePhysicsTargetLeanRad(speed, aheadCurvature);
       const isUnwinding = Math.abs(aheadLean) < Math.abs(nowLean) * 0.90;
@@ -2322,20 +2574,70 @@ export class PelotonRenderer3D {
 
       // Always tick cheap scalar kinematics (lean, steer, wheel spin, pose weights, crank capture)
       // BEFORE frustum culling or first-person hiding so culled/FP riders re-enter view with zero pops.
+      // Front wheel steers via existing articulated forkSteerPivot (atan(1.0 * κ_target), ±24° cap;
+      // fork blades/handlebars stay merged in instanced bikeFrameMesh with zero extra draw calls).
       const targetSteerAngle = clamp(
-        Math.atan(BIKE_WHEELBASE_M * turnCurvature) * FRONT_STEER_CURVATURE_GAIN +
-          steerYaw * FRONT_STEER_LANE_GAIN,
+        Math.atan(BIKE_WHEELBASE_M * leanTargetCurvature) + steerYaw * FRONT_STEER_LANE_GAIN,
         -MAX_FRONT_STEER_RAD,
         MAX_FRONT_STEER_RAD
       );
       if (safeDt > 0) {
-        // Analytical critically damped spring (zeta = 1.0, strictly dt-independent, zero overshoot)
-        const leanDiff = state.currentLean - targetLean;
-        const leanTemp = (state.leanVelRadPerSec + LEAN_SPRING_OMEGA * leanDiff) * safeDt;
-        state.leanVelRadPerSec =
-          (state.leanVelRadPerSec - LEAN_SPRING_OMEGA * leanTemp) * leanSpringExp;
-        state.currentLean = targetLean + (leanDiff + leanTemp) * leanSpringExp;
+        const effectiveTauOut = computeExitAlignedTauOutSec(
+          this.leanTuning.leanTauOut,
+          state.currentLean,
+          roadCurvNow,
+          roadCurvLook,
+          state.laneVelMps
+        );
+        state.currentLean = stepAsymmetricLeanRad(
+          state.currentLean,
+          targetLean,
+          safeDt,
+          this.leanTuning.leanTauIn,
+          effectiveTauOut
+        );
+        state.leanVelRadPerSec = 0;
       }
+
+      // Per-rider outside-foot-down corner coasting hysteresis (player + AI):
+      // Enter when speed > 2.0 m/s and (|currentLean| > 14° or (isBraking && |κ_local| > 0.015));
+      // exit when |currentLean| < 10° and not hard corner braking.
+      const localCornerCurv =
+        Math.abs(roadCurvNow) >= Math.abs(turnCurvature) ? roadCurvNow : turnCurvature;
+      state.cornerCoastActive = stepCornerCoastHysteresis(
+        state.cornerCoastActive,
+        speed,
+        state.currentLean,
+        isBrakeCoasting,
+        localCornerCurv,
+        climbGrade
+      );
+      if (state.cornerCoastActive) {
+        if (Math.abs(state.currentLean) > 0.02) {
+          state.cornerCoastDir = state.currentLean > 0 ? 1 : -1;
+        } else if (Math.abs(localCornerCurv) > 0.004) {
+          state.cornerCoastDir = localCornerCurv > 0 ? 1 : -1;
+        } else if (state.cornerTurnDir !== 0) {
+          state.cornerCoastDir = state.cornerTurnDir;
+        }
+      }
+      const targetCoastWeight = state.cornerCoastActive ? 1 : 0;
+      if (safeDt > 0) {
+        const coastRate =
+          targetCoastWeight > state.cornerCoastWeight
+            ? CORNER_COAST_BLEND_IN_RATE
+            : CORNER_COAST_BLEND_OUT_RATE;
+        const alphaCoast = 1 - Math.exp(-coastRate * safeDt);
+        state.cornerCoastWeight += (targetCoastWeight - state.cornerCoastWeight) * alphaCoast;
+        if (state.cornerCoastWeight < 0.001 && targetCoastWeight === 0) {
+          state.cornerCoastWeight = 0;
+          state.cornerCoastDir = 0;
+        }
+      } else {
+        state.cornerCoastWeight = targetCoastWeight;
+        if (!state.cornerCoastActive) state.cornerCoastDir = 0;
+      }
+
       if (!state.steerInit) {
         state.smoothSteerAngleRad = targetSteerAngle;
         state.steerInit = true;
@@ -2396,19 +2698,39 @@ export class PelotonRenderer3D {
         rider.cadence <= 1 &&
         (rider.power ?? 0) <= 2;
 
-      const crankIn = this.tmpCrankInput;
-      crankIn.dtSec = safeDt;
-      crankIn.simPedalAngleRad = pedalAngle;
-      crankIn.cadenceRpm = hasExplicitCadence ? rider.cadence : null;
-      crankIn.isCornerCrankParked = isCornerCrankParked;
-      crankIn.cornerTurnDir = cornerTurnDir;
-      crankIn.isSuperTuck = isSuperTuck;
-      crankIn.isStraightBraking = isBrakeCoasting && !isCornerCrankParked;
-      crankIn.isZeroCadenceCoast = isZeroCadenceCoast;
+      if (state.cornerCoastActive && state.cornerCoastDir !== 0 && !isSuperTuck) {
+        // Smooth shortest-angular-path crank rotation toward outside-foot-down BDC
+        // (0 rad right turn = left foot 6 o'clock; π rad left turn = right foot 6 o'clock).
+        state.visualCrankAngle = stepCornerCoastCrankRad(
+          state.visualCrankAngle,
+          state.cornerCoastDir,
+          safeDt,
+          CORNER_COAST_CRANK_TAU_SEC
+        );
+        // Keep crankCapture synchronized so exiting coasting resumes cadence with zero visual snap.
+        state.crankCapture.angleRad = state.visualCrankAngle;
+        state.crankCapture.prevSimPedalAngle = pedalAngle;
+        state.crankCapture.initialized = true;
+        state.crankCapture.mode = CrankCaptureMode.Pedaling;
+        state.crankCapture.targetKind = CrankTargetKind.None;
+        state.crankCapture.straightBrakeTimerSec = 0;
+        state.prevSimPedalAngle = pedalAngle;
+        state.crankAngleInit = true;
+      } else {
+        const crankIn = this.tmpCrankInput;
+        crankIn.dtSec = safeDt;
+        crankIn.simPedalAngleRad = pedalAngle;
+        crankIn.cadenceRpm = hasExplicitCadence ? rider.cadence : null;
+        crankIn.isCornerCrankParked = isCornerCrankParked;
+        crankIn.cornerTurnDir = cornerTurnDir;
+        crankIn.isSuperTuck = isSuperTuck;
+        crankIn.isStraightBraking = isBrakeCoasting && !isCornerCrankParked;
+        crankIn.isZeroCadenceCoast = isZeroCadenceCoast;
 
-      state.visualCrankAngle = stepCrankCapture(state.crankCapture, crankIn);
-      state.prevSimPedalAngle = state.crankCapture.prevSimPedalAngle;
-      state.crankAngleInit = state.crankCapture.initialized;
+        state.visualCrankAngle = stepCrankCapture(state.crankCapture, crankIn);
+        state.prevSimPedalAngle = state.crankCapture.prevSimPedalAngle;
+        state.crankAngleInit = state.crankCapture.initialized;
+      }
 
       // Single continuous phase drives crankset, legs, bike rock, and vertical heave (no superTuck snap)
       const effectivePedalPhase = state.visualCrankAngle;
@@ -2932,15 +3254,34 @@ export class PelotonRenderer3D {
         targetHeadYawRad = glanceWave * glanceEnv * EASY_HEAD_GLANCE_MAX_RAD * idleGlanceScale;
       }
 
-      if (tuckW > 0.001 && cornerTurnDir !== 0 && cornerDetail.headYawScale > 0) {
-        const leanSeverity = clamp(Math.abs(state.currentLean) / MAX_CORNER_LEAN_RAD, 0.35, 1.0);
-        const cornerYawMag =
-          CORNER_HEAD_YAW_MIN_RAD + (CORNER_HEAD_YAW_MAX_RAD - CORNER_HEAD_YAW_MIN_RAD) * leanSeverity;
-        targetHeadYawRad += -cornerTurnDir * cornerYawMag * tuckW * cornerDetail.headYawScale;
+      const coastW = state.cornerCoastWeight;
+      const coastDir = state.cornerCoastDir;
+      if ((tuckW > 0.001 || coastW > 0.001) && cornerDetail.headYawScale > 0) {
+        let cornerHeadYawRad = 0;
+        if (tuckW > 0.001 && cornerTurnDir !== 0) {
+          const leanSeverity = clamp(Math.abs(state.currentLean) / MAX_CORNER_LEAN_RAD, 0.35, 1.0);
+          const cornerYawMag =
+            CORNER_HEAD_YAW_MIN_RAD + (CORNER_HEAD_YAW_MAX_RAD - CORNER_HEAD_YAW_MIN_RAD) * leanSeverity;
+          cornerHeadYawRad += -cornerTurnDir * cornerYawMag * tuckW;
+        }
+        const residualCoastW = coastW * (1 - tuckW);
+        if (residualCoastW > 0.001 && coastDir !== 0) {
+          const coastSeverity = clamp(
+            (Math.abs(state.currentLean) - CORNER_COAST_EXIT_LEAN_RAD) /
+              Math.max(1e-4, CORNER_TUCK_ENTER_LEAN_RAD - CORNER_COAST_EXIT_LEAN_RAD),
+            0,
+            1
+          );
+          const coastYawMag =
+            CORNER_COAST_HEAD_YAW_MIN_RAD +
+            (CORNER_COAST_HEAD_YAW_MAX_RAD - CORNER_COAST_HEAD_YAW_MIN_RAD) * coastSeverity;
+          cornerHeadYawRad += -coastDir * coastYawMag * residualCoastW;
+        }
+        targetHeadYawRad += cornerHeadYawRad * cornerDetail.headYawScale;
       }
 
       if (safeDt > 0) {
-        const headRate = tuckW > 0.05 ? 8.5 : 5.0;
+        const headRate = tuckW > 0.05 || coastW > 0.05 ? 8.5 : 5.0;
         const headMotionAlpha = 1 - Math.exp(-headRate * safeDt);
         state.smoothHeadDipRad += (targetHeadDipRad - state.smoothHeadDipRad) * headMotionAlpha;
         state.smoothHeadYawRad += (targetHeadYawRad - state.smoothHeadYawRad) * headMotionAlpha;
@@ -3702,6 +4043,9 @@ export class PelotonRenderer3D {
         cornerTuckActive: false,
         cornerTuckWeight: 0,
         cornerTurnDir: 0,
+        cornerCoastActive: false,
+        cornerCoastWeight: 0,
+        cornerCoastDir: 0,
         smoothBrakeIntensity: 0,
         visualCrankAngle: normalizeAngleRad(Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0),
         prevSimPedalAngle: Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0,

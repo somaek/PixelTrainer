@@ -2364,7 +2364,7 @@ export class Terrain3D {
         : '';
 
       const terrainNormalPerturbBlock = `#include <normal_fragment_maps>
-${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', 'tnRockWeight', 'tnRockPerturbedW')}`;
+${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', 'tnRockNormalW', 'tnRockPerturbedW', 'camDist')}`;
 
       shader.fragmentShader =
         `uniform float uTerrainColorMode;\nuniform vec3 uDetailCamPos;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n${ROCK_SHADER_UNIFORMS_AND_HELPERS_GLSL}\n${nearFragHeader}` +
@@ -2402,16 +2402,20 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
             } else {
               diffuseColor.rgb *= terrainVertColor;
             }
-            // Smooth interpolated vWorldNormal.y + domain-warped FBM grass/rock edge (no dFdx/dFdy triangle seams)
+            // Smooth interpolated vWorldNormal.y + distance-faded slope pre-gate (no dFdx/dFdy triangle seams)
             vec3 tnWorldN = normalize(vTerrainWorldNormal);
             vec3 tnRockPerturbedW = tnWorldN;
-            ${buildTerrainSlopeEdgeGlsl('vTerrainWorldPos', 'vTerrainWorldNormal')}
+            float tnRockNormalW = 0.0;
+            ${buildTerrainSlopeEdgeGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', 'camDist')}
             ${nearMicroDetailBlock}
-            if (tnSlopeMask > 0.005) {
-              diffuseColor.rgb = applyGrassSlopeBreakup(diffuseColor.rgb, vTerrainWorldPos, 1.0 - tnEffectiveUp);
+            // Multi-scale alpine hillside turf detail (< 380m; distant satellite hills stay clean)
+            float tnMeadowFade = (1.0 - smoothstep(220.0, 380.0, camDist)) * RK_MEADOW_DETAIL_STR;
+            if (tnMeadowFade > 0.005 && (tnWarpedUp > (RK_ROCK_THRESH - RK_SCREE_BAND_W * 0.55 - 0.5 * RK_HEIGHT_BLEND_STR) || rockDistFade < 0.998)) {
+              vec3 tnMeadowCol = applyAlpineMeadowDetail(diffuseColor.rgb, vTerrainWorldPos, tnWorldN, camDist);
+              diffuseColor.rgb = mix(diffuseColor.rgb, tnMeadowCol, tnMeadowFade);
             }
-            if (tnRockWeight > 0.005) {
-              // Steep carved faces share the 3D ridged alpine crag shader + ~14% turf-lip overhang shadow
+            // Dynamic branch: flat meadows & distant mountains (> rockFadeEnd) skip heavy 3D rock ALU completely
+            if (rockWeight > 0.002) {
               CliffRockSample tnRock = evalStylizedTriplanarRock(
                 vTerrainWorldPos,
                 tnWorldN,
@@ -2420,14 +2424,42 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
                 false
               );
               tnRockPerturbedW = tnRock.perturbedWorldNormal;
-              diffuseColor.rgb = mix(diffuseColor.rgb, tnRock.albedo * tnLipShadowMul, tnRockWeight);
+              // Height-based splat blending: rock ribs poke through thin soil first, dirt settles into crevices
+              float tnHeightUp = tnWarpedUp - (tnRock.grit - 0.5) * RK_HEIGHT_BLEND_STR;
+              float tnRockMask = 1.0 - smoothstep(
+                RK_ROCK_THRESH - RK_SCREE_BAND_W * 0.55,
+                RK_ROCK_THRESH + RK_SCREE_BAND_W * 0.85,
+                tnHeightUp
+              );
+              // 3-zone alpine transition: harmonized mossy grass edge -> granular scree/soil -> bare crag
+              float tnGrassApron = smoothstep(0.0, 0.18, tnRockMask) * (1.0 - smoothstep(0.28, 0.55, tnRockMask));
+              float tnSoilBlend = smoothstep(0.05, 0.34, tnRockMask);
+              float tnCragBlend = smoothstep(0.36, 0.68, tnRockMask);
+              tnScreeMask = tnSoilBlend * (1.0 - tnCragBlend) * rockDistFade;
+              tnRockWeight = tnCragBlend * rockDistFade;
+              tnRockNormalW = clamp(tnRockWeight + tnScreeMask * 0.42, 0.0, 1.0);
+              tnSlopeMask = 1.0 - clamp((tnSoilBlend * 0.55 + tnCragBlend * 0.45) * rockDistFade, 0.0, 1.0);
+
+              float tnLipBand = tnSoilBlend * (1.0 - tnCragBlend) * 0.45 + tnCragBlend * (1.0 - smoothstep(0.68, 0.94, tnRockMask));
+              tnLipShadowMul = mix(1.0, 1.0 - RK_TURF_SHADOW_DARK * 0.72, tnLipBand);
+
+              vec3 tnBlended = applyScreeAndRockTransition(
+                diffuseColor.rgb,
+                tnRock.albedo * tnLipShadowMul,
+                vTerrainWorldPos,
+                camDist,
+                tnGrassApron,
+                tnSoilBlend,
+                tnCragBlend
+              );
+              diffuseColor.rgb = mix(diffuseColor.rgb, tnBlended, rockDistFade);
             }`
           )
           .replace('#include <normal_fragment_maps>', terrainNormalPerturbBlock);
     };
 
     mat.customProgramCacheKey = () =>
-      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-stylized-rock-v11-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
+      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-stylized-rock-v12-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
 
     return mat;
   }

@@ -29,15 +29,19 @@ export const STYLIZED_ROCK_TUNING = {
 
   /** Strong world-space normal perturbation strength (0.65-0.85 range) for sunlit 3D facets. */
   rockBumpStrength: 0.78,
-  /** Deep-trough crevice AO darkening (0.28 -> troughs darken smoothly to ~0.72). */
-  creviceAoStrength: 0.28,
-  /** Upward-facing micro-ledge dust/moss threshold & blend intensity. */
-  ledgeMossThreshold: 0.62,
-  ledgeMossStrength: 0.36,
+  /** Softened trough crevice AO darkening (0.21 -> troughs darken smoothly to ~0.79 without black crush). */
+  creviceAoStrength: 0.21,
+  /** Upward-facing micro-ledge warm dust / dry lichen threshold & blend intensity. */
+  ledgeMossThreshold: 0.55,
+  ledgeMossStrength: 0.40,
 
   /** Slow 20-30m macro weathering blend (cool slate vs warmer grey-brown). */
   macroWeatherFreq: 0.04,
   macroWeatherStrength: 0.38,
+
+  /** Distance fade for procedural terrain rock so distant satellite mountains stay clean (meters). */
+  rockFadeStart: 220.0,
+  rockFadeEnd: 460.0,
 
   /**
    * 20m terrain slope mask uses 100% smooth interpolated vWorldNormal.y
@@ -49,12 +53,18 @@ export const STYLIZED_ROCK_TUNING = {
   grassEdgeThreshold: 0.58,
   /** Tight organic grass-to-rock cutoff width. */
   grassEdgeWidth: 0.04,
+  /** Width of the intermediate alpine soil / scree / heather transition band around rockThreshold. */
+  screeBandWidth: 0.16,
+  /** Height-based splat blend strength biasing warpedNormalY by -(rockHeight - 0.5). */
+  heightBlendStrength: 0.24,
+  /** Master intensity for multi-scale nearby alpine meadow turf & ground detail (camDist < 380m). */
+  meadowDetailStrength: 1.0,
   /** Domain-warped FBM macro (~18m) + micro (~3m) edge jitter amplitudes. */
   grassMacroWarpAmp: 0.18,
   grassMacroWarpFreq: 0.056,
   grassMicroWarpAmp: 0.05,
   grassMicroWarpFreq: 0.333,
-  /** Narrow overhang darkening band (~14%) right beneath the grass cutoff. */
+  /** Narrow overhang darkening band right beneath the scree/grass edge. */
   turfShadowBandWidth: 0.06,
   turfShadowDarken: 0.14,
 
@@ -364,6 +374,9 @@ uniform vec3 uRockGrass;
 uniform vec4 uRockParams;
 
 const vec3 RK_WEATHER_COL = vec3(0.1500, 0.1441, 0.1070); // linear #6c6a5c
+const vec3 RK_SCREE_SOIL_COL = vec3(0.0953, 0.0931, 0.0545); // linear #575642 earthy alpine soil/heather
+const vec3 RK_SCREE_GRAVEL_COL = vec3(0.1441, 0.1329, 0.1022); // linear #6a665a dusty alpine gravel/scree
+const vec3 RK_LICHEN_DUST_COL = vec3(0.1946, 0.1878, 0.1274); // linear #7a7864 warm dusty grey / dry lichen
 
 const float RK_CRAG_SCALE = ${STYLIZED_ROCK_TUNING.cragScale.toFixed(3)};
 const float RK_RIB_STRETCH = ${STYLIZED_ROCK_TUNING.verticalRibStretch.toFixed(3)};
@@ -376,8 +389,13 @@ const float RK_LEDGE_THRESH = ${STYLIZED_ROCK_TUNING.ledgeMossThreshold.toFixed(
 const float RK_LEDGE_STR = ${STYLIZED_ROCK_TUNING.ledgeMossStrength.toFixed(3)};
 const float RK_WEATHER_FREQ = ${STYLIZED_ROCK_TUNING.macroWeatherFreq.toFixed(3)};
 const float RK_WEATHER_STR = ${STYLIZED_ROCK_TUNING.macroWeatherStrength.toFixed(3)};
+const float RK_ROCK_FADE_START = ${STYLIZED_ROCK_TUNING.rockFadeStart.toFixed(1)};
+const float RK_ROCK_FADE_END = ${STYLIZED_ROCK_TUNING.rockFadeEnd.toFixed(1)};
 const float RK_ROCK_THRESH = ${STYLIZED_ROCK_TUNING.rockThreshold.toFixed(3)};
 const float RK_GRASS_HALF_W = ${(STYLIZED_ROCK_TUNING.grassEdgeWidth * 0.5).toFixed(4)};
+const float RK_SCREE_BAND_W = ${STYLIZED_ROCK_TUNING.screeBandWidth.toFixed(3)};
+const float RK_HEIGHT_BLEND_STR = ${STYLIZED_ROCK_TUNING.heightBlendStrength.toFixed(3)};
+const float RK_MEADOW_DETAIL_STR = ${STYLIZED_ROCK_TUNING.meadowDetailStrength.toFixed(3)};
 const float RK_MACRO_WARP_AMP = ${STYLIZED_ROCK_TUNING.grassMacroWarpAmp.toFixed(3)};
 const float RK_MACRO_WARP_FREQ = ${STYLIZED_ROCK_TUNING.grassMacroWarpFreq.toFixed(3)};
 const float RK_MICRO_WARP_AMP = ${STYLIZED_ROCK_TUNING.grassMicroWarpAmp.toFixed(3)};
@@ -513,20 +531,104 @@ float rkMacroGrassHeight(vec3 worldPos) {
   return n1 * 0.62 + n2 * 0.38;
 }
 
+/** Close-range (~1-2m) micro turf & soil relief heightfield for nearby slopes. */
+float rkMicroTurfHeight(vec3 worldPos) {
+  float m1 = rkNoise2(worldPos.xz * 0.58 + vec2(worldPos.y * 0.24, 5.1));
+  float m2 = rkNoise2(worldPos.xz * 1.28 + vec2(14.7, worldPos.y * 0.52));
+  return m1 * 0.60 + m2 * 0.40;
+}
+
 /**
- * Two-scale world-space hillside meadow variation (4m and 18m wavelengths) so
- * grassy slopes next to cliffs stay rich and smooth without diagonal streaks.
+ * Multi-scale alpine hillside turf & ground detail (faded smoothly out by 380m):
+ * - Macro vegetation mottling (~24-45m world scale): sunlit olive meadow,
+ *   deeper alpine scrub/pine-shadow green, and slope/aspect-biased warm dry grass.
+ * - Mid-scale turf & runoff breakup (~4-9m scale): subtly vertically stretched
+ *   erosion/runoff streaks + clumpy vegetation variation.
+ * - Close-range micro-grain (~1-2m scale, faded out by ~160m): +-8-10% granular
+ *   turf/soil brightness jitter.
  */
+vec3 applyAlpineMeadowDetail(vec3 baseGrass, vec3 worldPos, vec3 worldNormal, float camDist) {
+  float steepness = clamp(1.0 - abs(worldNormal.y), 0.0, 1.0);
+  float sunAspect = clamp(dot(worldNormal, normalize(vec3(0.55, 0.65, 0.52))), 0.0, 1.0);
+
+  // 1) Macro vegetation mottling (~24-45m world scale)
+  float macroA = rkNoise2(worldPos.xz * 0.025 + vec2(4.7, 11.3));
+  float macroB = rkNoise2(worldPos.xz * 0.042 + vec2(17.9, 6.2));
+  float macroMix = macroA * 0.62 + macroB * 0.38;
+
+  vec3 deepScrub = baseGrass * vec3(0.76, 0.85, 0.74);
+  vec3 sunlitOlive = baseGrass * vec3(1.12, 1.10, 0.86);
+  float dryNoise = rkNoise2(worldPos.xz * 0.036 + vec2(29.3, 19.1));
+  float dryMask = smoothstep(0.54, 0.86, dryNoise + steepness * 0.22 + (sunAspect - 0.5) * 0.16);
+  vec3 dryTone = mix(baseGrass * vec3(1.15, 1.04, 0.78), RK_SCREE_SOIL_COL * 1.45, 0.28);
+
+  vec3 varied = mix(deepScrub, baseGrass, smoothstep(0.18, 0.52, macroMix));
+  varied = mix(varied, sunlitOlive, smoothstep(0.50, 0.86, macroMix + (sunAspect - 0.5) * 0.18));
+  varied = mix(varied, dryTone, dryMask * (0.24 + 0.26 * steepness));
+
+  // 2) Mid-scale turf & slightly vertically stretched runoff breakup (~4-9m scale)
+  vec2 runoffUv = vec2(
+    (worldPos.x * 0.78 + worldPos.z * 0.62) * 0.16,
+    worldPos.y * 0.08 + (worldPos.z * 0.78 - worldPos.x * 0.62) * 0.13
+  ) + vec2(macroA * 1.35, macroB * 1.05);
+  float runoffStreak = rkNoise2(runoffUv + vec2(3.1, 7.4));
+  float clump = rkNoise2(worldPos.xz * 0.22 + vec2(19.1, 3.4) + vec2(runoffStreak * 0.65));
+  float midSignal = clump * 0.58 + runoffStreak * 0.42;
+  float midContrast = mix(0.11, 0.22, smoothstep(0.06, 0.38, steepness));
+  varied *= (1.0 + (midSignal - 0.5) * 2.0 * midContrast);
+  float tuftShade = 1.0 - smoothstep(0.16, 0.48, clump);
+  varied = mix(varied, varied * vec3(0.88, 0.92, 0.84), tuftShade * (0.14 + 0.16 * steepness));
+
+  // 3) Close-range micro-grain (~1-2m scale, faded out by ~160m)
+  float microFade = (1.0 - smoothstep(65.0, 160.0, camDist)) * RK_MEADOW_DETAIL_STR;
+  if (microFade > 0.005) {
+    float g1 = rkNoise2(worldPos.xz * 0.68 + vec2(worldPos.y * 0.35, 13.4));
+    float g2 = rkNoise2(worldPos.xz * 1.65 + vec2(27.1, worldPos.y * 0.85));
+    float microJitter = (g1 * 0.56 + g2 * 0.44 - 0.5) * 2.0;
+    varied *= (1.0 + microJitter * 0.095 * microFade);
+  }
+
+  float strength = mix(0.52, 0.86, smoothstep(0.06, 0.38, steepness));
+  return clamp(mix(baseGrass, varied, strength), 0.02, 1.0);
+}
+
+/** Backwards-compatible wrapper for hillside meadow breakup. */
 vec3 applyGrassSlopeBreakup(vec3 baseGrass, vec3 worldPos, float steepness) {
-  float n18 = rkNoise2(worldPos.xz * 0.056 + vec2(8.3, 14.7));
-  float n4 = rkNoise2(worldPos.xz * 0.25 + vec2(19.1, 3.4));
-  float patchVal = n18 * 0.64 + n4 * 0.36;
-  vec3 coolShade = baseGrass * vec3(0.86, 0.91, 0.82);
-  vec3 warmSun = baseGrass * vec3(1.10, 1.07, 0.92);
-  vec3 varied = mix(coolShade, baseGrass, smoothstep(0.18, 0.52, patchVal));
-  varied = mix(varied, warmSun, smoothstep(0.56, 0.88, patchVal));
-  float strength = mix(0.40, 0.78, smoothstep(0.08, 0.42, steepness));
-  return mix(baseGrass, varied, strength);
+  float estUp = clamp(1.0 - steepness, 0.0, 1.0);
+  float estHoriz = sqrt(max(0.0, 1.0 - estUp * estUp));
+  return applyAlpineMeadowDetail(baseGrass, worldPos, vec3(estHoriz, estUp, 0.0), 40.0);
+}
+
+/**
+ * 3-zone alpine transition (Meadow -> Harmonized Mossy Edge -> Granular Scree/Soil -> Bare Crag).
+ */
+vec3 applyScreeAndRockTransition(
+  vec3 meadowCol,
+  vec3 cragCol,
+  vec3 worldPos,
+  float camDist,
+  float grassApron,
+  float soilBlend,
+  float cragBlend
+) {
+  // Color-harmonize bright green grass along the outer edge of the soil skirt toward darker mossy olive
+  float grassLum = dot(meadowCol, vec3(0.299, 0.587, 0.114));
+  vec3 mossyOlive = mix(meadowCol, vec3(grassLum * 0.88, grassLum * 0.90, grassLum * 0.72), 0.42) * vec3(0.84, 0.86, 0.76);
+  vec3 edgeGrass = mix(meadowCol, mossyOlive, grassApron);
+
+  // Intermediate alpine soil / scree / dry heather skirt with fine pebble grain
+  float mossStr = uRockParams.w;
+  vec3 screeSoilBase = mix(RK_SCREE_SOIL_COL, uRockEarth * 1.12, 0.32 * (1.0 - mossStr));
+  float screeMacro = rkNoise2(worldPos.xz * 0.38 + vec2(worldPos.y * 0.16, 7.3));
+  float pebbleFade = 1.0 - smoothstep(65.0, 180.0, camDist);
+  float pebbleA = rkNoise2(worldPos.xz * 2.4 + vec2(worldPos.y * 1.3, 3.1));
+  float pebbleB = rkNoise2(worldPos.xz * 6.2 + vec2(11.9, worldPos.y * 3.4));
+  float pebbleGrain = (pebbleA * 0.55 + pebbleB * 0.45 - 0.5) * 2.0 * pebbleFade;
+  vec3 screeCol = mix(screeSoilBase, RK_SCREE_GRAVEL_COL, clamp(screeMacro * 0.72 + pebbleA * 0.32, 0.0, 1.0));
+  screeCol *= (1.0 + pebbleGrain * 0.16);
+
+  vec3 withScree = mix(edgeGrass, screeCol, soilBlend);
+  return mix(withScree, cragCol, cragBlend);
 }
 
 float rkTurfOverhangMask(vec3 worldPos, float dropM) {
@@ -548,7 +650,8 @@ struct CliffRockSample {
 
 /**
  * Evaluates natural fractured alpine bedrock with lighting-driven 3D facets,
- * smooth trough crevice AO, upward-facing ledge dust/moss, and 20-30m macro weathering.
+ * softened trough crevice AO, upward-facing warm dust/dry lichen micro-ledges,
+ * and 20-30m macro weathering.
  * - includeTurfLip: true only for uncovered embankment tops (false beneath masonry wall lips).
  */
 CliffRockSample evalStylizedTriplanarRock(
@@ -575,9 +678,10 @@ CliffRockSample evalStylizedTriplanarRock(
   float bumpGain = RK_BUMP_STRENGTH * (2.6 + 1.1 * ridgeSharp);
   vec3 pertN = normalize(baseN + tangGrad * bumpGain);
 
-  // Subtle value shift from dark slate -> mid slate -> highlight crest (lighting does the heavy lifting)
-  vec3 rockCol = mix(uRockDark, uRockBase, smoothstep(0.14, 0.58, h0));
-  rockCol = mix(rockCol, uRockLight, smoothstep(0.62, 0.94, h0) * 0.58);
+  // Subtle value shift from softened dark slate -> mid slate -> highlight crest
+  vec3 softDark = mix(uRockDark, uRockBase, 0.14);
+  vec3 rockCol = mix(softDark, uRockBase, smoothstep(0.10, 0.56, h0));
+  rockCol = mix(rockCol, uRockLight, smoothstep(0.60, 0.94, h0) * 0.56);
 
   // Slow 20-30m macro weathering (cool slate vs slightly warmer grey-brown)
   float macroWeather = rkFbm2(worldPos.xz * RK_WEATHER_FREQ + vec2(worldPos.y * 0.025, 5.4));
@@ -585,15 +689,17 @@ CliffRockSample evalStylizedTriplanarRock(
   vec3 coolSlate = rockCol * vec3(0.95, 0.98, 1.04);
   rockCol = mix(coolSlate, warmSlate, smoothstep(0.32, 0.78, macroWeather));
 
-  // Soft crevice AO inside deep erosion troughs (0.72..1.0, NO black grout lines)
-  float troughMask = smoothstep(0.0, 0.35, h0);
+  // Softened crevice AO inside deep erosion troughs (~0.79..1.0, avoids harsh black crush)
+  float troughMask = smoothstep(0.04, 0.42, h0);
   float creviceAO = mix(1.0 - RK_CREVICE_AO, 1.0, troughMask);
   rockCol *= creviceAO;
 
-  // Faint weathered warm-grey dust or alpine moss clinging to upward-facing jagged ledges
+  // Subtle dusty warm-grey / dry lichen tint on upward-facing micro-ledges (pertN.y > 0.55)
   float ledgeMask = smoothstep(RK_LEDGE_THRESH, RK_LEDGE_THRESH + 0.24, pertN.y);
-  vec3 ledgeCol = mix(RK_WEATHER_COL * 1.10, uRockMoss, 0.42 * mossStrength);
-  rockCol = mix(rockCol, ledgeCol, ledgeMask * RK_LEDGE_STR * (0.45 + 0.55 * mossStrength));
+  float lichenPatch = rkNoise2(worldPos.xz * 0.48 + vec2(worldPos.y * 0.22, 13.7));
+  vec3 dustyLichen = mix(RK_SCREE_GRAVEL_COL * 1.06, RK_LICHEN_DUST_COL, smoothstep(0.28, 0.78, lichenPatch));
+  vec3 ledgeCol = mix(dustyLichen, uRockMoss * 0.92, 0.28 * mossStrength);
+  rockCol = mix(rockCol, ledgeCol, ledgeMask * RK_LEDGE_STR * (0.55 + 0.45 * mossStrength));
 
   float turfMask = 0.0;
   float lipNoise = rkNoise2(vec2((worldPos.x + worldPos.z) * 0.55, 2.3));
@@ -603,13 +709,13 @@ CliffRockSample evalStylizedTriplanarRock(
     float sodShade = 0.88 + 0.16 * step(0.5, rkNoise2(worldPos.xz * 1.6));
     vec3 sodCol = mix(uRockEarth, uRockGrass * sodShade, sodVis);
     float underLipShadow = smoothstep(0.0, 0.14, dropM) * (1.0 - smoothstep(0.14, 0.42, dropM));
-    rockCol *= mix(1.0, 0.82, underLipShadow * (1.0 - turfMask));
+    rockCol *= mix(1.0, 0.84, underLipShadow * (1.0 - turfMask));
     rockCol = mix(rockCol, sodCol, turfMask);
   }
 
   float safeDrop = max(0.0, dropM);
   float distFromBase = max(0.0, rockHeightM - safeDrop);
-  float baseAO = mix(0.86, 1.0, smoothstep(0.0, 1.2, distFromBase));
+  float baseAO = mix(0.88, 1.0, smoothstep(0.0, 1.2, distFromBase));
   rockCol *= baseAO;
 
   res.albedo = rockCol;
@@ -628,26 +734,38 @@ CliffRockSample evalProceduralCliffRock(vec3 worldPos, float dropM, float rockHe
 `;
 
 /**
- * Smooth 20m terrain grass-to-rock edge mask (NO dFdx/dFdy geometric face seams).
- * Driven 100% by smooth interpolated vWorldNormal.y warped by domain-warped
- * macro FBM (~18m, +-0.18) + micro edge jitter (~3m, +-0.05) with a crisp 0.04
- * cutoff and ~14% turf-overhang darkening band right beneath the sod edge.
+ * Smooth 20m terrain slope + distance pre-gate (NO dFdx/dFdy geometric face seams).
+ * Computes `rockDistFade` and the cheap warped slope pre-mask `rockWeight` BEFORE
+ * evaluating the heavy 3D rock heightfield so flat meadows and distant mountains
+ * (> rockFadeEnd) early-out completely.
  */
-export function buildTerrainSlopeEdgeGlsl(worldPosVar: string, worldNormalVar: string): string {
+export function buildTerrainSlopeEdgeGlsl(
+  worldPosVar: string,
+  worldNormalVar: string,
+  camDistVar = 'camDist'
+): string {
   return /* glsl */ `
 float tnEffectiveUp = normalize(${worldNormalVar}).y;
-vec2 tnDomainShift = vec2(
-  rkNoise2(${worldPosVar}.xz * (RK_MACRO_WARP_FREQ * 0.62) + vec2(3.1, 7.7)),
-  rkNoise2(${worldPosVar}.xz * (RK_MACRO_WARP_FREQ * 0.62) + vec2(11.3, 2.9))
-) - 0.5;
-float tnMacroWarp = (rkFbm2((${worldPosVar}.xz + tnDomainShift * 9.0) * RK_MACRO_WARP_FREQ + vec2(5.1, 13.7)) - 0.5) * 2.0;
-float tnMicroWarp = (rkNoise2(${worldPosVar}.xz * RK_MICRO_WARP_FREQ + vec2(2.3, 8.9)) - 0.5) * 2.0;
-float tnWarpedUp = tnEffectiveUp + tnMacroWarp * RK_MACRO_WARP_AMP + tnMicroWarp * RK_MICRO_WARP_AMP;
-float tnSlopeMask = smoothstep(RK_ROCK_THRESH - RK_GRASS_HALF_W, RK_ROCK_THRESH + RK_GRASS_HALF_W, tnWarpedUp);
-float tnRockWeight = 1.0 - tnSlopeMask;
-float tnBelowLip = max(0.0, (RK_ROCK_THRESH - RK_GRASS_HALF_W) - tnWarpedUp);
-float tnLipShadow = (1.0 - smoothstep(0.0, RK_TURF_SHADOW_W, tnBelowLip)) * tnRockWeight;
-float tnLipShadowMul = mix(1.0, 1.0 - RK_TURF_SHADOW_DARK, tnLipShadow);
+float rockDistFade = 1.0 - smoothstep(RK_ROCK_FADE_START, RK_ROCK_FADE_END, ${camDistVar});
+float tnWarpedUp = tnEffectiveUp;
+float tnSlopeMask = 1.0;
+float tnRockWeight = 0.0;
+float tnScreeMask = 0.0;
+float tnLipShadowMul = 1.0;
+float rockWeight = 0.0;
+if (rockDistFade > 0.002) {
+  vec2 tnDomainShift = vec2(
+    rkNoise2(${worldPosVar}.xz * (RK_MACRO_WARP_FREQ * 0.62) + vec2(3.1, 7.7)),
+    rkNoise2(${worldPosVar}.xz * (RK_MACRO_WARP_FREQ * 0.62) + vec2(11.3, 2.9))
+  ) - 0.5;
+  float tnMacroWarp = (rkFbm2((${worldPosVar}.xz + tnDomainShift * 9.0) * RK_MACRO_WARP_FREQ + vec2(5.1, 13.7)) - 0.5) * 2.0;
+  float tnMicroWarp = (rkNoise2(${worldPosVar}.xz * RK_MICRO_WARP_FREQ + vec2(2.3, 8.9)) - 0.5) * 2.0;
+  tnWarpedUp = tnEffectiveUp + tnMacroWarp * RK_MACRO_WARP_AMP + tnMicroWarp * RK_MICRO_WARP_AMP;
+  float tnPreUpper = RK_ROCK_THRESH + RK_SCREE_BAND_W * 0.85 + 0.5 * RK_HEIGHT_BLEND_STR + 0.04;
+  float tnPreLower = RK_ROCK_THRESH - RK_SCREE_BAND_W * 0.55;
+  rockWeight = (1.0 - smoothstep(tnPreLower, tnPreUpper, tnWarpedUp)) * rockDistFade;
+  tnSlopeMask = 1.0 - (1.0 - smoothstep(RK_ROCK_THRESH - RK_GRASS_HALF_W, RK_ROCK_THRESH + RK_GRASS_HALF_W, tnWarpedUp)) * rockDistFade;
+}
 `;
 }
 
@@ -680,15 +798,18 @@ if (${rockBlendVar} > 0.01) {
 
 /**
  * Pure-ALU world-space normal perturbation snippet for the main 20m terrain mesh.
- * Reuses the already-computed `rockWorldNormalVar` from `evalStylizedTriplanarRock`
- * so `rockHeight()` runs only ONCE per fragment, and blends with gentle macro
- * noise bump perturbation on grassy slopes. Zero dFdx/dFdy seams.
+ * - Reuses the already-computed `rockWorldNormalVar` from `evalStylizedTriplanarRock`
+ *   so `rockHeight()` runs only ONCE per fragment inside the dynamic rock branch.
+ * - Applies distance-faded macro hillside bump (< 380m) + close-range ~1-2m micro
+ *   turf/soil bump (< 160m) on nearby slopes, skipping distant terrain completely.
+ * - Zero dFdx/dFdy seams.
  */
 export function buildTerrainRockNormalPerturbGlsl(
   worldPosVar: string,
   worldNormalVar: string,
   rockWeightVar: string,
-  rockWorldNormalVar?: string
+  rockWorldNormalVar?: string,
+  camDistVar = 'camDist'
 ): string {
   const rockNormalExpr = rockWorldNormalVar
     ? `normalize(${rockWorldNormalVar})`
@@ -697,20 +818,33 @@ export function buildTerrainRockNormalPerturbGlsl(
 {
   vec3 tnBase = normalize(${worldNormalVar});
   vec3 tnFinalW = tnBase;
-  float tnGrassW = 1.0 - ${rockWeightVar};
-  if (tnGrassW > 0.01) {
+  float tnRockW = clamp(${rockWeightVar}, 0.0, 1.0);
+  float tnGrassW = 1.0 - tnRockW;
+  float tnMacroBumpFade = (1.0 - smoothstep(200.0, 380.0, ${camDistVar})) * RK_MEADOW_DETAIL_STR;
+  if (tnGrassW > 0.01 && tnMacroBumpFade > 0.005) {
     float tnSteepG = clamp(1.0 - abs(tnBase.y), 0.0, 1.0);
     float gmE = 2.4;
     float gm0 = rkMacroGrassHeight(${worldPosVar});
     float gmx = rkMacroGrassHeight(${worldPosVar} + vec3(gmE, 0.0, 0.0));
     float gmz = rkMacroGrassHeight(${worldPosVar} + vec3(0.0, 0.0, gmE));
-    float gmAmp = mix(0.32, 0.68, smoothstep(0.08, 0.42, tnSteepG));
+    float gmAmp = mix(0.28, 0.62, smoothstep(0.08, 0.42, tnSteepG)) * tnMacroBumpFade;
     vec3 grassGrad = vec3(gm0 - gmx, 0.0, gm0 - gmz) * gmAmp;
+
+    float tnMicroBumpFade = (1.0 - smoothstep(60.0, 160.0, ${camDistVar})) * RK_MEADOW_DETAIL_STR;
+    if (tnMicroBumpFade > 0.005) {
+      float mfE = 0.65;
+      float mf0 = rkMicroTurfHeight(${worldPosVar});
+      float mfx = rkMicroTurfHeight(${worldPosVar} + vec3(mfE, 0.0, 0.0));
+      float mfz = rkMicroTurfHeight(${worldPosVar} + vec3(0.0, 0.0, mfE));
+      float mfAmp = mix(0.22, 0.36, smoothstep(0.06, 0.38, tnSteepG)) * tnMicroBumpFade;
+      grassGrad += vec3(mf0 - mfx, 0.0, mf0 - mfz) * mfAmp;
+    }
+
     vec3 gmTang = grassGrad - tnBase * dot(grassGrad, tnBase);
     tnFinalW = normalize(tnBase + gmTang);
   }
-  if (${rockWeightVar} > 0.01) {
-    tnFinalW = normalize(mix(tnFinalW, ${rockNormalExpr}, ${rockWeightVar}));
+  if (tnRockW > 0.01) {
+    tnFinalW = normalize(mix(tnFinalW, ${rockNormalExpr}, tnRockW));
   }
   normal = normalize((viewMatrix * vec4(tnFinalW, 0.0)).xyz + vec3(0.0, 0.0, 1e-4));
 }

@@ -16,6 +16,7 @@ import {
 } from './cliffRockShader3d.ts';
 import { CourseSpline3D } from './courseSpline3d.ts';
 import { buildCourseRoadMeshes } from './roadMeshBuilder.ts';
+import { Terrain3D } from './terrainMeshBuilder.ts';
 
 const ALL_BIOMES: SceneryBiomeId[] = [
   'nordic',
@@ -133,15 +134,21 @@ test('REGIONAL_ROCK_PALETTES and STYLIZED_ROCK_TUNING expose valid regional colo
   assert.equal(STYLIZED_ROCK_TUNING.cragScale, 0.08);
   assert.ok(STYLIZED_ROCK_TUNING.verticalRibStretch > 0 && STYLIZED_ROCK_TUNING.verticalRibStretch < 1);
   assert.ok(STYLIZED_ROCK_TUNING.rockBumpStrength >= 0.65 && STYLIZED_ROCK_TUNING.rockBumpStrength <= 0.85);
-  assert.equal(STYLIZED_ROCK_TUNING.creviceAoStrength, 0.28);
+  assert.ok(STYLIZED_ROCK_TUNING.creviceAoStrength >= 0.16 && STYLIZED_ROCK_TUNING.creviceAoStrength <= 0.25);
+  assert.equal(STYLIZED_ROCK_TUNING.ledgeMossThreshold, 0.55);
   assert.ok(STYLIZED_ROCK_TUNING.ledgeMossStrength > 0 && STYLIZED_ROCK_TUNING.ledgeMossStrength < 1);
+  assert.equal(STYLIZED_ROCK_TUNING.rockFadeStart, 220.0);
+  assert.equal(STYLIZED_ROCK_TUNING.rockFadeEnd, 460.0);
+  assert.ok(STYLIZED_ROCK_TUNING.screeBandWidth > 0.08 && STYLIZED_ROCK_TUNING.screeBandWidth <= 0.25);
+  assert.equal(STYLIZED_ROCK_TUNING.heightBlendStrength, 0.24);
+  assert.ok(STYLIZED_ROCK_TUNING.meadowDetailStrength > 0 && STYLIZED_ROCK_TUNING.meadowDetailStrength <= 2.0);
   assert.equal(STYLIZED_ROCK_TUNING.skirtTopAO, 0.65);
   assert.equal(STYLIZED_ROCK_TUNING.skirtBottomAO, 0.75);
 });
 
-test('Shared GLSL helpers stay balanced; 3D ridged crags replace horizontal masonry and terrain has ZERO dFdx/dFdy seams', () => {
-  const edgeMask = buildTerrainSlopeEdgeGlsl('vPos', 'vNorm');
-  const terrainCombined = `${ROCK_SHADER_UNIFORMS_AND_HELPERS_GLSL}\n${edgeMask}\n${buildTerrainRockNormalPerturbGlsl('vPos', 'vNorm', 'rkW', 'tnRockPerturbedW')}`;
+test('Shared GLSL helpers stay balanced; 3D ridged crags, scree transition, and alpine meadow detail have ZERO dFdx/dFdy seams on terrain', () => {
+  const edgeMask = buildTerrainSlopeEdgeGlsl('vPos', 'vNorm', 'camDist');
+  const terrainCombined = `${ROCK_SHADER_UNIFORMS_AND_HELPERS_GLSL}\n${edgeMask}\n${buildTerrainRockNormalPerturbGlsl('vPos', 'vNorm', 'rkW', 'tnRockPerturbedW', 'camDist')}`;
   assertBalancedBraces(terrainCombined, 'terrain GLSL');
   assert.ok(!/\bdFdx\b|\bdFdy\b/.test(terrainCombined), '20m terrain shader must NOT use dFdx/dFdy');
   assert.ok(!terrainCombined.includes('strataY'), 'horizontal strataY courses must be removed');
@@ -150,6 +157,17 @@ test('Shared GLSL helpers stay balanced; 3D ridged crags replace horizontal maso
   assert.ok(terrainCombined.includes('perturbedWorldNormal'));
   assert.ok(terrainCombined.includes('evalStylizedTriplanarRock'));
   assert.ok(terrainCombined.includes('applyGrassSlopeBreakup'));
+  assert.ok(terrainCombined.includes('applyAlpineMeadowDetail'));
+  assert.ok(terrainCombined.includes('applyScreeAndRockTransition'));
+  assert.ok(terrainCombined.includes('rkMicroTurfHeight'));
+  assert.ok(terrainCombined.includes('RK_ROCK_FADE_START'));
+  assert.ok(terrainCombined.includes('RK_ROCK_FADE_END'));
+  assert.ok(terrainCombined.includes('RK_SCREE_SOIL_COL'));
+  assert.ok(terrainCombined.includes('RK_SCREE_GRAVEL_COL'));
+  assert.ok(terrainCombined.includes('RK_LICHEN_DUST_COL'));
+  assert.ok(terrainCombined.includes('RK_HEIGHT_BLEND_STR'));
+  assert.ok(terrainCombined.includes('RK_MEADOW_DETAIL_STR'));
+  assert.ok(terrainCombined.includes('rockDistFade'));
   assert.ok(terrainCombined.includes('tnLipShadowMul'));
   assert.ok(terrainCombined.includes('RK_ROCK_THRESH'));
   assert.ok(terrainCombined.includes('viewMatrix'));
@@ -236,4 +254,55 @@ test('buildCourseRoadMeshes builds 5-row subdivided rock faces with contact AO a
   assert.ok(dummyShader.vertexShader.includes('vWallWorldNormal'));
 
   built.dispose();
+});
+
+test('Terrain3D fragment shader distance-fades procedural rock, early-outs heavy rock ALU, and applies scree + meadow detail without dFdx/dFdy', async () => {
+  const course = makeCliffSwitchbackCourse();
+  const spline = new CourseSpline3D(course, { stepMeters: 6.0, leadInMeters: 0, leadOutMeters: 0 });
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, course, 'alpine');
+
+  let checkedTier1 = false;
+  let checkedTier2 = false;
+  terrain.root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const isTier1 = obj.name.startsWith('terrain-near-');
+    const isTier2 = obj.name.startsWith('terrain-far-');
+    if (!isTier1 && !isTier2) return;
+    if ((isTier1 && checkedTier1) || (isTier2 && checkedTier2)) return;
+
+    const mat = obj.material as THREE.MeshLambertMaterial;
+    const mockShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: THREE.ShaderChunk.meshlambert_vert,
+      fragmentShader: THREE.ShaderChunk.meshlambert_frag,
+    };
+    mat.onBeforeCompile(mockShader as never, {} as never);
+
+    const frag = mockShader.fragmentShader;
+    assertBalancedBraces(frag, `${obj.name} fragmentShader`);
+    assert.ok(!/\bdFdx\s*\(|\bdFdy\s*\(/.test(frag), `${obj.name} must NOT call dFdx/dFdy`);
+    assert.equal(frag.split('float camDist =').length - 1, 1, `${obj.name} must declare camDist once`);
+
+    const fadeIdx = frag.indexOf('float rockDistFade = 1.0 - smoothstep(RK_ROCK_FADE_START, RK_ROCK_FADE_END, camDist);');
+    const branchIdx = frag.indexOf('if (rockWeight > 0.002)');
+    const evalIdx = frag.indexOf('CliffRockSample tnRock = evalStylizedTriplanarRock(');
+    assert.ok(fadeIdx > 0, `${obj.name} must compute rockDistFade`);
+    assert.ok(branchIdx > fadeIdx, `${obj.name} must gate rockWeight after rockDistFade`);
+    assert.ok(evalIdx > branchIdx, `${obj.name} must guard evalStylizedTriplanarRock inside if (rockWeight > 0.002)`);
+
+    assert.ok(frag.includes('tnWarpedUp - (tnRock.grit - 0.5) * RK_HEIGHT_BLEND_STR'));
+    assert.ok(frag.includes('applyScreeAndRockTransition('));
+    assert.ok(frag.includes('applyAlpineMeadowDetail('));
+    assert.ok(frag.includes('rkMicroTurfHeight('));
+    assert.ok(frag.includes('smoothstep(220.0, 380.0, camDist)'));
+    assert.ok(frag.includes('smoothstep(60.0, 160.0, camDist)'));
+
+    if (isTier1) checkedTier1 = true;
+    if (isTier2) checkedTier2 = true;
+  });
+
+  assert.equal(checkedTier1, true, 'expected compiled Tier 1 terrain material');
+  assert.equal(checkedTier2, true, 'expected compiled Tier 2 terrain material');
+  terrain.dispose();
 });

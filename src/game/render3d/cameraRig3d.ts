@@ -82,6 +82,32 @@ const CHASE_MAX_ROAD_VP_NDC_Y = 0.88;         // Keep climbing road vanishing po
 const CHASE_ROLL_SCALE = 0.14;
 const CHASE_ROLL_MAX_RAD = 0.06;              // ±3.5 deg corner roll
 const CHASE_ROLL_SMOOTHING = 5.0;
+const CHASE_BASE_YAW_RATE = 3.5;
+const CHASE_LOOKAHEAD_MIN_M = 8.0;
+const CHASE_LOOKAHEAD_MAX_M = 25.0;
+const CHASE_LOOKAHEAD_WEIGHT_BASE = 0.30;
+const CHASE_LOOKAHEAD_WEIGHT_MAX = 0.50;
+const CHASE_CURVATURE_YAW_GAIN = 40.0;        // κ in rad/m (1/m): R≈13.3m hits +3.0x boost
+const CHASE_AZIMUTH_BIAS_BASE = 0.15;
+const CHASE_AZIMUTH_BIAS_MAX = 0.36;
+const CHASE_OUTSIDE_ORBIT_MAX_M = 0.40;
+const CHASE_OUTSIDE_ORBIT_SMOOTHING = 5.5;
+
+export interface ChaseCameraTuning {
+  camLookaheadScale: number;
+  camCurvatureYawBoost: number;
+  camAzimuthBiasBase: number;
+  camAzimuthBiasMax: number;
+  camOutsideOrbitMaxM: number;
+}
+
+export const DEFAULT_CHASE_CAMERA_TUNING: Readonly<ChaseCameraTuning> = Object.freeze({
+  camLookaheadScale: 0.8,
+  camCurvatureYawBoost: 3.0,
+  camAzimuthBiasBase: CHASE_AZIMUTH_BIAS_BASE,
+  camAzimuthBiasMax: CHASE_AZIMUTH_BIAS_MAX,
+  camOutsideOrbitMaxM: CHASE_OUTSIDE_ORBIT_MAX_M,
+});
 
 const FP_FORWARD_OFFSET_M = 0.58;
 const FP_LOOKAHEAD_M = 30.0;
@@ -120,6 +146,13 @@ const TELEPORT_SNAP_THRESHOLD_M = 20.0;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function smoothstep01(value: number, edge0: number, edge1: number): number {
+  const span = edge1 - edge0;
+  if (span <= 1e-6) return value >= edge1 ? 1 : 0;
+  const t = clamp((value - edge0) / span, 0, 1);
+  return t * t * (3 - 2 * t);
 }
 
 /**
@@ -181,6 +214,7 @@ export class CameraRig3D {
   private smoothedChaseHeightM = CHASE_BASE_HEIGHT_M;
   private smoothedEyeHeightM = 1.36;
   private smoothedRollRad = 0;
+  private smoothedOutsideOffsetM = 0;
   private smoothedFov = FOV_CHASE_BASE;
   private smoothedHorizonGrade = 0;
   private smoothedSideOffsetM = SIDE_BASE_LATERAL_M;
@@ -189,6 +223,14 @@ export class CameraRig3D {
   private appliedFov = -1;
   private appliedNear = -1;
   private appliedFar = -1;
+
+  private readonly chaseTuning: ChaseCameraTuning = {
+    camLookaheadScale: DEFAULT_CHASE_CAMERA_TUNING.camLookaheadScale,
+    camCurvatureYawBoost: DEFAULT_CHASE_CAMERA_TUNING.camCurvatureYawBoost,
+    camAzimuthBiasBase: DEFAULT_CHASE_CAMERA_TUNING.camAzimuthBiasBase,
+    camAzimuthBiasMax: DEFAULT_CHASE_CAMERA_TUNING.camAzimuthBiasMax,
+    camOutsideOrbitMaxM: DEFAULT_CHASE_CAMERA_TUNING.camOutsideOrbitMaxM,
+  };
 
   // Pre-allocated smoothed vectors & scratch objects (zero per-frame heap allocations)
   private readonly smoothedHeading = new THREE.Vector3(0, 0, -1);
@@ -200,11 +242,58 @@ export class CameraRig3D {
   private readonly frameA: RoadFrame3D = createRoadFrame3D();
   private readonly frameB: RoadFrame3D = createRoadFrame3D();
   private readonly frameC: RoadFrame3D = createRoadFrame3D();
+  private readonly frameHalf: RoadFrame3D = createRoadFrame3D();
+  private readonly frameLook: RoadFrame3D = createRoadFrame3D();
 
   private readonly tmpVecA = new THREE.Vector3();
   private readonly tmpVecB = new THREE.Vector3();
+  private readonly tmpTargetHeading = new THREE.Vector3();
+  private readonly tmpRiderAnchor = new THREE.Vector3();
+  private readonly tmpLookPoint = new THREE.Vector3();
   private readonly tmpTargetCamPos = new THREE.Vector3();
   private readonly tmpTargetLook = new THREE.Vector3();
+
+  public getChaseTuning(): Readonly<ChaseCameraTuning> {
+    return this.chaseTuning;
+  }
+
+  public setChaseTuning(partial: Partial<ChaseCameraTuning>): void {
+    if (typeof partial.camLookaheadScale === 'number' && Number.isFinite(partial.camLookaheadScale)) {
+      this.chaseTuning.camLookaheadScale = clamp(partial.camLookaheadScale, 0.2, 2.0);
+    }
+    if (
+      typeof partial.camCurvatureYawBoost === 'number' &&
+      Number.isFinite(partial.camCurvatureYawBoost)
+    ) {
+      this.chaseTuning.camCurvatureYawBoost = clamp(partial.camCurvatureYawBoost, 0.0, 8.0);
+    }
+    if (
+      typeof partial.camAzimuthBiasBase === 'number' &&
+      Number.isFinite(partial.camAzimuthBiasBase)
+    ) {
+      this.chaseTuning.camAzimuthBiasBase = clamp(partial.camAzimuthBiasBase, 0.0, 0.8);
+    }
+    if (
+      typeof partial.camAzimuthBiasMax === 'number' &&
+      Number.isFinite(partial.camAzimuthBiasMax)
+    ) {
+      this.chaseTuning.camAzimuthBiasMax = clamp(partial.camAzimuthBiasMax, 0.0, 0.9);
+    }
+    if (
+      typeof partial.camOutsideOrbitMaxM === 'number' &&
+      Number.isFinite(partial.camOutsideOrbitMaxM)
+    ) {
+      this.chaseTuning.camOutsideOrbitMaxM = clamp(partial.camOutsideOrbitMaxM, 0.0, 1.5);
+    }
+  }
+
+  public resetChaseTuning(): void {
+    this.chaseTuning.camLookaheadScale = DEFAULT_CHASE_CAMERA_TUNING.camLookaheadScale;
+    this.chaseTuning.camCurvatureYawBoost = DEFAULT_CHASE_CAMERA_TUNING.camCurvatureYawBoost;
+    this.chaseTuning.camAzimuthBiasBase = DEFAULT_CHASE_CAMERA_TUNING.camAzimuthBiasBase;
+    this.chaseTuning.camAzimuthBiasMax = DEFAULT_CHASE_CAMERA_TUNING.camAzimuthBiasMax;
+    this.chaseTuning.camOutsideOrbitMaxM = DEFAULT_CHASE_CAMERA_TUNING.camOutsideOrbitMaxM;
+  }
 
   public getMode(): CameraMode3D {
     return this.mode;
@@ -269,6 +358,7 @@ export class CameraRig3D {
     this.needsCutSnap = true;
     this.smoothedCamHeightY = 0;
     this.smoothedHorizonGrade = 0;
+    this.smoothedOutsideOffsetM = 0;
     this.smoothedLookDir.set(0, 0, -1);
     this.smoothedSideOffsetM = SIDE_BASE_LATERAL_M;
     this.heliClockSec = 0;
@@ -278,6 +368,7 @@ export class CameraRig3D {
   private resetModeTransitionState(effectiveMode: CameraMode3D): void {
     this.modeSwitchResetPending = true;
     this.smoothedRollRad = 0;
+    this.smoothedOutsideOffsetM = 0;
     this.smoothedChaseHeightM = CHASE_BASE_HEIGHT_M;
     this.smoothedFov = getBaseFovForMode(effectiveMode);
   }
@@ -322,6 +413,7 @@ export class CameraRig3D {
           targetDistM,
           riderLaneM,
           riderLeanRad,
+          speedKmh,
           speedT,
           dt,
           snap,
@@ -521,12 +613,14 @@ export class CameraRig3D {
     targetDistM: number,
     riderLaneM: number,
     riderLeanRad: number,
+    speedKmh: number,
     speedT: number,
     dt: number,
     snap: boolean,
     resetDynamic: boolean
   ): void {
     const spline = params.spline;
+    const speedMps = speedKmh / 3.6;
     // Center chase camera horizontally on the selected rider's actual lane
     const targetCamLaneM = riderLaneM;
 
@@ -541,6 +635,7 @@ export class CameraRig3D {
       this.smoothedFov = FOV_CHASE_BASE;
       this.smoothedChaseHeightM = CHASE_BASE_HEIGHT_M;
       this.smoothedRollRad = 0;
+      this.smoothedOutsideOffsetM = 0;
     } else if (snap) {
       this.smoothedFov = targetFov;
       this.smoothedChaseHeightM = targetChaseHeight;
@@ -559,20 +654,91 @@ export class CameraRig3D {
       this.smoothedLaneM += (targetCamLaneM - this.smoothedLaneM) * (1 - Math.exp(-2.8 * dt));
     }
 
+    // Speed-scaled spline lookahead for corner anticipation and hairpin exit framing
+    const lookaheadDist = clamp(
+      speedMps * this.chaseTuning.camLookaheadScale,
+      CHASE_LOOKAHEAD_MIN_M,
+      CHASE_LOOKAHEAD_MAX_M
+    );
+    const halfLookaheadDist = lookaheadDist * 0.5;
+
     spline.sampleRoadFrame(this.smoothedDistM, this.smoothedLaneM, this.frameA);
     spline.sampleRoadFrame(this.smoothedDistM + CHASE_LOOKAHEAD_M, this.smoothedLaneM, this.frameB);
+    spline.sampleRoadFrame(this.smoothedDistM + halfLookaheadDist, this.smoothedLaneM, this.frameHalf);
+
+    // Local & upcoming road centerline curvature (rad/m; + = right turn, - = left turn)
+    const curvNow = spline.sampleRoadCurvature(this.smoothedDistM);
+    const curvHalf = spline.sampleRoadCurvature(this.smoothedDistM + halfLookaheadDist);
+    const absCurvature = Math.max(Math.abs(curvNow), Math.abs(curvHalf));
+    const signedCurvature =
+      curvNow * curvHalf >= 0
+        ? Math.abs(curvHalf) > Math.abs(curvNow)
+          ? 0.35 * curvNow + 0.65 * curvHalf
+          : 0.65 * curvNow + 0.35 * curvHalf
+        : 0.45 * curvNow + 0.55 * curvHalf;
 
     const smoothGrade = this.updateSmoothedHorizonGrade(this.frameA, this.frameB, dt, snap);
     const horizonShift = computeBoostedHorizonFactor(smoothGrade);
     const climbFactor = Math.max(0, horizonShift);
     const descentFactor = Math.max(0, -horizonShift);
 
-    // Elevated racing-game height curve (3.45m -> 3.10m) with zoom scaling and gentle descent pull-in
+    // Elevated racing-game height curve (2.64m -> 2.37m) with zoom scaling and gentle descent pull-in
     const chaseDist = (CHASE_DIST_M - CHASE_DESCENT_PULLIN_M * descentFactor) / zoom;
     const chaseHeight = this.smoothedChaseHeightM / Math.pow(zoom, 0.8);
 
     spline.sampleRoadFrame(this.smoothedDistM - chaseDist, this.smoothedLaneM, this.frameC);
-    this.smoothRoadHeading(this.frameA, this.frameB, 3.5, dt, snap);
+
+    // Curvature-scaled yaw tracking: bias target chase azimuth toward spline tangent at
+    // riderDistance + lookaheadDist * 0.5 so the camera orbits WITH tight switchbacks.
+    const tanALen = Math.hypot(this.frameA.tangent.x, this.frameA.tangent.z);
+    const tanAX = tanALen > 1e-6 ? this.frameA.tangent.x / tanALen : 0;
+    const tanAZ = tanALen > 1e-6 ? this.frameA.tangent.z / tanALen : -1;
+
+    const tanHLen = Math.hypot(this.frameHalf.tangent.x, this.frameHalf.tangent.z);
+    const tanHX = tanHLen > 1e-6 ? this.frameHalf.tangent.x / tanHLen : tanAX;
+    const tanHZ = tanHLen > 1e-6 ? this.frameHalf.tangent.z / tanHLen : tanAZ;
+
+    const biasBase = this.chaseTuning.camAzimuthBiasBase;
+    const biasMax = Math.max(biasBase, this.chaseTuning.camAzimuthBiasMax);
+    const tangentBias = biasBase + smoothstep01(absCurvature, 0.006, 0.055) * (biasMax - biasBase);
+    const yawA = Math.atan2(tanAX, tanAZ);
+    const yawH = Math.atan2(tanHX, tanHZ);
+    let dYawAH = yawH - yawA;
+    while (dYawAH > Math.PI) dYawAH -= Math.PI * 2;
+    while (dYawAH < -Math.PI) dYawAH += Math.PI * 2;
+    const targetChaseYaw = yawA + dYawAH * tangentBias;
+    this.tmpTargetHeading.set(Math.sin(targetChaseYaw), 0, Math.cos(targetChaseYaw));
+
+    const yawBoost = Math.min(
+      this.chaseTuning.camCurvatureYawBoost,
+      absCurvature * CHASE_CURVATURE_YAW_GAIN
+    );
+    const effectiveYawRate = CHASE_BASE_YAW_RATE * (1 + yawBoost);
+
+    if (snap) {
+      this.smoothedHeading.copy(this.tmpTargetHeading);
+    } else if (dt > 0) {
+      const curYaw = Math.atan2(this.smoothedHeading.x, this.smoothedHeading.z);
+      let dYaw = targetChaseYaw - curYaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const nextYaw = curYaw + dYaw * (1 - Math.exp(-effectiveYawRate * dt));
+      this.smoothedHeading.set(Math.sin(nextYaw), 0, Math.cos(nextYaw));
+    }
+
+    // Subtle damped outside-orbit lateral offset (max ~0.40m toward outside of bend)
+    // Right turn (signedCurvature > 0) -> outside is -right; left turn -> outside is +right.
+    const outsideIntensity = smoothstep01(absCurvature, 0.008, 0.065);
+    const smoothOutSign = clamp(-signedCurvature / 0.015, -1, 1);
+    const targetOutsideOffsetM =
+      smoothOutSign * this.chaseTuning.camOutsideOrbitMaxM * outsideIntensity;
+    if (snap && !resetDynamic) {
+      this.smoothedOutsideOffsetM = targetOutsideOffsetM;
+    } else if (!resetDynamic && dt > 0) {
+      const outsideRate = CHASE_OUTSIDE_ORBIT_SMOOTHING * (1 + yawBoost * 0.35);
+      this.smoothedOutsideOffsetM +=
+        (targetOutsideOffsetM - this.smoothedOutsideOffsetM) * (1 - Math.exp(-outsideRate * dt));
+    }
 
     const safeRoadClearance = CHASE_SAFE_ROAD_CLEARANCE_M / Math.sqrt(zoom);
     const minSafeRoadY = this.frameC.position.y + roadElev + safeRoadClearance;
@@ -587,10 +753,17 @@ export class CameraRig3D {
       }
     }
 
+    // Right-hand perpendicular to smoothedHeading in XZ: cross(heading, WORLD_UP) = (-hz, 0, hx)
+    const headingRightX = -this.smoothedHeading.z;
+    const headingRightZ = this.smoothedHeading.x;
     this.smoothedCamPos.set(
-      this.frameA.position.x - this.smoothedHeading.x * chaseDist,
+      this.frameA.position.x -
+        this.smoothedHeading.x * chaseDist +
+        headingRightX * this.smoothedOutsideOffsetM,
       this.smoothedCamHeightY,
-      this.frameA.position.z - this.smoothedHeading.z * chaseDist
+      this.frameA.position.z -
+        this.smoothedHeading.z * chaseDist +
+        headingRightZ * this.smoothedOutsideOffsetM
     );
     this.clampTerrainClearance(
       this.smoothedCamPos,
@@ -602,11 +775,29 @@ export class CameraRig3D {
       this.smoothedCamHeightY = Math.max(this.smoothedCamHeightY, this.smoothedCamPos.y);
     }
 
-    // Horizontal yaw tracks road ahead while vertical pitch blends around the elevated racing-game baseline:
-    // 0% -> gentle downward tilt (~8.3 deg) framing road ahead above rider & name cards;
-    // climbs -> pitches further down so road climbs toward top edge; descents -> eases tilt toward horizon.
-    const yawX = this.frameB.position.x - this.smoothedCamPos.x;
-    const yawZ = this.frameB.position.z - this.smoothedCamPos.z;
+    // Spline lookahead lookAt target: blend between rider position and centerline lookahead point
+    // (0.30 base -> 0.50 in tight turns) so the camera naturally peeks into the apex and corner exit.
+    const cornerCenterBias = smoothstep01(absCurvature, 0.008, 0.045);
+    const lookLaneM = this.smoothedLaneM * (1 - cornerCenterBias);
+    spline.sampleRoadFrame(this.smoothedDistM + lookaheadDist, lookLaneM, this.frameLook);
+
+    const lookaheadWeight =
+      CHASE_LOOKAHEAD_WEIGHT_BASE +
+      (CHASE_LOOKAHEAD_WEIGHT_MAX - CHASE_LOOKAHEAD_WEIGHT_BASE) *
+        smoothstep01(absCurvature, 0.006, 0.055);
+    const riderBodyY = this.frameA.position.y + roadElev + 1.15;
+    this.tmpRiderAnchor.set(this.frameA.position.x, riderBodyY, this.frameA.position.z);
+    this.tmpLookPoint.set(
+      this.frameLook.position.x,
+      this.frameLook.position.y + roadElev + 1.15,
+      this.frameLook.position.z
+    );
+    this.tmpTargetLook.lerpVectors(this.tmpRiderAnchor, this.tmpLookPoint, lookaheadWeight);
+
+    // Horizontal yaw tracks the blended lookAt target while vertical pitch preserves the
+    // gradient-driven horizon baseline & framing guards.
+    const yawX = this.tmpTargetLook.x - this.smoothedCamPos.x;
+    const yawZ = this.tmpTargetLook.z - this.smoothedCamPos.z;
     const yawLen = Math.hypot(yawX, yawZ);
     const hx = yawLen > 1e-4 ? yawX / yawLen : this.smoothedHeading.x;
     const hz = yawLen > 1e-4 ? yawZ / yawLen : this.smoothedHeading.z;
@@ -627,7 +818,6 @@ export class CameraRig3D {
           );
 
     // Framing safety guard 1: keep active cyclist torso cleanly visible above bottom elevation HUD
-    const riderBodyY = this.frameA.position.y + roadElev + 1.15;
     const riderHorizDist = Math.max(
       2.0,
       Math.hypot(
@@ -661,7 +851,8 @@ export class CameraRig3D {
     if (snap) {
       this.smoothedLookDir.copy(this.tmpVecA);
     } else if (dt > 0) {
-      this.smoothedLookDir.lerp(this.tmpVecA, 1 - Math.exp(-6.5 * dt));
+      const lookDirRate = 6.5 * (1 + yawBoost * 0.75);
+      this.smoothedLookDir.lerp(this.tmpVecA, 1 - Math.exp(-lookDirRate * dt));
       if (this.smoothedLookDir.lengthSq() > 1e-6) {
         this.smoothedLookDir.normalize();
       } else {
@@ -671,7 +862,7 @@ export class CameraRig3D {
 
     this.smoothedLookTarget
       .copy(this.smoothedCamPos)
-      .addScaledVector(this.smoothedLookDir, chaseDist + CHASE_LOOKAHEAD_M);
+      .addScaledVector(this.smoothedLookDir, chaseDist + lookaheadDist);
 
     const lensTargetFov = resetDynamic ? FOV_CHASE_BASE : targetFov;
     const desiredFov = resetDynamic
