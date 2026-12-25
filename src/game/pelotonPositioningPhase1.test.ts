@@ -8,7 +8,7 @@ import {
   updatePlayerTeammateTether,
   BIKE_LENGTH,
 } from './drafting.ts';
-import { stepPhysics } from './physics.ts';
+import { calculateDraftFollowWattage, stepPhysics } from './physics.ts';
 import { updateWPrimeBalance } from './physiology.ts';
 import {
   applyPlayerLaneSideDirectionStep,
@@ -1065,4 +1065,231 @@ test('Hydrogen Step 1/4: AUTO suppression, SURGE_SLIP cooldown & side-lock with 
   );
 });
 
+test('Smooth AI power control: rate-limited blocked-power roll-off, closing-gap taper, and surface crr scaling', () => {
+  // 1. Blocked-power roll-off eases self.power smoothly instead of cliffing in 1 tick,
+  //    while clamping physioPowerWatts immediately for W' preservation.
+  const front = makeRider({ id: 'sp-front', team: 'R1', distance: 1002.1, speed: 9.0, power: 160, targetPower: 160, lane3dM: 0.0 });
+  const left = makeRider({ id: 'sp-left', team: 'R2', distance: 1000.1, speed: 9.0, power: 160, targetPower: 160, lane3dM: -0.78 });
+  const right = makeRider({ id: 'sp-right', team: 'R3', distance: 1000.1, speed: 9.0, power: 160, targetPower: 160, lane3dM: 0.78 });
+  const boxed = makeRider({
+    id: 'sp-boxed',
+    team: 'R4',
+    distance: 1000.0,
+    speed: 9.4,
+    power: 460,
+    targetPower: 460,
+    desiredPowerWatts: 460,
+    lane3dM: 0.0,
+    draftBenefit: 0.45,
+    criticalPower: 380,
+  });
+
+  applyBlockedPowerGovernor([front, left, right, boxed], { dtSeconds: 1 / 30 });
+  assert.equal(boxed.isBlockedPowerGoverned, true, 'boxed rider flagged as governed immediately');
+  assert.ok(
+    boxed.power > 360 && boxed.power < 460,
+    `blocked power eases down smoothly on first tick instead of cliffing (power=${boxed.power.toFixed(1)}W)`
+  );
+  assert.ok(
+    (boxed.physioPowerWatts ?? 999) < 250,
+    `physioPowerWatts clamps immediately for W' parity (physio=${boxed.physioPowerWatts}W)`
+  );
+
+  for (let i = 0; i < 45; i++) {
+    boxed.desiredPowerWatts = 460;
+    applyBlockedPowerGovernor([front, left, right, boxed], { dtSeconds: 1 / 30 });
+  }
+  assert.ok(
+    boxed.power < 220,
+    `blocked power converges smoothly down over ~1.5s (power=${boxed.power.toFixed(1)}W)`
+  );
+
+  // 2. Progressive closing-gap taper begins easing off inside 2.2m tire clearance when approaching faster
+  const closing = calculateDraftFollowWattage({
+    followerSpeedMps: 10.6,
+    leaderSpeedMps: 9.8,
+    gapMeters: BIKE_LENGTH + 1.2,
+    totalMassKg: 78,
+    gradient: 0.01,
+    cdaBase: 0.30,
+    draftReduction: 0.40,
+    posture: 'hoods',
+    criticalPower: 380,
+  });
+  const steady = calculateDraftFollowWattage({
+    followerSpeedMps: 9.8,
+    leaderSpeedMps: 9.8,
+    gapMeters: BIKE_LENGTH + 1.2,
+    totalMassKg: 78,
+    gradient: 0.01,
+    cdaBase: 0.30,
+    draftReduction: 0.40,
+    posture: 'hoods',
+    criticalPower: 380,
+  });
+  assert.ok(
+    closing.desiredAccel < -0.15 && closing.targetWatts < steady.targetWatts,
+    `closing inside 2.2m tapers power early (closingAccel=${closing.desiredAccel.toFixed(2)}, closingW=${closing.targetWatts}, steadyW=${steady.targetWatts})`
+  );
+
+  // 3. Surface crr scaling raises drafting power on Sterrato vs tarmac
+  const tarmac = calculateDraftFollowWattage({
+    followerSpeedMps: 9.5,
+    leaderSpeedMps: 9.5,
+    gapMeters: BIKE_LENGTH + 0.8,
+    totalMassKg: 78,
+    gradient: 0.01,
+    cdaBase: 0.30,
+    draftReduction: 0.40,
+    posture: 'hoods',
+    criticalPower: 380,
+    crr: 0.0045,
+  });
+  const sterrato = calculateDraftFollowWattage({
+    followerSpeedMps: 9.5,
+    leaderSpeedMps: 9.5,
+    gapMeters: BIKE_LENGTH + 0.8,
+    totalMassKg: 78,
+    gradient: 0.01,
+    cdaBase: 0.30,
+    draftReduction: 0.40,
+    posture: 'hoods',
+    criticalPower: 380,
+    crr: 0.0070,
+  });
+  assert.ok(
+    sterrato.targetWatts > tarmac.targetWatts + 10,
+    `sterrato crr raises steady draft power above tarmac (sterrato=${sterrato.targetWatts}W, tarmac=${tarmac.targetWatts}W)`
+  );
+});
+
+test('Safe orderly peloton: no phantom Sterrato breakout, gentle brake feathering, and no false MOVING UP on governed roll-off', () => {
+  // 1. Governed rider on Sterrato matching steady gravel speed must NOT trigger phantom wheel-lock breakout
+  const gravelLead = makeRider({
+    id: 'gravel-lead',
+    team: 'R1',
+    distance: 1002.6,
+    speed: 9.0,
+    power: 215,
+    targetPower: 215,
+    desiredPowerWatts: 215,
+    lane3dM: 0.0,
+    draftBenefit: 0.0,
+    currentCrr: 0.0070,
+    lastAccelMps2: 0.0,
+  });
+  const gravelFollow = makeRider({
+    id: 'gravel-follow',
+    team: 'R2',
+    distance: 1000.0,
+    speed: 9.0,
+    power: 165,
+    targetPower: 185,
+    desiredPowerWatts: 185, // higher gravel holding watts, still steady pace
+    isBlockedPowerGoverned: true,
+    lane3dM: 0.0,
+    draftBenefit: 0.42,
+    currentCrr: 0.0070,
+    lastAccelMps2: 0.0,
+  });
+  for (let i = 0; i < 20; i++) {
+    apply3DSoftWheelLockAndBlocking([gravelLead, gravelFollow], 1 / 30, {
+      getCrrAtDistance: () => 0.0070,
+    });
+  }
+  assert.equal(
+    gravelFollow.isWheelLocked3D,
+    true,
+    'steady Sterrato follower stays wheel-locked with zero phantom tarmac-crr breakout'
+  );
+  assert.equal(
+    gravelFollow.wheelLockBreakoutTimer ?? 0,
+    0,
+    'zero false breakout timer on Sterrato'
+  );
+
+  // 2. Calm wheel-locked follower closing inside 1.65m feathers brakes gently (0 < feather <= 0.80 m/s^2)
+  const slowLead = makeRider({
+    id: 'feather-lead',
+    team: 'R1',
+    distance: 1002.7,
+    speed: 9.0,
+    power: 190,
+    targetPower: 190,
+    desiredPowerWatts: 190,
+    lane3dM: 0.0,
+  });
+  const closingFollow = makeRider({
+    id: 'feather-follow',
+    team: 'R2',
+    distance: 1000.0, // wheelGap = 0.95m (inside 1.65m)
+    speed: 9.55,      // closing at 0.55 m/s
+    power: 150,
+    targetPower: 150,
+    desiredPowerWatts: 150,
+    targetRole: 'draft',
+    isMovingUp: false,
+    lane3dM: 0.0,
+    draftBenefit: 0.45,
+  });
+  for (let i = 0; i < 12; i++) {
+    apply3DSoftWheelLockAndBlocking([slowLead, closingFollow], 1 / 30);
+  }
+  const feather = closingFollow.packFeatherBrakeDecelMps2 ?? 0;
+  assert.ok(
+    feather > 0.05 && feather <= 0.80,
+    `closing draft rider feathers brakes gently (feather=${feather.toFixed(3)} m/s^2)`
+  );
+
+  // Once matched/opening, feather brake decays cleanly back down
+  closingFollow.speed = 8.95;
+  for (let i = 0; i < 20; i++) {
+    apply3DSoftWheelLockAndBlocking([slowLead, closingFollow], 1 / 30);
+  }
+  assert.ok(
+    (closingFollow.packFeatherBrakeDecelMps2 ?? 0) < feather * 0.25,
+    `feather brake decays cleanly once gap stops closing (decayed=${(closingFollow.packFeatherBrakeDecelMps2 ?? 0).toFixed(3)})`
+  );
+
+  // 3. Passive draft rider rolling off under isBlockedPowerGoverned does NOT flip MOVING UP
+  const pos = new PackPositioning3D();
+  const spline = new CourseSpline3D(FLAT_ROUTE);
+  const pack: RiderState[] = [];
+  for (let i = 0; i < 14; i++) {
+    pack.push(
+      makeRider({
+        id: `rolloff-${i}`,
+        team: `Team ${i % 4}`,
+        distance: 5000 - i * 1.8,
+        speed: 9.2,
+        power: 170,
+        targetPower: 170,
+        desiredPowerWatts: 170,
+        targetRole: 'draft',
+        lane3dM: (i % 2) * 0.8,
+        draftBenefit: 0.42,
+      })
+    );
+  }
+  const rollingOff = pack[5];
+  rollingOff.isBlockedPowerGoverned = true;
+  rollingOff.desiredPowerWatts = 235;
+  rollingOff.power = 180; // +55W governed roll-off delta
+  rollingOff.lastAccelMps2 = 0.35; // residual coast-down accel
+  rollingOff.positioningUrgency = 0.85; // tense Sterrato sector!
+  for (let i = 0; i < 20; i++) {
+    pos.update(pack, spline, 1 / 30, 20000, false);
+  }
+  const stRoll = pos.getRiderSpatialState(rollingOff.id)!;
+  assert.equal(
+    stRoll.isMovingUp,
+    false,
+    'passive governed roll-off on tense Sterrato sector must not falsely trigger MOVING UP'
+  );
+  assert.equal(
+    stRoll.isPushingThroughTraffic,
+    false,
+    'passive governed roll-off with +55W delta must not flag isPushingThroughTraffic'
+  );
+});
 

@@ -310,6 +310,7 @@ export function calculateDraftFollowWattage(params: {
   targetGapMeters?: number;
   headwindMps?: number;
   altitudeMeters?: number;
+  crr?: number;
 }): { targetWatts: number; desiredAccel: number; status: 'freewheeling' | 'matching' | 'surging' | 'braking' } {
   const {
     followerSpeedMps,
@@ -329,6 +330,7 @@ export function calculateDraftFollowWattage(params: {
     targetGapMeters = BIKE_LENGTH + 0.65, // 2.40m center distance = 0.65m tire-to-tire clearance
     headwindMps = 0,
     altitudeMeters = 200,
+    crr = CRR_DEFAULT,
   } = params;
 
   if (isBonked) {
@@ -428,6 +430,12 @@ export function calculateDraftFollowWattage(params: {
     } else {
       desiredAccel = Math.max(0, Math.min(0.65, speedDelta * 0.95));
     }
+  } else if (tireClearance <= 2.2 && speedDelta < -0.15) {
+    // Progressive closing-gap taper: begin easing off inside 2.2m when approaching faster
+    // instead of pushing full watts into the bumper and slamming down at 0.35m.
+    const closeProximity = Math.max(0, Math.min(1, (2.2 - tireClearance) / (2.2 - 0.35)));
+    const taperDecel = speedDelta * (0.28 + 0.45 * closeProximity);
+    desiredAccel = Math.max(-0.55, Math.min(desiredAccel, taperDecel));
   } else if (tireClearance > 2.5) {
     // Gap opening significantly: decisive bridging without braking spikes
     const minCoastDecel = isFastTailMerge ? -0.35 : -0.22;
@@ -441,7 +449,7 @@ export function calculateDraftFollowWattage(params: {
   const effSpeed = Math.max(1.4, followerSpeedMps);
   const effCda = calculateEffectiveCda(cdaBase, draftReduction, posture);
   const aeroForce = calculateAeroForce(effCda, effSpeed, headwindMps, altitudeMeters);
-  const rollingForce = calculateRollingResistanceForce(totalMassKg, gradient);
+  const rollingForce = calculateRollingResistanceForce(totalMassKg, gradient, crr);
   const gravityForce = calculateGravityForce(totalMassKg, gradient);
   const totalResistanceForce = aeroForce + rollingForce + gravityForce;
 

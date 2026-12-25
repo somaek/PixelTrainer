@@ -98,11 +98,12 @@ export const MAX_SINGLE_WHEEL_DRAFT = 0.32;
 /**
  * Realistic 3D metric aerodynamic wake & multi-rider peloton shelter constants
  */
-export const REALISTIC_3D_MAX_GAP_M = 20.0;
-export const REALISTIC_3D_TAPER_START_M = 15.5;
+export const REALISTIC_3D_WAKE_LENGTH_SCALE = 2.0;
+export const REALISTIC_3D_MAX_GAP_M = 40.0;
+export const REALISTIC_3D_TAPER_START_M = 31.0;
 export const REALISTIC_3D_MAX_DRAFT = 0.78;
 export const REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M = 0.38;
-export const REALISTIC_3D_WAKE_SPREAD_PER_M = 0.072;
+export const REALISTIC_3D_WAKE_SPREAD_PER_M = 0.036;
 export const REALISTIC_3D_STACK_WEIGHT = 0.58;
 export const REALISTIC_3D_PUSHER_BONUS = 0.025;
 export const REALISTIC_3D_SMOOTH_RATE = 6.0;
@@ -484,8 +485,9 @@ export function evalSingleRiderWake3D(
     safeLatScale;
   if (absLat > wakeHalfWidthM * 2.6) return 0;
 
+  const longGap = clampedGap / REALISTIC_3D_WAKE_LENGTH_SCALE;
   const rawLong =
-    REALISTIC_3D_WAKE_PEAK / (1 + 0.18 * clampedGap + 0.018 * clampedGap * clampedGap);
+    REALISTIC_3D_WAKE_PEAK / (1 + 0.18 * longGap + 0.018 * longGap * longGap);
   const t =
     clampedGap <= REALISTIC_3D_TAPER_START_M
       ? 0
@@ -540,7 +542,7 @@ export function computeRealistic3DDraft(
 
   sortDraft3DIndicesByDist(n);
 
-  const maxCenterScanM = Math.max(22.0, BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M);
+  const maxCenterScanM = Math.max(42.0, BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M);
   const maxBehindPusherCenterM = BIKE_LENGTH + 0.85;
 
   for (let rank = 0; rank < n; rank++) {
@@ -1514,6 +1516,28 @@ function isActiveDutySideBlockedToEdge(
   return side * (edgeLane - cursor) < minGapM;
 }
 
+/**
+ * Rate-limits blocked-power governor roll-offs so riders ease off pedals smoothly over
+ * ~0.8–1.2s instead of cliffing straight from 460W to 90W in a single tick.
+ */
+function easeBlockedPowerDown(
+  currentPowerW: number,
+  targetCapW: number,
+  dt: number,
+  criticalPowerW: number,
+  isEmergencyBrake: boolean
+): number {
+  if (currentPowerW <= targetCapW) return currentPowerW;
+  if (isEmergencyBrake || dt <= 0 || currentPowerW - targetCapW <= 18) {
+    return targetCapW;
+  }
+  const tauSec = 0.45;
+  const maxDropWps = Math.max(260, criticalPowerW * 0.90);
+  const expDrop = (currentPowerW - targetCapW) * (1 - Math.exp(-dt / tauSec));
+  const drop = Math.min(currentPowerW - targetCapW, expDrop, maxDropWps * dt);
+  return Math.max(targetCapW, currentPowerW - drop);
+}
+
 export function applyBlockedPowerGovernor(
   riders: RiderState[],
   options?: BlockedPowerGovernorOptions
@@ -1620,7 +1644,9 @@ export function applyBlockedPowerGovernor(
     const roadHalfW = options?.getRoadHalfWidthAtDistance
       ? options.getRoadHalfWidthAtDistance(selfDist)
       : blockedCfg.roadUsableHalfWidthM;
-    const crr = options?.getCrrAtDistance ? options.getCrrAtDistance(selfDist) : undefined;
+    const crr = options?.getCrrAtDistance
+      ? options.getCrrAtDistance(selfDist)
+      : self.currentCrr;
     const totalMassKg = Math.max(45, (self.weightKg || 70) + (self.bikeWeightKg || 7.2));
 
     // Tick active-duty filtering commitment timer, 4.0s dwell lock, cooldown & check release gate
@@ -1778,7 +1804,13 @@ export function applyBlockedPowerGovernor(
         continue;
       }
 
-      const gapCushionMps = wheelGap < 0.35 ? Math.min(0.45, (0.35 - wheelGap) * 0.8) : 0;
+      const closingMps = Math.max(0, (self.speed || 0) - (other.speed || 0));
+      const closeTaperMps =
+        wheelGap < 2.6 && closingMps > 0.08
+          ? Math.min(0.45, ((2.6 - Math.max(0, wheelGap)) / 2.6) * closingMps * 0.65)
+          : 0;
+      const bumperCushionMps = wheelGap < 0.35 ? Math.min(0.45, (0.35 - wheelGap) * 0.8) : 0;
+      const gapCushionMps = Math.max(bumperCushionMps, closeTaperMps);
       const otherSpeedMps = Math.max(1.4, other.speed || 0);
       const targetSpeedMps = Math.max(1.4, otherSpeedMps - gapCushionMps);
 
@@ -1791,7 +1823,7 @@ export function applyBlockedPowerGovernor(
         draftReduction: self.draftBenefit,
         posture: self.posture,
         crr,
-        accelTimeConstantSec: 1.2,
+        accelTimeConstantSec: 2.0,
       });
       // Never cliff straight-road pack riding down to 0W behind a moving non-braking wheel:
       // maintain a realistic pedaling-in-the-wheels floor anchored to steady-state holding wattage.
@@ -1805,7 +1837,7 @@ export function applyBlockedPowerGovernor(
           draftReduction: self.draftBenefit,
           posture: self.posture,
           crr,
-          accelTimeConstantSec: 1.2,
+          accelTimeConstantSec: 2.0,
         });
         const straightFloorWatts = Math.min(
           desiredWatts,
@@ -2476,8 +2508,14 @@ export function applyBlockedPowerGovernor(
       // Truly walled in on BOTH sides: govern power & physiological burn to blocked speed,
       // while keeping desiredPowerWatts intact so the rider surges the instant a gap opens.
       const clampedWatts = Math.min(desiredWatts, forwardMatchWatts);
-      self.power = Math.min(self.power, clampedWatts);
-      self.physioPowerWatts = self.power;
+      self.power = easeBlockedPowerDown(
+        self.power,
+        clampedWatts,
+        dt,
+        self.criticalPower || 320,
+        isHardBraking
+      );
+      self.physioPowerWatts = Math.min(self.power, clampedWatts);
       self.isBlockedPowerGoverned = true;
       self.isBoxedIn = !blockedByOwnFollowTarget;
       self.blockedByRiderId = forwardBlockerId;
@@ -2485,8 +2523,14 @@ export function applyBlockedPowerGovernor(
     } else if (hasForwardBlock && blockedByOwnFollowTarget) {
       // Behind own tethered teammate, follow target, or ahead train/chase wheel: match smoothly, zero W' waste
       const clampedWatts = Math.min(desiredWatts, forwardMatchWatts);
-      self.power = Math.min(self.power, clampedWatts);
-      self.physioPowerWatts = self.power;
+      self.power = easeBlockedPowerDown(
+        self.power,
+        clampedWatts,
+        dt,
+        self.criticalPower || 320,
+        isHardBraking
+      );
+      self.physioPowerWatts = Math.min(self.power, clampedWatts);
       self.isBlockedPowerGoverned = true;
       self.isBoxedIn = false;
       self.blockedByRiderId = forwardBlockerId;
@@ -2522,8 +2566,14 @@ export function applyBlockedPowerGovernor(
         self.trafficPushTaxWatts = Math.round(passTax);
       } else {
         const clampedWatts = Math.min(desiredWatts, directMinMatchWatts);
-        self.power = Math.min(self.power, clampedWatts);
-        self.physioPowerWatts = self.power;
+        self.power = easeBlockedPowerDown(
+          self.power,
+          clampedWatts,
+          dt,
+          self.criticalPower || 320,
+          isHardBraking
+        );
+        self.physioPowerWatts = Math.min(self.power, clampedWatts);
         self.isBlockedPowerGoverned = true;
         self.isBoxedIn = false;
         self.blockedByRiderId = directBlockerId;
@@ -2562,8 +2612,14 @@ export function applyBlockedPowerGovernor(
       } else if (seamTightestLatM <= lateralHitboxM) {
         // Casual drafting/cruising rider without push-through intent: gently match speed, zero W' waste
         const clampedWatts = Math.min(desiredWatts, seamMinMatchWatts);
-        self.power = Math.min(self.power, clampedWatts);
-        self.physioPowerWatts = self.power;
+        self.power = easeBlockedPowerDown(
+          self.power,
+          clampedWatts,
+          dt,
+          self.criticalPower || 320,
+          isHardBraking
+        );
+        self.physioPowerWatts = Math.min(self.power, clampedWatts);
         self.isBlockedPowerGoverned = true;
         self.isBoxedIn = false;
         self.blockedByRiderId = seamBlockerId;
@@ -2636,6 +2692,8 @@ export function applyBlockedPowerGovernor(
 export interface SoftWheelLock3DOptions {
   /** Optional race-phase tension override in [0..1] (0 = forgiving early race, 1 = tight choke/final-5km) */
   raceTension?: number;
+  /** Optional surface rolling-resistance lookup at course distance (m) */
+  getCrrAtDistance?: (distanceMeters: number) => number;
 }
 
 export function apply3DSoftWheelLockAndBlocking(
@@ -2669,6 +2727,8 @@ export function apply3DSoftWheelLockAndBlocking(
     const self = riders[selfIdx];
     self.wasSpeedCappedByLock = false;
     self.speedCapMatchWatts = undefined;
+    const prevFeatherBrake = self.packFeatherBrakeDecelMps2 ?? 0;
+    self.packFeatherBrakeDecelMps2 = 0;
 
     if (self.hasFinished || self.isManualBraking) {
       self.isWheelLocked3D = false;
@@ -2877,6 +2937,9 @@ export function apply3DSoftWheelLockAndBlocking(
         cdaBase: self.cdaBase,
         draftReduction: self.draftBenefit,
         posture: self.posture,
+        crr: options?.getCrrAtDistance
+          ? options.getCrrAtDistance(self.distance)
+          : self.currentCrr,
       });
       if (desiredAccel > effectiveSelfAccel) {
         effectiveSelfAccel = desiredAccel;
@@ -2998,9 +3061,38 @@ export function apply3DSoftWheelLockAndBlocking(
           cdaBase: self.cdaBase,
           draftReduction: self.draftBenefit,
           posture: self.posture,
-          accelTimeConstantSec: 1.2,
+          crr: options?.getCrrAtDistance
+            ? options.getCrrAtDistance(self.distance)
+            : self.currentCrr,
+          accelTimeConstantSec: 2.0,
         });
       }
+    }
+
+    // 1b. Gentle lane-holding brake feathering: when a non-surging rider closes smoothly
+    //     inside 1.65m of a locked wheel ahead, apply subtle progressive brake drag (<= 0.80 m/s^2)
+    //     so they stay orderly in their lane instead of darting sideways to avoid contact.
+    const isCalmInLane =
+      !isRotatingOff &&
+      !isFilteringOutToSide &&
+      !self.isMovingUp &&
+      self.targetRole !== 'attack' &&
+      self.targetRole !== 'bridge' &&
+      self.targetRole !== 'follow-attack' &&
+      (self.sprintElapsedSeconds ?? 0) <= 0;
+    if (
+      isCalmInLane &&
+      wheelGap <= 1.65 &&
+      closingSpeed > 0.12 &&
+      self.speed > Math.max(2.0, bestLeader.speed + 0.08)
+    ) {
+      const prox = Math.max(0, Math.min(1, (1.65 - Math.max(0, wheelGap)) / 1.45));
+      const targetFeather = Math.min(0.80, closingSpeed * (0.28 + 0.55 * prox));
+      const blend = 1 - Math.exp(-dt / 0.18);
+      self.packFeatherBrakeDecelMps2 = prevFeatherBrake + (targetFeather - prevFeatherBrake) * blend;
+    } else if (prevFeatherBrake > 0.01) {
+      const decayed = prevFeatherBrake * Math.exp(-dt / 0.14);
+      self.packFeatherBrakeDecelMps2 = decayed < 0.01 ? 0 : decayed;
     }
 
     // 2. Gentle aft draft-pocket hold to cushion minor wattage ripples without towing dropped riders.
@@ -7203,6 +7295,7 @@ export function calculateRegulatedPullWattage(params: {
     criticalPower: rider.criticalPower || 300,
     wPrimeBal: rider.wPrimeBal ?? 15000,
     isBonked: !!rider.isBonked,
+    crr: rider.currentCrr,
   });
 
   const isDescent = (rider.currentGradient || 0) < -0.015;
@@ -7455,7 +7548,8 @@ export function calculateClosedLoopChasePullWatts(params: {
     cdaBase: rider.cdaBase || 0.30,
     draftReduction: rider.draftBenefit || 0,
     posture: 'drops',
-    accelTimeConstantSec: 1.8,
+    crr: rider.currentCrr,
+    accelTimeConstantSec: 2.2,
     maxAccelMps2: 1.05,
   });
 
@@ -7522,6 +7616,7 @@ export function calculateTacticalWattage(
           criticalPower: rider.criticalPower || 300,
           wPrimeBal: rider.wPrimeBal ?? 15000,
           isBonked: !!rider.isBonked,
+          crr: rider.currentCrr,
           targetGapMeters: BIKE_LENGTH + 0.35, // ~2.1m center-to-center tight wheel follow
         });
 
@@ -7815,6 +7910,7 @@ export function calculateTacticalWattage(
         criticalPower: rider.criticalPower || 300,
         wPrimeBal: rider.wPrimeBal ?? 15000,
         isBonked: !!rider.isBonked,
+        crr: rider.currentCrr,
         targetGapMeters: (() => {
           const baseGap = stickingToTeamWheel
             ? BIKE_LENGTH + 0.45
@@ -7941,6 +8037,7 @@ export function calculateTacticalWattage(
             cdaBase: rider.cdaBase || 0.31,
             draftReduction: rider.draftBenefit || 0,
             posture: 'hoods',
+            crr: rider.currentCrr,
             accelTimeConstantSec: 2.8,
             maxAccelMps2: 0.40,
           });
@@ -8558,6 +8655,7 @@ export function calculateTacticalWattage(
             criticalPower: rider.criticalPower || 300,
             wPrimeBal: rider.wPrimeBal ?? 15000,
             isBonked: !!rider.isBonked,
+            crr: rider.currentCrr,
             targetGapMeters: isLargeTeamPeloton ? BIKE_LENGTH + 0.50 : BIKE_LENGTH + 0.55,
           });
 

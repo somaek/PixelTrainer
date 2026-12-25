@@ -188,11 +188,11 @@ export interface Scene3DProfilerSnapshot {
 const HELICOPTER_FOG_SCALE = 1.15;
 const DRAFT_CONE_VIS_LEN_M = REALISTIC_3D_MAX_GAP_M;
 const DRAFT_CONE_VIS_REAR_Z_M = -0.875;
-const DRAFT_CONE_VIS_RANGE_SQ = 36 * 36;
+const DRAFT_CONE_VIS_RANGE_SQ = 56 * 56;
 const DRAFT_CONE_VIS_SIGMA = 1.85;
 
 function createDraftConeGeometry(): THREE.BufferGeometry {
-  const segs = 12;
+  const segs = 24;
   const vertCount = (segs + 1) * 2;
   const positions = new Float32Array(vertCount * 3);
   const uvs = new Float32Array(vertCount * 2);

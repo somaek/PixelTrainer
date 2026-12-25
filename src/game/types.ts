@@ -423,6 +423,8 @@ export interface RiderState {
   targetPower: number;    // Desired wattage
   draftBenefit: number;   // 0.0 - 0.78 (fraction of aero drag reduced in 3D slipstream)
   currentGradient: number;// Grade (-0.12 to 0.15)
+  currentCrr?: number;    // Live surface rolling resistance (tarmac/sterrato/cobbles)
+  packFeatherBrakeDecelMps2?: number; // Subtle lane-holding in-draft brake feather (0..0.8 m/s^2)
   isBonked: boolean;      // True if W' depleted or glycogen empty
   bonkTimer: number;      // Cooldown timer in seconds when blown up
 

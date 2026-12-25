@@ -277,7 +277,11 @@ test('PelotonRenderer3D keeps 100% InstancedMesh architecture, preserves flatSha
       }
     }
   });
-  assert.equal(instancedCount, 14, 'expected 14 consolidated InstancedMeshes (<= 14 draw calls for full peloton)');
+  assert.equal(
+    instancedCount,
+    15,
+    'expected 15 consolidated InstancedMeshes (14 peloton + 1 tire contact shadow draw call)'
+  );
 
   // Verify consolidated geometries expose aPartMask and valid flat geometry
   for (const [label, build] of [
@@ -2131,7 +2135,11 @@ test('PelotonRenderer3D decouples front wheel steer from spin, smooths corner he
   renderer.root.traverse((obj) => {
     if ((obj as THREE.InstancedMesh).isInstancedMesh) instancedCount++;
   });
-  assert.equal(instancedCount, 14, 'must preserve strict 14-InstancedMesh budget');
+  assert.equal(
+    instancedCount,
+    15,
+    'must preserve strict 15-InstancedMesh budget (+1 instanced tire contact shadows)'
+  );
 
   renderer.dispose();
 });

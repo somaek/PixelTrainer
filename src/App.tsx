@@ -9504,6 +9504,7 @@ export default function App() {
             const rider = riders[rIdx];
             const currentSector = riderSectors[rIdx];
             rider.currentGradient = getGradientAtDistance(rider.distance);
+            rider.currentCrr = getCrrForRoadType(currentSector.roadType);
 
             if (rider.isPlayer && simRef.current.activeSectorId !== currentSector.id) {
               simRef.current.activeSectorId = currentSector.id;
@@ -10223,9 +10224,10 @@ export default function App() {
             const isHairpin = currentSector.id === 's4' && rider.distance >= 30000 && rider.distance <= 31500;
             const roadCrr = getCrrForRoadType(currentSector.roadType);
             const cornerBrakeDecel = corneringSolver.getBrakeDecelAt(rIdx);
+            const featherBrakeDecel = rider.packFeatherBrakeDecelMps2 ?? 0;
             const effectiveBrakeDecel = rider.isPlayer
-              ? Math.max(cornerBrakeDecel, manualPlayerBrakeDecelMps2)
-              : cornerBrakeDecel;
+              ? Math.max(cornerBrakeDecel, featherBrakeDecel, manualPlayerBrakeDecelMps2)
+              : Math.max(cornerBrakeDecel, featherBrakeDecel);
             const effectivePropulsiveWatts = Math.max(0, rider.power - (rider.trafficPushTaxWatts ?? 0));
             const physStep = stepPhysics({
               speedMps: rider.speed,
@@ -10357,7 +10359,10 @@ export default function App() {
                 currentGradient: livePlayerForTension.currentGradient,
               })
             : 0;
-          apply3DSoftWheelLockAndBlocking(riders, simDt, { raceTension: liveTension });
+          apply3DSoftWheelLockAndBlocking(riders, simDt, {
+            raceTension: liveTension,
+            getCrrAtDistance: (dM) => getCrrForRoadType(getSectorAtDistance(dM).roadType),
+          });
           enforceNeutralPaceCarCeiling(riders, simRef.current.paceCar);
 
           // 4c. Record Virtual Timing Mats (10m spatial checkpoints) & update exact live rider time gaps

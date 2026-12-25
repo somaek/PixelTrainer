@@ -5,22 +5,31 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CourseSpline3D } from './courseSpline3d.ts';
+import * as THREE from 'three';
+import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import {
   CORNER_COAST_CRANK_TAU_SEC,
   CORNER_COAST_ENTER_LEAN_RAD,
   CORNER_COAST_EXIT_LEAN_RAD,
   CORNER_COAST_HEAD_YAW_MIN_RAD,
+  CORNER_COAST_LEAN_JITTER_MAX_RAD,
   CORNER_COAST_LEFT_TURN_CRANK_RAD,
   CORNER_COAST_RIGHT_TURN_CRANK_RAD,
+  CORNER_COAST_TAU_JITTER_MAX_SEC,
   DEFAULT_RIDER_LEAN_TUNING,
   EXIT_LEAN_TAU_OUT_MIN_SEC,
   MAX_CORNER_LEAN_RAD,
+  MAX_LAT_ACCEL_LEAN_RAD,
+  MAX_VISUAL_YAW_RAD,
   PelotonRenderer3D,
+  TIRE_CONTACT_SHADOW_NORMAL_OFFSET_M,
   computeExitAlignedTargetLeanRad,
   computeExitAlignedTauOutSec,
+  computeLateralAccelRollRad,
   computePhysicsTargetLeanRad,
+  computeRiderCoastJitter,
   computeTargetLeanWithFloorRad,
+  computeVelocityAlignedYawRad,
   getCornerCoastTargetCrankRad,
   stepAsymmetricLeanRad,
   stepCornerCoastCrankRad,
@@ -30,8 +39,11 @@ import {
 import {
   CORNER_EXIT_SEP_LAT_M,
   CORNER_EXIT_SEP_LONG_M,
+  HARD_ANTI_OVERLAP_MAX_STEP_M,
+  MAX_LAT_ACCEL_MPS2,
   PackPositioning3D,
   ROAD_USABLE_HALF_WIDTH_M,
+  computeSpeedScaledMaxLatSpeedMps,
 } from './packPositioning3d.ts';
 import type { CourseRoute, RiderState } from '../types.ts';
 
@@ -506,3 +518,302 @@ test('180° hairpin apex timing peaks at geometric apex (not post-exit) and post
     `overtaking/unwinding rider must arc around lead rider rear wheel with ~0.85m clearance (minOverlapSep=${minOverlapSepM.toFixed(2)}m)`
   );
 });
+
+test('Fix 1: 2nd-order lateral kinematics enforce MAX_LAT_ACCEL (2.2 m/s²), speed-scaled lateral speed cap, and clamped anti-overlap step', () => {
+  // Verify speed-scaled lateral velocity cap: clamp(v * tan(7°), 0.6, 1.8)
+  assert.equal(computeSpeedScaledMaxLatSpeedMps(2.0), 0.6);
+  const midCap = computeSpeedScaledMaxLatSpeedMps(10.0);
+  const expectedMid = 10.0 * Math.tan((7.0 * Math.PI) / 180);
+  assert.ok(Math.abs(midCap - expectedMid) < 1e-6, `10 m/s cap should equal v*tan(7°) (${expectedMid.toFixed(3)})`);
+  assert.equal(computeSpeedScaledMaxLatSpeedMps(22.0), 1.8);
+
+  // Drive a rider through a sudden 2.2m lateral target step on a straight road at 10 m/s
+  const course = makeHairpinCourse(20, 1, 0);
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const pack = new PackPositioning3D();
+  const dt = 1 / 30;
+  const rider = makeTestRider({
+    id: 'lat-kin-rider',
+    isPlayer: true,
+    distance: 20,
+    speed: 10.0,
+    currentGradient: 0,
+    lane3dM: -1.8,
+  });
+
+  // Prime state at -1.8m
+  pack.update([rider], spline, dt, spline.totalDistanceM);
+
+  // Command sudden step to +1.8m via player steer target (simulated by forcing two overlapping riders on straight)
+  const blocker = makeTestRider({
+    id: 'lat-kin-blocker',
+    isPlayer: false,
+    distance: 22.0,
+    speed: 10.0,
+    currentGradient: 0,
+    lane3dM: -1.8,
+  });
+  pack.update([blocker, rider], spline, dt, spline.totalDistanceM);
+
+  let prevLane = rider.lane3dM ?? 0;
+  let prevVel = pack.getPlacement(rider.id)?.laneVelMps ?? 0;
+  let maxObservedSpeed = 0;
+  let maxObservedStep = 0;
+  let maxReportedAccel = 0;
+
+  for (let f = 0; f < 90; f++) {
+    rider.distance += rider.speed * dt;
+    blocker.distance += blocker.speed * dt;
+    // Alternate blocker right on rider's wheel to stress separation + kinematics
+    pack.update([blocker, rider], spline, dt, spline.totalDistanceM);
+    const pl = pack.getPlacement(rider.id)!;
+    const step = Math.abs(pl.laneM - prevLane);
+    const speedLimit = computeSpeedScaledMaxLatSpeedMps(rider.speed);
+    const maxAllowedStep = speedLimit * dt + HARD_ANTI_OVERLAP_MAX_STEP_M + 0.005;
+    assert.ok(
+      step <= maxAllowedStep,
+      `frame ${f}: single-step lateral move ${step.toFixed(4)}m exceeded kinematic + safety floor cap ${maxAllowedStep.toFixed(4)}m`
+    );
+    if (Math.abs(pl.laneVelMps) > maxObservedSpeed) maxObservedSpeed = Math.abs(pl.laneVelMps);
+    if (Math.abs(pl.latAccelMps2) > maxReportedAccel) maxReportedAccel = Math.abs(pl.latAccelMps2);
+    if (step > maxObservedStep) maxObservedStep = step;
+    prevLane = pl.laneM;
+    prevVel = pl.laneVelMps;
+  }
+
+  assert.ok(
+    maxObservedSpeed <= computeSpeedScaledMaxLatSpeedMps(10.0) + 0.02,
+    `peak lateral velocity (${maxObservedSpeed.toFixed(3)} m/s) must respect speed-scaled 7° path angle cap`
+  );
+  assert.ok(
+    maxReportedAccel <= MAX_LAT_ACCEL_MPS2 + 0.05,
+    `reported lateral acceleration (${maxReportedAccel.toFixed(3)} m/s²) must respect MAX_LAT_ACCEL=${MAX_LAT_ACCEL_MPS2}`
+  );
+  assert.ok(Number.isFinite(prevVel), 'final velocity must remain finite');
+});
+
+test('Fix 2: Predictive parallel apex slot biases closing trailing rider outside before hairpin apex without wheel overlap', () => {
+  const radiusM = 14;
+  const course = makeHairpinCourse(radiusM, 1, 0);
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const pack = new PackPositioning3D();
+  const dt = 1 / 30;
+  const arcStart = 150;
+  const arcMid = arcStart + (Math.PI * radiusM) * 0.5;
+
+  const insideHolder = makeTestRider({
+    id: 'apex-holder',
+    isPlayer: false,
+    distance: 132,
+    speed: 8.2,
+    currentGradient: 0,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    lane3dM: 1.5,
+  });
+  const closingChaser = makeTestRider({
+    id: 'apex-chaser',
+    isPlayer: true,
+    distance: 127.0, // 5.0m behind on approach (inside 4.5-5.5m closing corridor)
+    speed: 9.8,      // closing +1.6 m/s toward apex holder
+    currentGradient: 0,
+    targetRole: 'attack',
+    pacelinePhase: 'pulling',
+    lane3dM: 1.4,
+  });
+
+  let sawOutsideSlotBeforeApex = false;
+  let minOverlapSep = Infinity;
+
+  for (let f = 0; f < 160 && closingChaser.distance < arcMid + 20; f++) {
+    insideHolder.distance += insideHolder.speed * dt;
+    closingChaser.distance += closingChaser.speed * dt;
+    pack.update([insideHolder, closingChaser], spline, dt, spline.totalDistanceM);
+
+    const holderLane = insideHolder.lane3dM ?? 0;
+    const chaserLane = closingChaser.lane3dM ?? 0;
+    // Right turn (+κ): inside is +lane, outside is -lane (smaller laneM than holder)
+    if (closingChaser.distance < arcMid + 2 && holderLane - chaserLane >= 0.65) {
+      sawOutsideSlotBeforeApex = true;
+    }
+    const dLong = Math.abs(
+      (closingChaser.dist3dM ?? closingChaser.distance) -
+        (insideHolder.dist3dM ?? insideHolder.distance)
+    );
+    if (f >= 6 && dLong < 2.0) {
+      const dLat = Math.abs(chaserLane - holderLane);
+      if (dLat < minOverlapSep) minOverlapSep = dLat;
+    }
+  }
+
+  assert.equal(
+    sawOutsideSlotBeforeApex,
+    true,
+    'closing trailing rider must shift toward outside parallel apex slot before reaching hairpin apex'
+  );
+  assert.ok(
+    minOverlapSep >= 0.72,
+    `closing chaser must avoid rear-wheel overlap through apex (minOverlapSep=${minOverlapSep.toFixed(2)}m)`
+  );
+});
+
+test('Fix 3: Velocity-aligned heading yaw sign, lateral-accel roll coupling (±6°), and deterministic per-rider coasting jitter', () => {
+  // 1. Velocity-aligned yaw formula & ±10° clamp
+  const yawRight = computeVelocityAlignedYawRad(1.2, 10.0);
+  const yawLeft = computeVelocityAlignedYawRad(-1.2, 10.0);
+  assert.ok(yawRight > 0 && Math.abs(yawRight - Math.atan2(1.2, 10.0)) < 1e-6);
+  assert.ok(Math.abs(yawLeft + yawRight) < 1e-6);
+  assert.equal(computeVelocityAlignedYawRad(5.0, 2.0), MAX_VISUAL_YAW_RAD);
+  assert.equal(computeVelocityAlignedYawRad(-5.0, 2.0), -MAX_VISUAL_YAW_RAD);
+
+  // 2. Lateral-acceleration roll coupling & ±6° clamp
+  const rollRight = computeLateralAccelRollRad(0.8);
+  assert.ok(rollRight > 0 && Math.abs(rollRight - Math.atan2(0.8, 9.81)) < 1e-6);
+  assert.equal(computeLateralAccelRollRad(5.0), MAX_LAT_ACCEL_LEAN_RAD);
+  assert.equal(computeLateralAccelRollRad(-5.0), -MAX_LAT_ACCEL_LEAN_RAD);
+
+  // 3. Deterministic per-rider coasting jitter: ±1.5° enter/exit (preserving 4° gap) and ±0.04s tau
+  const jA1 = computeRiderCoastJitter('rider-alpha');
+  const jA2 = computeRiderCoastJitter('rider-alpha');
+  assert.deepEqual(jA1, jA2, 'coasting jitter must be deterministic per rider ID');
+
+  const enterSet = new Set<number>();
+  const tauSet = new Set<number>();
+  for (let i = 0; i < 12; i++) {
+    const j = computeRiderCoastJitter(`peloton-rider-${i}`);
+    assert.ok(
+      Math.abs(j.enterLeanRad - CORNER_COAST_ENTER_LEAN_RAD) <= CORNER_COAST_LEAN_JITTER_MAX_RAD + 1e-9,
+      'enter threshold jitter must stay within ±1.5°'
+    );
+    assert.ok(
+      Math.abs(j.exitLeanRad - CORNER_COAST_EXIT_LEAN_RAD) <= CORNER_COAST_LEAN_JITTER_MAX_RAD + 1e-9,
+      'exit threshold jitter must stay within ±1.5°'
+    );
+    assert.ok(
+      Math.abs(j.enterLeanRad - j.exitLeanRad - (CORNER_COAST_ENTER_LEAN_RAD - CORNER_COAST_EXIT_LEAN_RAD)) < 1e-6,
+      '4° hysteresis band must be preserved per rider'
+    );
+    assert.ok(
+      Math.abs(j.crankTauSec - CORNER_COAST_CRANK_TAU_SEC) <= CORNER_COAST_TAU_JITTER_MAX_SEC + 1e-9,
+      'crank tau jitter must stay within ±0.04 s'
+    );
+    enterSet.add(Math.round(j.enterLeanRad * 10000));
+    tauSet.add(Math.round(j.crankTauSec * 10000));
+  }
+  assert.ok(enterSet.size >= 8, 'distinct riders must have staggered coasting thresholds');
+  assert.ok(tauSet.size >= 8, 'distinct riders must have staggered crank-park tau values');
+
+  // 4. End-to-end heading yaw sign check in PelotonRenderer3D: drifting right (+latVel) points nose road-right
+  const course = makeHairpinCourse(20, 1, 0);
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const renderer = new PelotonRenderer3D(4);
+  const dt = 1 / 60;
+  const rLead = makeTestRider({ id: 'yaw-lead', isPlayer: false, distance: 42, speed: 9.5, currentGradient: 0, lane3dM: 0, targetRole: 'pull', pacelinePhase: 'pulling' });
+  const rDrift = makeTestRider({ id: 'yaw-drift', isPlayer: true, distance: 40.5, speed: 12.0, currentGradient: 0, lane3dM: 0.35, targetRole: 'attack', pacelinePhase: 'pulling', playerLaneSide: 'right', playerLaneSideTimer: 60 });
+  // Step so rDrift moves smoothly to the right (+laneM) to clear rLead
+  let sawRightDriftYaw = false;
+  const mat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scl = new THREE.Vector3();
+  const bikeFwd = new THREE.Vector3();
+  const roadRight = new THREE.Vector3();
+  const rf = createRoadFrame3D();
+
+  for (let f = 0; f < 60; f++) {
+    rLead.distance += rLead.speed * dt;
+    rDrift.distance += rDrift.speed * dt;
+    renderer.update([rLead, rDrift], spline, rDrift.id, dt, false, null, spline.totalDistanceM, [], null, course);
+    const pl = renderer.getRiderPlacement(rDrift.id)!;
+    const st = renderer.getRiderVisualState(rDrift.id)!;
+    if (pl.laneVelMps > 0.25) {
+      const bikes = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+      bikes.getMatrixAt(1, mat);
+      mat.decompose(pos, quat, scl);
+      bikeFwd.set(0, 0, 1).applyQuaternion(quat).normalize();
+      spline.sampleRoadFrame(st.smoothDistM, st.smoothLaneM, rf);
+      roadRight.set(rf.right.x, rf.right.y, rf.right.z).normalize();
+      assert.ok(st.visualYawRad > 0, `positive right latVelMps must yield positive visualYawRad`);
+      assert.ok(
+        bikeFwd.dot(roadRight) > 0.01,
+        `bike forward nose must angle toward road-right when drifting right (dot=${bikeFwd.dot(roadRight).toFixed(4)})`
+      );
+      sawRightDriftYaw = true;
+      break;
+    }
+  }
+  assert.equal(sawRightDriftYaw, true, 'must observe positive-right lateral drift yawing bike nose right');
+  renderer.dispose();
+});
+
+test('Fix 4: Instanced tire contact shadow stays strictly road-normal aligned (+0.02m) independent of deep bike roll and hides unused slots', () => {
+  const course = makeHairpinCourse(14, 1, 0);
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const renderer = new PelotonRenderer3D(8);
+
+  const tireShadows = renderer.root.getObjectByName('peloton-tire-contact-shadows') as THREE.InstancedMesh;
+  assert.ok(tireShadows && tireShadows.isInstancedMesh, 'peloton-tire-contact-shadows must be a single InstancedMesh');
+  assert.equal(tireShadows.castShadow, false, 'tire contact shadow must not cast shadows');
+  assert.equal(tireShadows.receiveShadow, false, 'tire contact shadow must not receive shadows');
+  const shadowMat = tireShadows.material as THREE.MeshBasicMaterial;
+  assert.equal(shadowMat.transparent, true);
+  assert.equal(shadowMat.depthWrite, false);
+  assert.equal(shadowMat.polygonOffset, true);
+
+  // Drive 2 riders deep into R=14m hairpin at 9.2 m/s (>25° bike lean)
+  const dt = 1 / 60;
+  const r1 = makeTestRider({ id: 'shadow-r1', isPlayer: true, distance: 130, speed: 9.2, currentGradient: 0 });
+  const r2 = makeTestRider({ id: 'shadow-r2', isPlayer: false, distance: 126, speed: 9.2, currentGradient: 0 });
+
+  let checkedDeepLean = false;
+  const mat = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const quat = new THREE.Quaternion();
+  const scl = new THREE.Vector3();
+  const quadNormal = new THREE.Vector3();
+  const roadNormal = new THREE.Vector3();
+  const rfShadow = createRoadFrame3D();
+
+  for (let f = 0; f < 320; f++) {
+    r1.distance += r1.speed * dt;
+    r2.distance += r2.speed * dt;
+    renderer.update([r1, r2], spline, r1.id, dt, false, null, spline.totalDistanceM, [], null, course);
+
+    const st = renderer.getRiderVisualState(r1.id)!;
+    if (Math.abs(st.currentLean) * RAD_TO_DEG >= 22.0) {
+      assert.equal(tireShadows.count, 2);
+      tireShadows.getMatrixAt(0, mat);
+      mat.decompose(pos, quat, scl);
+      // PlaneGeometry local normal is +Z; after layFlat + road alignment it must match road surface normal
+      quadNormal.set(0, 0, 1).applyQuaternion(quat).normalize();
+      spline.sampleRoadFrame(st.smoothDistM, st.smoothLaneM, rfShadow);
+      roadNormal.set(rfShadow.up.x, rfShadow.up.y, rfShadow.up.z).normalize();
+      const normalAlign = quadNormal.dot(roadNormal);
+      assert.ok(
+        normalAlign > 0.999,
+        `tire contact shadow normal must stay flush with road normal despite ${(st.currentLean * RAD_TO_DEG).toFixed(1)}° bike lean (dot=${normalAlign.toFixed(5)})`
+      );
+      // Vertical offset along road normal above road surface should be ~+0.02m (accounting for road crown)
+      const deltaY = pos.y - rfShadow.position.y;
+      assert.ok(
+        deltaY >= TIRE_CONTACT_SHADOW_NORMAL_OFFSET_M - 0.01 && deltaY <= TIRE_CONTACT_SHADOW_NORMAL_OFFSET_M + 0.08,
+        `tire contact shadow should hover ~+0.02m above crowned road surface (deltaY=${deltaY.toFixed(4)}m)`
+      );
+      checkedDeepLean = true;
+      break;
+    }
+  }
+  assert.equal(checkedDeepLean, true, 'rider must reach >22° lean inside hairpin to verify roll independence');
+
+  // Drop from 2 riders to 1 rider and verify unused instance slot 1 is hidden (count=1 and zero-scaled)
+  renderer.update([r1], spline, r1.id, dt, false, null, spline.totalDistanceM, [], null, course);
+  assert.equal(tireShadows.count, 1, 'unused tire contact shadow slots must be excluded via count');
+  tireShadows.getMatrixAt(1, mat);
+  const diagSum =
+    Math.abs(mat.elements[0]) + Math.abs(mat.elements[5]) + Math.abs(mat.elements[10]);
+  assert.ok(diagSum < 1e-9, `previously active trailing slot must be zero-scaled when hidden (diagSum=${diagSum})`);
+
+  renderer.dispose();
+  assert.equal(tireShadows.count, 0, 'dispose must reset tire contact shadow count to 0');
+});
+

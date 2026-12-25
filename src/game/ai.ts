@@ -752,6 +752,7 @@ export function computeProtectedLeaderWheelGlueDecision(
     cdaBase: rider.cdaBase,
     draftReduction: rider.draftBenefit,
     posture: 'drops',
+    crr: rider.currentCrr,
     accelTimeConstantSec: 1.0,
   });
 
@@ -1787,6 +1788,7 @@ export interface RaceFormationWattsInput {
     | 'weightKg'
     | 'bikeWeightKg'
     | 'currentGradient'
+    | 'currentCrr'
     | 'cdaBase'
     | 'draftBenefit'
     | 'speed'
@@ -1913,7 +1915,8 @@ export function computeRaceFormationTargetWatts(
         cdaBase,
         draftReduction,
         posture: 'hoods',
-        accelTimeConstantSec: 1.4,
+        crr: rider.currentCrr,
+        accelTimeConstantSec: 2.4,
       });
       const ceilingWatts = Math.min(advancingMaxWatts, Math.round(cp * 1.05));
       return {
@@ -1935,7 +1938,8 @@ export function computeRaceFormationTargetWatts(
         cdaBase,
         draftReduction,
         posture: 'hoods',
-        accelTimeConstantSec: 1.8,
+        crr: rider.currentCrr,
+        accelTimeConstantSec: 2.6,
       });
       const ceilingWatts = Math.round(cp * 0.85);
       return {
@@ -1962,7 +1966,8 @@ export function computeRaceFormationTargetWatts(
       cdaBase,
       draftReduction,
       posture,
-      accelTimeConstantSec: 1.35,
+      crr: rider.currentCrr,
+      accelTimeConstantSec: 1.8,
     });
     return {
       applied: true,
@@ -1983,7 +1988,8 @@ export function computeRaceFormationTargetWatts(
       cdaBase,
       draftReduction,
       posture: 'hoods',
-      accelTimeConstantSec: 1.8,
+      crr: rider.currentCrr,
+      accelTimeConstantSec: 2.6,
     });
     const ceilingWatts = Math.round(cp * 0.92);
     return {
@@ -2013,7 +2019,8 @@ export function computeRaceFormationTargetWatts(
       cdaBase,
       draftReduction,
       posture: 'hoods',
-      accelTimeConstantSec: 1.4,
+      crr: rider.currentCrr,
+      accelTimeConstantSec: 2.4,
     });
     const ceilingWatts = Math.min(advancingMaxWatts, Math.round(cp * 1.05));
     return {
@@ -2554,6 +2561,8 @@ function evaluateBaseAiRiderDecision(
             cdaBase,
             draftReduction: draftBenefit,
             posture: 'hoods',
+            crr: rider.currentCrr,
+            accelTimeConstantSec: 2.4,
           });
           const yieldCap = Math.round(rider.criticalPower * 0.25);
           return {
@@ -2596,7 +2605,8 @@ function evaluateBaseAiRiderDecision(
           cdaBase,
           draftReduction: draftBenefit,
           posture: virtualGapM > targetGapM + 2.5 && gradient <= 0.04 ? 'drops' : regroupPosture,
-          accelTimeConstantSec: 1.55,
+          crr: rider.currentCrr,
+          accelTimeConstantSec: 2.5,
         });
         const maxCatchCap = Math.min(
           rider.maxSprintPower || Infinity,
@@ -2852,6 +2862,7 @@ function evaluateBaseAiRiderDecision(
         cdaBase,
         draftReduction: draftBenefit,
         posture,
+        crr: rider.currentCrr,
         accelTimeConstantSec,
       });
       const baseEffortRatio =
@@ -3346,6 +3357,7 @@ function evaluateBaseAiRiderDecision(
           cdaBase: rider.cdaBase || 0.31,
           draftReduction: rider.draftBenefit || 0,
           posture: surgePosture,
+          crr: rider.currentCrr,
           accelTimeConstantSec: 1.0,
           maxAccelMps2: 1.4,
         });
@@ -5498,7 +5510,8 @@ function computeAiDecision(
           cdaBase: rider.cdaBase || 0.31,
           draftReduction: rider.draftBenefit || 0,
           posture: 'hoods',
-          accelTimeConstantSec: 2.2,
+          crr: rider.currentCrr,
+          accelTimeConstantSec: 2.6,
           maxAccelMps2: 0.45,
         });
         const floorWatts =
@@ -5615,7 +5628,8 @@ function computeAiDecision(
           cdaBase: rider.cdaBase || 0.31,
           draftReduction: rider.draftBenefit || 0,
           posture: 'hoods',
-          accelTimeConstantSec: 2.5,
+          crr: rider.currentCrr,
+          accelTimeConstantSec: 2.8,
           maxAccelMps2: 0.45,
         });
         const floorWatts =

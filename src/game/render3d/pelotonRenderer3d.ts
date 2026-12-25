@@ -235,7 +235,7 @@ export const MAX_PELOTON_INSTANCES = 256;
 // Corner lean, heading yaw, front-wheel steer, and render-framerate wheel spin smoothing constants
 const TWO_PI = Math.PI * 2;
 const DEG_TO_RAD = Math.PI / 180;
-const YAW_SMOOTH_RATE = 9.5;
+const YAW_SMOOTH_RATE = 12.0;
 const STEER_SMOOTH_RATE = 7.5;
 const SPEED_SMOOTH_RATE = 10.0;
 const LANE_VISUAL_SPRING_OMEGA = 13.5;
@@ -243,6 +243,11 @@ const MAX_WHEEL_SPIN_DT_SEC = 0.05;
 const TURN_CURVATURE_LOOKAHEAD_M = 6.5;
 const GRAVITY_MPS2 = 9.81;
 export const MAX_CORNER_LEAN_RAD = 42.0 * DEG_TO_RAD; // ~0.7330 rad (~42°)
+export const MAX_VISUAL_YAW_RAD = 10.0 * DEG_TO_RAD; // Velocity-aligned lane-change heading yaw cap (±10°)
+export const MAX_LAT_ACCEL_LEAN_RAD = 6.0 * DEG_TO_RAD; // Lateral-acceleration lean coupling cap (±6°)
+export const LAT_ACCEL_ROLL_SMOOTH_RATE = 9.0; // Light damping on lateral-accel roll coupling
+export const CORNER_COAST_LEAN_JITTER_MAX_RAD = 1.5 * DEG_TO_RAD; // ±1.5° per-rider coasting threshold jitter
+export const CORNER_COAST_TAU_JITTER_MAX_SEC = 0.04; // ±0.04 s per-rider crank-park tau jitter
 
 // Curvature-lookahead lean, low-speed hairpin floor, and asymmetric exponential damping tuning
 export interface RiderLeanTuning {
@@ -517,10 +522,56 @@ export function computeExitAlignedTauOutSec(
   return baseTauOutSec;
 }
 
+export interface RiderCoastJitter {
+  readonly enterLeanRad: number;
+  readonly exitLeanRad: number;
+  readonly crankTauSec: number;
+}
+
+/**
+ * Velocity-aligned heading yaw offset `clamp(atan2(latVelMps, max(speedMps, 2.0)), -10°, +10°)`.
+ * Positive `latVelMps` (drifting road-right) yields positive `deltaYaw`, which maps to `-deltaYaw`
+ * around bike-local `+Y` (`+X` = left, `-X` = right, `+Z` = forward).
+ */
+export function computeVelocityAlignedYawRad(latVelMps: number, speedMps: number): number {
+  const vLat = Number.isFinite(latVelMps) ? latVelMps : 0;
+  const vFwd = Number.isFinite(speedMps) ? Math.max(speedMps, 2.0) : 2.0;
+  return clamp(Math.atan2(vLat, vFwd), -MAX_VISUAL_YAW_RAD, MAX_VISUAL_YAW_RAD);
+}
+
+/**
+ * Lateral-acceleration roll coupling `clamp(atan2(latAccelMps2, g), -6°, +6°)`.
+ * Positive `latAccelMps2` (accelerating road-right) yields positive roll around local `+Z` (leaning right),
+ * matching the exact sign convention of curvature lean.
+ */
+export function computeLateralAccelRollRad(latAccelMps2: number): number {
+  const aLat = Number.isFinite(latAccelMps2) ? latAccelMps2 : 0;
+  return clamp(Math.atan2(aLat, GRAVITY_MPS2), -MAX_LAT_ACCEL_LEAN_RAD, MAX_LAT_ACCEL_LEAN_RAD);
+}
+
+/**
+ * Deterministic per-rider coasting threshold & crank-park timing jitter seeded from rider ID hash:
+ * - `±1.5°` around the `14° / 10°` entry/exit lean thresholds (preserving the 4° hysteresis band)
+ * - `±0.04 s` around the `0.12 s` crank-park damping `tau`
+ */
+export function computeRiderCoastJitter(riderId: string): RiderCoastJitter {
+  const h1 = hashStringFNV1a(riderId);
+  const h2 = Math.imul(h1 ^ 0x9e3779b9, 0x85ebca6b) >>> 0;
+  const uLean = ((h1 & 0xffff) / 0xffff) * 2 - 1;
+  const uTau = ((h2 & 0xffff) / 0xffff) * 2 - 1;
+  const leanOffsetRad = uLean * CORNER_COAST_LEAN_JITTER_MAX_RAD;
+  const tauOffsetSec = uTau * CORNER_COAST_TAU_JITTER_MAX_SEC;
+  return {
+    enterLeanRad: CORNER_COAST_ENTER_LEAN_RAD + leanOffsetRad,
+    exitLeanRad: CORNER_COAST_EXIT_LEAN_RAD + leanOffsetRad,
+    crankTauSec: clamp(CORNER_COAST_CRANK_TAU_SEC + tauOffsetSec, 0.06, 0.20),
+  };
+}
+
 /**
  * Per-rider outside-foot-down corner coasting hysteresis gate:
- * - Enter when `speedMps > 2.0` and (`|currentLeanRad| > 14°` or `isBraking && |κ_local| > 0.015`).
- * - Exit when `speedMps <= 2.0` or (`|currentLeanRad| < 10°` and not hard corner braking).
+ * - Enter when `speedMps > 2.0` and (`|currentLeanRad| > enterLeanRad` or `isBraking && |κ_local| > 0.015`).
+ * - Exit when `speedMps <= 2.0` or (`|currentLeanRad| < exitLeanRad` and not hard corner braking).
  */
 export function stepCornerCoastHysteresis(
   wasCoasting: boolean,
@@ -528,7 +579,9 @@ export function stepCornerCoastHysteresis(
   currentLeanRad: number,
   isBraking: boolean,
   localCurvatureRadPerM: number,
-  climbGrade = 0
+  climbGrade = 0,
+  enterLeanRad = CORNER_COAST_ENTER_LEAN_RAD,
+  exitLeanRad = CORNER_COAST_EXIT_LEAN_RAD
 ): boolean {
   if (!(speedMps > CORNER_COAST_MIN_SPEED_MPS)) return false;
   const absLean = Math.abs(currentLeanRad);
@@ -538,9 +591,9 @@ export function stepCornerCoastHysteresis(
     return false;
   }
   if (wasCoasting) {
-    return !(absLean < CORNER_COAST_EXIT_LEAN_RAD && !isHardCornerBraking);
+    return !(absLean < exitLeanRad && !isHardCornerBraking);
   }
-  return absLean > CORNER_COAST_ENTER_LEAN_RAD || isHardCornerBraking;
+  return absLean > enterLeanRad || isHardCornerBraking;
 }
 
 /**
@@ -609,6 +662,9 @@ export function resolveCorneringDetailScales(
 // Road surface layering & wheel grounding clearance (zero tarmac or highlight ring clipping)
 export const SHADOW_SURFACE_OFFSET_M = 0.008;
 export const PLAYER_RING_SURFACE_OFFSET_M = 0.014;
+export const TIRE_CONTACT_SHADOW_NORMAL_OFFSET_M = 0.02;
+export const TIRE_CONTACT_SHADOW_WIDTH_M = 0.44;
+export const TIRE_CONTACT_SHADOW_LENGTH_M = 1.78;
 export const BIKE_GROUND_CLEARANCE_Y_M = 0.022;
 
 // Dynamic crank-phase ankling parameters (positive = toe-down)
@@ -1294,6 +1350,11 @@ export interface RiderVisualState {
   laneVelMps: number;
   currentLean: number;
   leanVelRadPerSec: number;
+  visualYawRad: number;
+  smoothLatAccelRollRad: number;
+  coastEnterLeanRad: number;
+  coastExitLeanRad: number;
+  coastCrankTauSec: number;
   cornerTuckActive: boolean;
   cornerTuckWeight: number;
   cornerTurnDir: number;
@@ -1550,7 +1611,65 @@ function createBlobShadowTexture(): THREE.CanvasTexture | null {
 }
 
 /**
- * High-performance consolidated InstancedMesh 3D peloton renderer (14 InstancedMesh draw calls for up to 256 riders).
+ * Procedural soft radial-elliptical dark tire contact shadow texture created once at renderer init.
+ * Anchors front/rear tire patches and bottom-bracket undercarriage to the asphalt with clean zero-alpha edges.
+ */
+function createTireContactShadowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+  ctx.clearRect(0, 0, size, size);
+
+  // Primary soft elliptical undercarriage shadow fading strictly to alpha 0 before quad edges
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(0.88, 0.94);
+  const outer = ctx.createRadialGradient(0, 0, size * 0.04, 0, 0, size * 0.48);
+  outer.addColorStop(0.0, 'rgba(4, 7, 13, 0.68)');
+  outer.addColorStop(0.38, 'rgba(4, 7, 13, 0.44)');
+  outer.addColorStop(0.72, 'rgba(4, 7, 13, 0.14)');
+  outer.addColorStop(1.0, 'rgba(4, 7, 13, 0.0)');
+  ctx.fillStyle = outer;
+  ctx.beginPath();
+  ctx.arc(0, 0, size * 0.48, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Tight dark spine directly under narrow 700c wheel track + front/rear tire contact cores
+  const paintTireCore = (normY: number, rx: number, ry: number, peakAlpha: number): void => {
+    ctx.save();
+    ctx.translate(cx, size * normY);
+    ctx.scale(rx, ry);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0.0, `rgba(2, 4, 9, ${peakAlpha})`);
+    g.addColorStop(0.55, `rgba(2, 4, 9, ${(peakAlpha * 0.48).toFixed(3)})`);
+    g.addColorStop(1.0, 'rgba(2, 4, 9, 0.0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  paintTireCore(0.50, size * 0.16, size * 0.36, 0.52); // central wheel-track spine
+  paintTireCore(0.24, size * 0.14, size * 0.14, 0.46); // front tire contact patch
+  paintTireCore(0.76, size * 0.14, size * 0.14, 0.46); // rear tire contact patch
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * High-performance consolidated InstancedMesh 3D peloton renderer (15 InstancedMesh draw calls for up to 256 riders,
+ * including the road-projected tire contact shadow instancer).
  * Strictly zero per-frame heap allocations inside `update()`, with static color buffer dirty-tracking and distance LOD.
  */
 export class PelotonRenderer3D {
@@ -1561,9 +1680,11 @@ export class PelotonRenderer3D {
   private readonly lambertMaterials: THREE.MeshLambertMaterial[] = [];
   private readonly textures: THREE.Texture[] = [];
 
-  // Consolidated InstancedMeshes (14 total InstancedMeshes + 1 player highlight ring)
+  // Consolidated InstancedMeshes (15 total InstancedMeshes + 1 player highlight ring)
   private readonly shadowMesh: THREE.InstancedMesh;
   private readonly shadowMat: THREE.MeshBasicMaterial;
+  private readonly tireContactShadowMesh: THREE.InstancedMesh;
+  private prevTireShadowCount = 0;
   private readonly playerRingMesh: THREE.Mesh;
   private readonly bikeFrameMesh: THREE.InstancedMesh;
   private readonly bikeAccentColors: Float32Array;
@@ -1629,6 +1750,7 @@ export class PelotonRenderer3D {
   private readonly tmpRootPos = new THREE.Vector3();
   private readonly tmpRootQuat = new THREE.Quaternion();
   private readonly tmpTargetRootQuat = new THREE.Quaternion();
+  private readonly tmpShadowQuat = new THREE.Quaternion();
   private readonly tmpYawQuat = new THREE.Quaternion();
   private readonly tmpLeanQuat = new THREE.Quaternion();
   private readonly tmpRockQuat = new THREE.Quaternion();
@@ -1644,6 +1766,7 @@ export class PelotonRenderer3D {
   private readonly tmpBikeRootMat = new THREE.Matrix4();
   private readonly tmpLocalMat = new THREE.Matrix4();
   private readonly tmpWorldMat = new THREE.Matrix4();
+  private readonly zeroScaleMat = new THREE.Matrix4().makeScale(0, 0, 0);
   private readonly tmpPosA = new THREE.Vector3();
   private readonly tmpPosB = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
@@ -1795,7 +1918,32 @@ export class PelotonRenderer3D {
       maxRiders,
       'peloton-shadows'
     );
+    this.shadowMesh.receiveShadow = false;
     this.shadowMesh.renderOrder = 1;
+
+    // 1b. Road-Projected Tire Contact Shadow (1x per rider, +1 draw call, strictly road-normal aligned)
+    const tireShadowTex = createTireContactShadowTexture();
+    if (tireShadowTex) this.textures.push(tireShadowTex);
+    const tireShadowMat = new THREE.MeshBasicMaterial({
+      map: tireShadowTex,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+      fog: true,
+    });
+    this.materials.push(tireShadowMat);
+    this.tireContactShadowMesh = makeInstanced(
+      new THREE.PlaneGeometry(TIRE_CONTACT_SHADOW_WIDTH_M, TIRE_CONTACT_SHADOW_LENGTH_M),
+      tireShadowMat,
+      maxRiders,
+      'peloton-tire-contact-shadows'
+    );
+    this.tireContactShadowMesh.castShadow = false;
+    this.tireContactShadowMesh.receiveShadow = false;
+    this.tireContactShadowMesh.renderOrder = 2;
 
     // 2. Player Highlight Ring (1 single pulsing mesh)
     const ringGeom = new THREE.RingGeometry(0.56, 0.78, 20);
@@ -1816,7 +1964,7 @@ export class PelotonRenderer3D {
     this.playerRingMesh.name = 'player-highlight-ring';
     this.playerRingMesh.visible = false;
     this.playerRingMesh.frustumCulled = false;
-    this.playerRingMesh.renderOrder = 2;
+    this.playerRingMesh.renderOrder = 3;
     this.root.add(this.playerRingMesh);
 
     // 3. Consolidated Aero Road Bike (Carbon Frame + Team Paint Accents + Bidon, 1x per rider)
@@ -2115,6 +2263,7 @@ export class PelotonRenderer3D {
 
     // Dense visible-instance write counters (zero sparse zero-scale slots)
     let shadowCount = 0;
+    let tireShadowCount = 0;
     let bikeCount = 0;
     let upperCount = 0;
     let jerseyBackCount = 0;
@@ -2182,6 +2331,8 @@ export class PelotonRenderer3D {
       if (Math.abs(visualDistM - state.smoothDistM) > 8.0) {
         state.currentLean = 0;
         state.leanVelRadPerSec = 0;
+        state.visualYawRad = 0;
+        state.smoothLatAccelRollRad = 0;
         state.cornerTuckActive = false;
         state.cornerTuckWeight = 0;
         state.cornerTurnDir = 0;
@@ -2205,6 +2356,8 @@ export class PelotonRenderer3D {
       } else if (!state.headingInit) {
         state.smoothLaneM = targetLaneM;
         state.laneVelMps = placement ? placement.laneVelMps : 0;
+        state.visualYawRad = 0;
+        state.smoothLatAccelRollRad = 0;
       } else if (safeDt > 0) {
         // Critically damped lateral visual filter smooths shoulder-rubbing yields and gutter transitions
         const laneErr = state.smoothLaneM - targetLaneM;
@@ -2220,27 +2373,25 @@ export class PelotonRenderer3D {
       state.smoothDistM = visualDistM;
       state.prevTargetLaneM = targetLaneM;
 
-      // Lateral travel slope dL/ds lets front & rear tire contact points follow the rider's actual
-      // diagonal chord across the road (automatically accounting for Frenet arc-length scaling 1 - κ·L).
+      // Sample road-aligned front/rear wheelbase points along the rider's lane, then apply
+      // velocity-aligned heading yaw `deltaYaw = clamp(atan2(latVelMps, max(speed, 2.0)), ±10°)`
+      // so the bike nose points cleanly into every lane change without sideways "crabbing".
       const rollingSpeedMps = speed;
       const speedBlend = clamp(speed / 2.0, 0, 1);
-      const deadbandedLaneVel = applySteerVelocityDeadband(state.laneVelMps);
-      const laneSlopePerM = clamp(
-        (deadbandedLaneVel / Math.max(3.0, speed)) * speedBlend,
-        -0.52,
-        0.52
-      );
-      const halfSpanLaneDelta = laneSlopePerM * BIKE_HALF_WHEELBASE_M;
+      const effectiveLatVelMps = placement ? placement.laneVelMps : state.laneVelMps;
+      const deadbandedLaneVel = applySteerVelocityDeadband(effectiveLatVelMps);
+      const deltaYawRad = computeVelocityAlignedYawRad(effectiveLatVelMps, speed) * speedBlend;
+      state.visualYawRad = deltaYawRad;
 
       spline.sampleRoadFrame(state.smoothDistM, state.smoothLaneM, this.tmpFrame);
       spline.sampleRoadFrame(
         state.smoothDistM + BIKE_HALF_WHEELBASE_M,
-        state.smoothLaneM + halfSpanLaneDelta,
+        state.smoothLaneM,
         this.tmpFrontFrame
       );
       spline.sampleRoadFrame(
         state.smoothDistM - BIKE_HALF_WHEELBASE_M,
-        state.smoothLaneM - halfSpanLaneDelta,
+        state.smoothLaneM,
         this.tmpRearFrame
       );
 
@@ -2252,95 +2403,17 @@ export class PelotonRenderer3D {
       const midY = 0.5 * (ff.position.y + rf.position.y);
       const midZ = 0.5 * (ff.position.z + rf.position.z);
 
-      // Right-handed 1.0m wheelbase basis aligned along the rider's true world-space travel arc:
-      // local +Z = forward travel vector (blending sloped wheelbase chord with real world displacement),
-      // local +Y = averaged road normal, local +X = rider-left.
+      // Right-handed road-tangent wheelbase basis:
+      // local +Z = road tangent along wheelbase, local +Y = road normal, local +X = rider-left.
       const fwdDx = ff.position.x - rf.position.x;
       const fwdDy = ff.position.y - rf.position.y;
       const fwdDz = ff.position.z - rf.position.z;
-      const chordHorizLen = Math.hypot(fwdDx, fwdDz);
-      let chordHorizX: number;
-      let chordHorizZ: number;
-      if (chordHorizLen > 1e-4) {
-        chordHorizX = fwdDx / chordHorizLen;
-        chordHorizZ = fwdDz / chordHorizLen;
+      const chordLen = Math.hypot(fwdDx, fwdDy, fwdDz);
+      if (chordLen > 1e-4) {
+        this.tmpFwdAxis.set(fwdDx / chordLen, fwdDy / chordLen, fwdDz / chordLen);
       } else {
-        const fHorizLen = Math.hypot(f.tangent.x, f.tangent.z) || 1;
-        chordHorizX = f.tangent.x / fHorizLen;
-        chordHorizZ = f.tangent.z / fHorizLen;
+        this.tmpFwdAxis.set(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
       }
-      const chordTotalLen = Math.hypot(chordHorizLen, fwdDy);
-      const roadPitchSin =
-        chordTotalLen > 1e-4 ? clamp(fwdDy / chordTotalLen, -0.35, 0.35) : clamp(f.tangent.y, -0.35, 0.35);
-
-      let travelDirX = chordHorizX;
-      let travelDirZ = chordHorizZ;
-      let hasRealizedArcMove = false;
-
-      if (state.hasWorldPos && safeDt > 0) {
-        const moveDx = midX - state.prevWorldX;
-        const moveDz = midZ - state.prevWorldZ;
-        const moveHorizDist = Math.hypot(moveDx, moveDz);
-        if (moveHorizDist > 0.015 && moveHorizDist < 6.0 && speed > 1.5) {
-          const dispX = moveDx / moveHorizDist;
-          const dispZ = moveDz / moveHorizDist;
-          if (dispX * chordHorizX + dispZ * chordHorizZ > 0.35) {
-            const bx = chordHorizX * 0.42 + dispX * 0.58;
-            const bz = chordHorizZ * 0.42 + dispZ * 0.58;
-            const bLen = Math.hypot(bx, bz);
-            if (bLen > 1e-5) {
-              travelDirX = bx / bLen;
-              travelDirZ = bz / bLen;
-              hasRealizedArcMove = true;
-            }
-          }
-        }
-      }
-      state.prevWorldX = midX;
-      state.prevWorldZ = midZ;
-      state.hasWorldPos = true;
-
-      if (!state.hasTravelDir) {
-        state.smoothTravelDirX = travelDirX;
-        state.smoothTravelDirZ = travelDirZ;
-        state.smoothRealizedCurvature = 0;
-        state.hasTravelDir = true;
-      } else if (safeDt > 0) {
-        const prevDirX = state.smoothTravelDirX;
-        const prevDirZ = state.smoothTravelDirZ;
-        const dirAlpha = 1 - Math.exp(-11.5 * safeDt);
-        const nx = prevDirX + (travelDirX - prevDirX) * dirAlpha;
-        const nz = prevDirZ + (travelDirZ - prevDirZ) * dirAlpha;
-        const nLen = Math.hypot(nx, nz);
-        if (nLen > 1e-5) {
-          state.smoothTravelDirX = nx / nLen;
-          state.smoothTravelDirZ = nz / nLen;
-        }
-        if (hasRealizedArcMove) {
-          const stepDistM = Math.max(0.05, speed * safeDt);
-          const turnCross =
-            prevDirX * state.smoothTravelDirZ - prevDirZ * state.smoothTravelDirX;
-          const turnDot =
-            prevDirX * state.smoothTravelDirX + prevDirZ * state.smoothTravelDirZ;
-          const deltaHeadingRad = Math.atan2(turnCross, turnDot);
-          const instCurv = clamp(deltaHeadingRad / stepDistM, -0.12, 0.12);
-          const curvAlpha = 1 - Math.exp(-5.5 * safeDt);
-          state.smoothRealizedCurvature +=
-            (instCurv - state.smoothRealizedCurvature) * curvAlpha;
-        } else {
-          const decayAlpha = 1 - Math.exp(-4.0 * safeDt);
-          state.smoothRealizedCurvature *= 1 - decayAlpha;
-        }
-      }
-
-      const horizPitchCos = Math.sqrt(Math.max(1e-6, 1 - roadPitchSin * roadPitchSin));
-      this.tmpFwdAxis
-        .set(
-          state.smoothTravelDirX * horizPitchCos,
-          roadPitchSin,
-          state.smoothTravelDirZ * horizPitchCos
-        )
-        .normalize();
 
       this.tmpUpAxis.set(ff.up.x + rf.up.x, ff.up.y + rf.up.y, ff.up.z + rf.up.z);
       if (this.tmpUpAxis.lengthSq() > 1e-8) {
@@ -2359,8 +2432,23 @@ export class PelotonRenderer3D {
 
       this.tmpBasisMat.makeBasis(this.tmpLeftAxis, this.tmpUpAxis, this.tmpFwdAxis);
       this.tmpTargetRootQuat.setFromRotationMatrix(this.tmpBasisMat);
+      // Apply velocity-aligned yaw around road normal (+Y): +latVelMps (right) -> -Y yaw (turns nose toward -X rider-right)
+      if (Math.abs(deltaYawRad) > 1e-5) {
+        this.tmpYawQuat.setFromAxisAngle(AXIS_Y, -deltaYawRad);
+        this.tmpTargetRootQuat.multiply(this.tmpYawQuat);
+      }
+      // Snapshot road-normal + heading-yaw frame BEFORE bike roll for grounded tire contact shadow
+      this.tmpShadowQuat.copy(this.tmpTargetRootQuat);
 
-      // Front-wheel fork steering yaw reference (frame heading already follows the true travel chord)
+      state.prevWorldX = midX;
+      state.prevWorldZ = midZ;
+      state.hasWorldPos = true;
+      state.smoothTravelDirX = this.tmpFwdAxis.x;
+      state.smoothTravelDirZ = this.tmpFwdAxis.z;
+      state.hasTravelDir = true;
+      state.smoothRealizedCurvature = 0;
+
+      // Front-wheel fork steering yaw reference
       const smoothedLaneYaw = clamp(
         (deadbandedLaneVel / Math.max(4.5, speed)) * speedBlend,
         -0.20,
@@ -2492,12 +2580,33 @@ export class PelotonRenderer3D {
         leanTargetCurvature = roadCurvLook;
       }
 
-      const targetLean = computeExitAlignedTargetLeanRad(
+      const rawLatAccelMps2 = placement ? placement.latAccelMps2 : 0;
+      const absCornerK = Math.max(Math.abs(roadCurvNow), Math.abs(leanTargetCurvature));
+      const straightRollWeight = 1 - 0.8 * smoothstep01Unit((absCornerK - 0.008) / 0.02);
+      const targetLatAccelRoll =
+        computeLateralAccelRollRad(rawLatAccelMps2) * speedBlend * straightRollWeight;
+      if (safeDt > 0) {
+        const alphaLatRoll = 1 - Math.exp(-LAT_ACCEL_ROLL_SMOOTH_RATE * safeDt);
+        state.smoothLatAccelRollRad +=
+          (targetLatAccelRoll - state.smoothLatAccelRollRad) * alphaLatRoll;
+        if (Math.abs(state.smoothLatAccelRollRad) < 1e-4 && Math.abs(targetLatAccelRoll) < 1e-4) {
+          state.smoothLatAccelRollRad = 0;
+        }
+      } else {
+        state.smoothLatAccelRollRad = targetLatAccelRoll;
+      }
+
+      const curvTargetLean = computeExitAlignedTargetLeanRad(
         speed,
         leanTargetCurvature,
         roadCurvNow,
         roadCurvLook,
-        state.laneVelMps
+        effectiveLatVelMps
+      );
+      const targetLean = clamp(
+        curvTargetLean + state.smoothLatAccelRollRad,
+        -MAX_CORNER_LEAN_RAD,
+        MAX_CORNER_LEAN_RAD
       );
       const nowLean = computePhysicsTargetLeanRad(speed, turnCurvature);
       const aheadLean = computePhysicsTargetLeanRad(speed, aheadCurvature);
@@ -2587,7 +2696,7 @@ export class PelotonRenderer3D {
           state.currentLean,
           roadCurvNow,
           roadCurvLook,
-          state.laneVelMps
+          effectiveLatVelMps
         );
         state.currentLean = stepAsymmetricLeanRad(
           state.currentLean,
@@ -2599,9 +2708,9 @@ export class PelotonRenderer3D {
         state.leanVelRadPerSec = 0;
       }
 
-      // Per-rider outside-foot-down corner coasting hysteresis (player + AI):
-      // Enter when speed > 2.0 m/s and (|currentLean| > 14° or (isBraking && |κ_local| > 0.015));
-      // exit when |currentLean| < 10° and not hard corner braking.
+      // Per-rider outside-foot-down corner coasting hysteresis (player + AI) with deterministic jitter:
+      // Enter when speed > 2.0 m/s and (|currentLean| > 14°±1.5° or (isBraking && |κ_local| > 0.015));
+      // exit when |currentLean| < 10°±1.5° and not hard corner braking.
       const localCornerCurv =
         Math.abs(roadCurvNow) >= Math.abs(turnCurvature) ? roadCurvNow : turnCurvature;
       state.cornerCoastActive = stepCornerCoastHysteresis(
@@ -2610,7 +2719,9 @@ export class PelotonRenderer3D {
         state.currentLean,
         isBrakeCoasting,
         localCornerCurv,
-        climbGrade
+        climbGrade,
+        state.coastEnterLeanRad,
+        state.coastExitLeanRad
       );
       if (state.cornerCoastActive) {
         if (Math.abs(state.currentLean) > 0.02) {
@@ -2705,7 +2816,7 @@ export class PelotonRenderer3D {
           state.visualCrankAngle,
           state.cornerCoastDir,
           safeDt,
-          CORNER_COAST_CRANK_TAU_SEC
+          state.coastCrankTauSec
         );
         // Keep crankCapture synchronized so exiting coasting resumes cadence with zero visual snap.
         state.crankCapture.angleRad = state.visualCrankAngle;
@@ -2868,7 +2979,7 @@ export class PelotonRenderer3D {
       else if (isMidLod) tier1Count++;
       else tier0Count++;
 
-      // 3. Contact blob shadow & player highlight ring flush on crowned road surface (skipped for Tier-2 silhouettes)
+      // 3. Contact blob shadow, road-projected tire contact shadow & player ring flush on road surface
       if (!isSilhouetteLod) {
         this.tmpPosA.set(
           groundMidX + this.tmpUpAxis.x * SHADOW_SURFACE_OFFSET_M,
@@ -2881,6 +2992,19 @@ export class PelotonRenderer3D {
         this.tmpWorldMat.compose(this.tmpPosA, this.tmpQuat, this.tmpScale);
         const shadowSlot = shadowCount++;
         this.shadowMesh.setMatrixAt(shadowSlot, this.tmpWorldMat);
+
+        // Grounded tire contact shadow at +0.02m along road surface normal, aligned strictly to
+        // road normal + bike heading yaw (`roadTangent + deltaYaw`), independent of bike roll.
+        this.tmpPosA.set(
+          groundMidX + this.tmpUpAxis.x * TIRE_CONTACT_SHADOW_NORMAL_OFFSET_M,
+          groundMidY + this.tmpUpAxis.y * TIRE_CONTACT_SHADOW_NORMAL_OFFSET_M,
+          groundMidZ + this.tmpUpAxis.z * TIRE_CONTACT_SHADOW_NORMAL_OFFSET_M
+        );
+        this.tmpLocalMat.makeRotationFromQuaternion(this.tmpShadowQuat).multiply(this.tmpLayFlat);
+        this.tmpQuatB.setFromRotationMatrix(this.tmpLocalMat);
+        this.tmpWorldMat.compose(this.tmpPosA, this.tmpQuatB, this.tmpScale);
+        const tireShadowSlot = tireShadowCount++;
+        this.tireContactShadowMesh.setMatrixAt(tireShadowSlot, this.tmpWorldMat);
 
         if (isFocusRider && !ringShown && !hideThisRider) {
           this.playerRingMesh.visible = true;
@@ -3708,8 +3832,16 @@ export class PelotonRenderer3D {
       }
     }
 
-    // Apply compact visible counts across all 14 InstancedMeshes (frustumCulled remains false)
+    // Hide any trailing previously active tire contact shadow slots cleanly
+    const clearedTrailingTireShadows = this.prevTireShadowCount > tireShadowCount;
+    for (let s = tireShadowCount; s < this.prevTireShadowCount; s++) {
+      this.tireContactShadowMesh.setMatrixAt(s, this.zeroScaleMat);
+    }
+    this.prevTireShadowCount = tireShadowCount;
+
+    // Apply compact visible counts across all 15 InstancedMeshes (frustumCulled remains false)
     this.shadowMesh.count = shadowCount;
+    this.tireContactShadowMesh.count = tireShadowCount;
     this.bikeFrameMesh.count = bikeCount;
     this.cranksetMesh.count = detailCount;
     this.wheelRimMesh.count = wheelRimCount;
@@ -3735,7 +3867,8 @@ export class PelotonRenderer3D {
       upperColorsDirty,
       detailColorsDirty,
       atlasOffsetsDirty,
-      wheelBlurDirty
+      wheelBlurDirty,
+      clearedTrailingTireShadows
     );
 
     if (timingsOut) {
@@ -3749,6 +3882,8 @@ export class PelotonRenderer3D {
 
   public dispose(): void {
     this.shadowMesh.count = 0;
+    this.tireContactShadowMesh.count = 0;
+    this.prevTireShadowCount = 0;
     this.bikeFrameMesh.count = 0;
     this.cranksetMesh.count = 0;
     this.wheelRimMesh.count = 0;
@@ -4026,6 +4161,7 @@ export class PelotonRenderer3D {
     const rawWeightKg = typeof rider.weightKg === 'number' && Number.isFinite(rider.weightKg) ? rider.weightKg : -1;
     if (!state) {
       const h = hashStringFNV1a(riderId);
+      const coastJitter = computeRiderCoastJitter(riderId);
       const physique = computeRiderPhysiqueScales(rider);
       const initSpeed = Math.max(0, Number.isFinite(rider.speed) ? rider.speed : 0);
       const initWheelSpin = (((initialDistM / WHEEL_RADIUS_M) % TWO_PI) + TWO_PI) % TWO_PI;
@@ -4040,6 +4176,11 @@ export class PelotonRenderer3D {
         laneVelMps: 0,
         currentLean: 0,
         leanVelRadPerSec: 0,
+        visualYawRad: 0,
+        smoothLatAccelRollRad: 0,
+        coastEnterLeanRad: coastJitter.enterLeanRad,
+        coastExitLeanRad: coastJitter.exitLeanRad,
+        coastCrankTauSec: coastJitter.crankTauSec,
         cornerTuckActive: false,
         cornerTuckWeight: 0,
         cornerTurnDir: 0,
@@ -4105,9 +4246,13 @@ export class PelotonRenderer3D {
     upperColorsDirty: boolean,
     detailColorsDirty: boolean,
     atlasOffsetsDirty: boolean,
-    wheelBlurDirty: boolean
+    wheelBlurDirty: boolean,
+    tireShadowCleared = false
   ): void {
     if (this.shadowMesh.count > 0) this.shadowMesh.instanceMatrix.needsUpdate = true;
+    if (this.tireContactShadowMesh.count > 0 || tireShadowCleared) {
+      this.tireContactShadowMesh.instanceMatrix.needsUpdate = true;
+    }
     if (this.bikeFrameMesh.count > 0) this.bikeFrameMesh.instanceMatrix.needsUpdate = true;
     if (this.cranksetMesh.count > 0) this.cranksetMesh.instanceMatrix.needsUpdate = true;
     if (this.jerseyBackMesh.count > 0) this.jerseyBackMesh.instanceMatrix.needsUpdate = true;

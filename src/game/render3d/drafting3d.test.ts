@@ -107,7 +107,7 @@ test('computeRealistic3DDraft: solo = 0%, tight 2nd wheel = 35-42%, half-wheel =
   assert.equal(wide.draftBenefit, 0, '1.05m lateral step-out yields 0% draft');
 });
 
-test('computeRealistic3DDraft: 4-deep paceline = 48-56% and longitudinal curve tapers cleanly to 0% at 11.5m', () => {
+test('computeRealistic3DDraft: 4-deep paceline gains stronger stacked draft and longitudinal curve tapers cleanly to 0% at 40m', () => {
   const paceline: RiderState[] = [];
   for (let i = 0; i < 4; i++) {
     paceline.push(
@@ -121,11 +121,11 @@ test('computeRealistic3DDraft: 4-deep paceline = 48-56% and longitudinal curve t
   computeRealistic3DDraft(paceline, { instant: true });
   const tailDraft = paceline[3].draftBenefit;
   assert.ok(
-    tailDraft >= 0.48 && tailDraft <= 0.56,
-    `4-deep paceline tail expected 48-56%, got ${(tailDraft * 100).toFixed(1)}%`
+    tailDraft >= 0.56 && tailDraft <= 0.66,
+    `4-deep paceline tail expected 56-66% with 2x stretched wake, got ${(tailDraft * 100).toFixed(1)}%`
   );
 
-  // Beyond 20.0m wheel gap tapers strictly to 0%
+  // Beyond 40.0m wheel gap tapers strictly to 0%
   const leader = makeRider({
     id: 'lon-lead',
     distance: 3000 + BIKE_LENGTH + REALISTIC_3D_MAX_GAP_M + 0.5,
@@ -133,22 +133,33 @@ test('computeRealistic3DDraft: 4-deep paceline = 48-56% and longitudinal curve t
   });
   const farFollower = makeRider({ id: 'lon-far', distance: 3000, lane3dM: 0 });
   computeRealistic3DDraft([leader, farFollower], { instant: true });
-  assert.equal(farFollower.draftBenefit, 0, 'gap > 20.0m tapers to 0%');
+  assert.equal(farFollower.draftBenefit, 0, 'gap > 40.0m tapers to 0%');
 
-  // At 8.0m wheel gap, extended gentler tail retains ~11.7% (10–14%)
-  const midLeader = makeRider({ id: 'lon-mid', distance: 3000 + BIKE_LENGTH + 8.0, lane3dM: 0 });
+  // At 16.0m wheel gap (2x old 8.0m), stretched wake retains ~11.7% (10-14%)
+  const midLeader = makeRider({ id: 'lon-mid', distance: 3000 + BIKE_LENGTH + 16.0, lane3dM: 0 });
   computeRealistic3DDraft([midLeader, farFollower], { instant: true });
   assert.ok(
     farFollower.draftBenefit >= 0.10 && farFollower.draftBenefit <= 0.14,
-    `expected 10-14% at 8.0m wheel gap, got ${(farFollower.draftBenefit * 100).toFixed(1)}%`
+    `expected 10-14% at 16.0m wheel gap, got ${(farFollower.draftBenefit * 100).toFixed(1)}%`
   );
 
-  // At 16.5m wheel gap (inside the extended 15.5–20.0m taper zone), wake still provides subtle shelter
-  const tailLeader = makeRider({ id: 'lon-tail', distance: 3000 + BIKE_LENGTH + 16.5, lane3dM: 0 });
+  // At 33.0m wheel gap (inside the 31.0-40.0m taper zone), wake still provides subtle shelter
+  const tailLeader = makeRider({ id: 'lon-tail', distance: 3000 + BIKE_LENGTH + 33.0, lane3dM: 0 });
   computeRealistic3DDraft([tailLeader, farFollower], { instant: true });
   assert.ok(
     farFollower.draftBenefit > 0.01 && farFollower.draftBenefit < 0.07,
-    `expected subtle 1-7% wake at 16.5m extended tail, got ${(farFollower.draftBenefit * 100).toFixed(1)}%`
+    `expected subtle 1-7% wake at 33.0m extended tail, got ${(farFollower.draftBenefit * 100).toFixed(1)}%`
+  );
+
+  // High speed stretches effective wake further on top of the doubled 2x baseline
+  const fastSlowFollower = makeRider({ id: 'spd-slow', distance: 3000, lane3dM: 0, speed: 8.0, currentGradient: 0 });
+  const fastHighFollower = makeRider({ id: 'spd-fast', distance: 3000, lane3dM: 0, speed: 15.0, currentGradient: 0 });
+  const fastLeader = makeRider({ id: 'spd-lead', distance: 3000 + BIKE_LENGTH + 20.0, lane3dM: 0, speed: 15.0 });
+  computeRealistic3DDraft([fastLeader, fastSlowFollower], { instant: true });
+  computeRealistic3DDraft([fastLeader, fastHighFollower], { instant: true });
+  assert.ok(
+    fastHighFollower.draftBenefit > fastSlowFollower.draftBenefit,
+    `higher speed must still stretch draft further on top of 2x baseline (fast=${(fastHighFollower.draftBenefit * 100).toFixed(1)}% vs slow=${(fastSlowFollower.draftBenefit * 100).toFixed(1)}%)`
   );
 });
 
@@ -213,38 +224,42 @@ test('computeRealistic3DDraft: smoothing responds decisively on step-out and sup
   );
 });
 
-test('evalSingleRiderWake3D matches extended ~20m wake tail with unchanged width and crosswind skew', () => {
+test('evalSingleRiderWake3D matches doubled 40m wake tail with exact max width preserved and crosswind skew', () => {
   assert.equal(evalSingleRiderWake3D(0, 0), 0);
   assert.equal(evalSingleRiderWake3D(-0.5, 0), 0);
-  assert.equal(evalSingleRiderWake3D(20.5, 0), 0);
+  assert.equal(evalSingleRiderWake3D(40.5, 0), 0);
 
-  const tightWake = evalSingleRiderWake3D(0.2, 0);
-  assert.ok(tightWake >= 0.39 && tightWake <= 0.43, `expected ~41% at 0.2m, got ${tightWake}`);
+  const tightWake = evalSingleRiderWake3D(0.4, 0);
+  assert.ok(tightWake >= 0.39 && tightWake <= 0.43, `expected ~41% at 0.4m, got ${tightWake}`);
 
-  const w05 = evalSingleRiderWake3D(0.5, 0);
-  assert.ok(w05 >= 0.36 && w05 <= 0.41, `expected 36-41% at 0.5m, got ${w05}`);
-
-  const w20 = evalSingleRiderWake3D(2.0, 0);
-  assert.ok(w20 >= 0.27 && w20 <= 0.33, `expected 27-33% at 2.0m, got ${w20}`);
+  const w10 = evalSingleRiderWake3D(1.0, 0);
+  assert.ok(w10 >= 0.36 && w10 <= 0.41, `expected 36-41% at 1.0m, got ${w10}`);
 
   const w40 = evalSingleRiderWake3D(4.0, 0);
-  assert.ok(w40 >= 0.19 && w40 <= 0.24, `expected 19-24% at 4.0m, got ${w40}`);
+  assert.ok(w40 >= 0.27 && w40 <= 0.33, `expected 27-33% at 4.0m (2x old 2m), got ${w40}`);
 
   const w80 = evalSingleRiderWake3D(8.0, 0);
-  assert.ok(w80 >= 0.10 && w80 <= 0.14, `expected 10-14% at 8.0m, got ${w80}`);
+  assert.ok(w80 >= 0.19 && w80 <= 0.24, `expected 19-24% at 8.0m (2x old 4m), got ${w80}`);
 
-  const w15 = evalSingleRiderWake3D(15.0, 0);
-  assert.ok(w15 >= 0.04 && w15 <= 0.08, `expected 4-8% at 15.0m extended tail, got ${w15}`);
+  const w160 = evalSingleRiderWake3D(16.0, 0);
+  assert.ok(w160 >= 0.10 && w160 <= 0.14, `expected 10-14% at 16.0m (2x old 8m), got ${w160}`);
 
-  // Width unchanged: 0.55m off-wheel still drops sharply, 1.05m still strictly 0
+  const w300 = evalSingleRiderWake3D(30.0, 0);
+  assert.ok(w300 >= 0.04 && w300 <= 0.08, `expected 4-8% at 30.0m (2x old 15m), got ${w300}`);
+
+  // Max tail width preserved exactly (at 40m: 0.38 + 0.036 * 40 = 1.82m; 2.6 * 1.82 = 4.732m cutoff)
+  assert.ok(evalSingleRiderWake3D(39.0, 1.8) > 0, 'within unchanged max half-width at 39m');
+  assert.equal(evalSingleRiderWake3D(39.0, 4.8), 0, 'outside 2.6 * 1.82m tail cutoff yields strictly 0');
+
+  // Close-wheel width unchanged: 0.55m off-wheel still drops sharply, 1.05m still strictly 0
   const offWheel055 = evalSingleRiderWake3D(0.25, 0.55);
   assert.ok(offWheel055 > 0.04 && offWheel055 < 0.18, `expected sharp penalty at 0.55m off-wheel, got ${offWheel055}`);
 
   const clearStepOut = evalSingleRiderWake3D(0.25, 1.05);
   assert.equal(clearStepOut, 0, 'outside 2.6 * wakeHalfWidthM yields strictly 0');
 
-  const centeredCross = evalSingleRiderWake3D(2.25, 0, 0);
-  const skewedEchelon = evalSingleRiderWake3D(2.25, -2.25 * 0.25, 0.25);
+  const centeredCross = evalSingleRiderWake3D(4.5, 0, 0);
+  const skewedEchelon = evalSingleRiderWake3D(4.5, -4.5 * 0.25, 0.25);
   assert.ok(Math.abs(skewedEchelon - centeredCross) < 1e-9);
 });
 

@@ -3568,3 +3568,87 @@ test('Acyclic Two-Zone Leader-Seeking aligns protector in Zone 1, stops chasing 
   assert.equal(solver.getRiderSpatialState('escort-human')!.escortSeekActive, false, 'suppressed during sprint train');
 });
 
+test('Pulling riders stay near peloton center on straights instead of road centerline, and carve racing lines in corners', () => {
+  const course = buildCornerTestCourse();
+  const spline = new CourseSpline3D(course);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+  const speed = 11.2;
+
+  // 16-rider peloton (2 pulling riders at front + 14 drafting followers shifted right)
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 16; i++) {
+    const isPuller = i < 2;
+    const row = Math.floor(i / 2);
+    const col = i % 2;
+    const startDist = 140 - row * 2.15 - (isPuller ? 0 : 0.25);
+    const startLane = isPuller ? 0.0 : 1.55 + (col === 0 ? -0.35 : 0.35);
+    riders.push(
+      makeTestRider({
+        id: `peloton-center-${i}`,
+        team: isPuller ? 'Pace Squad' : `Team ${i % 4}`,
+        distance: startDist,
+        speed,
+        power: isPuller ? 310 : 210,
+        pacelinePhase: isPuller ? 'pulling' : 'following',
+        lane3dM: startLane,
+      })
+    );
+  }
+
+  // Step 4 seconds along the straight section (140m -> ~185m, well before the 450m corner)
+  for (let f = 0; f < 120; f++) {
+    for (const r of riders) {
+      r.distance += speed * dt;
+    }
+    solver.update(riders, spline, dt, spline.totalDistanceM);
+  }
+
+  let followerLaneSum = 0;
+  let followerCount = 0;
+  for (let i = 2; i < riders.length; i++) {
+    followerLaneSum += solver.getPlacement(riders[i].id)!.laneM;
+    followerCount++;
+  }
+  const followerMeanLane = followerLaneSum / followerCount;
+  const puller0Lane = solver.getPlacement(riders[0].id)!.laneM;
+  const puller1Lane = solver.getPlacement(riders[1].id)!.laneM;
+  const pullerMeanLane = 0.5 * (puller0Lane + puller1Lane);
+
+  assert.ok(
+    followerMeanLane > 0.6,
+    `peloton followers remain shifted right on straight (mean=${followerMeanLane.toFixed(2)}m)`
+  );
+  assert.ok(
+    pullerMeanLane > 0.5 && Math.abs(pullerMeanLane - followerMeanLane) < 0.75,
+    `pulling riders stay aligned with peloton center instead of road centerline (puller=${pullerMeanLane.toFixed(2)}m, pack=${followerMeanLane.toFixed(2)}m)`
+  );
+
+  // Locate peak left turn curvature on the same course and confirm pullers still carve left racing line
+  let leftPeakCurv = 0;
+  let leftApexDist = 0;
+  const frame = createRoadFrame3D();
+  for (let d = 500; d < spline.totalDistanceM - 50; d += 5) {
+    spline.sampleRoadFrame(d, 0, frame);
+    if (frame.curvature < leftPeakCurv) {
+      leftPeakCurv = frame.curvature;
+      leftApexDist = d;
+    }
+  }
+  assert.ok(leftPeakCurv < -0.008, `found strong left turn (${leftPeakCurv.toFixed(4)})`);
+
+  for (let i = 0; i < riders.length; i++) {
+    const row = Math.floor(i / 2);
+    riders[i].distance = leftApexDist - 8 - row * 2.15;
+    riders[i].speed = 13.5;
+  }
+  for (let f = 0; f < 45; f++) {
+    solver.update(riders, spline, dt, spline.totalDistanceM);
+  }
+  const leftPullerSt = solver.getRiderSpatialState(riders[0].id)!;
+  const leftPullerLane = solver.getPlacement(riders[0].id)!.laneM;
+  assert.ok(
+    leftPullerSt.apexLineM < -0.5 && leftPullerLane < -0.35,
+    `pulling rider still carves left racing line in corner (apex=${leftPullerSt.apexLineM.toFixed(2)}m, lane=${leftPullerLane.toFixed(2)}m)`
+  );
+});
