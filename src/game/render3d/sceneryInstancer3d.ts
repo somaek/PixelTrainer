@@ -62,6 +62,16 @@ import {
   type MidgroundTreeSilhouetteStyle,
 } from './treeGeometry3d.ts';
 import {
+  buildAlpineScrubMoundGeometry,
+  buildMidSlopeSlateBoulderGeometry,
+  createMidSlopeBoulderMaterial,
+  createMidSlopeScrubMaterial,
+  MIDSLOPE_CLUTTER_TUNING,
+  sampleAlpineGroveField,
+} from './midSlopeClutter3d.ts';
+
+export { MIDSLOPE_CLUTTER_TUNING };
+import {
   createFoliageAtlasTexture,
   type FoliageTextureFamily,
 } from './foliageTextures3d.ts';
@@ -1506,6 +1516,25 @@ export class SceneryInstancer3D {
     this.sharedGeoms.set('tree:snowPine:foliage', snowClassicGeo);
     this.sharedGeoms.set('tree:snowPine-fir:foliage', snowFirGeo);
 
+    // Opaque low-poly mid-slope clutter (alpine juniper/heather scrub mounds + faceted slate boulders)
+    // with zero-CPU vertex-shader shrink-cull across 160-220m
+    const midSlopeScrubMat = createMidSlopeScrubMaterial('scenery-midslope-scrub-v1');
+    const midSlopeBoulderMat = createMidSlopeBoulderMaterial('scenery-midslope-boulder-v1');
+    this.materials.push(midSlopeScrubMat, midSlopeBoulderMat);
+    this.lambertMaterials.push(midSlopeScrubMat, midSlopeBoulderMat);
+    this.sharedMats.set('midSlope:scrub', midSlopeScrubMat);
+    this.sharedMats.set('midSlope:boulder', midSlopeBoulderMat);
+
+    const scrubGeo0 = buildAlpineScrubMoundGeometry(0);
+    const scrubGeo1 = buildAlpineScrubMoundGeometry(1);
+    const boulderGeo0 = buildMidSlopeSlateBoulderGeometry(0);
+    const boulderGeo1 = buildMidSlopeSlateBoulderGeometry(1);
+    this.geometries.push(scrubGeo0, scrubGeo1, boulderGeo0, boulderGeo1);
+    this.sharedGeoms.set('midSlope:scrub0', scrubGeo0);
+    this.sharedGeoms.set('midSlope:scrub1', scrubGeo1);
+    this.sharedGeoms.set('midSlope:boulder0', boulderGeo0);
+    this.sharedGeoms.set('midSlope:boulder1', boulderGeo1);
+
     for (const v of [
       'deciduous',
       'aspen',
@@ -2794,7 +2823,7 @@ export class SceneryInstancer3D {
     const whiteColor = this.whiteColor;
 
     const pushLocal = (slotKey: string, x: number, z: number) => {
-      if (slotKey.startsWith('tree:') || slotKey.startsWith('treeLod:')) {
+      if (slotKey.startsWith('tree:') || slotKey.startsWith('treeLod:') || slotKey.startsWith('midSlope:')) {
         if (x < forestMinX) forestMinX = x;
         if (x > forestMaxX) forestMaxX = x;
         if (z < forestMinZ) forestMinZ = z;
@@ -3221,6 +3250,121 @@ export class SceneryInstancer3D {
 
     const pzOrTz = (val: number): number => val;
 
+    const PER_SEG_MAX_SCRUB = Math.round(380 * MIDSLOPE_CLUTTER_TUNING.scrubDensity);
+    const PER_SEG_MAX_BOULDERS = Math.round(150 * MIDSLOPE_CLUTTER_TUNING.boulderClusterDensity);
+    let midSlopeScrubCount = 0;
+    let midSlopeBoulderCount = 0;
+    const clutterDedupeGrid = new Set<number>();
+    const scrubPaletteColors = MIDSLOPE_CLUTTER_TUNING.scrubPaletteHexes.map((hex) => new THREE.Color(hex));
+    const boulderPaletteColors = MIDSLOPE_CLUTTER_TUNING.boulderPaletteHexes.map((hex) => new THREE.Color(hex));
+    const tmpTiltEuler = new THREE.Euler();
+
+    const addMidSlopeScrubAt = (
+      sx: number,
+      sz: number,
+      sSalt: number,
+      minRoadM: number = MIDSLOPE_CLUTTER_TUNING.clutterMinRoadDistM,
+      maxRoadM: number = MIDSLOPE_CLUTTER_TUNING.clutterMaxRoadDistM
+    ): boolean => {
+      if (midSlopeScrubCount >= PER_SEG_MAX_SCRUB) return false;
+      const cKey = packCellKey(Math.floor(sx / 2.2), Math.floor(sz / 2.2));
+      if (clutterDedupeGrid.has(cKey)) return false;
+      if (this.isWaterAtXZ(sx, sz)) return false;
+      if (buildingOccupancy.has(packCellKey(Math.floor(sx / 12), Math.floor(sz / 12)))) return false;
+
+      const roadHit = spline.queryNearestRoad(sx, sz, this.tmpRoadHit);
+      if (!roadHit) return false;
+      if (roadHit.distToCenterM < minRoadM || roadHit.distToCenterM > maxRoadM) return false;
+      if (spline.isPointInSwitchbackDropZone(sx, sz, roadHit, 26.0)) return false;
+
+      const groundY = terrain.sampleVisualGroundHeight(sx, sz, roadHit);
+      if (!Number.isFinite(groundY) || this.isWaterAt(sx, sz, groundY)) return false;
+      const slopeDeg = estimateTerrainSlopeDeg(sx, sz, terrain);
+      if (slopeDeg > 42) return false;
+
+      clutterDedupeGrid.add(cKey);
+      const yaw = seededRand(seed, sSalt * 19 + 1) * Math.PI * 2.0;
+      const sXZ = 0.78 + seededRand(seed, sSalt * 19 + 2) * 0.72;
+      const sY = 0.68 + seededRand(seed, sSalt * 19 + 3) * 0.58;
+      tmpPos.set(sx, groundY - 0.05, sz);
+      tmpQuat.setFromAxisAngle(UP_Y, yaw);
+      tmpScale.set(sXZ, sY, sXZ * (0.85 + seededRand(seed, sSalt * 19 + 4) * 0.30));
+      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+
+      const palCol =
+        scrubPaletteColors[Math.floor(seededRand(seed, sSalt * 19 + 5) * scrubPaletteColors.length)];
+      const shadeJitter = 0.90 + seededRand(seed, sSalt * 19 + 6) * 0.20;
+      tmpColor.copy(palCol).multiplyScalar(shadeJitter);
+
+      const variantSlot = seededRand(seed, sSalt * 19 + 7) < 0.52 ? 'midSlope:scrub0' : 'midSlope:scrub1';
+      pushLocal(variantSlot, sx, sz);
+      midSlopeScrubCount++;
+      return true;
+    };
+
+    const addMidSlopeBoulderAt = (
+      bx: number,
+      bz: number,
+      bSalt: number,
+      minSlopeDeg = 10
+    ): boolean => {
+      if (midSlopeBoulderCount >= PER_SEG_MAX_BOULDERS) return false;
+      const cKey = packCellKey(Math.floor(bx / 2.6), Math.floor(bz / 2.6));
+      if (clutterDedupeGrid.has(cKey)) return false;
+      if (this.isWaterAtXZ(bx, bz)) return false;
+      if (buildingOccupancy.has(packCellKey(Math.floor(bx / 12), Math.floor(bz / 12)))) return false;
+
+      const roadHit = spline.queryNearestRoad(bx, bz, this.tmpRoadHit);
+      if (!roadHit) return false;
+      if (
+        roadHit.distToCenterM < MIDSLOPE_CLUTTER_TUNING.clutterMinRoadDistM ||
+        roadHit.distToCenterM > MIDSLOPE_CLUTTER_TUNING.clutterMaxRoadDistM
+      ) {
+        return false;
+      }
+      if (spline.isPointInSwitchbackDropZone(bx, bz, roadHit, 26.0)) return false;
+
+      const groundY = terrain.sampleVisualGroundHeight(bx, bz, roadHit);
+      if (!Number.isFinite(groundY) || this.isWaterAt(bx, bz, groundY)) return false;
+      const slopeDeg = estimateTerrainSlopeDeg(bx, bz, terrain);
+      if (slopeDeg < minSlopeDeg || slopeDeg > 52) return false;
+
+      clutterDedupeGrid.add(cKey);
+      // Embed 0.25-0.40m into local ground elevation so boulders sit firmly on 20m slopes and never float
+      const embedM =
+        MIDSLOPE_CLUTTER_TUNING.boulderEmbedMinM +
+        seededRand(seed, bSalt * 23 + 1) *
+          (MIDSLOPE_CLUTTER_TUNING.boulderEmbedMaxM - MIDSLOPE_CLUTTER_TUNING.boulderEmbedMinM);
+      const yaw = seededRand(seed, bSalt * 23 + 2) * Math.PI * 2.0;
+      const tiltX = (seededRand(seed, bSalt * 23 + 3) - 0.5) * 0.42;
+      const tiltZ = (seededRand(seed, bSalt * 23 + 4) - 0.5) * 0.42;
+      const sBase = 0.68 + seededRand(seed, bSalt * 23 + 5) * 0.88;
+      tmpPos.set(bx, groundY - embedM, bz);
+      tmpTiltEuler.set(tiltX, yaw, tiltZ, 'YXZ');
+      tmpQuat.setFromEuler(tmpTiltEuler);
+      tmpScale.set(
+        sBase * (0.85 + seededRand(seed, bSalt * 23 + 6) * 0.34),
+        sBase * (0.72 + seededRand(seed, bSalt * 23 + 7) * 0.42),
+        sBase * (0.85 + seededRand(seed, bSalt * 23 + 8) * 0.34)
+      );
+      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+
+      const palCol =
+        boulderPaletteColors[
+          Math.floor(seededRand(seed, bSalt * 23 + 9) * boulderPaletteColors.length)
+        ];
+      const shadeJitter = 0.90 + seededRand(seed, bSalt * 23 + 10) * 0.20;
+      tmpColor.copy(palCol).multiplyScalar(shadeJitter);
+
+      const variantSlot = seededRand(seed, bSalt * 23 + 11) < 0.52 ? 'midSlope:boulder0' : 'midSlope:boulder1';
+      pushLocal(variantSlot, bx, bz);
+      midSlopeBoulderCount++;
+      return true;
+    };
+
+    const usesConiferGroveClumping =
+      biomeId === 'alpine' || biomeId === 'nordic' || isWesternMontane;
+
     const tryPlaceTree = (
       tx: number,
       tz: number,
@@ -3228,40 +3372,108 @@ export class SceneryInstancer3D {
       forcedVariant: TreeVariantId | null = null,
       isIrrigatedYard = false
     ): boolean => {
+      // Gate natural conifer candidates with low-frequency world-space grove noise (~92m wavelength)
+      // so conifers clump into realistic dense alpine groves separated by open sunlit meadows
+      // without inflating total conifer instance count.
+      const isNaturalConiferPass =
+        !isIrrigatedYard &&
+        (forcedVariant === null
+          ? usesConiferGroveClumping
+          : forcedVariant === 'pine' || forcedVariant === 'snowPine');
+
+      let primaryAgeMult = 1.0;
+      let primaryDedupeM = 9.0;
+      let groveDensity = 0.5;
+      if (isNaturalConiferPass) {
+        const grove = sampleAlpineGroveField(tx, tz, seed);
+        groveDensity = grove.density;
+        // Steep gating: strongly suppress isolated pin-cushion scatter in open meadows
+        const acceptProb = grove.density < 0.08 ? 0.06 : 0.24 + grove.density * 0.76;
+        if (seededRand(seed, salt * 41 + 9) > acceptProb) {
+          return false;
+        }
+        primaryAgeMult = grove.heightMultiplier;
+        primaryDedupeM = Math.max(4.8, 9.0 * grove.spacingScale);
+      }
+
       const primaryVariant = placeSingleTree(
         tx,
         tz,
         salt,
         forcedVariant,
-        1.0,
-        9,
+        primaryAgeMult,
+        primaryDedupeM,
         MIN_CLEAR_TREE_M,
         isIrrigatedYard
       );
       if (!primaryVariant) return false;
 
-      // Spawn 1-2 shorter companion trees / saplings (0.55-0.80x height, 2.5-6.5m away)
-      // to form natural multi-age groves instead of isolated solo stalks
+      // Spawn multi-age companion trees: tighter denser clusters inside conifer grove cores,
+      // tapering down to smaller saplings along grove fringes
+      const isConiferPlaced = primaryVariant === 'pine' || primaryVariant === 'snowPine';
       const companionRoll = seededRand(seed, salt * 23 + 1);
-      const companionCount = companionRoll < 0.35 ? 2 : companionRoll < 0.82 ? 1 : 0;
+      let companionCount: number;
+      if (isNaturalConiferPass && isConiferPlaced) {
+        companionCount =
+          groveDensity >= 0.62
+            ? companionRoll < 0.55
+              ? 4
+              : 3
+            : groveDensity >= 0.28
+              ? companionRoll < 0.50
+                ? 3
+                : 2
+              : companionRoll < 0.65
+                ? 1
+                : 0;
+      } else {
+        companionCount = companionRoll < 0.35 ? 2 : companionRoll < 0.82 ? 1 : 0;
+      }
+
       for (let c = 0; c < companionCount && treeCount < PER_SEG_MAX_TREES; c++) {
         const cSalt = salt * 31 + c * 7 + 3;
         const cAng = seededRand(seed, cSalt + 1) * Math.PI * 2;
-        const cDist = 2.5 + seededRand(seed, cSalt + 2) * 4.0;
+        const cDist =
+          isNaturalConiferPass && isConiferPlaced
+            ? 2.8 + seededRand(seed, cSalt + 2) * (groveDensity >= 0.55 ? 6.8 : 4.5)
+            : 2.5 + seededRand(seed, cSalt + 2) * 4.0;
         const cx = tx + Math.cos(cAng) * cDist;
         const cz = tz + Math.sin(cAng) * cDist;
-        const saplingScale = 0.55 + seededRand(seed, cSalt + 3) * 0.25;
+        let compScale = 0.55 + seededRand(seed, cSalt + 3) * 0.25;
+        if (isNaturalConiferPass && isConiferPlaced) {
+          const cGrove = sampleAlpineGroveField(cx, cz, seed);
+          // Mature interior trees stay taller; perimeter saplings feather softly into the meadow
+          const edgeFrac = c / Math.max(1, companionCount);
+          const saplingTaper = 0.95 - edgeFrac * 0.32;
+          compScale = clamp(
+            cGrove.heightMultiplier * saplingTaper * (0.86 + seededRand(seed, cSalt + 4) * 0.24),
+            0.48,
+            1.26
+          );
+        }
         placeSingleTree(
           cx,
           cz,
           cSalt,
           primaryVariant,
-          saplingScale,
+          compScale,
           2.4,
           MIN_CLEAR_TREE_M,
           isIrrigatedYard
         );
       }
+
+      // Tuck 1-2 alpine scrub mounds around natural conifer grove edges
+      if (isNaturalConiferPass && isConiferPlaced && midSlopeScrubCount < PER_SEG_MAX_SCRUB) {
+        const bushCount = groveDensity >= 0.35 ? 2 : 1;
+        for (let b = 0; b < bushCount; b++) {
+          const bSalt = salt * 43 + b * 11 + 5;
+          const bAng = seededRand(seed, bSalt + 1) * Math.PI * 2;
+          const bDist = 3.2 + seededRand(seed, bSalt + 2) * 5.2;
+          addMidSlopeScrubAt(tx + Math.cos(bAng) * bDist, tz + Math.sin(bAng) * bDist, bSalt, 11.0, 200.0);
+        }
+      }
+
       return true;
     };
 
@@ -4348,6 +4560,147 @@ export class SceneryInstancer3D {
       }
     }
 
+    // 4B. Compact Mid-Slope Conifer Copses (both flanks, 45-185m open visible hillsides)
+    if (usesConiferGroveClumping && !spec.isArid) {
+      const copseStepM = 40;
+      const firstCopseD = Math.ceil(Math.max(0, segStartM) / copseStepM) * copseStepM;
+      const copseMaxD = spline.hasWrappedLeadOut ? canonicalEndDistM : totalDistM;
+      for (
+        let d = firstCopseD;
+        (isLastSeg ? d <= copseMaxD : d < segEndM && d <= copseMaxD) && treeCount < PER_SEG_MAX_TREES;
+        d += copseStepM
+      ) {
+        const stepIdx = Math.round(d / copseStepM) + 84000;
+        for (let sIdx = 0; sIdx < 2 && treeCount < PER_SEG_MAX_TREES; sIdx++) {
+          const side = sIdx === 0 ? -1 : 1;
+          for (let band = 0; band < 2 && treeCount < PER_SEG_MAX_TREES; band++) {
+            const salt = stepIdx * 17 + sIdx * 9 + band * 3;
+            const jitterD = d + (seededRand(seed, salt * 7 + 1) - 0.5) * copseStepM;
+            const latM = side * (48.0 + band * 64.0 + seededRand(seed, salt * 7 + 2) * 56.0);
+            spline.sampleRoadFrame(jitterD, latM, frame);
+            const wx = frame.position.x;
+            const wz = frame.position.z;
+            if (this.isWaterAtXZ(wx, wz)) continue;
+            if (osmData.isTownAt(wx, wz) || osmData.isFarmlandAt(wx, wz)) continue;
+
+            const grove = sampleAlpineGroveField(wx, wz, seed);
+            if (grove.density < 0.42) continue;
+
+            // Spawn a compact 5-12 tree alpine copse (tall core tapering to perimeter saplings)
+            const copseTrees = 5 + Math.floor(grove.density * 7.0);
+            const placedPrimary = placeSingleTree(
+              wx,
+              wz,
+              salt,
+              null,
+              grove.heightMultiplier,
+              5.2,
+              MIN_CLEAR_TREE_M,
+              false
+            );
+            if (!placedPrimary) continue;
+
+            for (let t = 1; t < copseTrees && treeCount < PER_SEG_MAX_TREES; t++) {
+              const tSalt = salt * 29 + t * 13 + 7;
+              const ringFrac = t / copseTrees;
+              const ang = (t * 2.3999632) + seededRand(seed, tSalt + 1) * 0.55;
+              const rad = 3.2 + Math.sqrt(ringFrac) * (10.5 + grove.density * 5.0);
+              const tx = wx + Math.cos(ang) * rad;
+              const tz = wz + Math.sin(ang) * rad;
+              const edgeTaper = 1.0 - ringFrac * 0.44;
+              const hScale = clamp(
+                grove.heightMultiplier * edgeTaper * (0.88 + seededRand(seed, tSalt + 2) * 0.24),
+                0.50,
+                1.26
+              );
+              placeSingleTree(tx, tz, tSalt, placedPrimary, hScale, 2.8, MIN_CLEAR_TREE_M, false);
+            }
+
+            // Feather copse base with 2-3 low alpine juniper/heather scrub mounds
+            for (let b = 0; b < 3 && midSlopeScrubCount < PER_SEG_MAX_SCRUB; b++) {
+              const bSalt = salt * 37 + b * 11 + 4;
+              const bAng = seededRand(seed, bSalt + 1) * Math.PI * 2;
+              const bRad = 6.5 + seededRand(seed, bSalt + 2) * 7.5;
+              addMidSlopeScrubAt(wx + Math.cos(bAng) * bRad, wz + Math.sin(bAng) * bRad, bSalt);
+            }
+          }
+        }
+      }
+    }
+
+    // 4C. Ultra-Cheap Opaque Mid-Slope Scrub Mounds & Faceted Slate Boulder Clusters (15-200m)
+    if (biomeId !== 'city' && !spec.isArid) {
+      const clutterStepM = 28;
+      const firstClutterD = Math.ceil(Math.max(0, segStartM) / clutterStepM) * clutterStepM;
+      const clutterMaxD = spline.hasWrappedLeadOut ? canonicalEndDistM : totalDistM;
+
+      for (
+        let d = firstClutterD;
+        (isLastSeg ? d <= clutterMaxD : d < segEndM && d <= clutterMaxD) &&
+        (midSlopeScrubCount < PER_SEG_MAX_SCRUB || midSlopeBoulderCount < PER_SEG_MAX_BOULDERS);
+        d += clutterStepM
+      ) {
+        const stepIdx = Math.round(d / clutterStepM) + 92000;
+        for (let sIdx = 0; sIdx < 2; sIdx++) {
+          const side = sIdx === 0 ? -1 : 1;
+
+          // Loose multi-shrub clumps across open mid-ground hillsides (15-200m)
+          for (let band = 0; band < 3 && midSlopeScrubCount < PER_SEG_MAX_SCRUB; band++) {
+            const salt = stepIdx * 23 + sIdx * 11 + band * 5;
+            if (seededRand(seed, salt * 7 + 1) > 0.68 * MIDSLOPE_CLUTTER_TUNING.scrubDensity) continue;
+            const jitterD = d + (seededRand(seed, salt * 7 + 2) - 0.5) * clutterStepM;
+            const latAbs = 18.0 + band * 58.0 + seededRand(seed, salt * 7 + 3) * 52.0;
+            spline.sampleRoadFrame(jitterD, side * latAbs, frame);
+            const cx = frame.position.x;
+            const cz = frame.position.z;
+            if (this.isWaterAtXZ(cx, cz)) continue;
+            if (osmData.isTownAt(cx, cz) || osmData.isFarmlandAt(cx, cz)) continue;
+
+            const clumpSize = 3 + Math.floor(seededRand(seed, salt * 7 + 4) * 4); // 3-6 shrubs
+            for (let m = 0; m < clumpSize && midSlopeScrubCount < PER_SEG_MAX_SCRUB; m++) {
+              const mSalt = salt * 31 + m * 9 + 2;
+              const mAng = seededRand(seed, mSalt + 1) * Math.PI * 2;
+              const mRad = m === 0 ? 0 : 1.6 + seededRand(seed, mSalt + 2) * 5.6;
+              addMidSlopeScrubAt(cx + Math.cos(mAng) * mRad, cz + Math.sin(mAng) * mRad, mSalt);
+            }
+          }
+
+          // Tight 2-4 slate boulder clusters poking out of steeper grassy banks & slope creases
+          if (midSlopeBoulderCount < PER_SEG_MAX_BOULDERS) {
+            const bSalt = stepIdx * 29 + sIdx * 13 + 7;
+            if (seededRand(seed, bSalt * 7 + 1) < 0.62 * MIDSLOPE_CLUTTER_TUNING.boulderClusterDensity) {
+              const jitterD = d + (seededRand(seed, bSalt * 7 + 2) - 0.5) * clutterStepM;
+              const latAbs = 20.0 + seededRand(seed, bSalt * 7 + 3) * 165.0;
+              spline.sampleRoadFrame(jitterD, side * latAbs, frame);
+              const bx = frame.position.x;
+              const bz = frame.position.z;
+              if (!this.isWaterAtXZ(bx, bz) && !osmData.isTownAt(bx, bz) && !osmData.isFarmlandAt(bx, bz)) {
+                const rockCount = 2 + Math.floor(seededRand(seed, bSalt * 7 + 4) * 3); // 2-4 boulders
+                let placedAnyRock = false;
+                for (let r = 0; r < rockCount && midSlopeBoulderCount < PER_SEG_MAX_BOULDERS; r++) {
+                  const rSalt = bSalt * 37 + r * 11 + 3;
+                  const rAng = seededRand(seed, rSalt + 1) * Math.PI * 2;
+                  const rRad = r === 0 ? 0 : 1.1 + seededRand(seed, rSalt + 2) * 3.1;
+                  if (addMidSlopeBoulderAt(bx + Math.cos(rAng) * rRad, bz + Math.sin(rAng) * rRad, rSalt, 10)) {
+                    placedAnyRock = true;
+                  }
+                }
+                // Tuck 1-2 alpine scrub mounds right against the boulder cluster base
+                if (placedAnyRock) {
+                  for (let sb = 0; sb < 2 && midSlopeScrubCount < PER_SEG_MAX_SCRUB; sb++) {
+                    const sbSalt = bSalt * 47 + sb * 7 + 5;
+                    const sbAng = seededRand(seed, sbSalt + 1) * Math.PI * 2;
+                    const sbRad = 1.4 + seededRand(seed, sbSalt + 2) * 2.4;
+                    addMidSlopeScrubAt(bx + Math.cos(sbAng) * sbRad, bz + Math.sin(sbAng) * sbRad, sbSalt);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
     const group = new THREE.Group();
     group.name = `scenery-seg-${segIdx}`;
     group.matrixAutoUpdate = false;
@@ -4399,6 +4752,8 @@ export class SceneryInstancer3D {
         const fam = getFoliageTextureFamilyForTree(variant);
         return this.sharedMats.get(`treeFoliage:${fam}`) ?? this.sharedMats.get('treeFoliage')!;
       }
+      if (slotKey.startsWith('midSlope:scrub')) return this.sharedMats.get('midSlope:scrub')!;
+      if (slotKey.startsWith('midSlope:boulder')) return this.sharedMats.get('midSlope:boulder')!;
       if (slotKey === 'building:haussmann:wall') return this.sharedMats.get('buildingWall:haussmann')!;
       if (slotKey === 'building:townhouse:wall') return this.sharedMats.get('buildingWall:townhouse')!;
       if (slotKey === 'building:commercial:wall') return this.sharedMats.get('buildingWall:commercial')!;
@@ -4462,6 +4817,11 @@ export class SceneryInstancer3D {
       mesh.userData.fullCount = count;
       mesh.userData.slotKey = baseSlotKey;
 
+      if (slotKey.startsWith('midSlope:')) {
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+      }
+
       if (lodBand !== undefined && chunkIdx >= 0 && chunkIdx < FOREST_SUBCHUNK_COUNT) {
         mesh.castShadow = false;
         mesh.receiveShadow = false;
@@ -4475,6 +4835,7 @@ export class SceneryInstancer3D {
       const usesInstanceColor =
         baseSlotKey.endsWith(':foliage') ||
         baseSlotKey.startsWith('treeLod:') ||
+        baseSlotKey.startsWith('midSlope:') ||
         baseSlotKey.endsWith(':wall') ||
         baseSlotKey.endsWith(':roof') ||
         baseSlotKey === 'prop:barrier' ||
@@ -4507,7 +4868,7 @@ export class SceneryInstancer3D {
       mesh.count = slotKey.startsWith('farmHero:')
         ? count
         : this.computeScaledInstanceCount(count, baseSlotKey);
-      if (slotKey.startsWith('tree:') || slotKey.startsWith('treeLod:')) {
+      if (slotKey.startsWith('tree:') || slotKey.startsWith('treeLod:') || slotKey.startsWith('midSlope:')) {
         forestGroup.add(mesh);
       } else if (slotKey.startsWith('farmHero:')) {
         farmHeroGroup.add(mesh);

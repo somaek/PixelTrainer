@@ -159,7 +159,12 @@ test('Shared GLSL helpers stay balanced; 3D ridged crags, scree transition, and 
   assert.ok(terrainCombined.includes('applyGrassSlopeBreakup'));
   assert.ok(terrainCombined.includes('applyAlpineMeadowDetail'));
   assert.ok(terrainCombined.includes('applyScreeAndRockTransition'));
-  assert.ok(terrainCombined.includes('rkMicroTurfHeight'));
+  assert.ok(terrainCombined.includes('sampleDualScaleTerrainDetail'));
+  assert.ok(terrainCombined.includes('uTerrainDetailAlbedo'));
+  assert.ok(terrainCombined.includes('uTerrainDetailNormal'));
+  assert.ok(terrainCombined.includes('TD_CLOSE_FADE_END'));
+  assert.ok(terrainCombined.includes('TD_MACRO_FADE_END'));
+  assert.ok(!terrainCombined.includes('rkMicroTurfHeight'), 'heavy procedural meadow FBM should be replaced by tiled detail maps');
   assert.ok(terrainCombined.includes('RK_ROCK_FADE_START'));
   assert.ok(terrainCombined.includes('RK_ROCK_FADE_END'));
   assert.ok(terrainCombined.includes('RK_SCREE_SOIL_COL'));
@@ -293,10 +298,13 @@ test('Terrain3D fragment shader distance-fades procedural rock, early-outs heavy
 
     assert.ok(frag.includes('tnWarpedUp - (tnRock.grit - 0.5) * RK_HEIGHT_BLEND_STR'));
     assert.ok(frag.includes('applyScreeAndRockTransition('));
-    assert.ok(frag.includes('applyAlpineMeadowDetail('));
-    assert.ok(frag.includes('rkMicroTurfHeight('));
-    assert.ok(frag.includes('smoothstep(220.0, 380.0, camDist)'));
-    assert.ok(frag.includes('smoothstep(60.0, 160.0, camDist)'));
+    assert.ok(frag.includes('sampleDualScaleTerrainDetail('));
+    assert.ok(frag.includes('applyAlpineMeadowDetailSample('));
+    assert.ok(frag.includes('uTerrainDetailAlbedo'));
+    assert.ok(frag.includes('uTerrainDetailNormal'));
+    assert.ok(frag.includes('smoothstep(TD_MACRO_FADE_START, TD_MACRO_FADE_END, camDist)'));
+    assert.ok(frag.includes('smoothstep(TD_CLOSE_FADE_START, TD_CLOSE_FADE_END, camDist)'));
+    assert.equal(mat.reflectivity, 0.0, `${obj.name} must be matte with reflectivity 0`);
 
     if (isTier1) checkedTier1 = true;
     if (isTier2) checkedTier2 = true;

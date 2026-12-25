@@ -1,5 +1,20 @@
 import * as THREE from 'three';
 import type { SceneryBiomeId, SceneryPresetId } from '../types.ts';
+import {
+  TERRAIN_DETAIL_TUNING,
+  buildTerrainDetailTextures,
+  getOrCreateTerrainDetailTextures,
+  synthesizeSeamlessTerrainDetailBuffers,
+  type TerrainDetailTexturePair,
+} from './terrainDetailTextures3d.ts';
+
+export {
+  TERRAIN_DETAIL_TUNING,
+  buildTerrainDetailTextures,
+  getOrCreateTerrainDetailTextures,
+  synthesizeSeamlessTerrainDetailBuffers,
+  type TerrainDetailTexturePair,
+};
 
 /**
  * Exposed tuning constants driving both spline cliff skirts and the 20m carved
@@ -249,12 +264,17 @@ export interface RockShaderUniforms {
   uRockGrass: { value: THREE.Color };
   /** x=regionalScaleHint, y=unused, z=ridgeSharpness, w=mossStrength */
   uRockParams: { value: THREE.Vector4 };
+  /** Startup-generated seamless 512x512 detail albedo + height texture */
+  uTerrainDetailAlbedo: { value: THREE.DataTexture };
+  /** Startup-generated seamless 512x512 tangent-space detail normal map */
+  uTerrainDetailNormal: { value: THREE.DataTexture };
 }
 
 export function buildRockShaderUniforms(
   biomeId: SceneryBiomeId | SceneryPresetId | string,
   landColorHex: string,
-  baseElevM?: number
+  baseElevM?: number,
+  maxAnisotropy: number = TERRAIN_DETAIL_TUNING.anisotropy
 ): RockShaderUniforms {
   const resolved = resolveRockBiomeId(biomeId, baseElevM);
   const spec = REGIONAL_ROCK_PALETTES[resolved];
@@ -262,6 +282,7 @@ export function buildRockShaderUniforms(
     new THREE.Color(spec.mossHex),
     resolved === 'arid' || resolved === 'desert' ? 0.22 : 0.30
   );
+  const detailPair = getOrCreateTerrainDetailTextures(maxAnisotropy);
   return {
     uRockBase: { value: new THREE.Color(spec.baseHex) },
     uRockDark: { value: new THREE.Color(spec.darkHex) },
@@ -277,6 +298,8 @@ export function buildRockShaderUniforms(
         spec.mossStrength
       ),
     },
+    uTerrainDetailAlbedo: { value: detailPair.albedoMap },
+    uTerrainDetailNormal: { value: detailPair.normalMap },
   };
 }
 
@@ -372,6 +395,8 @@ uniform vec3 uRockMoss;
 uniform vec3 uRockEarth;
 uniform vec3 uRockGrass;
 uniform vec4 uRockParams;
+uniform sampler2D uTerrainDetailAlbedo;
+uniform sampler2D uTerrainDetailNormal;
 
 const vec3 RK_WEATHER_COL = vec3(0.1500, 0.1441, 0.1070); // linear #6c6a5c
 const vec3 RK_SCREE_SOIL_COL = vec3(0.0953, 0.0931, 0.0545); // linear #575642 earthy alpine soil/heather
@@ -393,6 +418,19 @@ const float RK_ROCK_FADE_START = ${STYLIZED_ROCK_TUNING.rockFadeStart.toFixed(1)
 const float RK_ROCK_FADE_END = ${STYLIZED_ROCK_TUNING.rockFadeEnd.toFixed(1)};
 const float RK_ROCK_THRESH = ${STYLIZED_ROCK_TUNING.rockThreshold.toFixed(3)};
 const float RK_GRASS_HALF_W = ${(STYLIZED_ROCK_TUNING.grassEdgeWidth * 0.5).toFixed(4)};
+
+const float TD_CLOSE_INV = ${(1.0 / TERRAIN_DETAIL_TUNING.closeTileMeters).toFixed(6)};
+const float TD_MACRO_INV = ${(1.0 / TERRAIN_DETAIL_TUNING.macroTileMeters).toFixed(6)};
+const float TD_MACRO_COS = ${Math.cos((TERRAIN_DETAIL_TUNING.macroRotationDeg * Math.PI) / 180).toFixed(6)};
+const float TD_MACRO_SIN = ${Math.sin((TERRAIN_DETAIL_TUNING.macroRotationDeg * Math.PI) / 180).toFixed(6)};
+const float TD_ALBEDO_CONTRAST = ${TERRAIN_DETAIL_TUNING.albedoContrast.toFixed(4)};
+const float TD_NORMAL_STR = ${TERRAIN_DETAIL_TUNING.detailNormalStrength.toFixed(4)};
+const float TD_CLOSE_FADE_START = ${TERRAIN_DETAIL_TUNING.closeFadeStart.toFixed(1)};
+const float TD_CLOSE_FADE_END = ${TERRAIN_DETAIL_TUNING.closeFadeEnd.toFixed(1)};
+const float TD_MACRO_FADE_START = ${TERRAIN_DETAIL_TUNING.macroFadeStart.toFixed(1)};
+const float TD_MACRO_FADE_END = ${TERRAIN_DETAIL_TUNING.macroFadeEnd.toFixed(1)};
+const float TD_RIDGE_SCREE_BOOST = ${TERRAIN_DETAIL_TUNING.ridgeScreeBoost.toFixed(4)};
+const float TD_MATTE_ROUGHNESS = ${TERRAIN_DETAIL_TUNING.roughness.toFixed(3)};
 const float RK_SCREE_BAND_W = ${STYLIZED_ROCK_TUNING.screeBandWidth.toFixed(3)};
 const float RK_HEIGHT_BLEND_STR = ${STYLIZED_ROCK_TUNING.heightBlendStrength.toFixed(3)};
 const float RK_MEADOW_DETAIL_STR = ${STYLIZED_ROCK_TUNING.meadowDetailStrength.toFixed(3)};
@@ -525,71 +563,109 @@ float rockHeight(vec3 p) {
   return clamp(ribs * 0.58 + crags * 0.42, 0.0, 1.0);
 }
 
-float rkMacroGrassHeight(vec3 worldPos) {
-  float n1 = rkNoise2(worldPos.xz * 0.045 + vec2(3.7, 9.1));
-  float n2 = rkNoise2(worldPos.xz * 0.16 + vec2(17.3, 4.9));
-  return n1 * 0.62 + n2 * 0.38;
-}
+struct TerrainDetailSample {
+  vec3 albedo;
+  vec2 tangentXY;
+  float height;
+  float closeFade;
+  float macroFade;
+};
 
-/** Close-range (~1-2m) micro turf & soil relief heightfield for nearby slopes. */
-float rkMicroTurfHeight(vec3 worldPos) {
-  float m1 = rkNoise2(worldPos.xz * 0.58 + vec2(worldPos.y * 0.24, 5.1));
-  float m2 = rkNoise2(worldPos.xz * 1.28 + vec2(14.7, worldPos.y * 0.52));
-  return m1 * 0.60 + m2 * 0.40;
+/**
+ * Dual-scale hardware-mipmapped alpine turf detail lookup (replaces heavy per-pixel FBM):
+ * - Macro pasture/heather scale (~31m, rotated 37 deg) faded cleanly across 320-440m.
+ * - Close tussock/soil scale (~7.5m) faded cleanly across 180-260m.
+ * Guarded by macroFade/closeFade so distant mountains skip texture reads completely.
+ */
+TerrainDetailSample sampleDualScaleTerrainDetail(vec3 worldPos, float camDist) {
+  TerrainDetailSample ds;
+  ds.albedo = vec3(0.5);
+  ds.tangentXY = vec2(0.0);
+  ds.height = 0.5;
+  ds.macroFade = 1.0 - smoothstep(TD_MACRO_FADE_START, TD_MACRO_FADE_END, camDist);
+  ds.closeFade = 1.0 - smoothstep(TD_CLOSE_FADE_START, TD_CLOSE_FADE_END, camDist);
+
+  if (ds.macroFade <= 0.005) {
+    return ds;
+  }
+
+  vec2 macroXZ = vec2(
+    worldPos.x * TD_MACRO_COS - worldPos.z * TD_MACRO_SIN,
+    worldPos.x * TD_MACRO_SIN + worldPos.z * TD_MACRO_COS
+  );
+  vec2 macroUv = macroXZ * TD_MACRO_INV;
+  vec4 macroAlb = texture2D(uTerrainDetailAlbedo, macroUv);
+  vec2 macroN = texture2D(uTerrainDetailNormal, macroUv).xy * 2.0 - 1.0;
+  // Counter-rotate macro tangent normal by -37 deg back into world XZ frame
+  vec2 macroWorldN = vec2(
+    macroN.x * TD_MACRO_COS + macroN.y * TD_MACRO_SIN,
+    -macroN.x * TD_MACRO_SIN + macroN.y * TD_MACRO_COS
+  );
+
+  vec3 dualAlb = macroAlb.rgb;
+  float dualH = macroAlb.a;
+  vec2 dualXY = macroWorldN * 0.62;
+
+  if (ds.closeFade > 0.005) {
+    vec2 closeUv = worldPos.xz * TD_CLOSE_INV;
+    vec4 closeAlb = texture2D(uTerrainDetailAlbedo, closeUv);
+    vec2 closeN = texture2D(uTerrainDetailNormal, closeUv).xy * 2.0 - 1.0;
+    dualAlb = mix(macroAlb.rgb, macroAlb.rgb * 0.44 + closeAlb.rgb * 0.56, ds.closeFade);
+    dualH = mix(macroAlb.a, macroAlb.a * 0.42 + closeAlb.a * 0.58, ds.closeFade);
+    dualXY += closeN * (0.76 * ds.closeFade);
+  }
+
+  ds.albedo = dualAlb;
+  ds.tangentXY = dualXY;
+  ds.height = dualH;
+  return ds;
 }
 
 /**
- * Multi-scale alpine hillside turf & ground detail (faded smoothly out by 380m):
- * - Macro vegetation mottling (~24-45m world scale): sunlit olive meadow,
- *   deeper alpine scrub/pine-shadow green, and slope/aspect-biased warm dry grass.
- * - Mid-scale turf & runoff breakup (~4-9m scale): subtly vertically stretched
- *   erosion/runoff streaks + clumpy vegetation variation.
- * - Close-range micro-grain (~1-2m scale, faded out by ~160m): +-8-10% granular
- *   turf/soil brightness jitter.
+ * Applies crisp dual-scale tiled albedo modulation (+-18-25% contrast biased toward
+ * alpine olive/heather) plus subtle early scree/thin-soil mottling on steeper/convex ridges.
  */
-vec3 applyAlpineMeadowDetail(vec3 baseGrass, vec3 worldPos, vec3 worldNormal, float camDist) {
-  float steepness = clamp(1.0 - abs(worldNormal.y), 0.0, 1.0);
-  float sunAspect = clamp(dot(worldNormal, normalize(vec3(0.55, 0.65, 0.52))), 0.0, 1.0);
-
-  // 1) Macro vegetation mottling (~24-45m world scale)
-  float macroA = rkNoise2(worldPos.xz * 0.025 + vec2(4.7, 11.3));
-  float macroB = rkNoise2(worldPos.xz * 0.042 + vec2(17.9, 6.2));
-  float macroMix = macroA * 0.62 + macroB * 0.38;
-
-  vec3 deepScrub = baseGrass * vec3(0.76, 0.85, 0.74);
-  vec3 sunlitOlive = baseGrass * vec3(1.12, 1.10, 0.86);
-  float dryNoise = rkNoise2(worldPos.xz * 0.036 + vec2(29.3, 19.1));
-  float dryMask = smoothstep(0.54, 0.86, dryNoise + steepness * 0.22 + (sunAspect - 0.5) * 0.16);
-  vec3 dryTone = mix(baseGrass * vec3(1.15, 1.04, 0.78), RK_SCREE_SOIL_COL * 1.45, 0.28);
-
-  vec3 varied = mix(deepScrub, baseGrass, smoothstep(0.18, 0.52, macroMix));
-  varied = mix(varied, sunlitOlive, smoothstep(0.50, 0.86, macroMix + (sunAspect - 0.5) * 0.18));
-  varied = mix(varied, dryTone, dryMask * (0.24 + 0.26 * steepness));
-
-  // 2) Mid-scale turf & slightly vertically stretched runoff breakup (~4-9m scale)
-  vec2 runoffUv = vec2(
-    (worldPos.x * 0.78 + worldPos.z * 0.62) * 0.16,
-    worldPos.y * 0.08 + (worldPos.z * 0.78 - worldPos.x * 0.62) * 0.13
-  ) + vec2(macroA * 1.35, macroB * 1.05);
-  float runoffStreak = rkNoise2(runoffUv + vec2(3.1, 7.4));
-  float clump = rkNoise2(worldPos.xz * 0.22 + vec2(19.1, 3.4) + vec2(runoffStreak * 0.65));
-  float midSignal = clump * 0.58 + runoffStreak * 0.42;
-  float midContrast = mix(0.11, 0.22, smoothstep(0.06, 0.38, steepness));
-  varied *= (1.0 + (midSignal - 0.5) * 2.0 * midContrast);
-  float tuftShade = 1.0 - smoothstep(0.16, 0.48, clump);
-  varied = mix(varied, varied * vec3(0.88, 0.92, 0.84), tuftShade * (0.14 + 0.16 * steepness));
-
-  // 3) Close-range micro-grain (~1-2m scale, faded out by ~160m)
-  float microFade = (1.0 - smoothstep(65.0, 160.0, camDist)) * RK_MEADOW_DETAIL_STR;
-  if (microFade > 0.005) {
-    float g1 = rkNoise2(worldPos.xz * 0.68 + vec2(worldPos.y * 0.35, 13.4));
-    float g2 = rkNoise2(worldPos.xz * 1.65 + vec2(27.1, worldPos.y * 0.85));
-    float microJitter = (g1 * 0.56 + g2 * 0.44 - 0.5) * 2.0;
-    varied *= (1.0 + microJitter * 0.095 * microFade);
+vec3 applyAlpineMeadowDetailSample(
+  vec3 baseGrass,
+  TerrainDetailSample ds,
+  vec3 worldNormal
+) {
+  float detailWeight = ds.macroFade * RK_MEADOW_DETAIL_STR;
+  if (detailWeight <= 0.005) {
+    return baseGrass;
   }
 
-  float strength = mix(0.52, 0.86, smoothstep(0.06, 0.38, steepness));
-  return clamp(mix(baseGrass, varied, strength), 0.02, 1.0);
+  float steepness = clamp(1.0 - abs(worldNormal.y), 0.0, 1.0);
+  vec3 centered = (ds.albedo - vec3(0.5)) * 2.0;
+
+  // Crisp Overlay / centered-Multiply tonal modulation (+-22% local contrast)
+  float contrastScale = TD_ALBEDO_CONTRAST * (1.0 + steepness * 0.35);
+  vec3 mulDark = baseGrass * clamp(1.0 + centered * (contrastScale * 1.45), 0.58, 1.42);
+  vec3 scrLight = 1.0 - (1.0 - baseGrass) * clamp(1.0 - centered * (contrastScale * 1.25), 0.58, 1.42);
+  vec3 varied = mix(mulDark, scrLight, smoothstep(vec3(0.35), vec3(0.65), baseGrass));
+
+  // Subtle olive/heather richness: cool deeper pockets in hollows, warm olive/heather on crests
+  float pocketMask = 1.0 - smoothstep(0.18, 0.50, ds.height);
+  float crestMask = smoothstep(0.54, 0.86, ds.height);
+  varied = mix(varied, varied * vec3(0.84, 0.90, 0.80), pocketMask * 0.32);
+  varied = mix(varied, varied * vec3(1.08, 1.04, 0.88), crestMask * 0.24);
+
+  // Subtle early scree / thin-soil mottling on steeper or convex grassy ridges
+  float ridgeBreak = smoothstep(0.14, 0.44, steepness + (ds.height - 0.5) * 0.32) *
+                     smoothstep(0.48, 0.84, ds.height);
+  vec3 thinSoilCol = mix(RK_SCREE_SOIL_COL * 1.25, RK_SCREE_GRAVEL_COL * 1.05, smoothstep(0.55, 0.88, ds.height));
+  varied = mix(varied, thinSoilCol, ridgeBreak * TD_RIDGE_SCREE_BOOST * (0.65 + 0.55 * steepness));
+
+  return clamp(mix(baseGrass, varied, detailWeight), 0.02, 1.0);
+}
+
+/**
+ * Multi-scale alpine hillside turf & ground detail driven by startup-generated
+ * seamless 512x512 detail albedo + normal maps (faded cleanly by 440m).
+ */
+vec3 applyAlpineMeadowDetail(vec3 baseGrass, vec3 worldPos, vec3 worldNormal, float camDist) {
+  TerrainDetailSample ds = sampleDualScaleTerrainDetail(worldPos, camDist);
+  return applyAlpineMeadowDetailSample(baseGrass, ds, worldNormal);
 }
 
 /** Backwards-compatible wrapper for hillside meadow breakup. */
@@ -797,11 +873,11 @@ if (${rockBlendVar} > 0.01) {
 }
 
 /**
- * Pure-ALU world-space normal perturbation snippet for the main 20m terrain mesh.
+ * Hardware-mipmapped dual-scale normal perturbation snippet for the main 20m terrain mesh.
  * - Reuses the already-computed `rockWorldNormalVar` from `evalStylizedTriplanarRock`
  *   so `rockHeight()` runs only ONCE per fragment inside the dynamic rock branch.
- * - Applies distance-faded macro hillside bump (< 380m) + close-range ~1-2m micro
- *   turf/soil bump (< 160m) on nearby slopes, skipping distant terrain completely.
+ * - Reuses the pre-sampled dual-scale tangent normal `detailTangVar` from `color_fragment`
+ *   (or samples once on demand when omitted), eliminating per-pixel procedural meadow FBM.
  * - Zero dFdx/dFdy seams.
  */
 export function buildTerrainRockNormalPerturbGlsl(
@@ -809,39 +885,36 @@ export function buildTerrainRockNormalPerturbGlsl(
   worldNormalVar: string,
   rockWeightVar: string,
   rockWorldNormalVar?: string,
-  camDistVar = 'camDist'
+  camDistVar = 'camDist',
+  detailTangVar?: string,
+  detailFadeVar?: string
 ): string {
   const rockNormalExpr = rockWorldNormalVar
     ? `normalize(${rockWorldNormalVar})`
     : `normalize(${worldNormalVar})`;
+  const detailFetchGlsl =
+    detailTangVar && detailFadeVar
+      ? `vec2 tnDetXY = ${detailTangVar};
+    float tnDetFade = ${detailFadeVar};`
+      : `TerrainDetailSample tnDetSample = sampleDualScaleTerrainDetail(${worldPosVar}, ${camDistVar});
+    vec2 tnDetXY = tnDetSample.tangentXY;
+    float tnDetFade = tnDetSample.macroFade * RK_MEADOW_DETAIL_STR;`;
   return /* glsl */ `
 {
   vec3 tnBase = normalize(${worldNormalVar});
   vec3 tnFinalW = tnBase;
   float tnRockW = clamp(${rockWeightVar}, 0.0, 1.0);
   float tnGrassW = 1.0 - tnRockW;
-  float tnMacroBumpFade = (1.0 - smoothstep(200.0, 380.0, ${camDistVar})) * RK_MEADOW_DETAIL_STR;
-  if (tnGrassW > 0.01 && tnMacroBumpFade > 0.005) {
-    float tnSteepG = clamp(1.0 - abs(tnBase.y), 0.0, 1.0);
-    float gmE = 2.4;
-    float gm0 = rkMacroGrassHeight(${worldPosVar});
-    float gmx = rkMacroGrassHeight(${worldPosVar} + vec3(gmE, 0.0, 0.0));
-    float gmz = rkMacroGrassHeight(${worldPosVar} + vec3(0.0, 0.0, gmE));
-    float gmAmp = mix(0.28, 0.62, smoothstep(0.08, 0.42, tnSteepG)) * tnMacroBumpFade;
-    vec3 grassGrad = vec3(gm0 - gmx, 0.0, gm0 - gmz) * gmAmp;
-
-    float tnMicroBumpFade = (1.0 - smoothstep(60.0, 160.0, ${camDistVar})) * RK_MEADOW_DETAIL_STR;
-    if (tnMicroBumpFade > 0.005) {
-      float mfE = 0.65;
-      float mf0 = rkMicroTurfHeight(${worldPosVar});
-      float mfx = rkMicroTurfHeight(${worldPosVar} + vec3(mfE, 0.0, 0.0));
-      float mfz = rkMicroTurfHeight(${worldPosVar} + vec3(0.0, 0.0, mfE));
-      float mfAmp = mix(0.22, 0.36, smoothstep(0.06, 0.38, tnSteepG)) * tnMicroBumpFade;
-      grassGrad += vec3(mf0 - mfx, 0.0, mf0 - mfz) * mfAmp;
+  if (tnGrassW > 0.01) {
+    ${detailFetchGlsl}
+    if (tnDetFade > 0.005) {
+      vec3 tnT = vec3(1.0, 0.0, 0.0) - tnBase * tnBase.x;
+      float tnTLen = length(tnT);
+      tnT = tnTLen > 1e-4 ? (tnT / tnTLen) : vec3(0.0, 0.0, 1.0);
+      vec3 tnB = normalize(cross(tnT, tnBase));
+      float tnPertAmp = TD_NORMAL_STR * tnDetFade * tnGrassW;
+      tnFinalW = normalize(tnBase + (tnT * tnDetXY.x + tnB * tnDetXY.y) * tnPertAmp);
     }
-
-    vec3 gmTang = grassGrad - tnBase * dot(grassGrad, tnBase);
-    tnFinalW = normalize(tnBase + gmTang);
   }
   if (tnRockW > 0.01) {
     tnFinalW = normalize(mix(tnFinalW, ${rockNormalExpr}, tnRockW));

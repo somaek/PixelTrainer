@@ -68,7 +68,9 @@ import {
   buildRockShaderUniforms,
   buildTerrainRockNormalPerturbGlsl,
   buildTerrainSlopeEdgeGlsl,
+  getOrCreateTerrainDetailTextures,
   ROCK_SHADER_UNIFORMS_AND_HELPERS_GLSL,
+  TERRAIN_DETAIL_TUNING,
   type RockShaderUniforms,
 } from './cliffRockShader3d.ts';
 
@@ -1747,7 +1749,12 @@ export class Terrain3D {
     this.activeSeed = seed;
     this.activeIsAridGround = Boolean(palette.isAridRegion);
     this.activeNormalFamily = resolveTerrainNormalBiomeFamily(biomeId);
-    this.activeRockUniforms = buildRockShaderUniforms(biomeId, palette.meadow, spline.baseElevationM);
+    this.activeRockUniforms = buildRockShaderUniforms(
+      biomeId,
+      palette.meadow,
+      spline.baseElevationM,
+      this.maxAnisotropy
+    );
 
     // 1. Build Tier 1 Near Corridor Chunks (480m x 480m, 20m spacing, triangle-safe road trench + UVs)
     this.buildNearChunks(
@@ -1927,6 +1934,7 @@ export class Terrain3D {
       this.maxAnisotropy,
       getGraphicsPresetConfig(this.graphicsPreset).terrainMaxAnisotropy
     );
+    getOrCreateTerrainDetailTextures(effAniso);
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
       if (chunk.satTexture) {
@@ -2286,13 +2294,15 @@ export class Terrain3D {
       color: 0xffffff,
       vertexColors: true,
       flatShading: false,
+      reflectivity: 0.0,
       polygonOffset: true,
       polygonOffsetFactor: isNearTier1 ? 1 : 3,
       polygonOffsetUnits: isNearTier1 ? 1 : 4,
       fog: true,
     });
+    mat.userData.roughness = TERRAIN_DETAIL_TUNING.roughness;
+    mat.userData.metalness = TERRAIN_DETAIL_TUNING.metalness;
 
-    const groundTex = this.activeIsAridGround ? this.aridGroundDetailTex : this.groundDetailTex;
     const camPosUni = this.detailCamPosUniform;
     const nearDetailUni = this.nearDetailEnabledUniform;
     const colorModeUni = this.terrainColorModeUniform;
@@ -2303,7 +2313,6 @@ export class Terrain3D {
       shader.uniforms.uDetailCamPos = camPosUni;
       Object.assign(shader.uniforms, rockUniforms);
       if (isNearTier1) {
-        shader.uniforms.uGroundDetailTex = { value: groundTex };
         shader.uniforms.uNearDetailEnabled = nearDetailUni;
       }
 
@@ -2320,25 +2329,12 @@ export class Terrain3D {
         );
 
       const nearFragHeader = isNearTier1
-        ? `uniform sampler2D uGroundDetailTex;\nuniform float uNearDetailEnabled;\nvarying float vFarmland;\n`
+        ? `uniform float uNearDetailEnabled;\nvarying float vFarmland;\n`
         : '';
       const nearMicroDetailBlock = isNearTier1
         ? `
           if (uNearDetailEnabled > 0.5 && tnSlopeMask > 0.01) {
-            float nearDetailFade = (1.0 - smoothstep(75.0, 230.0, camDist)) * tnSlopeMask;
             float farmMask = clamp(vFarmland, 0.0, 1.0);
-            if (nearDetailFade > 0.001) {
-              vec2 groundUv = vTerrainWorldPos.xz * 0.12;
-              vec3 detailSample = texture2D(uGroundDetailTex, groundUv).rgb;
-              vec3 detailMod = (detailSample - vec3(0.5)) * 1.15;
-              vec3 harmonized = mix(diffuseColor.rgb, detailSample, 0.22 * (1.0 - farmMask * 0.55));
-              vec3 crispSurface = clamp(harmonized + detailMod * (0.26 * (1.0 - farmMask * 0.50)), 0.02, 1.0);
-              float detailLum = dot(detailSample, vec3(0.299, 0.587, 0.114)) - 0.45;
-              float satGrainStrength = 0.20 * (1.0 - farmMask * 0.35);
-              vec3 satMicroSurface = clamp(diffuseColor.rgb * (1.0 + detailLum * satGrainStrength), 0.02, 1.0);
-              vec3 blendedNearSurface = mix(crispSurface, satMicroSurface, satBlendWeight);
-              diffuseColor.rgb = mix(diffuseColor.rgb, blendedNearSurface, nearDetailFade);
-            }
             float farmRowFade = (1.0 - smoothstep(140.0, 440.0, camDist)) * farmMask * tnSlopeMask;
             if (farmRowFade > 0.01) {
               vec2 pCoord = vTerrainWorldPos.xz / 135.0;
@@ -2364,7 +2360,7 @@ export class Terrain3D {
         : '';
 
       const terrainNormalPerturbBlock = `#include <normal_fragment_maps>
-${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', 'tnRockNormalW', 'tnRockPerturbedW', 'camDist')}`;
+${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', 'tnRockNormalW', 'tnRockPerturbedW', 'camDist', 'tnDetailTangXY', 'tnDetailFade')}`;
 
       shader.fragmentShader =
         `uniform float uTerrainColorMode;\nuniform vec3 uDetailCamPos;\nvarying vec3 vTerrainWorldPos;\nvarying vec3 vTerrainWorldNormal;\n${ROCK_SHADER_UNIFORMS_AND_HELPERS_GLSL}\n${nearFragHeader}` +
@@ -2406,13 +2402,27 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
             vec3 tnWorldN = normalize(vTerrainWorldNormal);
             vec3 tnRockPerturbedW = tnWorldN;
             float tnRockNormalW = 0.0;
+            vec2 tnDetailTangXY = vec2(0.0);
+            float tnDetailFade = 0.0;
             ${buildTerrainSlopeEdgeGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', 'camDist')}
             ${nearMicroDetailBlock}
-            // Multi-scale alpine hillside turf detail (< 380m; distant satellite hills stay clean)
-            float tnMeadowFade = (1.0 - smoothstep(220.0, 380.0, camDist)) * RK_MEADOW_DETAIL_STR;
-            if (tnMeadowFade > 0.005 && (tnWarpedUp > (RK_ROCK_THRESH - RK_SCREE_BAND_W * 0.55 - 0.5 * RK_HEIGHT_BLEND_STR) || rockDistFade < 0.998)) {
-              vec3 tnMeadowCol = applyAlpineMeadowDetail(diffuseColor.rgb, vTerrainWorldPos, tnWorldN, camDist);
-              diffuseColor.rgb = mix(diffuseColor.rgb, tnMeadowCol, tnMeadowFade);
+            // Dual-scale hardware-mipmapped alpine turf detail (< 440m; distant satellite peaks stay crisp & zero-ALU)
+            float detailFade = (1.0 - smoothstep(TD_MACRO_FADE_START, TD_MACRO_FADE_END, camDist)) * RK_MEADOW_DETAIL_STR;
+            if (detailFade > 0.005 && (tnWarpedUp > (RK_ROCK_THRESH - RK_SCREE_BAND_W * 0.55 - 0.5 * RK_HEIGHT_BLEND_STR) || rockDistFade < 0.998)) {
+              TerrainDetailSample tnDetail = sampleDualScaleTerrainDetail(vTerrainWorldPos, camDist);
+              tnDetailTangXY = tnDetail.tangentXY;
+              tnDetailFade = detailFade;
+              diffuseColor.rgb = applyAlpineMeadowDetailSample(diffuseColor.rgb, tnDetail, tnWorldN);
+              ${
+                isNearTier1
+                  ? `if (uNearDetailEnabled > 0.5 && tnDetail.closeFade > 0.005) {
+                float farmMaskMicro = clamp(vFarmland, 0.0, 1.0);
+                float detailLum = dot(tnDetail.albedo, vec3(0.299, 0.587, 0.114)) - 0.5;
+                vec3 satMicroSurface = clamp(diffuseColor.rgb * (1.0 + detailLum * 0.14 * (1.0 - farmMaskMicro * 0.35)), 0.02, 1.0);
+                diffuseColor.rgb = mix(diffuseColor.rgb, satMicroSurface, tnDetail.closeFade * satBlendWeight * tnSlopeMask);
+              }`
+                  : ''
+              }
             }
             // Dynamic branch: flat meadows & distant mountains (> rockFadeEnd) skip heavy 3D rock ALU completely
             if (rockWeight > 0.002) {
@@ -2459,7 +2469,7 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
     };
 
     mat.customProgramCacheKey = () =>
-      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-stylized-rock-v12-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
+      `terrain-${isNearTier1 ? 'tier1' : 'tier2'}-stylized-rock-v13-${mat.flatShading ? 'flat' : 'smooth'}-${mat.map ? 'map' : 'nomap'}`;
 
     return mat;
   }
