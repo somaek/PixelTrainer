@@ -385,6 +385,7 @@ import {
   finalizeTrainingSession,
   getTrainingHudSnapshot,
   getTrainingZoneBand,
+  resolveDynamicTrainingTarget,
   resolveReferenceCpWatts,
   resolveTrainingSampleWatts,
   stepTrainingTracker,
@@ -412,9 +413,11 @@ import {
   clampManualErgWatts,
   createBotErgState,
   cycleTrainingControlMode,
+  BOT_ERG_TARGET_STEP_WATTS,
   getAllowedTrainingControlModes,
   getBotErgHudSnapshot,
   getDefaultBotErgTargetWatts,
+  MANUAL_ERG_STEP_WATTS,
   setBotErgEnabled,
   setBotErgTargetWatts,
   stepBotErgController,
@@ -8187,6 +8190,53 @@ export default function App() {
           handleCycleTrainingControlMode();
         }
       } else if (
+        (e.code === 'Comma' || e.key === ',' || e.code === 'Period' || e.key === '.') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        gameState === 'playing' &&
+        !hasSecondaryRaceModalOpen &&
+        !briefingContext &&
+        activeCareerSessionRef.current?.kind === 'training' &&
+        (trainingControlModeRef.current === 'bot_erg' || trainingControlModeRef.current === 'erg')
+      ) {
+        e.preventDefault();
+        const isIncrease = e.code === 'Period' || e.key === '.';
+        const sign = isIncrease ? 1 : -1;
+        const sess = activeCareerSessionRef.current;
+        if (trainingControlModeRef.current === 'bot_erg') {
+          handleAdjustBotErgTargetWatts(sign * BOT_ERG_TARGET_STEP_WATTS);
+          const nextBotW = careerBotErgStateRef.current?.targetWatts;
+          if (typeof nextBotW === 'number') {
+            showCornerToast(`Bot ERG · ${nextBotW} W`, 1200);
+          }
+        } else {
+          const hasActiveWorkout = Boolean(
+            sess?.structuredWorkout &&
+              careerWorkoutSampleRef.current &&
+              !careerWorkoutSampleRef.current.isComplete
+          );
+          if (hasActiveWorkout) {
+            handleAdjustCareerWorkoutBias(sign * 5);
+            const sampleW = careerWorkoutSampleRef.current?.targetWatts;
+            showCornerToast(
+              sampleW !== undefined
+                ? `ERG Bias · ${careerWorkoutBiasPctRef.current}% (${sampleW} W)`
+                : `ERG Bias · ${careerWorkoutBiasPctRef.current}%`,
+              1200
+            );
+          } else {
+            handleAdjustManualErgWatts(sign * MANUAL_ERG_STEP_WATTS);
+            const hasFtms =
+              bleStateRef.current.trainerStatus === 'connected' &&
+              bleStateRef.current.supportsSimControl;
+            showCornerToast(
+              `${hasFtms ? 'ERG' : 'Virtual ERG'} · ${manualErgWattsRef.current} W`,
+              1200
+            );
+          }
+        }
+      } else if (
         e.code === 'KeyT' &&
         !e.metaKey &&
         !e.ctrlKey &&
@@ -8381,6 +8431,9 @@ export default function App() {
     handleZoomOut,
     handleResetZoom,
     handleCycleTrainingControlMode,
+    handleAdjustBotErgTargetWatts,
+    handleAdjustManualErgWatts,
+    handleAdjustCareerWorkoutBias,
   ]);
 
   // Main 60 Hz Simulation & Canvas Animation Loop
@@ -8937,6 +8990,15 @@ export default function App() {
                   simTargetWattsRef.current = desiredVirtualErgW;
                 }
               }
+              const dynamicTargetBand = resolveDynamicTrainingTarget({
+                type: activeCareerSess.type,
+                referenceCpWatts: activeCareerSess.referenceCpWatts,
+                controlMode: trainingControlModeRef.current,
+                manualErgWatts: manualErgWattsRef.current,
+                botErgTargetWatts: careerBotErgStateRef.current?.targetWatts ?? null,
+                botErgWorkoutOffsetWatts: botErgWorkoutOffsetWattsRef.current,
+                workoutSample: wSample,
+              });
               const { powerWatts: liveRefWatts, targetPullWatts: liveTargetPullWatts } =
                 resolveTrainingSampleWatts({
                   smartTrainerMode: isTrainerConnectedNow,
@@ -8945,7 +9007,11 @@ export default function App() {
                   simProWatts: simPlayerForPull.power || 0,
                   targetRealWatts: simMeter?.targetRealWatts,
                   targetProWatts: simMeter?.targetProWatts,
-                  workoutTargetWatts: wSample ? wSample.targetWatts : undefined,
+                  workoutTargetWatts: dynamicTargetBand
+                    ? dynamicTargetBand.targetWatts
+                    : wSample
+                      ? wSample.targetWatts
+                      : undefined,
                 });
               careerTrainingTrackerRef.current = stepTrainingTracker(
                 careerTrainingTrackerRef.current,
@@ -8961,9 +9027,13 @@ export default function App() {
                     ? {
                         isWarmup: wSample.isWarmupOrCooldown,
                         stepId: wSample.activeStep?.id,
+                      }
+                    : {}),
+                  ...(dynamicTargetBand
+                    ? {
                         activeIntervalTarget: {
-                          minPctCp: wSample.bandMinPctCp,
-                          maxPctCp: wSample.bandMaxPctCp,
+                          minPctCp: dynamicTargetBand.minPctCp,
+                          maxPctCp: dynamicTargetBand.maxPctCp,
                         },
                       }
                     : {}),
@@ -11855,12 +11925,22 @@ export default function App() {
                       )}
                       {isCareerTrainingActive &&
                         activeCareerSession &&
-                        careerTrainingHudSnapshot && (
+                        careerTrainingHudSnapshot && (() => {
+                          const liveTargetBand = resolveDynamicTrainingTarget({
+                            type: activeCareerSession.type,
+                            referenceCpWatts: activeCareerSession.referenceCpWatts,
+                            controlMode: trainingControlMode,
+                            manualErgWatts,
+                            botErgTargetWatts: careerBotErgHudSnapshot?.targetWatts ?? null,
+                            botErgWorkoutOffsetWatts,
+                            workoutSample: careerWorkoutHudSample,
+                          });
+                          return (
                           <CareerTrainingHud
                             snapshot={careerTrainingHudSnapshot}
                             sessionType={activeCareerSession.type}
-                            targetWattsMin={activeCareerSession.targetMinW}
-                            targetWattsMax={activeCareerSession.targetMaxW}
+                            targetWattsMin={liveTargetBand ? liveTargetBand.minWatts : activeCareerSession.targetMinW}
+                            targetWattsMax={liveTargetBand ? liveTargetBand.maxWatts : activeCareerSession.targetMaxW}
                             targetDurationMin={activeCareerSession.targetDurationMin}
                             workout={activeCareerSession.structuredWorkout ?? null}
                             workoutSample={careerWorkoutHudSample}
@@ -11884,7 +11964,8 @@ export default function App() {
                             onExitTrainingWithoutSaving={handleExitCareerTrainingWithoutSaving}
                             isStandalone={Boolean(activeCareerSession.standalone)}
                           />
-                        )}
+                          );
+                        })()}
 
                       {activeCareerSession?.kind === 'race' && careerDsHudSnapshot && (
                         <CareerDsHud snapshot={careerDsHudSnapshot} />

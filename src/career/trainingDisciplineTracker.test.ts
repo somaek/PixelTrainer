@@ -6,9 +6,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeAdjustedTargetBand,
   createTrainingTrackerState,
   finalizeTrainingSession,
   getTrainingHudSnapshot,
+  resolveDynamicTrainingTarget,
   resolveReferenceCpWatts,
   resolveTrainingSampleWatts,
   stepTrainingTracker,
@@ -758,5 +760,121 @@ test('wheel_discipline progresses in bot_erg mode with draftEfficiency=0 when ga
   assert.equal(pacelineGoal.currentValue, 0);
   assert.equal(pacelineGoal.completed, false);
 });
+
+test('coach evaluation updates dynamically to match adjusted ERG and Bot ERG watts on Z2 coffee rides and workout offsets', () => {
+  const refCp = 250;
+
+  // 1. Z2 coffee ride raised to 220W in Bot ERG mode (original Z2 is 138-188W)
+  const raisedBand = resolveDynamicTrainingTarget({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    controlMode: 'bot_erg',
+    botErgTargetWatts: 220,
+  });
+  assert.ok(raisedBand, 'expected adjusted band in bot_erg mode');
+  assert.equal(raisedBand.targetWatts, 220);
+  assert.equal(raisedBand.minWatts, 195);
+  assert.equal(raisedBand.maxWatts, 245);
+
+  let raisedTracker = createTrainingTrackerState({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    goalMode: 'bot_erg',
+  });
+  raisedTracker = advanceTicks(
+    raisedTracker,
+    {
+      powerWatts: 220,
+      isOnFront: false,
+      isDrafting: false,
+      draftEfficiency: 0,
+      gapToGroupMeters: 1.5,
+      targetPullWatts: raisedBand.targetWatts,
+      activeIntervalTarget: {
+        minPctCp: raisedBand.minPctCp,
+        maxPctCp: raisedBand.maxPctCp,
+      },
+    },
+    180,
+    1.0
+  );
+  const raisedSnap = getTrainingHudSnapshot(raisedTracker);
+  assert.equal(raisedSnap.status, 'in-zone');
+  assert.equal(raisedSnap.inZoneRatio, 1);
+  assert.equal(raisedSnap.surgeWarningActive, false);
+
+  // 2. Z2 coffee ride lowered to 120W in manual ERG mode
+  const loweredBand = resolveDynamicTrainingTarget({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    controlMode: 'erg',
+    manualErgWatts: 120,
+  });
+  assert.ok(loweredBand, 'expected adjusted band in erg mode');
+  assert.equal(loweredBand.minWatts, 95);
+  assert.equal(loweredBand.maxWatts, 145);
+
+  let loweredTracker = createTrainingTrackerState({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    goalMode: 'paceline',
+  });
+  loweredTracker = advanceTicks(
+    loweredTracker,
+    {
+      powerWatts: 120,
+      isOnFront: false,
+      isDrafting: true,
+      draftEfficiency: 0.85,
+      gapToGroupMeters: 1.5,
+      targetPullWatts: loweredBand.targetWatts,
+      activeIntervalTarget: {
+        minPctCp: loweredBand.minPctCp,
+        maxPctCp: loweredBand.maxPctCp,
+      },
+    },
+    180,
+    1.0
+  );
+  assert.equal(getTrainingHudSnapshot(loweredTracker).status, 'in-zone');
+  assert.equal(getTrainingHudSnapshot(loweredTracker).inZoneRatio, 1);
+
+  // 3. Terrain mode without a structured workout keeps the default Z2 band (null override)
+  const terrainOverride = resolveDynamicTrainingTarget({
+    type: 'z2_group',
+    referenceCpWatts: refCp,
+    controlMode: 'terrain',
+    manualErgWatts: 220,
+    botErgTargetWatts: 220,
+  });
+  assert.equal(terrainOverride, null);
+
+  // 4. Bot ERG mode with a structured workout + +20W offset shifts both target and evaluation band
+  const shiftedWorkoutBand = resolveDynamicTrainingTarget({
+    type: 'intervals_threshold',
+    referenceCpWatts: refCp,
+    controlMode: 'bot_erg',
+    botErgWorkoutOffsetWatts: 20,
+    workoutSample: {
+      isComplete: false,
+      targetWatts: 225,
+      bandMinPctCp: 0.84,
+      bandMaxPctCp: 0.96,
+    },
+  });
+  assert.ok(shiftedWorkoutBand);
+  assert.equal(shiftedWorkoutBand.targetWatts, 245);
+  assert.equal(shiftedWorkoutBand.minWatts, 230);
+  assert.equal(shiftedWorkoutBand.maxWatts, 260);
+
+  // Direct helper sanity check clamps floor safely at >= 0.15 CP
+  const floorBand = computeAdjustedTargetBand({
+    type: 'z2_group',
+    referenceCpWatts: 250,
+    targetWatts: 50,
+  });
+  assert.equal(floorBand.minPctCp, 0.15);
+});
+
 
 

@@ -239,6 +239,114 @@ export function getTrainingZoneBand(
   return DEFAULT_ZONE_BANDS[type];
 }
 
+export interface DynamicErgTargetBand {
+  targetWatts: number;
+  minWatts: number;
+  maxWatts: number;
+  minPctCp: number;
+  maxPctCp: number;
+}
+
+/**
+ * Centers the session's zone band around a user-adjusted ERG or Bot ERG wattage
+ * so coach evaluation and the displayed TARGET window stay aligned with the watts you set.
+ */
+export function computeAdjustedTargetBand(params: {
+  type: TrainingSessionType;
+  referenceCpWatts: number;
+  targetWatts: number;
+}): DynamicErgTargetBand {
+  const refCp = Math.max(
+    100,
+    Number.isFinite(params.referenceCpWatts) ? params.referenceCpWatts : 250
+  );
+  const safeTargetWatts = Math.max(
+    0,
+    Number.isFinite(params.targetWatts) ? params.targetWatts : 0
+  );
+  const baseBand = DEFAULT_ZONE_BANDS[params.type];
+  const halfWidthPctCp = Math.max(0.05, (baseBand.maxPctCp - baseBand.minPctCp) / 2);
+  const centerPctCp = safeTargetWatts / refCp;
+  const minPctCp = Math.max(0.15, Number((centerPctCp - halfWidthPctCp).toFixed(4)));
+  const maxPctCp = Number((centerPctCp + halfWidthPctCp).toFixed(4));
+  return {
+    targetWatts: Math.round(safeTargetWatts),
+    minWatts: Math.round(minPctCp * refCp),
+    maxWatts: Math.round(maxPctCp * refCp),
+    minPctCp,
+    maxPctCp,
+  };
+}
+
+/**
+ * Resolves the live coach evaluation target for any training mode (Terrain, ERG, Bot ERG),
+ * including custom wattage targets on free rides (e.g. Z2 coffee ride) and Bot ERG workout offsets.
+ */
+export function resolveDynamicTrainingTarget(params: {
+  type: TrainingSessionType;
+  referenceCpWatts: number;
+  controlMode: 'terrain' | 'erg' | 'bot_erg';
+  manualErgWatts?: number | null;
+  botErgTargetWatts?: number | null;
+  botErgWorkoutOffsetWatts?: number | null;
+  workoutSample?: {
+    isComplete: boolean;
+    targetWatts: number;
+    bandMinPctCp: number;
+    bandMaxPctCp: number;
+  } | null;
+}): DynamicErgTargetBand | null {
+  const refCp = Math.max(
+    100,
+    Number.isFinite(params.referenceCpWatts) ? params.referenceCpWatts : 250
+  );
+  const wSample = params.workoutSample;
+  if (wSample && !wSample.isComplete) {
+    const offsetW =
+      params.controlMode === 'bot_erg' &&
+      typeof params.botErgWorkoutOffsetWatts === 'number' &&
+      Number.isFinite(params.botErgWorkoutOffsetWatts)
+        ? params.botErgWorkoutOffsetWatts
+        : 0;
+    const offsetPctCp = offsetW / refCp;
+    const minPctCp = Math.max(0.15, Number((wSample.bandMinPctCp + offsetPctCp).toFixed(4)));
+    const maxPctCp = Math.max(minPctCp, Number((wSample.bandMaxPctCp + offsetPctCp).toFixed(4)));
+    const targetWatts = Math.max(0, Math.round(wSample.targetWatts + offsetW));
+    return {
+      targetWatts,
+      minWatts: Math.round(minPctCp * refCp),
+      maxWatts: Math.round(maxPctCp * refCp),
+      minPctCp,
+      maxPctCp,
+    };
+  }
+  if (
+    params.controlMode === 'bot_erg' &&
+    typeof params.botErgTargetWatts === 'number' &&
+    Number.isFinite(params.botErgTargetWatts) &&
+    params.botErgTargetWatts > 0
+  ) {
+    return computeAdjustedTargetBand({
+      type: params.type,
+      referenceCpWatts: refCp,
+      targetWatts: params.botErgTargetWatts,
+    });
+  }
+  if (
+    params.controlMode === 'erg' &&
+    typeof params.manualErgWatts === 'number' &&
+    Number.isFinite(params.manualErgWatts) &&
+    params.manualErgWatts > 0
+  ) {
+    return computeAdjustedTargetBand({
+      type: params.type,
+      referenceCpWatts: refCp,
+      targetWatts: params.manualErgWatts,
+    });
+  }
+  return null;
+}
+
 export function createTrainingTrackerState(
   typeOrOptions: TrainingSessionType | CreateTrainingTrackerOptions,
   referenceCpWattsArg?: number,

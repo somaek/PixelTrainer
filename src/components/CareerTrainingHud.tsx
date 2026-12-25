@@ -291,6 +291,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
                   <button
                     type="button"
                     data-testid="career-workout-bias-down"
+                    title="Decrease ERG workout bias (,)"
                     onClick={() => onAdjustIntensityBias?.(-5)}
                     className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
                   >
@@ -300,6 +301,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
                   <button
                     type="button"
                     data-testid="career-workout-bias-up"
+                    title="Increase ERG workout bias (.)"
                     onClick={() => onAdjustIntensityBias?.(5)}
                     className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
                   >
@@ -324,6 +326,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
                   <button
                     type="button"
                     data-testid="manual-erg-watts-down"
+                    title="Decrease target watts (,)"
                     onClick={() => onAdjustManualErgWatts?.(-MANUAL_ERG_STEP_WATTS)}
                     className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
                   >
@@ -332,6 +335,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
                   <button
                     type="button"
                     data-testid="manual-erg-watts-up"
+                    title="Increase target watts (.)"
                     onClick={() => onAdjustManualErgWatts?.(MANUAL_ERG_STEP_WATTS)}
                     className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
                   >
@@ -381,6 +385,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
                 <button
                   type="button"
                   data-testid="bot-erg-watts-down"
+                  title="Decrease Bot ERG target watts (,)"
                   onClick={() => onAdjustBotErgTargetWatts?.(-BOT_ERG_TARGET_STEP_WATTS)}
                   className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
                 >
@@ -389,6 +394,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
                 <button
                   type="button"
                   data-testid="bot-erg-watts-up"
+                  title="Increase Bot ERG target watts (.)"
                   onClick={() => onAdjustBotErgTargetWatts?.(BOT_ERG_TARGET_STEP_WATTS)}
                   className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
                 >
