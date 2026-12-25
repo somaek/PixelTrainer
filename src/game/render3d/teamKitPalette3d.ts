@@ -321,6 +321,19 @@ const CURATED_TEAM_DEFS: Record<string, CuratedTeamDef> = {
       helmet: '#312e81',
       sock: '#eef2f6',
     },
+    alternates: [
+      {
+        spec: {
+          jersey: '#4f46e5', // Electric violet-indigo with crisp white sleeves/helmet
+          accent: '#eef2f6',
+          sleeve: '#eef2f6',
+          bib: '#222538',
+          helmet: '#eef2f6',
+          sock: '#eef2f6',
+        },
+        note: 'High-contrast indigo + white sleeve/helmet alternate separating from #7 Alpecin - Premier Tech',
+      },
+    ],
   },
   'Uno-X Mobility': {
     primary: {

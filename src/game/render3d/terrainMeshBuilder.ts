@@ -4264,8 +4264,13 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
             );
             if (hasDistinctLowerLeg && lowestCarveHit) {
               const lowestBedY = lowestCarveHit.roadY + ROAD_BED_OFFSET_M;
-              if (finalY > lowestBedY) {
-                finalY = lowestBedY;
+              const isParallelStackedLeg =
+                Math.abs(lowestCarveHit.distAlongCourseM - roadHit.distAlongCourseM) > 95.0 ||
+                roadHit.roadY - lowestCarveHit.roadY >= 10.0;
+              const minSafeY = isParallelStackedLeg ? -Infinity : roadHit.roadY - 3.0;
+              const clampedBedY = Math.max(lowestBedY, minSafeY);
+              if (finalY > clampedBedY) {
+                finalY = clampedBedY;
               }
             }
 
@@ -4352,19 +4357,32 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
             cHit.distToCenterM < ROAD_CENTROID_GUARD_RADIUS_M &&
             cy > cHit.roadY + ROAD_CENTROID_MAX_Y_OFFSET_M
           ) {
-            const safeMaxY = cHit.roadY + ROAD_CENTROID_CLAMP_OFFSET_M;
-            if (heightsY[v0] > safeMaxY) {
-              heightsY[v0] = safeMaxY;
-              positions[v0 * 3 + 1] = safeMaxY;
-            }
-            if (heightsY[v1] > safeMaxY) {
-              heightsY[v1] = safeMaxY;
-              positions[v1 * 3 + 1] = safeMaxY;
-            }
-            if (heightsY[v2] > safeMaxY) {
-              heightsY[v2] = safeMaxY;
-              positions[v2 * 3 + 1] = safeMaxY;
-            }
+            const cHitRoadY = cHit.roadY;
+            const cHitDistAlong = cHit.distAlongCourseM;
+            const safeMaxY = cHitRoadY + ROAD_CENTROID_CLAMP_OFFSET_M;
+            const clampVertex = (vi: number): void => {
+              if (heightsY[vi] <= safeMaxY) return;
+              const vx = positions[vi * 3];
+              const vz = positions[vi * 3 + 2];
+              const vHit = spline.queryNearestRoad(vx, vz, this.scratchRoadHit);
+              let targetY = safeMaxY;
+              if (
+                vHit &&
+                vHit.distToCenterM < ROAD_CARVE_INNER_M &&
+                Math.abs(vHit.distAlongCourseM - cHitDistAlong) > 45.0 &&
+                Math.abs(vHit.distAlongCourseM - cHitDistAlong) <= 95.0 &&
+                vHit.roadY - cHitRoadY < 10.0
+              ) {
+                targetY = Math.max(safeMaxY, vHit.roadY - 3.0);
+              }
+              if (heightsY[vi] > targetY) {
+                heightsY[vi] = targetY;
+                positions[vi * 3 + 1] = targetY;
+              }
+            };
+            clampVertex(v0);
+            clampVertex(v1);
+            clampVertex(v2);
           }
         }
       }

@@ -7871,8 +7871,9 @@ export class PackPositioning3D {
           const dB = dir * pen * wB;
 
           const isSevereOverlap =
-            dRenderDist < 1.25 &&
-            (Math.abs(b.prePass4bLaneM - a.prePass4bLaneM) < 0.30 || signedSep < 0.30);
+            dRenderDist < 1.36 &&
+            (Math.abs(b.prePass4bLaneM - a.prePass4bLaneM) < HARD_CORE_LAT_M - 0.04 ||
+              signedSep < HARD_CORE_LAT_M - 0.04);
           const pairMaxLatStep = isSevereOverlap
             ? Math.max(maxPass4bLatStep, maxPass4bSevereLatStep)
             : maxPass4bLatStep;
@@ -7913,6 +7914,66 @@ export class PackPositioning3D {
       }
       pass4bRemainingOverlap = anyPass4bCorrection;
       if (!anyPass4bCorrection) break;
+    }
+
+    // Hard-core safety enforcement: when sudden jumps or dense peloton move-ups leave two
+    // longitudinally overlapping riders (< 1.36m) clipped inside HARD_CORE_LAT_M despite the
+    // velocity-capped Pass 4b loop, resolve the remaining core overlap strictly within road edges
+    // without touching normal non-clipping riding.
+    const hardCoreFloorM = HARD_CORE_LAT_M - 0.02;
+    for (let iter = 0; iter < 4; iter++) {
+      let anyHardCoreFix = false;
+      for (let aRank = 0; aRank < count; aRank++) {
+        const a = this.activeStates[this.sortedIndices[aRank]]!;
+        for (let bRank = aRank + 1; bRank < count; bRank++) {
+          const b = this.activeStates[this.sortedIndices[bRank]]!;
+          const dRenderDist = b.placement.visualDistM - a.placement.visualDistM;
+          if (dRenderDist >= 1.36 + DIST_TIE_EPS_M) break;
+          if (dRenderDist >= 1.36) continue;
+          const dRLane = b.renderLaneM - a.renderLaneM;
+          const absSep = Math.abs(dRLane);
+          if (absSep >= hardCoreFloorM) continue;
+
+          anyHardCoreFix = true;
+          const dir: 1 | -1 =
+            absSep > 0.01
+              ? dRLane >= 0
+                ? 1
+                : -1
+              : (b.laneM - a.laneM) !== 0
+              ? b.laneM >= a.laneM
+                ? 1
+                : -1
+              : (a.seed ^ b.seed) & 1
+              ? 1
+              : -1;
+          const pen = HARD_CORE_LAT_M - absSep;
+          const dA = -dir * pen * 0.5;
+          const dB = dir * pen * 0.5;
+          const minA = Math.min(a.minLaneM, a.renderLaneM);
+          const maxA = Math.max(a.maxLaneM, a.renderLaneM);
+          const minB = Math.min(b.minLaneM, b.renderLaneM);
+          const maxB = Math.max(b.maxLaneM, b.renderLaneM);
+
+          const prevA = a.renderLaneM;
+          const nextA = clamp(prevA + dA, minA, maxA);
+          const unA = dA - (nextA - prevA);
+
+          const prevB = b.renderLaneM;
+          const adjB = dB - unA;
+          const nextB = clamp(prevB + adjB, minB, maxB);
+          const unB = adjB - (nextB - prevB);
+
+          b.renderLaneM = nextB;
+          a.renderLaneM = clamp(nextA - unB, minA, maxA);
+          pass4bCorrections++;
+        }
+      }
+      if (!anyHardCoreFix) {
+        pass4bRemainingOverlap = false;
+        break;
+      }
+      pass4bRemainingOverlap = true;
     }
 
     // Persistent, slew-limited longitudinal relief when wall-to-wall crushes saturate road width:

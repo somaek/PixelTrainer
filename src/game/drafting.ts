@@ -72,6 +72,7 @@ import {
   isTenseInternalMoveUpAllowed,
 } from './pelotonPositioningConfig.ts';
 import {
+  HARMONY_HESITATION_THRESHOLD,
   createInitialRaceFormationState,
   stepRaceFormation,
   type RaceFormationRiderInput,
@@ -2145,7 +2146,7 @@ export function applyBlockedPowerGovernor(
       const maxEscapeLane = Math.max(0.5, roadHalfW - blockedCfg.escapeEdgeMarginM);
       const minLatClearM = blockedCfg.surgeSlipBoxedLatGapM;
 
-      // Exact zero-GC nearest-wall scan of genuinely alongside peers ([-1.55m .. +1.65m]):
+      // Exact zero-GC nearest-wall scan of genuinely alongside peers ([-1.55m .. +2.50m]):
       // only bikes longitudinally overlapping our frame (excluding primaryBlockerId itself)
       // and positioned outside primaryBlockerLane form a side-by-side boxing wall.
       let nearestLeftWall = -Infinity;
@@ -2175,7 +2176,7 @@ export function applyBlockedPowerGovernor(
       for (let j = rank + 1; j < n; j++) {
         const pIdx = draft3DSortedIndices[j];
         const dzAhead = draft3DDistScratch[pIdx] - selfDist;
-        if (dzAhead > 2.2) break;
+        if (dzAhead > 2.5) break;
         const peer = riders[pIdx];
         if (
           peer.id === primaryBlockerId ||
@@ -2189,7 +2190,7 @@ export function applyBlockedPowerGovernor(
         const pLane = draft3DLaneScratch[pIdx];
         if (pLane < selfLane - 0.25 && pLane > selfLane - 2.4) leftNearCongestion++;
         else if (pLane > selfLane + 0.25 && pLane < selfLane + 2.4) rightNearCongestion++;
-        if (dzAhead <= 1.65) {
+        if (dzAhead <= 2.5) {
           if (pLane < primaryBlockerLane - 0.10 && pLane > nearestLeftWall) {
             nearestLeftWall = pLane;
           } else if (pLane > primaryBlockerLane + 0.10 && pLane < nearestRightWall) {
@@ -6337,6 +6338,12 @@ export function updateGroupPacelines(
         activePullerNow.distance < group.leadDistance - 1.5) ||
         (activePullerNow?.isPlayer && !isPlayerAtGroupFront(activePullerNow, groupRiders))
     );
+    // Decay active pull-through hesitation timer
+    if ((pState.pullThroughHesitationSec ?? 0) > 0) {
+      pState.pullThroughHesitationSec = Math.max(0, (pState.pullThroughHesitationSec ?? 0) - dtSeconds);
+    } else if (pState.pullThroughHesitationSec === undefined) {
+      pState.pullThroughHesitationSec = 0;
+    }
     // Advance paceline phase timer once the front tractor / player has actually reached the nose
     if (!activeTractorStillMovingUp) {
       pState.phaseTimer += dtSeconds;
@@ -6543,6 +6550,16 @@ export function updateGroupPacelines(
           pState.activePullerId = nextPuller.id;
           pState.phaseTimer = 0;
           pState.pullDuration = getPullDurationForRider(nextPuller);
+          const groupHarmony = group.harmony ?? 100;
+          if (!isGroupRide && groupHarmony < HARMONY_HESITATION_THRESHOLD && !nextPuller.isPlayer) {
+            const lowRatio = Math.max(
+              0,
+              Math.min(1, (HARMONY_HESITATION_THRESHOLD - groupHarmony) / HARMONY_HESITATION_THRESHOLD)
+            );
+            pState.pullThroughHesitationSec = 0.6 + lowRatio * 1.0;
+          } else {
+            pState.pullThroughHesitationSec = 0;
+          }
           nextPuller.pacelinePhase = 'pulling';
           nextPuller.pacelineRotationState = 'WORKING_LINE';
 
