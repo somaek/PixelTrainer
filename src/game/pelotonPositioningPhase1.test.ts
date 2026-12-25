@@ -1318,3 +1318,39 @@ test('Safe orderly peloton: no phantom Sterrato breakout, gentle brake featherin
   );
 });
 
+test('Light corner braking preserves pedaling-in-the-wheels power floor instead of cliffing to 0W', () => {
+  const lead = makeRider({
+    id: 'light-brake-lead',
+    distance: 5002.4,
+    speed: 14.2,
+    power: 180,
+    targetPower: 180,
+    currentGradient: 0.014,
+    isBraking: true,
+    brakeIntensity: 0.12, // light corner moderation, below hard-braking cutoff
+    lane3dM: 0,
+  });
+  const follower = makeRider({
+    id: 'light-brake-follow',
+    isPlayer: true,
+    controlMode: 'tactical',
+    distance: 5000.0,
+    speed: 14.8,
+    power: 320,
+    targetPower: 320,
+    desiredPowerWatts: 320,
+    criticalPower: 340,
+    draftBenefit: 0.62,
+    currentGradient: 0.014,
+    lane3dM: 0,
+  });
+  for (let i = 0; i < 6; i++) {
+    applyBlockedPowerGovernor([lead, follower], { dtSeconds: 1 / 30 });
+  }
+  assert.ok(
+    follower.power >= 120,
+    `expected light corner braking to roll off smoothly and keep a realistic pedal floor (>=120W), got ${follower.power.toFixed(1)}W`
+  );
+});
+
+

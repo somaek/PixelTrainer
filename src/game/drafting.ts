@@ -1531,8 +1531,8 @@ function easeBlockedPowerDown(
   if (isEmergencyBrake || dt <= 0 || currentPowerW - targetCapW <= 18) {
     return targetCapW;
   }
-  const tauSec = 0.45;
-  const maxDropWps = Math.max(260, criticalPowerW * 0.90);
+  const tauSec = 0.60;
+  const maxDropWps = Math.max(210, criticalPowerW * 0.72);
   const expDrop = (currentPowerW - targetCapW) * (1 - Math.exp(-dt / tauSec));
   const drop = Math.min(currentPowerW - targetCapW, expDrop, maxDropWps * dt);
   return Math.max(targetCapW, currentPowerW - drop);
@@ -1825,9 +1825,12 @@ export function applyBlockedPowerGovernor(
         crr,
         accelTimeConstantSec: 2.0,
       });
-      // Never cliff straight-road pack riding down to 0W behind a moving non-braking wheel:
+      // Never cliff straight-road pack riding down to 0W behind a moving non-hard-braking wheel:
       // maintain a realistic pedaling-in-the-wheels floor anchored to steady-state holding wattage.
-      if (otherSpeedMps >= 4.0 && !other.isBraking && !self.isBraking) {
+      const otherHardBraking = Boolean(
+        other.isBraking && (other.brakeIntensity ?? 0) > blockedCfg.brakingZeroPhysioThreshold
+      );
+      if (otherSpeedMps >= 4.0 && !otherHardBraking && !isHardBraking) {
         const steadyHoldWatts = calculateRequiredPowerForSpeed({
           currentSpeedMps: otherSpeedMps,
           targetSpeedMps: otherSpeedMps,

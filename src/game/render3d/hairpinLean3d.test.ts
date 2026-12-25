@@ -817,3 +817,72 @@ test('Fix 4: Instanced tire contact shadow stays strictly road-normal aligned (+
   assert.equal(tireShadows.count, 0, 'dispose must reset tire contact shadow count to 0');
 });
 
+test('Dense 72-rider bunch in a rising bend enforces step-capped separation without uncapped ping-pong jitter', () => {
+  const course = makeHairpinCourse(28, 1, 0.03);
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const pack = new PackPositioning3D();
+  const dt = 1 / 30;
+  const arcEntry = 180;
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 72; i++) {
+    const row = Math.floor(i / 6);
+    const col = i % 6;
+    riders.push(
+      makeTestRider({
+        id: `bunch-${i}`,
+        distance: arcEntry + 40 - row * 1.15,
+        speed: 14.5 - (row === 0 ? 0.8 : 0),
+        power: 240,
+        targetPower: 240,
+        targetRole: row === 0 ? 'pull' : 'draft',
+        pacelinePhase: row === 0 ? 'pulling' : 'following',
+        currentGradient: 0.025,
+        lane3dM: -1.7 + col * 0.55 + (row % 2) * 0.12,
+      })
+    );
+  }
+
+  pack.update(riders, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0, course);
+  const prevLanes = riders.map((r) => pack.getPlacement(r.id)!.laneM);
+  const prevDirs = riders.map(() => 0);
+  let maxSingleFrameStep = 0;
+  let hardReversals = 0;
+
+  for (let f = 0; f < 90; f++) {
+    const vScale = Math.max(0.75, 1.0 - f * 0.003);
+    for (let i = 0; i < riders.length; i++) {
+      riders[i].speed = (14.5 - (i < 6 ? 0.6 : 0)) * vScale;
+      riders[i].distance += riders[i].speed * dt;
+    }
+    pack.update(riders, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0, course);
+    for (let i = 0; i < riders.length; i++) {
+      const pl = pack.getPlacement(riders[i].id)!;
+      const step = pl.laneM - prevLanes[i];
+      const absStep = Math.abs(step);
+      if (absStep > maxSingleFrameStep) maxSingleFrameStep = absStep;
+      const speedCap = computeSpeedScaledMaxLatSpeedMps(riders[i].speed);
+      const maxAllowed = speedCap * dt + HARD_ANTI_OVERLAP_MAX_STEP_M + 0.008;
+      assert.ok(
+        absStep <= maxAllowed,
+        `frame ${f} rider ${i}: lateral step ${absStep.toFixed(4)}m exceeded step-capped bound ${maxAllowed.toFixed(4)}m`
+      );
+      if (absStep > 0.02) {
+        const dir = step > 0 ? 1 : -1;
+        if (prevDirs[i] !== 0 && prevDirs[i] !== dir) hardReversals++;
+        prevDirs[i] = dir;
+      }
+      prevLanes[i] = pl.laneM;
+    }
+  }
+
+  assert.ok(
+    maxSingleFrameStep < 0.12,
+    `dense 72-rider bend compression must never teleport riders (maxStep=${maxSingleFrameStep.toFixed(4)}m)`
+  );
+  assert.ok(
+    hardReversals < 40,
+    `dense 72-rider bunch should have minimal >2cm direction reversals (got ${hardReversals})`
+  );
+});
+
+

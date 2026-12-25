@@ -7966,14 +7966,18 @@ export class PackPositioning3D {
           const pen = reqLatSep - signedSep;
           const wA = dRenderDist >= 0.35 ? 0.72 : 0.50;
           const wB = 1.0 - wA;
+          // Inside dense bunches, ease corner-exit bias feedback so neighbors don't buzz push-pull
+          const isDensePassiveExit = count >= 12 && !crossedExitLines && !isOvertakingWheel;
+          const biasFeedbackScale = isDensePassiveExit ? 0.32 : 0.65;
           // Feed separation smoothly into the 2nd-order controller target bias on iter 0
           if (iter === 0) {
-            a.sepLatBiasM = clamp(a.sepLatBiasM - dir * pen * wA * 0.65, -1.2, 1.2);
-            b.sepLatBiasM = clamp(b.sepLatBiasM + dir * pen * wB * 0.65, -1.2, 1.2);
+            a.sepLatBiasM = clamp(a.sepLatBiasM - dir * pen * wA * biasFeedbackScale, -1.2, 1.2);
+            b.sepLatBiasM = clamp(b.sepLatBiasM + dir * pen * wB * biasFeedbackScale, -1.2, 1.2);
           }
 
           // Tight hard anti-overlap safety floor with strict cumulative per-frame step cap
-          const pushTotal = Math.min(pen * cornerExitSepAlpha, cornerExitSepMaxStep);
+          const exitPushScale = isDensePassiveExit ? 0.45 : 1.0;
+          const pushTotal = Math.min(pen * cornerExitSepAlpha * exitPushScale, cornerExitSepMaxStep * exitPushScale);
           const dA = -dir * pushTotal * wA;
           const dB = dir * pushTotal * wB;
 
@@ -8217,11 +8221,14 @@ export class PackPositioning3D {
       if (!anyPass4bCorrection) break;
     }
 
-    // Hard-core safety enforcement: when sudden jumps or dense peloton move-ups leave two
-    // longitudinally overlapping riders (< 1.36m) clipped inside HARD_CORE_LAT_M despite the
-    // velocity-capped Pass 4b loop, resolve the remaining core overlap strictly within road edges
-    // without touching normal non-clipping riding.
+    // Step-capped, relaxed hard-core safety enforcement: when sudden jumps or dense peloton
+    // compressions leave two longitudinally overlapping riders (< 1.36m) clipped inside HARD_CORE_LAT_M,
+    // converge separation smoothly across frames with a strict cumulative step cap from prePass4bLaneM
+    // instead of uncapped 50/50 teleports that chain lateral ping-pong vibration across packed rows.
     const hardCoreFloorM = HARD_CORE_LAT_M - 0.02;
+    const hardCoreRelax = count >= 12 ? 0.60 : 0.85;
+    const maxHardCoreStep = Math.min(HARD_ANTI_OVERLAP_MAX_STEP_M, 2.2 * dt);
+    const hardCoreLaneSync = 0.50;
     for (let iter = 0; iter < 4; iter++) {
       let anyHardCoreFix = false;
       for (let aRank = 0; aRank < count; aRank++) {
@@ -8248,13 +8255,25 @@ export class PackPositioning3D {
               : (a.seed ^ b.seed) & 1
               ? 1
               : -1;
-          const pen = HARD_CORE_LAT_M - absSep;
+          const pen = (HARD_CORE_LAT_M - absSep) * hardCoreRelax;
           const dA = -dir * pen * 0.5;
           const dB = dir * pen * 0.5;
-          const minA = Math.min(a.minLaneM, a.renderLaneM);
-          const maxA = Math.max(a.maxLaneM, a.renderLaneM);
-          const minB = Math.min(b.minLaneM, b.renderLaneM);
-          const maxB = Math.max(b.maxLaneM, b.renderLaneM);
+          const minA = Math.max(
+            Math.min(a.minLaneM, a.renderLaneM),
+            a.prePass4bLaneM - maxHardCoreStep
+          );
+          const maxA = Math.min(
+            Math.max(a.maxLaneM, a.renderLaneM),
+            a.prePass4bLaneM + maxHardCoreStep
+          );
+          const minB = Math.max(
+            Math.min(b.minLaneM, b.renderLaneM),
+            b.prePass4bLaneM - maxHardCoreStep
+          );
+          const maxB = Math.min(
+            Math.max(b.maxLaneM, b.renderLaneM),
+            b.prePass4bLaneM + maxHardCoreStep
+          );
 
           const prevA = a.renderLaneM;
           const nextA = clamp(prevA + dA, minA, maxA);
@@ -8265,8 +8284,32 @@ export class PackPositioning3D {
           const nextB = clamp(prevB + adjB, minB, maxB);
           const unB = adjB - (nextB - prevB);
 
-          b.renderLaneM = nextB;
-          a.renderLaneM = clamp(nextA - unB, minA, maxA);
+          const finalA = clamp(nextA - unB, minA, maxA);
+          const finalB = nextB;
+          const appliedA = finalA - prevA;
+          const appliedB = finalB - prevB;
+          a.renderLaneM = finalA;
+          b.renderLaneM = finalB;
+          // Partially sync sim laneM and damp opposing velocity so the 2nd-order controller
+          // stops pulling separated neighbors straight back into the crush on the next frame.
+          if (Math.abs(appliedA) > 1e-4) {
+            a.laneM = clamp(
+              a.laneM + appliedA * hardCoreLaneSync,
+              Math.min(a.minLaneM, a.laneM),
+              Math.max(a.maxLaneM, a.laneM)
+            );
+            if (appliedA * a.renderLaneVelMps < 0) a.renderLaneVelMps *= 0.45;
+            if (appliedA * a.laneVelMps < 0) a.laneVelMps *= 0.45;
+          }
+          if (Math.abs(appliedB) > 1e-4) {
+            b.laneM = clamp(
+              b.laneM + appliedB * hardCoreLaneSync,
+              Math.min(b.minLaneM, b.laneM),
+              Math.max(b.maxLaneM, b.laneM)
+            );
+            if (appliedB * b.renderLaneVelMps < 0) b.renderLaneVelMps *= 0.45;
+            if (appliedB * b.laneVelMps < 0) b.laneVelMps *= 0.45;
+          }
           pass4bCorrections++;
         }
       }
@@ -8335,27 +8378,31 @@ export class PackPositioning3D {
       }
     }
 
-    const maxReliefApplyStep = Math.min(0.12, 2.5 * dt);
-    const maxReliefDecayStep = Math.min(0.10, 1.8 * dt);
+    const maxReliefApplyStep = Math.min(0.06, 1.4 * dt);
+    const maxReliefDecayStep = Math.min(0.04, 0.75 * dt);
     for (let i = 0; i < count; i++) {
       const st = this.activeStates[i]!;
       const minR = -0.85 * st.offsetEnvelope;
       const maxR = 0.20 * st.offsetEnvelope;
       const tgt = clamp(st.targetDistReliefM, minR, maxR);
       const delta = tgt - st.renderDistReliefM;
-      const isDecayingToZero =
-        Math.abs(tgt) < Math.abs(st.renderDistReliefM) &&
-        (tgt === 0 || tgt * st.renderDistReliefM >= 0);
-      const maxStep = isDecayingToZero ? maxReliefDecayStep : maxReliefApplyStep;
-      st.renderDistReliefM = clamp(
-        st.renderDistReliefM + clamp(delta, -maxStep, maxStep),
-        -0.85,
-        0.20
-      );
+      // Hold steady through sub-1.5cm frame fluctuations to stop fore-aft accordion shimmer
+      if (Math.abs(delta) > 0.015 || (tgt === 0 && Math.abs(st.renderDistReliefM) > 0)) {
+        const isDecayingToZero =
+          Math.abs(tgt) < Math.abs(st.renderDistReliefM) &&
+          (tgt === 0 || tgt * st.renderDistReliefM >= 0);
+        const maxStep = isDecayingToZero ? maxReliefDecayStep : maxReliefApplyStep;
+        st.renderDistReliefM = clamp(
+          st.renderDistReliefM + clamp(delta, -maxStep, maxStep),
+          -0.85,
+          0.20
+        );
+      }
       st.placement.visualDistM = st.smoothBaseDistM + st.renderDistOffsetM + st.renderDistReliefM;
     }
 
-    const latAccelSmoothAlpha = 1 - Math.exp(-12.0 * dt);
+    const latAccelSmoothAlpha = 1 - Math.exp(-6.0 * dt);
+    const guardVelSmoothAlpha = 1 - Math.exp(-5.0 * dt);
     let maxLatJumpM = 0;
     let maxLongJumpM = 0;
     for (let i = 0; i < count; i++) {
@@ -8370,14 +8417,15 @@ export class PackPositioning3D {
       }
       st.prevVisualDistMOut = renderVisualDistM;
 
-      // Reconcile final lateral velocity & smoothed lateral acceleration for renderer yaw/roll coupling
+      // Reconcile final lateral velocity & smoothed lateral acceleration for renderer yaw/roll coupling.
+      // Smoothly filter Pass 4 guard shifts so single-frame micro-separations never kick bike yaw/lean.
       const speedCap = computeSpeedScaledMaxLatSpeedMps(st.speedMps);
       if (this.frameCounter > 1 && dt > 0) {
         const realizedRenderVel = clamp((st.renderLaneM - st.prevRenderLaneM) / dt, -speedCap, speedCap);
         const guardShift = Math.abs(st.renderLaneM - st.prePass4bLaneM);
-        if (guardShift > 1e-4) {
+        if (guardShift > 0.004) {
           st.renderLaneVelMps = clamp(
-            st.renderLaneVelMps + (realizedRenderVel - st.renderLaneVelMps) * 0.5,
+            st.renderLaneVelMps + (realizedRenderVel - st.renderLaneVelMps) * guardVelSmoothAlpha,
             -speedCap,
             speedCap
           );

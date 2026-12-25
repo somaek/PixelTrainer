@@ -245,7 +245,7 @@ const GRAVITY_MPS2 = 9.81;
 export const MAX_CORNER_LEAN_RAD = 42.0 * DEG_TO_RAD; // ~0.7330 rad (~42°)
 export const MAX_VISUAL_YAW_RAD = 10.0 * DEG_TO_RAD; // Velocity-aligned lane-change heading yaw cap (±10°)
 export const MAX_LAT_ACCEL_LEAN_RAD = 6.0 * DEG_TO_RAD; // Lateral-acceleration lean coupling cap (±6°)
-export const LAT_ACCEL_ROLL_SMOOTH_RATE = 9.0; // Light damping on lateral-accel roll coupling
+export const LAT_ACCEL_ROLL_SMOOTH_RATE = 6.0; // Calm damping on lateral-accel roll coupling against pack micro-steps
 export const CORNER_COAST_LEAN_JITTER_MAX_RAD = 1.5 * DEG_TO_RAD; // ±1.5° per-rider coasting threshold jitter
 export const CORNER_COAST_TAU_JITTER_MAX_SEC = 0.04; // ±0.04 s per-rider crank-park tau jitter
 
@@ -2380,7 +2380,20 @@ export class PelotonRenderer3D {
       const speedBlend = clamp(speed / 2.0, 0, 1);
       const effectiveLatVelMps = placement ? placement.laneVelMps : state.laneVelMps;
       const deadbandedLaneVel = applySteerVelocityDeadband(effectiveLatVelMps);
-      const deltaYawRad = computeVelocityAlignedYawRad(effectiveLatVelMps, speed) * speedBlend;
+      // Tight deadband (0.06..0.16 m/s) suppresses 1-frame pack micro-separation yaw twitch
+      // while preserving smooth pre-turn and full velocity-aligned heading yaw on real lane changes.
+      const absEffLatVel = Math.abs(effectiveLatVelMps);
+      const yawVelRamp =
+        absEffLatVel <= 0.06
+          ? 0
+          : absEffLatVel >= 0.16
+          ? 1
+          : (() => {
+              const u = (absEffLatVel - 0.06) / 0.10;
+              return u * u * (3 - 2 * u);
+            })();
+      const deadbandedYawVel = effectiveLatVelMps * yawVelRamp;
+      const deltaYawRad = computeVelocityAlignedYawRad(deadbandedYawVel, speed) * speedBlend;
       state.visualYawRad = deltaYawRad;
 
       spline.sampleRoadFrame(state.smoothDistM, state.smoothLaneM, this.tmpFrame);
