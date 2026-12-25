@@ -3073,6 +3073,7 @@ export function apply3DSoftWheelLockAndBlocking(
     //     inside 1.65m of a locked wheel ahead, apply subtle progressive brake drag (<= 0.80 m/s^2)
     //     so they stay orderly in their lane instead of darting sideways to avoid contact.
     const isCalmInLane =
+      !(self.isPlayer && self.isTrainerControlled) &&
       !isRotatingOff &&
       !isFilteringOutToSide &&
       !self.isMovingUp &&

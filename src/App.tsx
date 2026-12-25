@@ -10224,7 +10224,7 @@ export default function App() {
             const isHairpin = currentSector.id === 's4' && rider.distance >= 30000 && rider.distance <= 31500;
             const roadCrr = getCrrForRoadType(currentSector.roadType);
             const cornerBrakeDecel = corneringSolver.getBrakeDecelAt(rIdx);
-            const featherBrakeDecel = rider.packFeatherBrakeDecelMps2 ?? 0;
+            const featherBrakeDecel = isTrainerRiderNow ? 0 : (rider.packFeatherBrakeDecelMps2 ?? 0);
             const effectiveBrakeDecel = rider.isPlayer
               ? Math.max(cornerBrakeDecel, featherBrakeDecel, manualPlayerBrakeDecelMps2)
               : Math.max(cornerBrakeDecel, featherBrakeDecel);

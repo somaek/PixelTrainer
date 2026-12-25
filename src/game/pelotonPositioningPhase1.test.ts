@@ -1251,6 +1251,31 @@ test('Safe orderly peloton: no phantom Sterrato breakout, gentle brake featherin
     `feather brake decays cleanly once gap stops closing (decayed=${(closingFollow.packFeatherBrakeDecelMps2 ?? 0).toFixed(3)})`
   );
 
+  // Trainer-connected player must NOT receive automated in-draft brake feathering
+  const trainerFollow = makeRider({
+    id: 'feather-trainer',
+    isPlayer: true,
+    isTrainerControlled: true,
+    team: 'User Squad',
+    distance: 1000.0,
+    speed: 9.55,
+    power: 150,
+    targetPower: 150,
+    desiredPowerWatts: 150,
+    targetRole: 'draft',
+    isMovingUp: false,
+    lane3dM: 0.0,
+    draftBenefit: 0.45,
+  });
+  for (let i = 0; i < 12; i++) {
+    apply3DSoftWheelLockAndBlocking([slowLead, trainerFollow], 1 / 30);
+  }
+  assert.equal(
+    trainerFollow.packFeatherBrakeDecelMps2 ?? 0,
+    0,
+    'trainer-connected player never receives automated in-draft brake feathering'
+  );
+
   // 3. Passive draft rider rolling off under isBlockedPowerGoverned does NOT flip MOVING UP
   const pos = new PackPositioning3D();
   const spline = new CourseSpline3D(FLAT_ROUTE);
