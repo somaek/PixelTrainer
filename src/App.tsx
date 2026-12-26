@@ -291,6 +291,22 @@ import {
 } from './game/playerPullRotation.ts';
 import { RiderDrawer } from './components/RiderDrawer.tsx';
 import { PauseModal, VictoryModal } from './components/Modals.tsx';
+import {
+  CooldownBottomDock,
+  CooldownTopEndRideBar,
+  PostFinishCooldownModal,
+} from './components/CooldownOverlays.tsx';
+import {
+  buildReversedCourseRoute,
+  clampCooldownErgWatts,
+  createIdleCooldownState,
+  cycleTeamBusCameraPreset,
+  estimateStationaryRollerSpeedMps,
+  resolveDefaultTeamBusErgWatts,
+  type CooldownFinishSummary,
+  type CooldownOrigin,
+  type CooldownSessionState,
+} from './game/cooldownMode.ts';
 import { RouteEditorModal } from './components/RouteEditorModal.tsx';
 import { RiderSelectModal } from './components/RiderSelectModal.tsx';
 import { TitleHomeScreen } from './components/TitleHomeScreen.tsx';
@@ -1818,6 +1834,39 @@ export default function App() {
   const [latestCareerRaceDebrief, setLatestCareerRaceDebrief] =
     useState<CareerRaceDebriefData | null>(null);
 
+  // Post-race & post-training cooldown state + snapshot refs
+  const [cooldownState, setCooldownState] = useState<CooldownSessionState>(() =>
+    createIdleCooldownState(userPowerProfile.userCpWatts)
+  );
+  const cooldownStateRef = useRef<CooldownSessionState>(cooldownState);
+  const cooldownOriginRouteRef = useRef<CourseRoute | null>(null);
+  const cooldownOriginalRidersRef = useRef<RiderState[] | null>(null);
+  const cooldownOriginalFinishersRef = useRef<RaceFinisher[] | null>(null);
+  const cooldownOriginalElapsedSecRef = useRef<number | null>(null);
+  const cooldownPromptShownRef = useRef<boolean>(false);
+  const cooldownWorkoutCompletedTriggeredRef = useRef<boolean>(false);
+  const cooldownWorkoutWasCompletedRef = useRef<boolean>(false);
+  const cooldownFitDistanceBaseRef = useRef<number>(0);
+  const cooldownVirtualDistMRef = useRef<number>(0);
+  const cooldownForwardStartDistMRef = useRef<number>(0);
+
+  const resetCooldownSession = useCallback(() => {
+    threeRendererRef.current?.exitTeamBusCooldown();
+    const idle = createIdleCooldownState(userPowerProfileRef.current.userCpWatts);
+    cooldownStateRef.current = idle;
+    setCooldownState(idle);
+    cooldownOriginRouteRef.current = null;
+    cooldownOriginalRidersRef.current = null;
+    cooldownOriginalFinishersRef.current = null;
+    cooldownOriginalElapsedSecRef.current = null;
+    cooldownPromptShownRef.current = false;
+    cooldownWorkoutCompletedTriggeredRef.current = false;
+    cooldownWorkoutWasCompletedRef.current = false;
+    cooldownFitDistanceBaseRef.current = 0;
+    cooldownVirtualDistMRef.current = 0;
+    cooldownForwardStartDistMRef.current = 0;
+  }, []);
+
   const handleSaveCustomTour = useCallback((customTour: StageRaceDefinition): string | undefined => {
     const res = upsertSavedStageRace(customTour);
     setSavedCustomTours(res.tours);
@@ -2458,6 +2507,14 @@ export default function App() {
       const next = simRef.current.elapsedSeconds;
       return Math.floor(prev) === Math.floor(next) ? prev : next;
     });
+    if (cooldownStateRef.current.phase === 'active') {
+      const nextCdElapsed = cooldownStateRef.current.elapsedSec;
+      setCooldownState((prev) =>
+        prev.phase === 'active' && Math.floor(prev.elapsedSec) === Math.floor(nextCdElapsed)
+          ? prev
+          : { ...cooldownStateRef.current }
+      );
+    }
     setPaceCarState((prev) => {
       const cur = simRef.current.paceCar;
       if (!prev.active && !cur.active) return prev;
@@ -2938,6 +2995,7 @@ export default function App() {
       }
       setActiveRoute(route);
       setActiveRouteState(route);
+      resetCooldownSession();
       setActiveTourSave(null);
       activeTourSaveRef.current = null;
       activeSavedSingleRideIdRef.current = null;
@@ -3715,6 +3773,7 @@ export default function App() {
         importance: 'normal',
       };
 
+      resetCooldownSession();
       simRef.current = {
         riders: initialRiders,
         groups: initialGroups,
@@ -5143,7 +5202,9 @@ export default function App() {
         if (cState && cSess.slotIndex !== null) {
           if (cSess.kind === 'training' && careerTrainingTrackerRef.current) {
           careerSettledForSessionRef.current = true;
-          const workoutCompletedFlag = Boolean(careerWorkoutSampleRef.current?.isComplete);
+          const workoutCompletedFlag = Boolean(
+            careerWorkoutSampleRef.current?.isComplete || cooldownWorkoutWasCompletedRef.current
+          );
           void bluetoothCyclingManager.exitErgMode();
           trainingControlModeRef.current = 'terrain';
           setTrainingControlMode('terrain');
@@ -5473,6 +5534,441 @@ export default function App() {
     getActiveRoute,
     recordCompletedSingleRaceIfTrainer,
   ]);
+
+  const getCooldownReferenceCpWatts = useCallback((): number => {
+    const isTrainerConnectedNow = bleStateRef.current.trainerStatus === 'connected';
+    if (isTrainerConnectedNow) {
+      return Math.max(80, Math.round(userPowerProfileRef.current.userCpWatts || 250));
+    }
+    const player =
+      simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+    return Math.max(
+      80,
+      Math.round(
+        activeCareerSessionRef.current?.kind === 'training'
+          ? activeCareerSessionRef.current.referenceCpWatts
+          : player?.criticalPower || userPowerProfileRef.current.userCpWatts || 250
+      )
+    );
+  }, []);
+
+  const openCooldownPrompt = useCallback(
+    (summary: CooldownFinishSummary) => {
+      if (cooldownPromptShownRef.current || cooldownStateRef.current.phase !== 'none') return;
+      cooldownPromptShownRef.current = true;
+      if (postFinishAutoFastForwardActiveRef.current) {
+        postFinishAutoFastForwardActiveRef.current = false;
+        setPostFinishAutoFastForwardActive(false);
+      }
+      const refCp = getCooldownReferenceCpWatts();
+      const nextState: CooldownSessionState = {
+        phase: 'prompt',
+        origin: summary.origin,
+        mode: null,
+        elapsedSec: 0,
+        ergTargetWatts: resolveDefaultTeamBusErgWatts(refCp),
+        referenceCpWatts: refCp,
+        cameraPreset: 'bus-awning',
+        turnaroundCount: 0,
+        finishSummary: summary,
+      };
+      cooldownStateRef.current = nextState;
+      setCooldownState(nextState);
+    },
+    [getCooldownReferenceCpWatts]
+  );
+
+  const snapshotOfficialStateBeforeCooldown = useCallback((origin: CooldownOrigin) => {
+    const liveRoute = getActiveRoute();
+    if (!cooldownOriginRouteRef.current) {
+      cooldownOriginRouteRef.current = liveRoute;
+    }
+    if (!cooldownOriginalRidersRef.current) {
+      cooldownOriginalRidersRef.current = simRef.current.riders.map((r) => ({ ...r }));
+    }
+    if (!cooldownOriginalFinishersRef.current) {
+      cooldownOriginalFinishersRef.current = simRef.current.finishers.map((f) => ({ ...f }));
+    }
+    if (cooldownOriginalElapsedSecRef.current === null) {
+      cooldownOriginalElapsedSecRef.current = simRef.current.elapsedSeconds;
+    }
+    if (origin === 'training' && careerWorkoutSampleRef.current?.isComplete) {
+      cooldownWorkoutWasCompletedRef.current = true;
+    }
+  }, [getActiveRoute]);
+
+  const anchorFitForCooldownLap = useCallback((playerDistM: number) => {
+    if (fitRecorderRef.current.isActive()) {
+      fitRecorderRef.current.triggerManualLap();
+      const fitSess = fitRecorderRef.current.getSession();
+      const lastRec =
+        fitSess && fitSess.records.length > 0
+          ? fitSess.records[fitSess.records.length - 1]
+          : null;
+      const lastRecordedDist = lastRec?.courseDistanceMeters ?? playerDistM;
+      cooldownFitDistanceBaseRef.current = Math.max(playerDistM, lastRecordedDist);
+    } else {
+      cooldownFitDistanceBaseRef.current = Math.max(0, playerDistM);
+    }
+    cooldownVirtualDistMRef.current = 0;
+  }, []);
+
+  const handleStartTeamBusErgCooldown = useCallback(() => {
+    const player =
+      simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+    if (!player) return;
+
+    snapshotOfficialStateBeforeCooldown('race');
+    anchorFitForCooldownLap(player.distance);
+
+    const refCp = getCooldownReferenceCpWatts();
+    const initialErgWatts = resolveDefaultTeamBusErgWatts(refCp);
+    const teammates = simRef.current.riders.filter(
+      (r) => !r.isPlayer && (r.isUserTeam || (player.team && r.team === player.team))
+    );
+
+    finishLineLookBackActiveRef.current = false;
+    threeRendererRef.current?.setLookBack(false);
+    threeRendererRef.current?.enterTeamBusCooldown(player, teammates);
+
+    const hasFtms =
+      bleStateRef.current.trainerStatus === 'connected' &&
+      bleStateRef.current.supportsSimControl;
+    if (hasFtms) {
+      void bluetoothCyclingManager.sendTargetPower(initialErgWatts);
+    } else {
+      simPowerModeRef.current = 'manual';
+      setSimPowerMode('manual');
+      simTargetWattsRef.current = initialErgWatts;
+      setSimTargetWatts(initialErgWatts);
+    }
+
+    const nextState: CooldownSessionState = {
+      phase: 'active',
+      origin: 'race',
+      mode: 'team-bus-erg',
+      elapsedSec: 0,
+      ergTargetWatts: initialErgWatts,
+      referenceCpWatts: refCp,
+      cameraPreset: 'bus-awning',
+      turnaroundCount: 0,
+      finishSummary: cooldownStateRef.current.finishSummary,
+    };
+    cooldownStateRef.current = nextState;
+    setCooldownState(nextState);
+    if (gameStateRef.current !== 'playing') {
+      setGameState('playing');
+    }
+  }, [
+    anchorFitForCooldownLap,
+    getCooldownReferenceCpWatts,
+    snapshotOfficialStateBeforeCooldown,
+  ]);
+
+  const handleStartReverseCourseCooldown = useCallback(() => {
+    const player =
+      simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+    if (!player) return;
+    const origin: CooldownOrigin = cooldownStateRef.current.origin || 'race';
+    const liveRoute = getActiveRoute();
+
+    snapshotOfficialStateBeforeCooldown(origin);
+    anchorFitForCooldownLap(player.distance);
+
+    const turnaroundDistM =
+      origin === 'race'
+        ? liveRoute.totalDistanceKm * 1000
+        : Math.max(300, Math.min(liveRoute.totalDistanceKm * 1000, player.distance));
+    const reversedRoute = buildReversedCourseRoute(liveRoute, turnaroundDistM);
+
+    threeRendererRef.current?.exitTeamBusCooldown();
+    finishLineLookBackActiveRef.current = false;
+    threeRendererRef.current?.setLookBack(false);
+
+    setActiveRoute(reversedRoute);
+    setActiveRouteState(reversedRoute);
+    threeRendererRef.current?.setCourse(reversedRoute, reversedRoute.theme);
+
+    const soloRider: RiderState = {
+      ...player,
+      distance: 0,
+      hasFinished: false,
+      finishTime: undefined,
+      finishRank: undefined,
+      finishDeltaText: undefined,
+      speed: Math.max(6.5, player.speed || 8),
+      lane3dM: 0,
+      raceMode: 'group-ride',
+      draftBenefit: 0,
+      isBraking: false,
+      wPrimeBal: Math.max(player.wPrimeBal, player.wPrimeMax * 0.65),
+      glycogenPercent: Math.max(player.glycogenPercent, 65),
+      manualOrderTimer: 0,
+      manualOrderArmed: false,
+      botErgRacePackMode: false,
+    };
+    simRef.current.riders = [soloRider];
+    simRef.current.groups = [];
+    simRef.current.paceCar.active = false;
+    simRef.current.allFinishedAnnounced = false;
+    simRef.current.finishers = [];
+
+    // Default to Terrain mode cleanly (Training cooldown unlocks Terrain / ERG / Bot-ERG)
+    void bluetoothCyclingManager.exitErgMode();
+    trainingControlModeRef.current = 'terrain';
+    setTrainingControlMode('terrain');
+    careerWorkoutErgEnabledRef.current = false;
+    setCareerWorkoutErgEnabled(false);
+    careerWorkoutSampleRef.current = null;
+    setCareerWorkoutHudSample(null);
+
+    const refCp = getCooldownReferenceCpWatts();
+    const defaultErgW = resolveDefaultTeamBusErgWatts(refCp);
+    manualErgWattsRef.current = defaultErgW;
+    setManualErgWatts(defaultErgW);
+
+    const nextState: CooldownSessionState = {
+      phase: 'active',
+      origin,
+      mode: 'reverse-course',
+      elapsedSec: 0,
+      ergTargetWatts: defaultErgW,
+      referenceCpWatts: refCp,
+      cameraPreset: 'bus-awning',
+      turnaroundCount: 1,
+      finishSummary: cooldownStateRef.current.finishSummary,
+    };
+    cooldownStateRef.current = nextState;
+    setCooldownState(nextState);
+    setPlayerState({ ...soloRider });
+    setAllRidersState([soloRider]);
+    if (gameStateRef.current !== 'playing') {
+      setGameState('playing');
+    }
+  }, [
+    anchorFitForCooldownLap,
+    getActiveRoute,
+    getCooldownReferenceCpWatts,
+    snapshotOfficialStateBeforeCooldown,
+  ]);
+
+  const handleStartContinueForwardCooldown = useCallback(() => {
+    const player =
+      simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+    if (!player) return;
+
+    snapshotOfficialStateBeforeCooldown('training');
+    anchorFitForCooldownLap(player.distance);
+    cooldownForwardStartDistMRef.current = player.distance;
+
+    player.hasFinished = false;
+    player.finishTime = undefined;
+    finishLineLookBackActiveRef.current = false;
+    threeRendererRef.current?.setLookBack(false);
+
+    // Clear completed structured workout block & default to Terrain mode (all 3 modes unlocked)
+    void bluetoothCyclingManager.exitErgMode();
+    trainingControlModeRef.current = 'terrain';
+    setTrainingControlMode('terrain');
+    careerWorkoutErgEnabledRef.current = false;
+    setCareerWorkoutErgEnabled(false);
+    careerWorkoutSampleRef.current = null;
+    setCareerWorkoutHudSample(null);
+
+    const refCp = getCooldownReferenceCpWatts();
+    const defaultErgW = resolveDefaultTeamBusErgWatts(refCp);
+    manualErgWattsRef.current = defaultErgW;
+    setManualErgWatts(defaultErgW);
+
+    const nextState: CooldownSessionState = {
+      phase: 'active',
+      origin: 'training',
+      mode: 'continue-forward',
+      elapsedSec: 0,
+      ergTargetWatts: defaultErgW,
+      referenceCpWatts: refCp,
+      cameraPreset: 'bus-awning',
+      turnaroundCount: 0,
+      finishSummary: cooldownStateRef.current.finishSummary,
+    };
+    cooldownStateRef.current = nextState;
+    setCooldownState(nextState);
+    if (gameStateRef.current !== 'playing') {
+      setGameState('playing');
+    }
+  }, [
+    anchorFitForCooldownLap,
+    getCooldownReferenceCpWatts,
+    snapshotOfficialStateBeforeCooldown,
+  ]);
+
+  const applyCooldownErgTargetWatts = useCallback((nextWattsRaw: number) => {
+    const nextWatts = clampCooldownErgWatts(nextWattsRaw);
+    const cd = cooldownStateRef.current;
+    const nextCd: CooldownSessionState = {
+      ...cd,
+      ergTargetWatts: nextWatts,
+    };
+    cooldownStateRef.current = nextCd;
+    setCooldownState(nextCd);
+    manualErgWattsRef.current = nextWatts;
+    setManualErgWatts(nextWatts);
+
+    const hasFtms =
+      bleStateRef.current.trainerStatus === 'connected' &&
+      bleStateRef.current.supportsSimControl;
+    const isErgActive =
+      cd.mode === 'team-bus-erg' || trainingControlModeRef.current === 'erg';
+    const isBotErgActive =
+      cd.origin === 'training' && trainingControlModeRef.current === 'bot_erg';
+
+    if (isErgActive) {
+      if (hasFtms) {
+        void bluetoothCyclingManager.sendTargetPower(nextWatts);
+      } else {
+        simPowerModeRef.current = 'manual';
+        setSimPowerMode('manual');
+        simTargetWattsRef.current = nextWatts;
+        setSimTargetWatts(nextWatts);
+      }
+    } else if (isBotErgActive) {
+      if (careerBotErgStateRef.current) {
+        careerBotErgStateRef.current = setBotErgTargetWatts(
+          careerBotErgStateRef.current,
+          clampBotErgTargetWatts(nextWatts)
+        );
+      }
+      if (!hasFtms) {
+        simPowerModeRef.current = 'manual';
+        setSimPowerMode('manual');
+        simTargetWattsRef.current = nextWatts;
+        setSimTargetWatts(nextWatts);
+      }
+    }
+  }, []);
+
+  const handleAdjustCooldownErgWatts = useCallback(
+    (deltaWatts: number) => {
+      const base =
+        cooldownStateRef.current.mode === 'team-bus-erg'
+          ? cooldownStateRef.current.ergTargetWatts
+          : trainingControlModeRef.current === 'bot_erg' && careerBotErgStateRef.current
+          ? careerBotErgStateRef.current.targetWatts
+          : manualErgWattsRef.current;
+      applyCooldownErgTargetWatts(base + deltaWatts);
+    },
+    [applyCooldownErgTargetWatts]
+  );
+
+  const handleSetCooldownErgPctCp = useCallback(
+    (pct: number) => {
+      const refCp = Math.max(80, cooldownStateRef.current.referenceCpWatts);
+      applyCooldownErgTargetWatts(Math.round((refCp * pct) / 100));
+    },
+    [applyCooldownErgTargetWatts]
+  );
+
+  const handleCycleTeamBusCamera = useCallback(() => {
+    const nextPreset = cycleTeamBusCameraPreset(cooldownStateRef.current.cameraPreset);
+    const nextCd: CooldownSessionState = {
+      ...cooldownStateRef.current,
+      cameraPreset: nextPreset,
+    };
+    cooldownStateRef.current = nextCd;
+    setCooldownState(nextCd);
+  }, []);
+
+  const handleSelectCooldownTrainingMode = useCallback(
+    (nextMode: TrainingControlMode) => {
+      trainingControlModeRef.current = nextMode;
+      setTrainingControlMode(nextMode);
+      const isErg = nextMode === 'erg';
+      careerWorkoutErgEnabledRef.current = isErg;
+      setCareerWorkoutErgEnabled(isErg);
+
+      const hasFtms =
+        bleStateRef.current.trainerStatus === 'connected' &&
+        bleStateRef.current.supportsSimControl;
+      const targetW = clampCooldownErgWatts(
+        cooldownStateRef.current.ergTargetWatts || manualErgWattsRef.current
+      );
+
+      if (nextMode === 'terrain') {
+        void bluetoothCyclingManager.exitErgMode();
+        if (careerBotErgStateRef.current) {
+          careerBotErgStateRef.current = setBotErgEnabled(careerBotErgStateRef.current, false);
+        }
+        return;
+      }
+
+      if (nextMode === 'erg') {
+        if (careerBotErgStateRef.current) {
+          careerBotErgStateRef.current = setBotErgEnabled(careerBotErgStateRef.current, false);
+        }
+        applyCooldownErgTargetWatts(targetW);
+        return;
+      }
+
+      // 'bot_erg'
+      void bluetoothCyclingManager.exitErgMode();
+      if (careerBotErgStateRef.current) {
+        careerBotErgStateRef.current = setBotErgTargetWatts(
+          setBotErgEnabled(careerBotErgStateRef.current, true),
+          clampBotErgTargetWatts(targetW)
+        );
+      }
+      if (!hasFtms) {
+        simPowerModeRef.current = 'manual';
+        setSimPowerMode('manual');
+        simTargetWattsRef.current = targetW;
+        setSimTargetWatts(targetW);
+      }
+    },
+    [applyCooldownErgTargetWatts]
+  );
+
+  const handleEndCooldownRide = useCallback(() => {
+    threeRendererRef.current?.exitTeamBusCooldown();
+    void bluetoothCyclingManager.exitErgMode();
+
+    // Restore snapshotted official route, riders, finishers & finish time for accurate Results
+    if (cooldownOriginRouteRef.current) {
+      const origRoute = cooldownOriginRouteRef.current;
+      setActiveRoute(origRoute);
+      setActiveRouteState(origRoute);
+      threeRendererRef.current?.setCourse(origRoute, origRoute.theme);
+    }
+    if (cooldownOriginalRidersRef.current && cooldownOriginalRidersRef.current.length > 0) {
+      simRef.current.riders = cooldownOriginalRidersRef.current;
+    }
+    if (cooldownOriginalFinishersRef.current) {
+      simRef.current.finishers = cooldownOriginalFinishersRef.current;
+    }
+    if (cooldownOriginalElapsedSecRef.current !== null) {
+      simRef.current.elapsedSeconds = cooldownOriginalElapsedSecRef.current;
+    }
+
+    const idle = createIdleCooldownState(userPowerProfileRef.current.userCpWatts);
+    cooldownStateRef.current = idle;
+    setCooldownState(idle);
+
+    if (activeTourSaveRef.current) {
+      handleFinalizeCurrentTourStage();
+    } else {
+      handleFinalizeCurrentSingleRace();
+    }
+  }, [handleFinalizeCurrentSingleRace, handleFinalizeCurrentTourStage]);
+
+  const handleFinishImmediatelyFromCooldownPrompt = useCallback(() => {
+    const idle = createIdleCooldownState(userPowerProfileRef.current.userCpWatts);
+    cooldownStateRef.current = idle;
+    setCooldownState(idle);
+    if (activeTourSaveRef.current) {
+      handleFinalizeCurrentTourStage();
+    } else {
+      handleFinalizeCurrentSingleRace();
+    }
+  }, [handleFinalizeCurrentSingleRace, handleFinalizeCurrentTourStage]);
 
   const handleOpenRaceHistory = useCallback((recordId?: string) => {
     setRaceHistoryInitialRecordId(recordId ?? null);
@@ -8603,6 +9099,77 @@ export default function App() {
             simRef.current.yellCooldownSec = Math.max(0, simRef.current.yellCooldownSec - simDt);
           }
 
+          if (cooldownStateRef.current.phase === 'active') {
+            cooldownStateRef.current.elapsedSec += simDt;
+          }
+
+          // Dedicated stationary Team Bus ERG cooldown tick (zero peloton/road physics, continuous 1Hz FIT)
+          if (
+            cooldownStateRef.current.phase === 'active' &&
+            cooldownStateRef.current.mode === 'team-bus-erg'
+          ) {
+            const pRider =
+              simRef.current.riders.find((r) => r.isPlayer) || simRef.current.riders[0];
+            if (pRider) {
+              const liveBleWatts = isTrainerConnectedNow
+                ? Math.max(0, Math.round(bleStateRef.current.rawPowerWatts))
+                : cooldownStateRef.current.ergTargetWatts;
+              const virtualSpeedMps = estimateStationaryRollerSpeedMps(
+                liveBleWatts,
+                pRider.weightKg || 72
+              );
+              cooldownVirtualDistMRef.current += virtualSpeedMps * simDt;
+              pRider.isTrainerControlled = isTrainerConnectedNow;
+              pRider.realTrainerWatts = isTrainerConnectedNow ? liveBleWatts : undefined;
+              pRider.hudRealTrainerWatts3s = isTrainerConnectedNow ? liveBleWatts : undefined;
+              pRider.power = liveBleWatts;
+              pRider.hudProWatts3s = liveBleWatts;
+              pRider.speed = virtualSpeedMps;
+              pRider.currentGradient = 0;
+              pRider.draftBenefit = 0;
+              pRider.isBraking = false;
+              pRider.cadence =
+                isTrainerConnectedNow && bleStateRef.current.cadenceRpm !== null
+                  ? bleStateRef.current.cadenceRpm
+                  : liveBleWatts <= 2
+                  ? 0
+                  : Math.min(105, Math.max(70, Math.round(72 + liveBleWatts * 0.11)));
+
+              if (isTrainerConnectedNow && fitRecorderRef.current.isActive()) {
+                fitRecorderRef.current.syncSensors(bleStateRef.current);
+                const hasConnectedHrm =
+                  bleStateRef.current.hrStatus === 'connected' ||
+                  (bleStateRef.current.heartRateBpm !== null &&
+                    bleStateRef.current.heartRateBpm > 0);
+                const recorded = fitRecorderRef.current.stepAndMaybeRecord({
+                  elapsedSimSeconds: simRef.current.elapsedSeconds,
+                  distanceMeters:
+                    cooldownFitDistanceBaseRef.current + cooldownVirtualDistMRef.current,
+                  speedMps: virtualSpeedMps,
+                  powerWatts: liveBleWatts,
+                  cadenceRpm: pRider.cadence,
+                  heartRateBpm:
+                    hasConnectedHrm && bleStateRef.current.heartRateBpm !== null
+                      ? bleStateRef.current.heartRateBpm
+                      : undefined,
+                  fallbackAltitudeMeters: getElevationAtDistance(
+                    cooldownFitDistanceBaseRef.current,
+                    cooldownOriginRouteRef.current ?? liveRoute
+                  ),
+                  gradePercent: 0,
+                });
+                if (
+                  recorded &&
+                  simRef.current.elapsedSeconds - lastFitBackupFlushSecRef.current >= 5
+                ) {
+                  lastFitBackupFlushSecRef.current = simRef.current.elapsedSeconds;
+                  flushFitBackupToStorage();
+                }
+              }
+            }
+            continue;
+          }
+
           const riders = simRef.current.riders;
           let prevLeadDistance = 0;
           for (let i = 0; i < riders.length; i++) {
@@ -8978,6 +9545,24 @@ export default function App() {
                 : null;
               careerWorkoutSampleRef.current = wSample;
               if (wSample) {
+                if (
+                  wSample.isComplete &&
+                  !cooldownWorkoutCompletedTriggeredRef.current &&
+                  cooldownStateRef.current.phase === 'none'
+                ) {
+                  cooldownWorkoutCompletedTriggeredRef.current = true;
+                  cooldownWorkoutWasCompletedRef.current = true;
+                  const remainingMeters = Math.max(0, routeFinishMeters - simPlayerForPull.distance);
+                  openCooldownPrompt({
+                    origin: 'training',
+                    routeName: liveRoute.name,
+                    stageDistanceKm: liveRoute.totalDistanceKm,
+                    finishTimeSec: simRef.current.elapsedSeconds,
+                    workoutTitle: activeCareerSess.structuredWorkout?.name || 'Structured Workout',
+                    remainingCourseMeters: remainingMeters,
+                    isGroupRide: true,
+                  });
+                }
                 if (wSample.isComplete && careerWorkoutErgEnabledRef.current) {
                   trainingControlModeRef.current = 'terrain';
                   setTrainingControlMode('terrain');
@@ -10140,7 +10725,7 @@ export default function App() {
                   criticalPower: rider.criticalPower,
                   powerWatts: effectivePhysioWatts,
                   dtSeconds: simDt,
-                  glycogenPercent: rider.glycogenPercent,
+                  glycogenPercent: 100,
                   drainMultiplier: 1.0,
                 });
                 rider.wPrimeBal = wResult.newWPrime;
@@ -10383,7 +10968,7 @@ export default function App() {
                     importance: 'normal',
                   });
                 }
-              } else if (pickup.missedCount > 0 && rider.isPlayer) {
+              } else if (pickup.missedCount > 0 && rider.isPlayer && !isTrainerRiderNow) {
                 const missedKm = pickup.missedKm[pickup.missedKm.length - 1];
                 pushSimCommentary({
                   id: `fz-miss-${missedKm}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
@@ -10426,17 +11011,28 @@ export default function App() {
               rider.lane3dM += laneDeltaM;
             }
 
-            // 1Hz FIT Activity Telemetry Recording (only when BLE trainer is actively controlling rider)
-            if (isTrainerRiderNow && !rider.hasFinished && fitRecorderRef.current.isActive()) {
+            // 1Hz FIT Activity Telemetry Recording (continuous through active cooldown & prompt)
+            const canRecordFitNow =
+              isTrainerRiderNow &&
+              fitRecorderRef.current.isActive() &&
+              (!rider.hasFinished || cooldownStateRef.current.phase !== 'none');
+            if (canRecordFitNow) {
               fitRecorderRef.current.syncSensors(bleStateRef.current);
               const hasConnectedHrm =
                 bleStateRef.current.hrStatus === 'connected' ||
                 (bleStateRef.current.heartRateBpm !== null &&
                   bleStateRef.current.heartRateBpm > 0);
               const rawBleWatts = Math.max(0, Math.round(bleStateRef.current.rawPowerWatts));
+              const fitCourseDistMeters =
+                cooldownStateRef.current.phase === 'active'
+                  ? cooldownStateRef.current.mode === 'reverse-course'
+                    ? cooldownFitDistanceBaseRef.current + Math.max(0, rider.distance)
+                    : cooldownFitDistanceBaseRef.current +
+                      Math.max(0, rider.distance - cooldownForwardStartDistMRef.current)
+                  : rider.distance;
               const recorded = fitRecorderRef.current.stepAndMaybeRecord({
                 elapsedSimSeconds: simRef.current.elapsedSeconds,
-                distanceMeters: rider.distance,
+                distanceMeters: fitCourseDistMeters,
                 speedMps: rider.speed,
                 powerWatts: rawBleWatts,
                 cadenceRpm:
@@ -10640,8 +11236,63 @@ export default function App() {
           }
 
           if (newlyFinishedInTick.some((r) => r.isPlayer)) {
-            finishLineLookBackActiveRef.current = true;
-            threeRendererRef.current?.setLookBack(true);
+            if (cooldownStateRef.current.phase === 'active') {
+              // Endless cooldown turnaround loop so long spin-downs never hit a dead end
+              const pRider = riders.find((r) => r.isPlayer);
+              if (pRider) {
+                cooldownFitDistanceBaseRef.current += Math.max(
+                  0,
+                  cooldownStateRef.current.mode === 'reverse-course'
+                    ? pRider.distance
+                    : pRider.distance - cooldownForwardStartDistMRef.current
+                );
+                cooldownForwardStartDistMRef.current = 0;
+                const turnedRoute = buildReversedCourseRoute(liveRoute, routeFinishMeters);
+                setActiveRoute(turnedRoute);
+                setActiveRouteState(turnedRoute);
+                threeRendererRef.current?.setCourse(turnedRoute, turnedRoute.theme);
+                pRider.distance = 0;
+                pRider.hasFinished = false;
+                pRider.finishTime = undefined;
+                simRef.current.finishers = [];
+                cooldownStateRef.current = {
+                  ...cooldownStateRef.current,
+                  mode: 'reverse-course',
+                  turnaroundCount: cooldownStateRef.current.turnaroundCount + 1,
+                };
+                setCooldownState({ ...cooldownStateRef.current });
+                showHudActionToast('Turnaround · Continuing Cooldown', 2200);
+              }
+            } else {
+              finishLineLookBackActiveRef.current = true;
+              threeRendererRef.current?.setLookBack(true);
+
+              if (!cooldownPromptShownRef.current && cooldownStateRef.current.phase === 'none') {
+                const pFinRider = newlyFinishedInTick.find((r) => r.isPlayer);
+                const pFinRecord = simRef.current.finishers.find((f) => f.isPlayer);
+                const isTrainingFinish =
+                  isGroupRideNow || activeCareerSessionRef.current?.kind === 'training';
+                openCooldownPrompt({
+                  origin: isTrainingFinish ? 'training' : 'race',
+                  routeName: liveRoute.name,
+                  stageDistanceKm: liveRoute.totalDistanceKm,
+                  finishRank: isTrainingFinish
+                    ? undefined
+                    : pFinRecord?.rank ?? pFinRider?.finishRank ?? 1,
+                  totalRiders: isTrainingFinish ? undefined : riders.length,
+                  finishTimeSec: pFinRider?.finishTime ?? simRef.current.elapsedSeconds,
+                  deltaText: isTrainingFinish
+                    ? undefined
+                    : pFinRecord?.deltaText ?? pFinRider?.finishDeltaText,
+                  workoutTitle:
+                    activeCareerSessionRef.current?.kind === 'training'
+                      ? activeCareerSessionRef.current.structuredWorkout?.name
+                      : undefined,
+                  remainingCourseMeters: 0,
+                  isGroupRide: isGroupRideNow,
+                });
+              }
+            }
           }
 
           if (!isGroupRideNow && newlyFinishedInTick.length > 0) {
@@ -10701,8 +11352,12 @@ export default function App() {
             }
           }
 
-          // When all riders finish, announce completion and open summary / podium modal
-          if (simRef.current.finishers.length >= riders.length && !simRef.current.allFinishedAnnounced) {
+          // When all riders finish, announce completion and open summary / podium modal (unless cooldown flow is active)
+          if (
+            simRef.current.finishers.length >= riders.length &&
+            !simRef.current.allFinishedAnnounced &&
+            cooldownStateRef.current.phase === 'none'
+          ) {
             simRef.current.allFinishedAnnounced = true;
             if (postFinishAutoFastForwardActiveRef.current) {
               postFinishAutoFastForwardActiveRef.current = false;
@@ -10867,6 +11522,16 @@ export default function App() {
           isPaused: gameState !== 'playing',
           paceCar: simRef.current.paceCar,
           isNeutralized: simRef.current.paceCar.active,
+          teamBusCooldown:
+            cooldownStateRef.current.phase === 'active' &&
+            cooldownStateRef.current.mode === 'team-bus-erg'
+              ? {
+                  active: true,
+                  cameraPreset: cooldownStateRef.current.cameraPreset,
+                  playerCadenceRpm: activeRider.cadence,
+                  playerPowerWatts: activeRider.realTrainerWatts ?? activeRider.power,
+                }
+              : null,
         });
       }
 
@@ -10902,6 +11567,16 @@ export default function App() {
             isPaused: true,
             paceCar: simRef.current.paceCar,
             isNeutralized: simRef.current.paceCar.active,
+            teamBusCooldown:
+              cooldownStateRef.current.phase === 'active' &&
+              cooldownStateRef.current.mode === 'team-bus-erg'
+                ? {
+                    active: true,
+                    cameraPreset: cooldownStateRef.current.cameraPreset,
+                    playerCadenceRpm: activeRider.cadence,
+                    playerPowerWatts: activeRider.realTrainerWatts ?? activeRider.power,
+                  }
+                : null,
           });
         }
       }
@@ -11968,7 +12643,7 @@ export default function App() {
                       })()}
                     </div>
 
-                    {isPlayerHudBraking && (
+                    {isPlayerHudBraking && cooldownState.phase !== 'active' && (
                       <div
                         data-testid="hud-braking-indicator"
                         role="status"
@@ -11979,6 +12654,14 @@ export default function App() {
                       >
                         BRAKING
                       </div>
+                    )}
+
+                    {cooldownState.phase === 'active' && cooldownState.mode && (
+                      <CooldownTopEndRideBar
+                        mode={cooldownState.mode}
+                        elapsedSec={cooldownState.elapsedSec}
+                        onEndRide={handleEndCooldownRide}
+                      />
                     )}
 
                     {isGroupRideHud &&
@@ -12289,6 +12972,7 @@ export default function App() {
                         </div>
                       )}
                       {isCareerTrainingActive &&
+                        cooldownState.phase !== 'active' &&
                         activeCareerSession &&
                         careerTrainingHudSnapshot && (() => {
                           const liveTargetBand = resolveDynamicTrainingTarget({
@@ -12341,6 +13025,7 @@ export default function App() {
                     </div>
 
                     {/* Bottom-Right Active Controls Stack: PACELINE ROTATION directly above ORDERS */}
+                    {cooldownState.phase !== 'active' && (
                     <div className="mt-auto min-h-0 flex-1 flex flex-col justify-end items-end gap-2 w-full overflow-y-auto cp-scrollbar">
                       {!isCareerAdaptiveTrainingHud && (
                         <TargetWattageMeterHud
@@ -12400,7 +13085,9 @@ export default function App() {
                         simTargetWatts={simTargetWatts}
                         onSetSimPowerMode={handleSetSimPowerMode}
                         onSetSimTargetWatts={handleSetSimTargetWatts}
-                        onTakeGel={handlePlayerTakeGel}
+                        onTakeGel={
+                          bleState.trainerStatus === 'connected' ? undefined : handlePlayerTakeGel
+                        }
                         breakawayCoopSession={breakawayCoopSession}
                         onSelectBreakawayCoopChoice={handleSelectBreakawayCoopChoice}
                         pacelineDebugEnabled={pacelineDebugEnabled}
@@ -12409,6 +13096,7 @@ export default function App() {
                         isCareerCompanionEscortHud={isCareerCompanionEscortHud}
                       />
                     </div>
+                    )}
                   </div>
                 </>
               );
@@ -12455,44 +13143,64 @@ export default function App() {
               </div>
             )}
 
-            {/* Floating Translucent Bottom Course Elevation Profile (Vertically Resizable) */}
-            <div
-              data-testid="elevation-profile-viewport"
-              className="pointer-events-auto absolute bottom-2 left-3 right-3 z-20"
-              style={{
-                height: `${
-                  smallScreenHud
-                    ? Math.min(profileHeightPx, SMALL_SCREEN_PROFILE_HEIGHT_PX)
-                    : profileHeightPx
-                }px`,
-              }}
-            >
+            {/* Floating Translucent Bottom Course Elevation Profile (hidden during stationary Team Bus ERG) */}
+            {cooldownState.mode !== 'team-bus-erg' && (
               <div
-                data-testid="elevation-profile-resize-handle"
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label="Resize elevation profile height"
-                title="Drag up/down to resize elevation profile · Double-click to reset (124px)"
-                onPointerDown={handleProfileResizePointerDown}
-                onDoubleClick={handleProfileResizeDoubleClick}
-                className="group absolute -top-[5px] left-0 right-0 h-[10px] z-30 flex items-center justify-center cursor-ns-resize touch-none select-none"
+                data-testid="elevation-profile-viewport"
+                className="pointer-events-auto absolute bottom-2 left-3 right-3 z-20"
+                style={{
+                  height: `${
+                    smallScreenHud
+                      ? Math.min(profileHeightPx, SMALL_SCREEN_PROFILE_HEIGHT_PX)
+                      : profileHeightPx
+                  }px`,
+                }}
               >
-                <span
-                  className={`w-12 h-[3px] rounded-full transition-colors duration-150 ${
-                    isDraggingProfileHeight
-                      ? 'bg-[#00E5FF] shadow-[0_0_8px_rgba(0,229,255,0.75)]'
-                      : 'bg-white/30 group-hover:bg-white/75'
-                  }`}
+                <div
+                  data-testid="elevation-profile-resize-handle"
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label="Resize elevation profile height"
+                  title="Drag up/down to resize elevation profile · Double-click to reset (124px)"
+                  onPointerDown={handleProfileResizePointerDown}
+                  onDoubleClick={handleProfileResizeDoubleClick}
+                  className="group absolute -top-[5px] left-0 right-0 h-[10px] z-30 flex items-center justify-center cursor-ns-resize touch-none select-none"
+                >
+                  <span
+                    className={`w-12 h-[3px] rounded-full transition-colors duration-150 ${
+                      isDraggingProfileHeight
+                        ? 'bg-[#00E5FF] shadow-[0_0_8px_rgba(0,229,255,0.75)]'
+                        : 'bg-white/30 group-hover:bg-white/75'
+                    }`}
+                  />
+                </div>
+                <InteractiveElevationMap
+                  route={activeRoute}
+                  playerRider={playerState}
+                  allRiders={allRidersState}
+                  groups={groupsState}
+                  activeSector={activeSector}
                 />
               </div>
-              <InteractiveElevationMap
-                route={activeRoute}
-                playerRider={playerState}
-                allRiders={allRidersState}
-                groups={groupsState}
-                activeSector={activeSector}
+            )}
+
+            {cooldownState.phase === 'active' && (
+              <CooldownBottomDock
+                cooldown={cooldownState}
+                trainingControlMode={trainingControlMode}
+                activeTargetWatts={
+                  cooldownState.mode === 'team-bus-erg'
+                    ? cooldownState.ergTargetWatts
+                    : trainingControlMode === 'bot_erg' && careerBotErgHudSnapshot
+                    ? careerBotErgHudSnapshot.targetWatts
+                    : manualErgWatts
+                }
+                onAdjustErgWatts={handleAdjustCooldownErgWatts}
+                onSetErgPctCp={handleSetCooldownErgPctCp}
+                onCycleTeamBusCamera={handleCycleTeamBusCamera}
+                onSelectTrainingControlMode={handleSelectCooldownTrainingMode}
               />
-            </div>
+            )}
           </div>
         )}
 
@@ -13986,9 +14694,26 @@ export default function App() {
         onApplyAndRace={handleApplyRoute}
       />
 
+      {/* Post-Race / Post-Training Immediate Cooldown Choice Modal */}
+      {gameState === 'playing' &&
+        cooldownState.phase === 'prompt' &&
+        !briefingContext &&
+        !hasSecondaryRaceModalOpen && (
+          <PostFinishCooldownModal
+            cooldown={cooldownState}
+            defaultTeamBusErgWatts={cooldownState.ergTargetWatts}
+            onStartTeamBusErg={handleStartTeamBusErgCooldown}
+            onStartReverseCourse={handleStartReverseCourseCooldown}
+            onStartContinueForward={handleStartContinueForwardCooldown}
+            onFinishNow={handleFinishImmediatelyFromCooldownPrompt}
+          />
+        )}
+
       {/* Pause Screen Overlay */}
       {gameState === 'paused' && !briefingContext && !hasSecondaryRaceModalOpen && (
         <PauseModal
+          isCooldownActive={cooldownState.phase === 'active'}
+          onEndCooldownRide={handleEndCooldownRide}
           onResume={pauseGame}
           onRestart={() => {
             if (activeTourSave) {
@@ -14086,6 +14811,7 @@ export default function App() {
             void handleConnectStrava();
           }}
           onReturnToTitle={() => {
+            resetCooldownSession();
             flushFitBackupToStorage();
             exitCareerContext({ keepActiveSlot: false });
             activeTourSaveRef.current = null;

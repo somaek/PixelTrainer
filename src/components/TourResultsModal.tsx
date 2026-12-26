@@ -142,7 +142,10 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
     <div className="fixed inset-0 z-50 bg-[#070B14]/90 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4 overflow-y-auto">
       <div className="pixel-box-navy max-w-4xl w-full overflow-hidden my-auto max-h-[94vh] flex flex-col text-slate-100">
         <div className="racing-stripe-bar flex-shrink-0" />
-        <div className="p-4 sm:p-6 flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div
+          data-testid="tour-results-scroll-body"
+          className="p-4 sm:p-6 pb-3 flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain"
+        >
           {/* Top Ribbon */}
           <div className="text-center mb-3 flex-shrink-0">
             <div className="inline-block bg-[#FFD700] border-2 border-[#FF8C00] px-3 py-0.5 font-pixel text-xs text-[#121824] font-bold mb-1 shadow-xs">
@@ -314,7 +317,7 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
           </div>
 
           {/* Scrollable Classification Table */}
-          <div className="flex-1 min-h-[180px] max-h-[300px] overflow-y-auto border-2 border-[#2C3B59] bg-[#121824] font-mono text-[13px] mb-3">
+          <div className="flex-shrink-0 min-h-[210px] max-h-[340px] overflow-y-auto border-2 border-[#2C3B59] bg-[#121824] font-mono text-[13px] mb-3">
             {activeTab === 'stage' && (
               <table className="w-full border-collapse">
                 <thead className="sticky top-0 bg-[#0B0F1A] text-[#FFD700] border-b-2 border-[#2C3B59] font-pixel text-[11px] text-left">
@@ -636,8 +639,10 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
             </div>
           )}
 
-          {/* Footer Actions */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t-2 border-[#2C3B59] flex-shrink-0">
+        </div>
+
+          {/* Pinned Footer Actions */}
+          <div className="px-4 sm:px-6 py-3 bg-[#0E1525] flex flex-wrap items-center justify-between gap-2 border-t-2 border-[#2C3B59] flex-shrink-0">
             <div className="text-[13px] font-mono text-emerald-400 font-semibold flex flex-wrap items-center gap-2">
               {((isStravaError && activeFitBackup?.stravaLastError) || stravaError) ? (
                 <span className="inline-flex items-center gap-1 text-rose-300">
@@ -919,7 +924,6 @@ export const TourResultsModal: React.FC<TourResultsModalProps> = ({
               )}
             </div>
           </div>
-        </div>
       </div>
     </div>
   );

@@ -627,9 +627,11 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
         )
       )
     : 0;
+  const showGelHud = !isBleTrainerConnected;
+  const showGelAbsorptionHud = showGelHud && isAbsorbingGel;
   const isAboveCpNow = liveWatts > proCp;
-  const canTakeGelNow = !player.hasFinished && gelsRemaining > 0 && !isAbsorbingGel;
-  const showFuelingRowOnly = !showAiSimCockpit && Boolean(onTakeGel);
+  const canTakeGelNow = showGelHud && !player.hasFinished && gelsRemaining > 0 && !isAbsorbingGel;
+  const showFuelingRowOnly = !showAiSimCockpit;
 
   const wkgText = (liveWatts / Math.max(40, player.weightKg || 70)).toFixed(1);
 
@@ -1534,7 +1536,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     >
                       <span className="text-slate-400 font-bold flex items-center gap-1 min-w-0">
                         <span>GLY</span>
-                        {isAbsorbingGel && (
+                        {showGelAbsorptionHud && (
                           <span
                             data-testid="sim-gel-absorption-rate"
                             title={
@@ -1579,7 +1581,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         }`}
                         style={{ width: `${glycogenPct}%` }}
                       />
-                      {isAbsorbingGel && glycogenPct < 100 && (
+                      {showGelAbsorptionHud && glycogenPct < 100 && (
                         <div
                           data-testid="sim-gel-queued-bar"
                           className={`h-full transition-[width] duration-150 ${
@@ -1594,7 +1596,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         />
                       )}
                     </div>
-                    {isAbsorbingGel && (
+                    {showGelAbsorptionHud && (
                       <div
                         data-testid="sim-gel-absorption-progress"
                         className="h-[2px] bg-slate-900 overflow-hidden mt-[1px]"
@@ -1611,8 +1613,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   </div>
                 </div>
 
-                {/* Compact Gel Button */}
-                {onTakeGel && (
+                {/* Compact Gel Button (hidden when smart trainer is connected) */}
+                {showGelHud && onTakeGel && (
                   <button
                     type="button"
                     data-testid="sim-take-gel-btn"

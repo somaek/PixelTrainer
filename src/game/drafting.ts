@@ -6474,6 +6474,7 @@ export function updateGroupPacelines(
     const groupRideLowWPrimeRotate = Boolean(
       isGroupRide &&
         activePullerNow &&
+        !activePullerNow.isTrainerControlled &&
         activePullerNow.wPrimeMax > 0 &&
         activePullerNow.wPrimeBal / activePullerNow.wPrimeMax < 0.08 &&
         sortedInLine.length >= 2

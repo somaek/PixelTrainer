@@ -80,6 +80,8 @@ import {
 import { RoadsideClutter3D } from './roadsideClutter3d.ts';
 import { PaceCarRenderer3D } from './paceCar3d.ts';
 import { DustPlumeSystem3D } from './dustPlumeSystem3d.ts';
+import { TeamBusCooldown3D } from './teamBusCooldown3d.ts';
+import type { TeamBusCameraPreset } from '../cooldownMode.ts';
 import {
   computePresetPixelRatio,
   getGraphicsPresetConfig,
@@ -159,6 +161,12 @@ export interface Render3DFrameState {
   isPaused?: boolean;
   isNeutralized?: boolean;
   paceCar?: NeutralPaceCarState | null;
+  teamBusCooldown?: {
+    active: boolean;
+    cameraPreset: TeamBusCameraPreset;
+    playerCadenceRpm: number;
+    playerPowerWatts: number;
+  } | null;
 }
 
 export interface Scene3DProfilerSnapshot {
@@ -351,6 +359,8 @@ export class ThreeSceneRenderer {
   private pelotonRenderer: PelotonRenderer3D;
   private paceCarRenderer: PaceCarRenderer3D;
   private dustPlumeSystem: DustPlumeSystem3D;
+  private teamBusCooldown: TeamBusCooldown3D;
+  private teamBusCooldownActive = false;
   private terrain: Terrain3D | null = null;
   private terrainReady = false;
   private terrainBuildToken = 0;
@@ -523,6 +533,10 @@ export class ThreeSceneRenderer {
     // Pooled instanced peloton dust clouds for dirt/gravel sectors
     this.dustPlumeSystem = new DustPlumeSystem3D();
     this.scene.add(this.dustPlumeSystem.root);
+
+    // Post-race 3D Team Bus ERG cooldown diorama
+    this.teamBusCooldown = new TeamBusCooldown3D();
+    this.scene.add(this.teamBusCooldown.root);
 
     this.draftConeTexture = createDraftConeTexture();
     this.draftConeGeometry = createDraftConeGeometry();
@@ -1353,6 +1367,9 @@ export class ThreeSceneRenderer {
     this.scene.remove(this.dustPlumeSystem.root);
     this.dustPlumeSystem.dispose();
 
+    this.scene.remove(this.teamBusCooldown.root);
+    this.teamBusCooldown.dispose();
+
     this.detachContextListeners();
     if (this.renderer) {
       this.renderer.dispose();
@@ -1383,8 +1400,95 @@ export class ThreeSceneRenderer {
     this.timeSinceSimUpdateSec = 0;
   }
 
+  public enterTeamBusCooldown(playerRider: RiderState, teammates: RiderState[]): void {
+    if (this.disposed) return;
+    const maxAniso = this.renderer?.capabilities.getMaxAnisotropy() ?? 4;
+    this.teamBusCooldown.buildForTeam({
+      playerRider,
+      teammates,
+      maxAnisotropy: maxAniso,
+    });
+    this.teamBusCooldownActive = true;
+    this.teamBusCooldown.root.visible = true;
+    this.setCourseSceneVisibility(false);
+    this.camera.near = 0.2;
+    this.camera.updateProjectionMatrix();
+    this.overlayHud.clear();
+  }
+
+  public exitTeamBusCooldown(): void {
+    if (!this.teamBusCooldownActive) return;
+    this.teamBusCooldownActive = false;
+    this.teamBusCooldown.root.visible = false;
+    this.teamBusCooldown.clearDiorama();
+    this.setCourseSceneVisibility(true);
+    this.camera.near = 0.9;
+    this.camera.updateProjectionMatrix();
+    this.cameraRig.reset();
+  }
+
+  public isTeamBusCooldownActive(): boolean {
+    return this.teamBusCooldownActive;
+  }
+
+  private setCourseSceneVisibility(visible: boolean): void {
+    this.pelotonRenderer.root.visible = visible;
+    this.paceCarRenderer.root.visible = visible;
+    this.dustPlumeSystem.root.visible = visible;
+    if (!visible) {
+      this.draftConeMesh.visible = false;
+    }
+    if (this.courseMeshes) {
+      this.courseMeshes.root.visible = visible;
+      this.courseMeshes.groundMesh.visible = visible;
+    }
+    if (this.terrain) {
+      this.terrain.root.visible = visible && this.terrainReady;
+    }
+    if (this.scenery) {
+      this.scenery.root.visible = visible;
+    }
+    if (this.roadsideClutter) {
+      this.roadsideClutter.root.visible = visible;
+    }
+  }
+
   private renderFrameInternal(frameState: Render3DFrameState, dt: number): void {
-    if (!this.renderer || !this.courseSpline || !this.courseMeshes) return;
+    if (!this.renderer) return;
+
+    if (this.teamBusCooldownActive) {
+      const isPaused = Boolean(frameState.isPaused) || dt <= 0;
+      const tb = frameState.teamBusCooldown;
+      const safeAtmoDt = isPaused ? 0.001 : Math.max(0.001, dt);
+      this.teamBusCooldown.update(this.camera, {
+        dt,
+        isPaused,
+        cameraPreset: tb?.cameraPreset ?? 'bus-awning',
+        playerCadenceRpm: tb?.playerCadenceRpm ?? 0,
+        playerPowerWatts: tb?.playerPowerWatts ?? 0,
+      });
+      this.sunLight.position.set(14, 22, 16);
+      this.sunLight.target.position.set(0, 1, 0);
+      this.sunLight.target.updateMatrixWorld();
+      const shadowCam = this.sunLight.shadow.camera;
+      if (shadowCam.right !== 16) {
+        shadowCam.left = -16;
+        shadowCam.right = 16;
+        shadowCam.top = 16;
+        shadowCam.bottom = -16;
+        shadowCam.near = 4;
+        shadowCam.far = 64;
+        shadowCam.updateProjectionMatrix();
+        this.lastShadowHalfExtent = -1;
+      }
+      this.skySystem.update(this.camera.position, safeAtmoDt);
+      this.applyResolvedAtmosphere();
+      this.renderer.render(this.scene, this.camera);
+      this.overlayHud.clear();
+      return;
+    }
+
+    if (!this.courseSpline || !this.courseMeshes) return;
 
     const riders = frameState.riders;
     const selectedId = frameState.selectedRiderId;

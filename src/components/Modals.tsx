@@ -86,6 +86,8 @@ interface PauseModalProps {
   onConnectStrava?: () => void;
   graphicsPreset?: GraphicsPresetTier;
   onChangeGraphicsPreset?: (next: GraphicsPresetTier) => void;
+  isCooldownActive?: boolean;
+  onEndCooldownRide?: () => void;
 }
 
 const DIFFICULTY_OPTIONS: Array<{
@@ -143,6 +145,8 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onConnectStrava,
   graphicsPreset = 'high',
   onChangeGraphicsPreset,
+  isCooldownActive = false,
+  onEndCooldownRide,
 }) => {
   const [downloadedFilename, setDownloadedFilename] = React.useState<string | null>(null);
   const hasFitData = (fitSummary?.sampleCount ?? 0) > 0;
@@ -196,8 +200,26 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             }}
             className="pixel-btn w-full bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-pixel text-[14px] font-bold py-2.5 cursor-pointer"
           >
-            {isGroupRide ? '▶ RESUME RIDE [P]' : '▶ RESUME RACE [P]'}
+            {isCooldownActive
+              ? '▶ RESUME COOLDOWN [P]'
+              : isGroupRide
+              ? '▶ RESUME RIDE [P]'
+              : '▶ RESUME RACE [P]'}
           </button>
+
+          {isCooldownActive && onEndCooldownRide && (
+            <button
+              type="button"
+              data-testid="pause-end-cooldown-btn"
+              onClick={() => {
+                soundManager.playClick();
+                onEndCooldownRide();
+              }}
+              className="pixel-btn w-full bg-rose-600 hover:bg-rose-500 text-white border-rose-300/70 font-pixel text-[13px] font-bold py-2 cursor-pointer"
+            >
+              ■ END COOLDOWN &amp; VIEW RESULTS
+            </button>
+          )}
 
           {/* Secondary Modals Grid (Routes, Trainer & Sim, Riders, Standings) */}
           <div className="grid grid-cols-2 gap-2 font-pixel text-[11.5px]">
@@ -865,7 +887,10 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
         className="pixel-box-navy max-w-xl w-full overflow-hidden text-center my-auto max-h-[92vh] flex flex-col text-slate-100"
       >
         <div className="racing-stripe-bar flex-shrink-0" />
-        <div className="p-5 flex-1 min-h-0 flex flex-col overflow-hidden">
+        <div
+          data-testid="victory-modal-scroll-body"
+          className="p-5 pb-3 flex-1 min-h-0 overflow-y-auto overscroll-contain flex flex-col"
+        >
           {/* Ribbon */}
           <div
             className={`inline-block border-2 px-3 py-1 font-pixel text-[13px] mb-1 mx-auto shadow-xs font-bold ${
@@ -1117,7 +1142,7 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               </div>
             </div>
           ) : (
-            <div className="text-left flex-1 min-h-[160px] max-h-[300px] flex flex-col border-2 border-[#2C3B59] bg-[#121824] mb-3 overflow-hidden">
+            <div className="text-left flex-shrink-0 min-h-[200px] max-h-[340px] flex flex-col border-2 border-[#2C3B59] bg-[#121824] mb-3 overflow-hidden">
               <div className="bg-[#0B0F1A] text-[#FFD700] border-b border-[#2C3B59] font-pixel text-[11px] px-2.5 py-1 flex items-center justify-between flex-shrink-0">
                 <span>STAGE CLASSIFICATION · UCI TIME GAPS (&lt;3s)</span>
                 <span className="text-[#00E5FF] font-mono text-[10px]">{finishers ? `${finishers.length}/${allRiders.length} FINISHED` : `${allRiders.length} RIDERS`}</span>
@@ -1319,8 +1344,10 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
             </div>
           )}
 
-          {/* Modal Action Buttons */}
-          <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+        </div>
+
+          {/* Pinned Modal Action Footer */}
+          <div className="px-5 py-3 bg-[#0E1525] border-t border-[#2C3B59] flex flex-wrap items-center gap-2 flex-shrink-0">
             {onReturnToTitle && (
               <button
                 type="button"
@@ -1485,7 +1512,6 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
               </button>
             )}
           </div>
-        </div>
       </div>
     </div>
   );
