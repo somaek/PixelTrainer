@@ -6,7 +6,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ATTACK_CLEARANCE_CP_RATIO,
+  ATTACK_MIN_PUNCH_CP_RATIO,
+  ATTACK_PUNCH_GAP_CLEAR_M,
+  ATTACK_PUNCH_MAX_SPRINT_RATIO,
+  ATTACK_PUNCH_MIN_WPRIME_RATIO,
   applyAiDecisionEmoji,
+  computeActiveAttackDecision,
+  computeAttackLaunchWatts,
   evaluateGroupAttackPasses,
   getGroupHarmonyAttackFactor,
   getRaceProgressAttackMultiplier,
@@ -17,8 +24,13 @@ import {
   updateAiRiderDecisions,
 } from './ai.ts';
 import {
+  FOLLOW_ATTACK_PUNCH_MAX_GAP_M,
+  FOLLOW_ATTACK_PUNCH_MAX_SPRINT_RATIO,
+  FOLLOW_ATTACK_PUNCH_MIN_WPRIME_RATIO,
+  FOLLOW_ATTACK_STANDARD_CP_CAP,
   applyPacelineCollisionAutoBrake,
   calculateTacticalWattage,
+  computeFollowAttackMaxWatts,
   partitionPelotonGroups,
   updateAllRidersDraft,
   updateGroupPacelines,
@@ -844,4 +856,156 @@ test('Steady-state AI roles (bonked, attacking, chasing, rouleur pull) do not re
   }
 });
 
+test('3-phase pro AI attack pacing punches at 85% max sprint before settling to 128% CP clearance', () => {
+  const puncheur = { criticalPower: 400, maxSprintPower: 1150, currentGradient: 0 };
+  const expectedPunch = Math.round(puncheur.maxSprintPower * ATTACK_PUNCH_MAX_SPRINT_RATIO); // 978W
+  const expectedClearance = Math.round(puncheur.criticalPower * ATTACK_CLEARANCE_CP_RATIO); // 512W
+
+  // Launch power uses 85% of max sprint
+  assert.equal(computeAttackLaunchWatts(puncheur), expectedPunch);
+
+  // Phase 1a: immediate punch (< 4m clear) stands out of the saddle at 85% max sprint
+  const punchLaunch = computeActiveAttackDecision({
+    rider: puncheur,
+    clearGapM: 2.0,
+    wPrimeRatio: 0.9,
+  });
+  assert.equal(punchLaunch.phase, 'punch');
+  assert.equal(punchLaunch.targetPower, expectedPunch);
+  assert.equal(punchLaunch.posture, 'standing');
+
+  // Phase 1b: 4m-7.9m clear on flat shifts into the drops while keeping punch watts
+  const punchFlatDrops = computeActiveAttackDecision({
+    rider: puncheur,
+    clearGapM: 5.5,
+    wPrimeRatio: 0.75,
+  });
+  assert.equal(punchFlatDrops.phase, 'punch');
+  assert.equal(punchFlatDrops.targetPower, expectedPunch);
+  assert.equal(punchFlatDrops.posture, 'drops');
+
+  // Phase 1c: 4m-7.9m clear on steep gradient (> 3%) stays standing
+  const punchClimb = computeActiveAttackDecision({
+    rider: { ...puncheur, currentGradient: 0.05 },
+    clearGapM: 5.5,
+    wPrimeRatio: 0.75,
+  });
+  assert.equal(punchClimb.phase, 'punch');
+  assert.equal(punchClimb.targetPower, expectedPunch);
+  assert.equal(punchClimb.posture, 'standing');
+
+  // Phase 2: once clear (>= 8m), eases to 128% CP clearance in the drops
+  const clearance = computeActiveAttackDecision({
+    rider: puncheur,
+    clearGapM: ATTACK_PUNCH_GAP_CLEAR_M,
+    wPrimeRatio: 0.7,
+  });
+  assert.equal(clearance.phase, 'clearance');
+  assert.equal(clearance.targetPower, expectedClearance);
+  assert.equal(clearance.posture, 'drops');
+
+  // Low W' safeguard (< 35%) eases to clearance wattage even when gap < 8m
+  const lowWPrime = computeActiveAttackDecision({
+    rider: puncheur,
+    clearGapM: 2.0,
+    wPrimeRatio: ATTACK_PUNCH_MIN_WPRIME_RATIO - 0.01,
+  });
+  assert.equal(lowWPrime.phase, 'clearance');
+  assert.equal(lowWPrime.targetPower, expectedClearance);
+  assert.equal(lowWPrime.posture, 'drops');
+
+  // Low-sprint diesel floors at 155% CP (still capped at maxSprintPower)
+  const diesel = { criticalPower: 400, maxSprintPower: 680, currentGradient: 0 };
+  assert.equal(
+    computeAttackLaunchWatts(diesel),
+    Math.round(Math.min(diesel.maxSprintPower, diesel.criticalPower * ATTACK_MIN_PUNCH_CP_RATIO))
+  );
+  const cappedDiesel = { criticalPower: 400, maxSprintPower: 590, currentGradient: 0 };
+  assert.equal(computeAttackLaunchWatts(cappedDiesel), 590);
+});
+
+test('Direct follow-attack matches an active punch up to 85% max sprint, then caps at 150% CP', () => {
+  const follower = { criticalPower: 400, maxSprintPower: 1150, wPrimeBal: 18000, wPrimeMax: 20000 };
+  const punchAttacker = { criticalPower: 400, power: 978, targetPower: 978 };
+  const clearanceAttacker = { criticalPower: 400, power: 512, targetPower: 512 };
+  const expectedPunchCap = Math.round(follower.maxSprintPower * FOLLOW_ATTACK_PUNCH_MAX_SPRINT_RATIO); // 978W
+  const expectedStandardCap = Math.round(follower.criticalPower * FOLLOW_ATTACK_STANDARD_CP_CAP); // 600W
+
+  // Active punch within 30m and fresh W' unlocks 85% max sprint
+  const active = computeFollowAttackMaxWatts({
+    follower,
+    attacker: punchAttacker,
+    gapMeters: 10,
+  });
+  assert.equal(active.isPunchMatch, true);
+  assert.equal(active.maxFollowWatts, expectedPunchCap);
+
+  // Clearance pace (128% CP) stays at standard 150% CP cap
+  const duringClearance = computeFollowAttackMaxWatts({
+    follower,
+    attacker: clearanceAttacker,
+    gapMeters: 10,
+  });
+  assert.equal(duringClearance.isPunchMatch, false);
+  assert.equal(duringClearance.maxFollowWatts, expectedStandardCap);
+
+  // Gap beyond 30m stays at standard 150% CP cap
+  const tooFar = computeFollowAttackMaxWatts({
+    follower,
+    attacker: punchAttacker,
+    gapMeters: FOLLOW_ATTACK_PUNCH_MAX_GAP_M + 1,
+  });
+  assert.equal(tooFar.isPunchMatch, false);
+  assert.equal(tooFar.maxFollowWatts, expectedStandardCap);
+
+  // Depleted W' (< 35%) stays at standard 150% CP cap
+  const lowWPrime = computeFollowAttackMaxWatts({
+    follower: { ...follower, wPrimeBal: follower.wPrimeMax * (FOLLOW_ATTACK_PUNCH_MIN_WPRIME_RATIO - 0.01) },
+    attacker: punchAttacker,
+    gapMeters: 10,
+  });
+  assert.equal(lowWPrime.isPunchMatch, false);
+  assert.equal(lowWPrime.maxFollowWatts, expectedStandardCap);
+
+  // End-to-end calculateTacticalWattage: direct follower exceeds 150% CP to match active punch
+  setActiveRoute(CLASSIC_ROUTE);
+  const selection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar');
+  const peloton = createCustomTeamPeloton(selection);
+  resetPelotonAtDistance(peloton, 12000, 12.0);
+  const attacker = peloton[0];
+  const chaser = peloton[1];
+  attacker.criticalPower = 400;
+  attacker.maxSprintPower = 1150;
+  attacker.targetRole = 'attack';
+  attacker.power = 978;
+  attacker.targetPower = 978;
+  attacker.distance = 12010;
+  attacker.speed = 13.5;
+
+  chaser.criticalPower = 400;
+  chaser.maxSprintPower = 1150;
+  chaser.wPrimeMax = 20000;
+  chaser.wPrimeBal = 18000;
+  chaser.targetRole = 'follow-attack';
+  chaser.attackReactionTargetId = attacker.id;
+  chaser.followTargetId = attacker.id;
+  chaser.distance = 12000;
+  chaser.speed = 12.2;
+
+  const groups = partitionPelotonGroups([attacker, chaser], []);
+  const punchEval = calculateTacticalWattage(chaser, 'follow-attack', [attacker, chaser], groups);
+  assert.ok(
+    punchEval.calculatedWatts > expectedStandardCap && punchEval.calculatedWatts <= expectedPunchCap,
+    `Expected direct follow-attack punch watts in (${expectedStandardCap}, ${expectedPunchCap}], got ${punchEval.calculatedWatts}`
+  );
+
+  // Once attacker eases to 128% CP clearance, direct follower caps back at 150% CP
+  attacker.power = 512;
+  attacker.targetPower = 512;
+  const clearanceEval = calculateTacticalWattage(chaser, 'follow-attack', [attacker, chaser], groups);
+  assert.ok(
+    clearanceEval.calculatedWatts <= expectedStandardCap,
+    `Expected follow-attack watts <= ${expectedStandardCap}W during clearance, got ${clearanceEval.calculatedWatts}`
+  );
+});
 

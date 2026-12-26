@@ -50,8 +50,7 @@ const STATUS_ATTACK = 2;
 const STATUS_PULLING = 3;
 const STATUS_ROTATING = 4;
 const STATUS_BONK = 5;
-const STATUS_MOVING_UP = 6;
-const STATUS_CHASE = 7;
+const STATUS_CHASE = 6;
 
 const STATUS_LABELS: readonly string[] = [
   '',
@@ -60,7 +59,6 @@ const STATUS_LABELS: readonly string[] = [
   'PULLING',
   'ROTATING',
   'BONK',
-  'MOVING UP',
   'CHASE',
 ];
 
@@ -71,7 +69,6 @@ const STATUS_BG: readonly string[] = [
   '#ea580c',
   '#7c2d12',
   '#991b1b',
-  '#0284c7',
   '#d97706',
 ];
 
@@ -82,7 +79,6 @@ const STATUS_FG: readonly string[] = [
   '#ffffff',
   '#fef08a',
   '#fecaca',
-  '#ffffff',
   '#ffffff',
 ];
 
@@ -192,14 +188,6 @@ function resolveRiderStatusKind(rider: RiderState, isPlayerOrMate: boolean): num
     !rider.isMovingUp
   ) {
     return STATUS_ATTACK;
-  }
-  if (
-    rider.isMovingUp ||
-    (rider.sprintTrainStatus === 'FORMING_TRAIN' &&
-      typeof rider.sprintTrainTargetZ === 'number' &&
-      rider.sprintTrainTargetZ > rider.distance + 1.2)
-  ) {
-    return STATUS_MOVING_UP;
   }
   if (rider.pacelinePhase === 'pulling') {
     return STATUS_PULLING;
@@ -483,7 +471,7 @@ export class OverlayHud3D {
           (isHighSignal ? 25 : 0);
       } else if (isHighSignal) {
         priority = 500;
-      } else if (statusKind === STATUS_PULLING || statusKind === STATUS_MOVING_UP) {
+      } else if (statusKind === STATUS_PULLING) {
         priority = 300;
       }
 

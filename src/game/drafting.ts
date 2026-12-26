@@ -7570,6 +7570,53 @@ export function calculateClosedLoopChasePullWatts(params: {
   };
 }
 
+export const FOLLOW_ATTACK_PUNCH_MAX_SPRINT_RATIO = 0.85;
+export const FOLLOW_ATTACK_PUNCH_MAX_GAP_M = 30.0;
+export const FOLLOW_ATTACK_PUNCH_MIN_WPRIME_RATIO = 0.35;
+export const FOLLOW_ATTACK_PUNCH_TRIGGER_CP_RATIO = 1.35;
+export const FOLLOW_ATTACK_STANDARD_CP_CAP = 1.50;
+
+/**
+ * Determines the wattage ceiling for a rider directly following an attack move:
+ * - While the attacker is actively punching (> 135% CP), within jumpable range (<= 30m),
+ *   and the follower still has >= 35% W', allow up to 85% of maxSprintPower (floored at 150% CP).
+ * - Otherwise (clearance/breakaway phase, large gap, or low W'), keep the standard 150% CP cap.
+ */
+export function computeFollowAttackMaxWatts(params: {
+  follower: Pick<RiderState, 'criticalPower' | 'maxSprintPower' | 'wPrimeBal' | 'wPrimeMax'>;
+  attacker: Pick<RiderState, 'criticalPower' | 'power' | 'targetPower'>;
+  gapMeters: number;
+}): { maxFollowWatts: number; isPunchMatch: boolean; attackerOutputWatts: number } {
+  const { follower, attacker, gapMeters } = params;
+  const cp = Math.max(0, follower.criticalPower || 300);
+  const maxSprint = Math.max(0, follower.maxSprintPower || cp * FOLLOW_ATTACK_STANDARD_CP_CAP);
+  const standardCap = Math.round(Math.min(maxSprint, cp * FOLLOW_ATTACK_STANDARD_CP_CAP));
+  const wPrimeRatio =
+    follower.wPrimeMax && follower.wPrimeMax > 0
+      ? Math.max(0, follower.wPrimeBal / follower.wPrimeMax)
+      : 1.0;
+  const attackerCp = Math.max(1, attacker.criticalPower || 300);
+  const attackerOutputWatts = Math.max(attacker.power || 0, attacker.targetPower || 0);
+  const isPunchMatch =
+    gapMeters <= FOLLOW_ATTACK_PUNCH_MAX_GAP_M &&
+    wPrimeRatio >= FOLLOW_ATTACK_PUNCH_MIN_WPRIME_RATIO &&
+    attackerOutputWatts > attackerCp * FOLLOW_ATTACK_PUNCH_TRIGGER_CP_RATIO;
+
+  if (!isPunchMatch) {
+    return { maxFollowWatts: standardCap, isPunchMatch: false, attackerOutputWatts };
+  }
+
+  const punchTarget = Math.max(
+    cp * FOLLOW_ATTACK_STANDARD_CP_CAP,
+    maxSprint * FOLLOW_ATTACK_PUNCH_MAX_SPRINT_RATIO
+  );
+  return {
+    maxFollowWatts: Math.round(Math.min(maxSprint, punchTarget)),
+    isPunchMatch: true,
+    attackerOutputWatts,
+  };
+}
+
 /**
  * Calculates the exact dynamic wattage needed to execute a Tactical Role (Sit in, Rotate & Pull, Chase, Attack)
  * using group-speed awareness in packs, explicit Follow Wheel lock when targeted, and kinetic-damped chases.
@@ -9012,10 +9059,13 @@ export function calculateTacticalWattage(
         };
       }
 
-      // Dynamic variable high wattage scaled by gap & attacker pace, tapering smoothly just before arrival
-      const maxFollowWatts = Math.round(
-        Math.min(rider.maxSprintPower || rider.criticalPower * 1.50, rider.criticalPower * 1.50)
-      );
+      // Dynamic variable high wattage scaled by gap & attacker pace, tapering smoothly just before arrival.
+      // Direct wheel-followers may match an active explosive punch up to 85% max sprint while close and fresh.
+      const { maxFollowWatts, isPunchMatch, attackerOutputWatts } = computeFollowAttackMaxWatts({
+        follower: rider,
+        attacker: targetAttacker,
+        gapMeters: gap,
+      });
       const approachZone = Math.max(8.0, closingExcess > 0 ? closingExcess * 6.5 + 3.5 : 6.0);
       const gapUrgency = Math.max(0, Math.min(1, (gap - 3.6) / 26.0));
       const desiredClosingSpeed =
@@ -9032,7 +9082,7 @@ export function calculateTacticalWattage(
         gradient: rider.currentGradient || 0,
         cdaBase: rider.cdaBase || 0.31,
         draftReduction: rider.draftBenefit || 0,
-        posture: 'drops',
+        posture: isPunchMatch ? 'standing' : 'drops',
         criticalPower: rider.criticalPower || 300,
         wPrimeBal: rider.wPrimeBal ?? 15000,
         isBonked: !!rider.isBonked,
@@ -9041,6 +9091,15 @@ export function calculateTacticalWattage(
 
       const surgeMult = (isTargetSprintingHard ? 1.22 : 1.14) + gapUrgency * 0.28;
       let variableWatts = Math.max(physicsMatch.targetWatts, Math.round(rider.criticalPower * surgeMult));
+      if (isPunchMatch) {
+        const matchFloor = Math.round(
+          Math.min(
+            maxFollowWatts,
+            Math.max(rider.criticalPower * FOLLOW_ATTACK_STANDARD_CP_CAP, attackerOutputWatts * 0.92)
+          )
+        );
+        variableWatts = Math.max(variableWatts, matchFloor);
+      }
 
       if (gap <= approachZone && closingExcess > 0.35) {
         if (closingExcess > 0.85 && gap <= 8.5) {

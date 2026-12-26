@@ -48,6 +48,57 @@ import {
 } from './drafting.ts';
 
 export { isTopTenRatedInField };
+
+export const ATTACK_PUNCH_MAX_SPRINT_RATIO = 0.85;
+export const ATTACK_PUNCH_GAP_CLEAR_M = 8.0;
+export const ATTACK_CLEARANCE_CP_RATIO = 1.28;
+export const ATTACK_MIN_PUNCH_CP_RATIO = 1.55;
+export const ATTACK_PUNCH_MIN_WPRIME_RATIO = 0.35;
+
+/**
+ * Explosive jump power for non-sprint attacks: ~85% of max sprint power
+ * (floored at 155% CP for low-sprint riders, capped at maxSprintPower).
+ */
+export function computeAttackLaunchWatts(
+  rider: Pick<RiderState, 'criticalPower' | 'maxSprintPower'>
+): number {
+  const maxSprint = Math.max(0, rider.maxSprintPower || 0);
+  const cp = Math.max(0, rider.criticalPower || 0);
+  const punchTarget = Math.max(
+    cp * ATTACK_MIN_PUNCH_CP_RATIO,
+    maxSprint * ATTACK_PUNCH_MAX_SPRINT_RATIO
+  );
+  return Math.round(maxSprint > 0 ? Math.min(maxSprint, punchTarget) : punchTarget);
+}
+
+/**
+ * Two-stage pre-breakaway attack power:
+ * 1) Punch phase (< 8m clear and >= 35% W'): 85% max sprint to snap the elastic out of the draft.
+ * 2) Clearance phase (>= 8m clear or < 35% W'): 128% CP in the drops until breakaway is established.
+ */
+export function computeActiveAttackDecision(params: {
+  rider: Pick<RiderState, 'criticalPower' | 'maxSprintPower' | 'currentGradient'>;
+  clearGapM: number;
+  wPrimeRatio: number;
+}): { targetPower: number; posture: 'standing' | 'drops'; phase: 'punch' | 'clearance' } {
+  const { rider, clearGapM, wPrimeRatio } = params;
+  if (clearGapM < ATTACK_PUNCH_GAP_CLEAR_M && wPrimeRatio >= ATTACK_PUNCH_MIN_WPRIME_RATIO) {
+    return {
+      targetPower: computeAttackLaunchWatts(rider),
+      posture: (rider.currentGradient || 0) > 0.03 || clearGapM < 4.0 ? 'standing' : 'drops',
+      phase: 'punch',
+    };
+  }
+  const clearanceRaw = rider.criticalPower * ATTACK_CLEARANCE_CP_RATIO;
+  const clearanceWatts = Math.round(
+    rider.maxSprintPower > 0 ? Math.min(rider.maxSprintPower, clearanceRaw) : clearanceRaw
+  );
+  return {
+    targetPower: clearanceWatts,
+    posture: 'drops',
+    phase: 'clearance',
+  };
+}
 import {
   tryClaimRaceComment,
   pickAndClaimRaceComment,
@@ -3788,7 +3839,12 @@ function computeAiDecision(
         tryApplyDirectStatusEmoji(rider, '⚡', 2.0, 20.0);
         return {
           targetPower: followEval.calculatedWatts,
-          posture: followEval.calculatedWatts < rider.criticalPower * 0.90 ? 'hoods' : 'drops',
+          posture:
+            followEval.calculatedWatts > rider.criticalPower * 1.55
+              ? 'standing'
+              : followEval.calculatedWatts < rider.criticalPower * 0.90
+                ? 'hoods'
+                : 'drops',
           role: 'follow-attack',
           triggerEmoji: '⚡',
           speech: chosenSpeech,
@@ -4101,11 +4157,15 @@ function computeAiDecision(
       };
     }
 
-    // Condition 3: Still actively drilling the attack to break clear
-    const attackWatts = Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.55));
+    // Condition 3: Two-stage active attack (85% max sprint punch -> 128% CP clearance until established)
+    const activeAttack = computeActiveAttackDecision({
+      rider,
+      clearGapM: Math.max(gapOffFront, chasingGroupGap),
+      wPrimeRatio,
+    });
     return {
-      targetPower: attackWatts,
-      posture: 'drops',
+      targetPower: activeAttack.targetPower,
+      posture: activeAttack.posture,
       role: 'attack',
       triggerEmoji: '⚡',
       speech: undefined,
@@ -4424,7 +4484,12 @@ function computeAiDecision(
       const followEval = calculateTacticalWattage(rider, 'follow-attack', allRiders, groups);
       return {
         targetPower: followEval.calculatedWatts,
-        posture: followEval.calculatedWatts < rider.criticalPower * 0.90 ? 'hoods' : 'drops',
+        posture:
+          followEval.calculatedWatts > rider.criticalPower * 1.55
+            ? 'standing'
+            : followEval.calculatedWatts < rider.criticalPower * 0.90
+              ? 'hoods'
+              : 'drops',
         role: 'follow-attack',
         triggerEmoji: '⚡',
       };
@@ -4494,8 +4559,8 @@ function computeAiDecision(
         rider.attackCooldown = 45.0;
         rider.attackCommitTimer = 5.0;
         return {
-          targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.44)),
-          posture: 'drops',
+          targetPower: computeAttackLaunchWatts(rider),
+          posture: 'standing',
           role: 'attack',
           triggerEmoji: '⚡',
           speech: 'Counter-attacking off the wheel!',
@@ -5163,7 +5228,7 @@ function computeAiDecision(
             const followEval = calculateTacticalWattage(rider, 'follow-attack', allRiders, groups);
             return {
               targetPower: followEval.calculatedWatts,
-              posture: 'drops',
+              posture: followEval.calculatedWatts > rider.criticalPower * 1.55 ? 'standing' : 'drops',
               role: 'follow-attack',
               triggerEmoji: '⚡',
               speech: 'Jumping onto the wheel!',
@@ -6070,8 +6135,8 @@ function computeAiDecision(
               rider.attackCooldown = 45.0;
               rider.attackCommitTimer = 5.0;
               return {
-                targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.52)),
-                posture: 'drops',
+                targetPower: computeAttackLaunchWatts(rider),
+                posture: 'standing',
                 role: 'attack',
                 triggerEmoji: '⚡',
                 speech: 'Launching team breakaway!',
@@ -6585,8 +6650,8 @@ function computeAiDecision(
         rider.attackCooldown = 65.0;
         rider.attackCommitTimer = 5.0;
         return {
-          targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.44)),
-          posture: 'drops',
+          targetPower: computeAttackLaunchWatts(rider),
+          posture: 'standing',
           role: 'attack',
           triggerEmoji: '⚡',
           speech: 'Jumping into the breakaway!',
@@ -6676,7 +6741,7 @@ function computeAiDecision(
           const followEval = calculateTacticalWattage(rider, 'follow-attack', allRiders, groups);
           return {
             targetPower: followEval.calculatedWatts,
-            posture: 'drops',
+            posture: followEval.calculatedWatts > rider.criticalPower * 1.55 ? 'standing' : 'drops',
             role: 'follow-attack',
             triggerEmoji: '🎯',
             speech: 'Marking contender move!',
@@ -6729,8 +6794,8 @@ function computeAiDecision(
         rider.attackCooldown = 50.0;
         rider.attackCommitTimer = 5.0;
         return {
-          targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.44)),
-          posture: 'drops',
+          targetPower: computeAttackLaunchWatts(rider),
+          posture: 'standing',
           role: 'attack',
           triggerEmoji: '⚡',
           speech: 'Going for the stage win!',
@@ -6775,8 +6840,8 @@ function computeAiDecision(
       rider.attackCooldown = 90.0;
       rider.attackCommitTimer = 5.0;
       return {
-        targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.40)),
-        posture: 'drops',
+        targetPower: computeAttackLaunchWatts(rider),
+        posture: 'standing',
         role: 'attack',
         triggerEmoji: '⚡',
         speech: 'Testing the peloton!',
@@ -6793,7 +6858,7 @@ function computeAiDecision(
         const followEval = calculateTacticalWattage(rider, 'follow-attack', allRiders, groups);
         return {
           targetPower: followEval.calculatedWatts,
-          posture: 'drops',
+          posture: followEval.calculatedWatts > rider.criticalPower * 1.55 ? 'standing' : 'drops',
           role: 'follow-attack',
           triggerEmoji: '🎯',
         };
@@ -6910,7 +6975,7 @@ function computeAiDecision(
         const followEval = calculateTacticalWattage(rider, 'follow-attack', allRiders, groups);
         return {
           targetPower: followEval.calculatedWatts,
-          posture: 'drops',
+          posture: followEval.calculatedWatts > rider.criticalPower * 1.55 ? 'standing' : 'drops',
           role: 'follow-attack',
           triggerEmoji: '🎯',
         };
@@ -7226,7 +7291,7 @@ function computeAiDecision(
       const followEval = calculateTacticalWattage(rider, 'follow-attack', allRiders, groups);
       return {
         targetPower: followEval.calculatedWatts,
-        posture: 'drops',
+        posture: followEval.calculatedWatts > rider.criticalPower * 1.55 ? 'standing' : 'drops',
         role: 'follow-attack',
         triggerEmoji: '🎯',
       };
@@ -7443,8 +7508,8 @@ function computeAiDecision(
       rider.attackCooldown = 65.0;
       rider.attackCommitTimer = 5.0;
       return {
-        targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.44)),
-        posture: 'drops',
+        targetPower: computeAttackLaunchWatts(rider),
+        posture: 'standing',
         role: 'attack',
         triggerEmoji: '⚡',
         speech: 'Jumping into the breakaway!',
@@ -7522,7 +7587,7 @@ function computeAiDecision(
           const followEval = calculateTacticalWattage(rider, 'follow-attack', allRiders, groups);
           return {
             targetPower: followEval.calculatedWatts,
-            posture: 'drops',
+            posture: followEval.calculatedWatts > rider.criticalPower * 1.55 ? 'standing' : 'drops',
             role: 'follow-attack',
             triggerEmoji: '🛡️',
             speech: `Covering ${markedThreatAhead.name.split(' ').slice(-1)[0]}!`,
@@ -7664,8 +7729,8 @@ function computeAiDecision(
           rider.attackCooldown = 50.0;
           rider.attackCommitTimer = 5.0;
           return {
-            targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.44)),
-            posture: rider.currentGradient > 0.05 ? 'standing' : 'drops',
+            targetPower: computeAttackLaunchWatts(rider),
+            posture: 'standing',
             role: 'attack',
             triggerEmoji: '🟡',
             speech: `Attacking ${stageProfile.biggestClimbName || 'biggest climb'} for GC!`,
@@ -7687,8 +7752,8 @@ function computeAiDecision(
           rider.attackCooldown = 50.0;
           rider.attackCommitTimer = 5.0;
           return {
-            targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.44)),
-            posture: 'drops',
+            targetPower: computeAttackLaunchWatts(rider),
+            posture: 'standing',
             role: 'attack',
             triggerEmoji: '🟡',
             speech: 'Launching GC move!',
@@ -8251,8 +8316,8 @@ function computeAiDecision(
       rider.attackCooldown = 60.0;
       rider.attackCommitTimer = 5.0;
       return {
-        targetPower: Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.42)),
-        posture: rider.currentGradient > 0.05 ? 'standing' : 'drops',
+        targetPower: computeAttackLaunchWatts(rider),
+        posture: 'standing',
         role: 'attack',
         triggerEmoji: '👑',
         speech: 'Leader making a selection!',
@@ -8269,7 +8334,8 @@ function computeAiDecision(
       posture = rider.currentGradient > 0.06 ? 'standing' : 'hoods';
 
       if (isNearCrest && canAttack && !someoneAttacking && wPrimeRatio >= 0.65 && effectiveHarmony < 80 && Math.random() < Math.min(0.25, 0.02 * dtSeconds * combinedAttackFactor)) {
-        targetPower = Math.round(rider.criticalPower * 1.35);
+        targetPower = computeAttackLaunchWatts(rider);
+        posture = 'standing';
         role = 'attack';
         triggerEmoji = '👑';
         speech = 'GC attack near the summit!';
@@ -8291,7 +8357,8 @@ function computeAiDecision(
     if (isMountainClimb) {
       posture = rider.currentGradient > 0.06 ? 'standing' : 'hoods';
       if (canAttack && !someoneAttacking && wPrimeRatio >= 0.65 && effectiveHarmony < 75 && Math.random() < Math.min(0.25, 0.018 * dtSeconds * combinedAttackFactor)) {
-        targetPower = Math.round(rider.criticalPower * 1.25);
+        targetPower = computeAttackLaunchWatts(rider);
+        posture = 'standing';
         role = 'attack';
         triggerEmoji = '⛰️';
         speech = 'Attacking on the mountain climb!';
@@ -8311,7 +8378,8 @@ function computeAiDecision(
   if (isPuncheur && isRollingKicker) {
     posture = rider.currentGradient > 0.05 ? 'standing' : 'drops';
     if (canAttack && !someoneAttacking && wPrimeRatio >= 0.65 && effectiveHarmony < 75 && Math.random() < Math.min(0.25, 0.02 * dtSeconds * combinedAttackFactor)) {
-      targetPower = Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 1.50));
+      targetPower = computeAttackLaunchWatts(rider);
+      posture = 'standing';
       role = 'attack';
       triggerEmoji = '⚡';
       speech = 'Punching over the crest!';
@@ -8324,13 +8392,13 @@ function computeAiDecision(
   // 4. BREAKAWAY: Rare early breakaway flyers (25%-65% race progress only), likes to pull in small groups
   if (isBreakaway) {
     if (!isQuietOpening && raceProgress <= 0.65 && distanceKm >= 3.5 && canAttack && !someoneAttacking && wPrimeRatio >= 0.80 && Math.random() < Math.min(0.10, 0.005 * dtSeconds * Math.max(1, combinedAttackFactor))) {
-      targetPower = Math.round(rider.criticalPower * 1.30);
+      targetPower = computeAttackLaunchWatts(rider);
       role = 'attack';
       triggerEmoji = '⚡';
       speech = 'Early breakaway attack!';
       rider.attackCooldown = 75.0;
       rider.attackCommitTimer = 5.0;
-      return { targetPower, posture: 'drops', role, triggerEmoji, speech };
+      return { targetPower, posture: 'standing', role, triggerEmoji, speech };
     }
     if (myGroup && myGroup.riderIds.length <= 5 && !rider.isBonked) {
       const pullEval = calculateTacticalWattage(rider, 'pull', allRiders, groups);
@@ -8345,13 +8413,13 @@ function computeAiDecision(
   // 5. TIME TRIALIST: Prefers bridge, launches solo attack with 5-10km to go
   if (isTT) {
     if (distanceKm >= totalDistanceKm - 10 && distanceKm <= totalDistanceKm - 4 && canAttack && !someoneAttacking && wPrimeRatio >= 0.60 && Math.random() < Math.min(0.25, 0.018 * dtSeconds * combinedAttackFactor)) {
-      targetPower = Math.round(rider.criticalPower * 1.15);
+      targetPower = computeAttackLaunchWatts(rider);
       role = 'attack';
       triggerEmoji = '⏱️';
       speech = 'Launching long-range time trial attack!';
       rider.attackCooldown = 50.0;
       rider.attackCommitTimer = 5.0;
-      return { targetPower, posture: 'drops', role, triggerEmoji, speech };
+      return { targetPower, posture: 'standing', role, triggerEmoji, speech };
     }
   }
 
@@ -8373,8 +8441,8 @@ function computeAiDecision(
       effectiveHarmony < 85 &&
       Math.random() < attackChance
     ) {
-      targetPower = Math.round(rider.criticalPower * 1.30);
-      posture = 'drops';
+      targetPower = computeAttackLaunchWatts(rider);
+      posture = 'standing';
       role = 'attack';
       triggerEmoji = '🪨';
       rider.attackCooldown = 45.0; // 45-second cooldown to prevent immediate repeat attacks
@@ -8421,13 +8489,13 @@ function computeAiDecision(
     !someoneAttacking &&
     Math.random() < 0.002 * combinedAttackFactor
   ) {
-    targetPower = Math.round(rider.criticalPower * 1.25);
+    targetPower = computeAttackLaunchWatts(rider);
     role = 'attack';
     rider.attackCooldown = 60.0;
     rider.attackCommitTimer = 5.0;
     triggerEmoji = '⚡';
     speech = 'Breaking away!';
-    return { targetPower, posture: 'drops', role, triggerEmoji, speech };
+    return { targetPower, posture: 'standing', role, triggerEmoji, speech };
   }
 
   // Leaders in Team Race mode cooperate in <=10-rider second-half lead groups, otherwise conserve inside the pack

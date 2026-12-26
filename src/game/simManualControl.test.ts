@@ -308,9 +308,12 @@ test('hasPlayerOpenedAttackGapOffFront & resolveManualSimPower keep mid-pack sur
   assert.equal(offFrontAttack.isMovingUp, false);
 });
 
-test('resolveRiderStatusLabel displays MOVING UP and CHASE separately from ATTACK', () => {
-  const movingUpRider = makeRider({ targetRole: 'pull', isMovingUp: true, pacelinePhase: 'pulling' });
-  assert.equal(resolveRiderStatusLabel(movingUpRider, true), 'MOVING UP');
+test('resolveRiderStatusLabel omits MOVING UP card while keeping CHASE and ATTACK distinct', () => {
+  const movingUpPuller = makeRider({ targetRole: 'pull', isMovingUp: true, pacelinePhase: 'pulling' });
+  assert.equal(resolveRiderStatusLabel(movingUpPuller, true), 'PULLING');
+
+  const movingUpStealthAttack = makeRider({ targetRole: 'attack', isMovingUp: true, pacelinePhase: 'following' });
+  assert.equal(resolveRiderStatusLabel(movingUpStealthAttack, true), '');
 
   const bridgeRider = makeRider({ targetRole: 'bridge', chaseCommitTimer: 8 });
   assert.equal(resolveRiderStatusLabel(bridgeRider, false), 'CHASE');
