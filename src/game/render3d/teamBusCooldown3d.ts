@@ -6,7 +6,48 @@
 import * as THREE from 'three';
 import type { RiderState } from '../types.ts';
 import type { TeamBusCameraPreset } from '../cooldownMode.ts';
+import { computeRiderPhysiqueScales, type RiderPhysiqueScales } from '../riderPhysique.ts';
+import { extractJerseySurname, formatTeamJerseyShortName } from '../uciBibs.ts';
 import { resolveRiderKitColors3D, type RiderKitColors } from './teamKitPalette3d.ts';
+import { computePerceivedLuminance } from './jerseyBackAtlas3d.ts';
+import {
+  BIKE_BB_Y,
+  BIKE_BB_Z,
+  BIKE_CRANK_LEN_M,
+  BIKE_FRONT_HUB_Z,
+  BIKE_HUB_Y,
+  BIKE_REAR_HUB_Z,
+  BIKE_SHOE_BALL_Z_M,
+  BIKE_SHOE_SOLE_DROP_Y_M,
+  createAeroCranksetGeometry,
+  createAeroRoadBikeAccentGeometry,
+  createAeroRoadBikeFrameGeometry,
+  createDeepSectionWheelGeometry,
+  createSculptedAeroHelmetGeometry,
+  createSculptedChestBandGeometry,
+  createSculptedForearmGeometry,
+  createSculptedHeadAndNeckGeometry,
+  createSculptedJerseyBackPatchGeometry,
+  createSculptedLowerLegGeometry,
+  createSculptedPelvisGeometry,
+  createSculptedProSockGeometry,
+  createSculptedSockAndShoeGeometry,
+  createSculptedSunglassesFrameGeometry,
+  createSculptedSunglassesLensAndStrapGeometry,
+  createSculptedThighGeometry,
+  createSculptedTorsoGeometry,
+  createSculptedUpperArmGeometry,
+} from './cyclistGeometry3d.ts';
+import {
+  ARM_IK_POLE_X,
+  ARM_IK_POLE_Y,
+  ARM_IK_POLE_Z,
+  computeArmPlaneNormal,
+  computeDynamicAnklingRad,
+  orientLimbSegment,
+  solveArmTwoBoneIK,
+  solveLegTwoBoneIK,
+} from './pelotonRenderer3d.ts';
 
 export interface TeamBusCooldownUpdateParams {
   dt: number;
@@ -22,30 +63,120 @@ export interface TeamBusSetupParams {
   maxAnisotropy?: number;
 }
 
-interface AnimatedPedalerRig {
-  group: THREE.Group;
-  crankGroup: THREE.Group;
-  flywheelMesh: THREE.Mesh;
-  leftThigh: THREE.Group;
-  leftShin: THREE.Group;
-  rightThigh: THREE.Group;
-  rightShin: THREE.Group;
-  torsoGroup: THREE.Group;
-  pedalAngle: number;
-  baseCadenceRpm: number;
-}
+// Exact metric constants from PelotonRenderer3D so cooldown riders match race riders 1:1
+const DEG_TO_RAD = Math.PI / 180;
+const SEATED_HIP_Y = 1.096;
+const SEATED_HIP_Z = -0.198;
+const HIP_SOCKET_FWD_OFFSET_M = 0.015;
+const TORSO_LEN_M = 0.505;
+const THIGH_LEN_M = 0.452;
+const CALF_LEN_M = 0.442;
+const UPPER_ARM_LEN_M = 0.340;
+const FOREARM_LEN_M = 0.312;
+const TRAINER_BIKE_LIFT_Y = 0.024; // Sweat mat + front wheel riser clearance
 
-interface StandingTeammateRig {
-  group: THREE.Group;
-  headGroup: THREE.Group;
-  rightArmGroup: THREE.Group;
-  phaseOffset: number;
-}
+// Relaxed cooldown recovery posture (hands on tops/hoods, ~34° upright back)
+const COOLDOWN_TORSO_PITCH_RAD = 34.0 * DEG_TO_RAD;
+const COOLDOWN_HEAD_PITCH_RAD = -0.05;
+const COOLDOWN_NECK_UP_M = 0.100;
+const COOLDOWN_NECK_FWD_M = 0.066;
+const COOLDOWN_HAND_X = 0.172;
+const COOLDOWN_HAND_Y = 0.916;
+const COOLDOWN_HAND_Z = 0.532;
 
-// Module-scoped zero-GC scratch vectors for camera damping
+const UP_Y = new THREE.Vector3(0, 1, 0);
+const AXIS_X = new THREE.Vector3(1, 0, 0);
+const AXIS_Y = new THREE.Vector3(0, 1, 0);
+const AXIS_Z = new THREE.Vector3(0, 0, 1);
+const LEG_LATERAL_AXIS = new THREE.Vector3(-1, 0, 0);
+
+// Module-scoped zero-GC scratch vectors/quaternions for camera & per-frame IK
 const _camTargetPos = new THREE.Vector3();
 const _camTargetLook = new THREE.Vector3();
 const _camCurrentLook = new THREE.Vector3();
+const _vHipCenter = new THREE.Vector3();
+const _vHip = new THREE.Vector3();
+const _vKnee = new THREE.Vector3();
+const _vCalfMid = new THREE.Vector3();
+const _vAnkle = new THREE.Vector3();
+const _vShoulder = new THREE.Vector3();
+const _vElbow = new THREE.Vector3();
+const _vHand = new THREE.Vector3();
+const _vArmPole = new THREE.Vector3();
+const _vArmPlaneNormal = new THREE.Vector3();
+const _vCollarSocket = new THREE.Vector3();
+const _vHeadOffset = new THREE.Vector3();
+const _vHeadCenter = new THREE.Vector3();
+const _vTorsoDir = new THREE.Vector3();
+const _vTorsoRight = new THREE.Vector3();
+const _vTorsoAnt = new THREE.Vector3();
+const _vPelvisUp = new THREE.Vector3();
+const _qTorso = new THREE.Quaternion();
+const _qRoll = new THREE.Quaternion();
+const _qPelvis = new THREE.Quaternion();
+const _qHead = new THREE.Quaternion();
+const _qHeadYaw = new THREE.Quaternion();
+const _qHeadRoll = new THREE.Quaternion();
+
+interface RacePedalerRig {
+  group: THREE.Group;
+  bikeAssembly: THREE.Group;
+  crankMesh: THREE.Mesh;
+  flywheelMesh: THREE.Mesh;
+  pelvisMesh: THREE.Mesh;
+  torsoGroup: THREE.Group;
+  headGroup: THREE.Group;
+  leftThigh: THREE.Mesh;
+  leftCalf: THREE.Mesh;
+  leftSock: THREE.Mesh;
+  leftShoe: THREE.Mesh;
+  rightThigh: THREE.Mesh;
+  rightCalf: THREE.Mesh;
+  rightSock: THREE.Mesh;
+  rightShoe: THREE.Mesh;
+  leftUpperArm: THREE.Mesh;
+  leftForearm: THREE.Mesh;
+  rightUpperArm: THREE.Mesh;
+  rightForearm: THREE.Mesh;
+  physique: RiderPhysiqueScales;
+  pedalAngle: number;
+  baseCadenceRpm: number;
+  phaseSeed: number;
+}
+
+interface StandingRacePersonRig {
+  group: THREE.Group;
+  headGroup: THREE.Group;
+  rightUpperArm: THREE.Mesh;
+  rightForearm: THREE.Mesh;
+  bidonMesh: THREE.Mesh | null;
+  rightShoulderPos: THREE.Vector3;
+  armGirthScale: number;
+  upperArmLen: number;
+  forearmLen: number;
+  phaseOffset: number;
+}
+
+interface SharedCyclistGeometries {
+  bikeFrame: THREE.BufferGeometry;
+  bikeAccent: THREE.BufferGeometry;
+  crankset: THREE.BufferGeometry;
+  wheelWithSpokes: THREE.BufferGeometry;
+  pelvis: THREE.BufferGeometry;
+  torso: THREE.BufferGeometry;
+  chestBand: THREE.BufferGeometry;
+  jerseyBackPatch: THREE.BufferGeometry;
+  headAndNeck: THREE.BufferGeometry;
+  aeroHelmet: THREE.BufferGeometry;
+  sunglassesFrame: THREE.BufferGeometry;
+  sunglassesLensStrap: THREE.BufferGeometry;
+  upperArm: THREE.BufferGeometry;
+  forearm: THREE.BufferGeometry;
+  thigh: THREE.BufferGeometry;
+  lowerLeg: THREE.BufferGeometry;
+  proSock: THREE.BufferGeometry;
+  shoe: THREE.BufferGeometry;
+}
 
 function createBlankKitColors(): RiderKitColors {
   return {
@@ -61,6 +192,92 @@ function createBlankKitColors(): RiderKitColors {
 
 function colorToCssHex(c: THREE.Color): string {
   return `#${c.getHexString()}`;
+}
+
+/**
+ * Generates a crisp 128x128 jersey-back decal texture matching `JerseyBackAtlas3D`
+ * (team short name across shoulders, rider surname across mid-back, twin pinned UCI bibs).
+ */
+function createSingleJerseyBackTexture(
+  rider: RiderState,
+  kit: RiderKitColors,
+  maxAnisotropy: number
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const S = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = S;
+  canvas.height = S;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.clearRect(0, 0, S, S);
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  const jerseyLum = computePerceivedLuminance(kit.jersey);
+  const accentLum = computePerceivedLuminance(kit.accent);
+  const teamShort = formatTeamJerseyShortName(rider.team, rider.nationality, rider.raceMode);
+  const surname = extractJerseySurname(rider.name || 'RIDER');
+  const bibText = String(Math.max(1, Math.round(rider.bib || 1)));
+
+  const drawFittedLabel = (
+    text: string,
+    centerY: number,
+    maxW: number,
+    startPx: number,
+    minPx: number,
+    bgLum: number
+  ) => {
+    const useDarkInk = bgLum > 0.56;
+    const fillCol = useDarkInk ? '#0b1120' : '#ffffff';
+    const strokeCol = useDarkInk ? 'rgba(255, 255, 255, 0.92)' : 'rgba(9, 13, 24, 0.94)';
+
+    let fontPx = startPx;
+    ctx.font = `900 ${fontPx}px "Arial Narrow", "Impact", "Helvetica Neue", system-ui, sans-serif`;
+    let measured = ctx.measureText(text).width;
+    while (measured > maxW && fontPx > minPx) {
+      fontPx -= 1;
+      ctx.font = `900 ${fontPx}px "Arial Narrow", "Impact", "Helvetica Neue", system-ui, sans-serif`;
+      measured = ctx.measureText(text).width;
+    }
+
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(2.6, fontPx * 0.17);
+    ctx.strokeStyle = strokeCol;
+    ctx.strokeText(text, S * 0.5, centerY, maxW);
+    ctx.fillStyle = fillCol;
+    ctx.fillText(text, S * 0.5, centerY, maxW);
+  };
+
+  drawFittedLabel(teamShort, 20, S - 16, 21, 12, jerseyLum);
+  drawFittedLabel(surname, 54, S - 12, 22, 12, accentLum);
+
+  const bibW = 47;
+  const bibH = 38;
+  const bibY = 79;
+  const bibFontPx = bibText.length >= 3 ? 23 : 27;
+  for (const bx of [12, S - 12 - bibW]) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(bx, bibY, bibW, bibH);
+    ctx.strokeStyle = '#1e293b';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx + 1, bibY + 1, bibW - 2, bibH - 2);
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(bx + 3, bibY + 3, 2.5, 2.5);
+    ctx.fillRect(bx + bibW - 5.5, bibY + 3, 2.5, 2.5);
+    ctx.fillRect(bx + 3, bibY + bibH - 5.5, 2.5, 2.5);
+    ctx.fillRect(bx + bibW - 5.5, bibY + bibH - 5.5, 2.5, 2.5);
+    ctx.font = `900 ${bibFontPx}px "Arial Narrow", "Roboto Condensed", "Helvetica Neue", sans-serif`;
+    ctx.fillStyle = '#090d16';
+    ctx.fillText(bibText, bx + bibW * 0.5, bibY + bibH * 0.52, bibW - 8);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(4, Math.max(1, maxAnisotropy));
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function createBusLiveryTexture(
@@ -141,7 +358,7 @@ function createBusLiveryTexture(
   ctx.fill();
 
   // Bold hexagonal/shield team badge graphic inspired by WorldTour team coaches
-  const badgeCx = w * 0.38;
+  const badgeCx = w * 0.35;
   const badgeCy = h * 0.46;
   ctx.save();
   ctx.fillStyle = primaryHex;
@@ -183,14 +400,14 @@ function createBusLiveryTexture(
   ctx.font = '800 22px system-ui, -apple-system, sans-serif';
   ctx.fillText(bottomLine.slice(0, 20), badgeCx, badgeCy + 36, 170);
 
-  // Secondary wordmark on right front flank
+  // Secondary wordmark placed cleanly to the right of the open mid-bus door panel (x > 0.72)
   ctx.textAlign = 'left';
   ctx.fillStyle = inkOnPrimary;
-  ctx.font = '900 32px system-ui, -apple-system, sans-serif';
-  ctx.fillText(cleanName.slice(0, 22), w * 0.54, h * 0.56, w * 0.36);
+  ctx.font = '900 26px system-ui, -apple-system, sans-serif';
+  ctx.fillText(cleanName.slice(0, 22), w * 0.73, h * 0.55, w * 0.23);
 
   ctx.fillStyle = accentHex;
-  ctx.fillRect(w * 0.54, h * 0.625, w * 0.22, 6);
+  ctx.fillRect(w * 0.73, h * 0.615, w * 0.19, 5);
 
   // Luggage bay vertical panel seams
   ctx.strokeStyle = 'rgba(0, 0, 0, 0.35)';
@@ -228,7 +445,6 @@ function createAsphaltTexture(maxAnisotropy: number): THREE.CanvasTexture | null
   ctx.fillStyle = '#2d333d';
   ctx.fillRect(0, 0, size, size);
 
-  // Deterministic subtle asphalt aggregate grain
   let seed = 1337;
   const rand = () => {
     seed = (seed * 16807) % 2147483647;
@@ -259,9 +475,9 @@ export class TeamBusCooldown3D {
   private materials: THREE.Material[] = [];
   private textures: THREE.Texture[] = [];
 
-  private playerPedaler: AnimatedPedalerRig | null = null;
-  private teammatePedaler: AnimatedPedalerRig | null = null;
-  private standingTeammates: StandingTeammateRig[] = [];
+  private playerPedaler: RacePedalerRig | null = null;
+  private teammatePedaler: RacePedalerRig | null = null;
+  private standingTeammates: StandingRacePersonRig[] = [];
 
   private cameraInitialized = false;
   private currentPreset: TeamBusCameraPreset = 'bus-awning';
@@ -288,6 +504,39 @@ export class TeamBusCooldown3D {
     return t;
   }
 
+  private makeRaceLambert(color: THREE.Color | number | string): THREE.MeshLambertMaterial {
+    return this.trackMat(
+      new THREE.MeshLambertMaterial({
+        color,
+        vertexColors: true,
+        flatShading: true,
+      })
+    );
+  }
+
+  private createSharedRaceGeometries(): SharedCyclistGeometries {
+    return {
+      bikeFrame: this.trackGeo(createAeroRoadBikeFrameGeometry()),
+      bikeAccent: this.trackGeo(createAeroRoadBikeAccentGeometry()),
+      crankset: this.trackGeo(createAeroCranksetGeometry(BIKE_CRANK_LEN_M)),
+      wheelWithSpokes: this.trackGeo(createDeepSectionWheelGeometry({ includeSpokes: true })),
+      pelvis: this.trackGeo(createSculptedPelvisGeometry()),
+      torso: this.trackGeo(createSculptedTorsoGeometry()),
+      chestBand: this.trackGeo(createSculptedChestBandGeometry()),
+      jerseyBackPatch: this.trackGeo(createSculptedJerseyBackPatchGeometry()),
+      headAndNeck: this.trackGeo(createSculptedHeadAndNeckGeometry()),
+      aeroHelmet: this.trackGeo(createSculptedAeroHelmetGeometry()),
+      sunglassesFrame: this.trackGeo(createSculptedSunglassesFrameGeometry()),
+      sunglassesLensStrap: this.trackGeo(createSculptedSunglassesLensAndStrapGeometry()),
+      upperArm: this.trackGeo(createSculptedUpperArmGeometry()),
+      forearm: this.trackGeo(createSculptedForearmGeometry()),
+      thigh: this.trackGeo(createSculptedThighGeometry()),
+      lowerLeg: this.trackGeo(createSculptedLowerLegGeometry()),
+      proSock: this.trackGeo(createSculptedProSockGeometry()),
+      shoe: this.trackGeo(createSculptedSockAndShoeGeometry()),
+    };
+  }
+
   public buildForTeam(params: TeamBusSetupParams): void {
     this.clearDiorama();
 
@@ -296,7 +545,15 @@ export class TeamBusCooldown3D {
     resolveRiderKitColors3D(params.playerRider, kit);
     const teamName = params.playerRider.team || 'WorldTour Team';
 
-    // Shared materials with varied roughness/metalness for crisp PBR contrast
+    // Exact shared race cyclist & road-bike geometries
+    const raceGeos = this.createSharedRaceGeometries();
+    const sharedBikeFrameMat = this.makeRaceLambert(0xffffff);
+    const sharedBikeAccentMat = this.makeRaceLambert(kit.accent);
+    const sharedCrankMat = this.makeRaceLambert(0xffffff);
+    const sharedWheelMat = this.makeRaceLambert(0xffffff);
+    const sharedLensStrapMat = this.makeRaceLambert(0xffffff);
+
+    // Shared materials for coach, trainers, paddock props
     const primaryPaintMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: kit.jersey,
@@ -354,6 +611,11 @@ export class TeamBusCooldown3D {
       })
     );
 
+    // Subtle under-awning bounce fill light so rider kits & faces stay crisp in awning shade
+    const awningFillLight = new THREE.PointLight('#fff6e8', 2.2, 13, 1.4);
+    awningFillLight.position.set(-1.0, 2.85, 1.85);
+    this.root.add(awningFillLight);
+
     // 1. Paddock Ground Asphalt & Painted Parking Line
     const asphaltTex = createAsphaltTexture(maxAniso);
     if (asphaltTex) this.trackTex(asphaltTex);
@@ -370,7 +632,6 @@ export class TeamBusCooldown3D {
     groundMesh.receiveShadow = true;
     this.root.add(groundMesh);
 
-    // Painted white paddock boundary stripe (matches reference photo)
     const lineMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#d8dee9',
@@ -384,7 +645,6 @@ export class TeamBusCooldown3D {
     paddockLine.receiveShadow = true;
     this.root.add(paddockLine);
 
-    // Subtle green grass verge behind the paddock road
     const grassMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#3f5a36',
@@ -398,7 +658,7 @@ export class TeamBusCooldown3D {
     rearVerge.receiveShadow = true;
     this.root.add(rearVerge);
 
-    // 2. Team WorldTour Bus (Composite multi-part group)
+    // 2. Team WorldTour Bus
     const busGroup = this.buildTeamCoach({
       teamName,
       kit,
@@ -415,81 +675,123 @@ export class TeamBusCooldown3D {
     busGroup.position.set(0, 0, -2.15);
     this.root.add(busGroup);
 
-    // 3. Player Stationary Trainer Rig (foreground-left under the awning)
-    this.playerPedaler = this.buildStationaryTrainerAndRider({
+    // 3. Player on Direct-Drive Smart Trainer (exact race cyclist & aero bike model)
+    // Bike local +Z is forward, -X is drivetrain; rotation.y = +1.25 aims bike right/front with drivetrain toward camera
+    this.playerPedaler = this.buildRaceStationaryTrainerAndRider({
       rider: params.playerRider,
+      raceGeos,
+      sharedBikeFrameMat,
+      sharedBikeAccentMat,
+      sharedCrankMat,
+      sharedWheelMat,
+      sharedLensStrapMat,
       darkMetalMat,
       silverMetalMat,
       rubberMat,
       accentMat,
+      maxAniso,
       baseCadenceRpm: 88,
+      phaseSeed: 0.4,
     });
     this.playerPedaler.group.position.set(-1.35, 0, 1.05);
-    this.playerPedaler.group.rotation.y = 0.24;
+    this.playerPedaler.group.rotation.y = 1.26;
     this.root.add(this.playerPedaler.group);
 
-    // 4. Teammate #1 Spinning on Adjacent Trainer under the Awning
+    // 4. Teammate #1 Spinning on Adjacent Direct-Drive Trainer under the Awning
     const mate0 = params.teammates[0] ?? params.playerRider;
-    this.teammatePedaler = this.buildStationaryTrainerAndRider({
+    this.teammatePedaler = this.buildRaceStationaryTrainerAndRider({
       rider: mate0,
+      raceGeos,
+      sharedBikeFrameMat,
+      sharedBikeAccentMat,
+      sharedCrankMat,
+      sharedWheelMat,
+      sharedLensStrapMat,
       darkMetalMat,
       silverMetalMat,
       rubberMat,
       accentMat,
+      maxAniso,
       baseCadenceRpm: 82,
+      phaseSeed: 2.6,
     });
-    this.teammatePedaler.group.position.set(-3.75, 0, 0.9);
-    this.teammatePedaler.group.rotation.y = 0.16;
+    this.teammatePedaler.group.position.set(-3.7, 0, 0.92);
+    this.teammatePedaler.group.rotation.y = 1.38;
     this.root.add(this.teammatePedaler.group);
 
-    // 5. Standing Teammates & Team Soigneur chatting by the Open Bus Door
-    const standPositions: Array<{ x: number; z: number; yaw: number; rider: RiderState; isStaff?: boolean }> = [
+    // 5. Standing Teammates & Team Soigneur by the Open Bus Door (same sculpted race cyclist parts!)
+    const standPositions: Array<{
+      x: number;
+      z: number;
+      yaw: number;
+      rider: RiderState;
+      isStaff?: boolean;
+    }> = [
       {
-        x: 1.05,
-        z: 0.75,
-        yaw: 0.55,
+        x: 1.02,
+        z: 0.78,
+        yaw: 0.58,
         rider: params.teammates[1] ?? params.playerRider,
       },
       {
         x: 2.25,
-        z: 0.55,
-        yaw: -0.65,
+        z: 0.58,
+        yaw: -0.62,
         rider: params.teammates[2] ?? mate0,
       },
       {
-        x: 2.85,
-        z: 1.15,
-        yaw: -1.15,
+        x: 2.86,
+        z: 1.18,
+        yaw: -1.08,
         rider: params.teammates[3] ?? mate0,
       },
       {
-        x: 1.65,
-        z: 0.2,
-        yaw: 0.15,
+        x: 1.66,
+        z: 0.16,
+        yaw: 0.12,
         rider: params.playerRider,
         isStaff: true,
       },
     ];
     for (let i = 0; i < standPositions.length; i++) {
       const sp = standPositions[i];
-      const standing = this.buildStandingPerson(sp.rider, Boolean(sp.isStaff), i * 1.7);
+      const standing = this.buildStandingRacePerson({
+        rider: sp.rider,
+        isStaff: Boolean(sp.isStaff),
+        phaseOffset: i * 1.7,
+        raceGeos,
+        sharedLensStrapMat,
+        maxAniso,
+      });
       standing.group.position.set(sp.x, 0, sp.z);
       standing.group.rotation.y = sp.yaw;
       this.root.add(standing.group);
       this.standingTeammates.push(standing);
     }
 
-    // 6. Spare Team Bikes propped near the bus & paddock barriers
-    const spareBike1 = this.buildStaticRoadBike(kit.jersey, darkMetalMat, silverMetalMat, rubberMat);
-    spareBike1.position.set(0.35, 0, 1.45);
-    spareBike1.rotation.y = -0.22;
-    spareBike1.rotation.x = -0.1;
+    // 6. Spare Team Bikes using exact race aero bike geometry & deep-section wheels
+    const spareBike1 = this.buildRaceStaticRoadBike(
+      raceGeos,
+      sharedBikeFrameMat,
+      sharedBikeAccentMat,
+      sharedCrankMat,
+      sharedWheelMat
+    );
+    spareBike1.position.set(0.32, 0, 1.48);
+    spareBike1.rotation.y = Math.PI * 0.5 + 0.25;
+    spareBike1.rotation.z = 0.08;
     this.root.add(spareBike1);
 
-    const spareBike2 = this.buildStaticRoadBike(kit.jersey, darkMetalMat, silverMetalMat, rubberMat);
+    const spareBike2 = this.buildRaceStaticRoadBike(
+      raceGeos,
+      sharedBikeFrameMat,
+      sharedBikeAccentMat,
+      sharedCrankMat,
+      sharedWheelMat
+    );
     spareBike2.position.set(4.15, 0, 1.05);
-    spareBike2.rotation.y = 0.35;
-    spareBike2.rotation.x = -0.1;
+    spareBike2.rotation.y = Math.PI * 0.5 - 0.35;
+    spareBike2.rotation.z = 0.08;
     this.root.add(spareBike2);
 
     // 7. Paddock Cooler & Bidon Crate under the awning
@@ -509,7 +811,6 @@ export class TeamBusCooldown3D {
     coolerLid.position.y = 0.455;
     coolerLid.castShadow = true;
     coolerGroup.add(coolerLid);
-    // Bidons standing on top
     const bidonGeo = this.trackGeo(new THREE.CylinderGeometry(0.038, 0.038, 0.21, 10));
     for (let b = 0; b < 3; b++) {
       const bidon = new THREE.Mesh(bidonGeo, b % 2 === 0 ? accentMat : primaryPaintMat);
@@ -561,15 +862,14 @@ export class TeamBusCooldown3D {
       })
     );
 
-    // Multi-material coach hull: +Z and -Z faces use the sharp CanvasTexture team livery
     const hullGeo = this.trackGeo(new THREE.BoxGeometry(busLen, busHeight, busWidth));
     const hullMats = [
-      opts.primaryPaintMat, // +X front
-      opts.bibMat,          // -X rear
-      opts.primaryPaintMat, // +Y roof
-      opts.darkMetalMat,    // -Y undercarriage
-      liverySideMat,        // +Z awning/door side
-      liverySideMat,        // -Z far side
+      opts.primaryPaintMat,
+      opts.bibMat,
+      opts.primaryPaintMat,
+      opts.darkMetalMat,
+      liverySideMat,
+      liverySideMat,
     ];
     const hullMesh = new THREE.Mesh(hullGeo, hullMats);
     hullMesh.position.set(0, chassisFloorY + busHeight / 2, 0);
@@ -577,7 +877,6 @@ export class TeamBusCooldown3D {
     hullMesh.receiveShadow = true;
     bus.add(hullMesh);
 
-    // Sloped aerodynamic front brow & panoramic windshield (+X nose)
     const windshield = new THREE.Mesh(
       this.trackGeo(new THREE.BoxGeometry(0.14, 1.55, 2.34)),
       opts.glassMat
@@ -586,7 +885,6 @@ export class TeamBusCooldown3D {
     windshield.rotation.z = 0.06;
     bus.add(windshield);
 
-    // Front destination LED sign above windshield
     const destSign = new THREE.Mesh(
       this.trackGeo(new THREE.BoxGeometry(0.1, 0.24, 1.6)),
       opts.interiorDarkMat
@@ -594,7 +892,6 @@ export class TeamBusCooldown3D {
     destSign.position.set(busLen / 2 + 0.04, chassisFloorY + 3.04, 0);
     bus.add(destSign);
 
-    // Front bumper, grille & warm white headlights
     const frontBumper = new THREE.Mesh(
       this.trackGeo(new THREE.BoxGeometry(0.22, 0.52, busWidth + 0.04)),
       opts.bibMat
@@ -618,7 +915,6 @@ export class TeamBusCooldown3D {
       bus.add(hl);
     }
 
-    // Swept side mirrors on front +X corners
     const mirrorArmGeo = this.trackGeo(new THREE.BoxGeometry(0.55, 0.07, 0.07));
     const mirrorHeadGeo = this.trackGeo(new THREE.BoxGeometry(0.12, 0.36, 0.18));
     for (const side of [-1, 1]) {
@@ -630,7 +926,6 @@ export class TeamBusCooldown3D {
       bus.add(head);
     }
 
-    // Roof HVAC pods & satellite dome
     const hvacGeo = this.trackGeo(new THREE.BoxGeometry(2.6, 0.26, 1.75));
     for (const hx of [-2.4, 1.9]) {
       const hvac = new THREE.Mesh(hvacGeo, opts.silverMetalMat);
@@ -639,7 +934,7 @@ export class TeamBusCooldown3D {
       bus.add(hvac);
     }
 
-    // Open mid-bus entry doorway (+Z face at x = 1.65) with dark stairwell & swung-open panels
+    // Open mid-bus entry doorway (+Z face at x = 1.65)
     const doorX = 1.65;
     const doorW = 1.05;
     const doorH = 2.15;
@@ -650,7 +945,6 @@ export class TeamBusCooldown3D {
     doorwayRecess.position.set(doorX, chassisFloorY + doorH / 2 + 0.02, busWidth / 2 + 0.015);
     bus.add(doorwayRecess);
 
-    // Interior bus steps
     const stepGeo = this.trackGeo(new THREE.BoxGeometry(doorW - 0.12, 0.06, 0.28));
     for (let st = 0; st < 3; st++) {
       const step = new THREE.Mesh(stepGeo, opts.silverMetalMat);
@@ -658,7 +952,6 @@ export class TeamBusCooldown3D {
       bus.add(step);
     }
 
-    // Two swung-open painted bus door panels flanking the entry (just like the reference photo!)
     const openDoorGeo = this.trackGeo(new THREE.BoxGeometry(0.68, doorH - 0.05, 0.08));
     const leftDoor = new THREE.Mesh(openDoorGeo, opts.primaryPaintMat);
     leftDoor.position.set(doorX - doorW / 2 - 0.38, chassisFloorY + doorH / 2, busWidth / 2 + 0.16);
@@ -672,7 +965,7 @@ export class TeamBusCooldown3D {
     rightDoor.castShadow = true;
     bus.add(rightDoor);
 
-    // 3 Axles (1 front + 2 rear tag axles = 6 grounded wheels)
+    // 3 Axles (6 grounded wheels)
     const wheelRadius = 0.52;
     const wheelWidth = 0.32;
     const tireGeo = this.trackGeo(
@@ -688,8 +981,7 @@ export class TeamBusCooldown3D {
     );
     hubGeo.rotateX(Math.PI / 2);
 
-    const axleXs = [-4.6, -3.15, 4.35];
-    for (const ax of axleXs) {
+    for (const ax of [-4.6, -3.15, 4.35]) {
       for (const side of [-1, 1]) {
         const wheelGroup = new THREE.Group();
         const tire = new THREE.Mesh(tireGeo, opts.rubberMat);
@@ -704,12 +996,11 @@ export class TeamBusCooldown3D {
       }
     }
 
-    // Extended Retractable Team Awning projecting over +Z paddock
+    // Extended Retractable Team Awning
     const awningLen = 11.4;
     const awningDepth = 3.45;
     const awningTopY = chassisFloorY + busHeight - 0.06;
 
-    // Cassette housing along bus roof edge
     const cassette = new THREE.Mesh(
       this.trackGeo(new THREE.BoxGeometry(awningLen + 0.2, 0.18, 0.24)),
       opts.darkMetalMat
@@ -718,7 +1009,6 @@ export class TeamBusCooldown3D {
     cassette.castShadow = true;
     bus.add(cassette);
 
-    // Sloped canopy fabric panel
     const awningFabricMat = this.trackMat(
       new THREE.MeshStandardMaterial({
         color: '#1e2430',
@@ -729,7 +1019,7 @@ export class TeamBusCooldown3D {
     );
     const awningPivot = new THREE.Group();
     awningPivot.position.set(-0.2, awningTopY, busWidth / 2 + 0.14);
-    awningPivot.rotation.x = 0.16; // gentle rain-runoff slope toward paddock
+    awningPivot.rotation.x = 0.16;
 
     const canopy = new THREE.Mesh(
       this.trackGeo(new THREE.BoxGeometry(awningLen, 0.045, awningDepth)),
@@ -740,7 +1030,6 @@ export class TeamBusCooldown3D {
     canopy.receiveShadow = true;
     awningPivot.add(canopy);
 
-    // Front fascia beam with team accent trim
     const fascia = new THREE.Mesh(
       this.trackGeo(new THREE.BoxGeometry(awningLen + 0.08, 0.16, 0.09)),
       opts.darkMetalMat
@@ -756,7 +1045,6 @@ export class TeamBusCooldown3D {
     fasciaStripe.position.set(0, -0.04, awningDepth + 0.052);
     awningPivot.add(fasciaStripe);
 
-    // Underside tension rafters
     const rafterGeo = this.trackGeo(new THREE.BoxGeometry(0.06, 0.06, awningDepth));
     for (const rx of [-5.2, -1.75, 1.75, 5.2]) {
       const rafter = new THREE.Mesh(rafterGeo, opts.silverMetalMat);
@@ -765,7 +1053,6 @@ export class TeamBusCooldown3D {
     }
     bus.add(awningPivot);
 
-    // Telescopic awning support legs grounded on paddock asphalt (y = 0)
     const frontEdgeZ = busWidth / 2 + 0.14 + Math.cos(0.16) * awningDepth;
     const frontEdgeY = awningTopY - Math.sin(0.16) * awningDepth;
     const legGeo = this.trackGeo(new THREE.CylinderGeometry(0.028, 0.032, frontEdgeY, 10));
@@ -784,557 +1071,656 @@ export class TeamBusCooldown3D {
     return bus;
   }
 
-  private buildStationaryTrainerAndRider(opts: {
+  /**
+   * Builds a stationary direct-drive smart trainer mounted with the EXACT race aero bike
+   * and sculpted WorldTour cyclist model from `cyclistGeometry3d.ts` + `PelotonRenderer3D`.
+   * Local coordinates match `cyclistGeometry3d.ts`: +Z forward, +Y up, +X rider-left, -X drivetrain.
+   */
+  private buildRaceStationaryTrainerAndRider(opts: {
     rider: RiderState;
+    raceGeos: SharedCyclistGeometries;
+    sharedBikeFrameMat: THREE.MeshLambertMaterial;
+    sharedBikeAccentMat: THREE.MeshLambertMaterial;
+    sharedCrankMat: THREE.MeshLambertMaterial;
+    sharedWheelMat: THREE.MeshLambertMaterial;
+    sharedLensStrapMat: THREE.MeshLambertMaterial;
     darkMetalMat: THREE.MeshStandardMaterial;
     silverMetalMat: THREE.MeshStandardMaterial;
     rubberMat: THREE.MeshStandardMaterial;
     accentMat: THREE.MeshStandardMaterial;
+    maxAniso: number;
     baseCadenceRpm: number;
-  }): AnimatedPedalerRig {
+    phaseSeed: number;
+  }): RacePedalerRig {
     const group = new THREE.Group();
     const kit = createBlankKitColors();
     resolveRiderKitColors3D(opts.rider, kit);
+    const physique = computeRiderPhysiqueScales(opts.rider);
 
-    const jerseyMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: kit.jersey, roughness: 0.7, metalness: 0.02 })
-    );
-    const accentMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: kit.accent, roughness: 0.65, metalness: 0.05 })
-    );
-    const sleeveMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: kit.sleeve, roughness: 0.7, metalness: 0.02 })
-    );
-    const bibMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: kit.bib, roughness: 0.78, metalness: 0.02 })
-    );
-    const helmetMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: kit.helmet, roughness: 0.32, metalness: 0.12 })
-    );
-    const skinMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: kit.skin, roughness: 0.72, metalness: 0.0 })
-    );
-    const sockMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: kit.sock, roughness: 0.75, metalness: 0.0 })
-    );
-    const frameMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: kit.jersey, roughness: 0.28, metalness: 0.35 })
-    );
-
-    // 1. Rubber Trainer Sweat Mat (grounded at y = 0.008)
+    // 1. Rubber Trainer Sweat Mat (aligned along bike +Z axis, grounded at y = 0.008)
     const matMesh = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(2.15, 0.016, 0.94)),
+      this.trackGeo(new THREE.BoxGeometry(0.94, 0.016, 2.18)),
       opts.rubberMat
     );
-    matMesh.position.set(0.05, 0.008, 0);
+    matMesh.position.set(0, 0.008, 0.02);
     matMesh.receiveShadow = true;
     group.add(matMesh);
 
     const matBorder = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(2.05, 0.018, 0.04)),
-      accentMat
+      this.trackGeo(new THREE.BoxGeometry(0.04, 0.018, 2.08)),
+      opts.accentMat
     );
-    matBorder.position.set(0.05, 0.009, 0.42);
+    matBorder.position.set(-0.42, 0.009, 0.02);
     group.add(matBorder);
 
-    // 2. Direct-Drive Smart Trainer Unit (rear axle at x = -0.52, y = 0.35)
-    const rearAxleX = -0.52;
-    const axleY = 0.35;
-
-    // A-frame trainer stabilizer legs
+    // 2. Direct-Drive Smart Trainer Unit positioned squarely at rear dropout (z = BIKE_REAR_HUB_Z)
+    const rearHubZ = BIKE_REAR_HUB_Z;
     const trainerCenterFoot = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.62, 0.06, 0.14)),
+      this.trackGeo(new THREE.BoxGeometry(0.16, 0.055, 0.64)),
       opts.darkMetalMat
     );
-    trainerCenterFoot.position.set(rearAxleX, 0.045, 0);
+    trainerCenterFoot.position.set(0, 0.042, rearHubZ - 0.04);
     trainerCenterFoot.castShadow = true;
     group.add(trainerCenterFoot);
 
     const trainerCrossLeg = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.14, 0.055, 0.66)),
+      this.trackGeo(new THREE.BoxGeometry(0.68, 0.052, 0.14)),
       opts.darkMetalMat
     );
-    trainerCrossLeg.position.set(rearAxleX - 0.1, 0.045, 0);
+    trainerCrossLeg.position.set(0, 0.042, rearHubZ - 0.12);
     trainerCrossLeg.castShadow = true;
     group.add(trainerCrossLeg);
 
-    // Main direct-drive trainer body tower
+    // Smart trainer upright tower clamping the rear axle dropouts
     const trainerTower = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.32, 0.42, 0.18)),
+      this.trackGeo(new THREE.BoxGeometry(0.17, 0.41, 0.30)),
       opts.darkMetalMat
     );
-    trainerTower.position.set(rearAxleX - 0.04, 0.26, 0);
+    trainerTower.position.set(0, 0.25, rearHubZ - 0.04);
     trainerTower.castShadow = true;
     group.add(trainerTower);
 
-    // Spinning machined silver flywheel disk (rotates around Z axis)
-    const flywheelGeo = this.trackGeo(new THREE.CylinderGeometry(0.135, 0.135, 0.06, 20));
-    flywheelGeo.rotateX(Math.PI / 2);
+    // Team-colored LED status accent strip on trainer housing
+    const trainerAccent = new THREE.Mesh(
+      this.trackGeo(new THREE.BoxGeometry(0.178, 0.03, 0.22)),
+      opts.accentMat
+    );
+    trainerAccent.position.set(0, 0.36, rearHubZ - 0.04);
+    group.add(trainerAccent);
+
+    // Spinning machined silver direct-drive flywheel on drivetrain (-X) side (rotates around X)
+    const flywheelGeo = this.trackGeo(new THREE.CylinderGeometry(0.135, 0.135, 0.055, 22));
+    flywheelGeo.rotateZ(Math.PI / 2);
     const flywheelMesh = new THREE.Mesh(flywheelGeo, opts.silverMetalMat);
-    flywheelMesh.position.set(rearAxleX - 0.12, 0.26, 0.08);
-    // Add spoke notch on flywheel so rotation is visibly crisp
+    flywheelMesh.position.set(-0.088, 0.26, rearHubZ - 0.10);
     const spokeNotch = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.22, 0.025, 0.068)),
+      this.trackGeo(new THREE.BoxGeometry(0.062, 0.22, 0.024)),
       opts.darkMetalMat
     );
     flywheelMesh.add(spokeNotch);
     group.add(flywheelMesh);
 
-    // Front wheel riser block & front wheel (x = +0.52)
-    const frontAxleX = 0.52;
+    // Front wheel riser block cradling the front tire at z = BIKE_FRONT_HUB_Z
     const riserBlock = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.24, 0.065, 0.16)),
+      this.trackGeo(new THREE.BoxGeometry(0.16, 0.058, 0.25)),
       opts.darkMetalMat
     );
-    riserBlock.position.set(frontAxleX, 0.045, 0);
+    riserBlock.position.set(0, 0.042, BIKE_FRONT_HUB_Z);
+    riserBlock.castShadow = true;
     group.add(riserBlock);
 
-    const wheelTorus = this.trackGeo(new THREE.TorusGeometry(0.32, 0.024, 10, 26));
-    const frontWheel = new THREE.Mesh(wheelTorus, opts.rubberMat);
-    frontWheel.position.set(frontAxleX, axleY + 0.03, 0);
-    frontWheel.castShadow = true;
-    group.add(frontWheel);
+    // 3. Exact Race Aero Bike + Rider Assembly (lifted slightly onto mat/trainer cradle)
+    const bikeAssembly = new THREE.Group();
+    bikeAssembly.position.y = TRAINER_BIKE_LIFT_Y;
+    group.add(bikeAssembly);
 
-    const frontRim = new THREE.Mesh(
-      this.trackGeo(new THREE.TorusGeometry(0.285, 0.015, 8, 26)),
-      opts.darkMetalMat
-    );
-    frontRim.position.set(frontAxleX, axleY + 0.03, 0);
-    group.add(frontRim);
+    // Frame + team accents + bidon (scaled slightly to rider frame size just like races)
+    const frameGroup = new THREE.Group();
+    frameGroup.scale.set(1, physique.frameHeightScale, physique.frameReachScale);
+    const frameMesh = new THREE.Mesh(opts.raceGeos.bikeFrame, opts.sharedBikeFrameMat);
+    frameMesh.castShadow = true;
+    frameGroup.add(frameMesh);
 
-    // 3. Road Bike Frame mounted onto Direct-Drive Trainer (facing +X)
-    const bbX = -0.1;
-    const bbY = 0.29;
-    const seatTopX = -0.26;
-    const seatTopY = 0.86;
-    const headTopX = 0.36;
-    const headTopY = 0.84;
+    const frameAccentMesh = new THREE.Mesh(opts.raceGeos.bikeAccent, opts.sharedBikeAccentMat);
+    frameAccentMesh.castShadow = true;
+    frameGroup.add(frameAccentMesh);
+    bikeAssembly.add(frameGroup);
 
-    const addTube = (
-      x1: number,
-      y1: number,
-      z1: number,
-      x2: number,
-      y2: number,
-      z2: number,
-      r: number,
-      mat: THREE.Material
-    ) => {
-      const p1 = new THREE.Vector3(x1, y1, z1);
-      const p2 = new THREE.Vector3(x2, y2, z2);
-      const len = p1.distanceTo(p2);
-      if (len < 1e-4) return;
-      const geo = this.trackGeo(new THREE.CylinderGeometry(r, r, len, 8));
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.position.copy(p1).add(p2).multiplyScalar(0.5);
-      mesh.quaternion.setFromUnitVectors(
-        new THREE.Vector3(0, 1, 0),
-        p2.clone().sub(p1).normalize()
+    // Front deep-section carbon wheel with spokes (no rear wheel — mounted on direct-drive trainer!)
+    const frontWheelMesh = new THREE.Mesh(opts.raceGeos.wheelWithSpokes, opts.sharedWheelMat);
+    frontWheelMesh.position.set(0, BIKE_HUB_Y, BIKE_FRONT_HUB_Z * physique.frameReachScale);
+    frontWheelMesh.castShadow = true;
+    bikeAssembly.add(frontWheelMesh);
+
+    // Spinning 180°-opposed carbon aero crankset at bottom bracket
+    const crankMesh = new THREE.Mesh(opts.raceGeos.crankset, opts.sharedCrankMat);
+    crankMesh.position.set(0, BIKE_BB_Y, BIKE_BB_Z);
+    crankMesh.castShadow = true;
+    bikeAssembly.add(crankMesh);
+
+    // 4. Exact Race Sculpted Cyclist Body Parts
+    const jerseyMat = this.makeRaceLambert(kit.jersey);
+    const chestBandMat = this.makeRaceLambert(kit.accent);
+    const sleeveMat = this.makeRaceLambert(kit.sleeve);
+    const bibMat = this.makeRaceLambert(kit.bib);
+    const helmetMat = this.makeRaceLambert(kit.helmet);
+    const skinMat = this.makeRaceLambert(kit.skin);
+    const sockMat = this.makeRaceLambert(kit.sock);
+
+    const pelvisMesh = new THREE.Mesh(opts.raceGeos.pelvis, bibMat);
+    pelvisMesh.castShadow = true;
+    bikeAssembly.add(pelvisMesh);
+
+    // Torso group carries sculpted jersey + chest band + textured jersey-back with surname & UCI bibs
+    const torsoGroup = new THREE.Group();
+    const torsoMesh = new THREE.Mesh(opts.raceGeos.torso, jerseyMat);
+    torsoMesh.castShadow = true;
+    torsoGroup.add(torsoMesh);
+
+    const chestBandMesh = new THREE.Mesh(opts.raceGeos.chestBand, chestBandMat);
+    chestBandMesh.castShadow = true;
+    torsoGroup.add(chestBandMesh);
+
+    const jerseyBackTex = createSingleJerseyBackTexture(opts.rider, kit, opts.maxAniso);
+    if (jerseyBackTex) {
+      this.trackTex(jerseyBackTex);
+      const jerseyBackMat = this.trackMat(
+        new THREE.MeshLambertMaterial({
+          map: jerseyBackTex,
+          transparent: true,
+          alphaTest: 0.08,
+          side: THREE.FrontSide,
+        })
       );
-      mesh.castShadow = true;
-      group.add(mesh);
+      const jerseyBackMesh = new THREE.Mesh(opts.raceGeos.jerseyBackPatch, jerseyBackMat);
+      torsoGroup.add(jerseyBackMesh);
+    }
+    bikeAssembly.add(torsoGroup);
+
+    // Head group carries sculpted head+neck + vented aero helmet + wrap-around pro shield sunglasses
+    const headGroup = new THREE.Group();
+    const headMesh = new THREE.Mesh(opts.raceGeos.headAndNeck, skinMat);
+    headMesh.castShadow = true;
+    headGroup.add(headMesh);
+
+    const helmetMesh = new THREE.Mesh(opts.raceGeos.aeroHelmet, helmetMat);
+    helmetMesh.castShadow = true;
+    headGroup.add(helmetMesh);
+
+    const glassesFrameMesh = new THREE.Mesh(opts.raceGeos.sunglassesFrame, helmetMat);
+    headGroup.add(glassesFrameMesh);
+
+    const glassesLensMesh = new THREE.Mesh(opts.raceGeos.sunglassesLensStrap, opts.sharedLensStrapMat);
+    headGroup.add(glassesLensMesh);
+    bikeAssembly.add(headGroup);
+
+    // Articulated sculpted limbs (left + right)
+    const makeLimb = (geo: THREE.BufferGeometry, mat: THREE.Material): THREE.Mesh => {
+      const m = new THREE.Mesh(geo, mat);
+      m.castShadow = true;
+      bikeAssembly.add(m);
+      return m;
     };
 
-    // Main triangle + fork + stays
-    addTube(bbX, bbY, 0, seatTopX, seatTopY, 0, 0.02, frameMat);
-    addTube(bbX, bbY, 0, headTopX, headTopY - 0.12, 0, 0.022, frameMat);
-    addTube(seatTopX, seatTopY - 0.05, 0, headTopX, headTopY - 0.04, 0, 0.018, frameMat);
-    addTube(headTopX, headTopY, 0, frontAxleX, axleY + 0.03, 0.045, 0.015, frameMat);
-    addTube(headTopX, headTopY, 0, frontAxleX, axleY + 0.03, -0.045, 0.015, frameMat);
-    addTube(bbX, bbY, 0.04, rearAxleX, axleY, 0.06, 0.013, frameMat);
-    addTube(bbX, bbY, -0.04, rearAxleX, axleY, -0.06, 0.013, frameMat);
-    addTube(seatTopX, seatTopY - 0.08, 0.025, rearAxleX, axleY, 0.06, 0.011, frameMat);
-    addTube(seatTopX, seatTopY - 0.08, -0.025, rearAxleX, axleY, -0.06, 0.011, frameMat);
+    const rig: RacePedalerRig = {
+      group,
+      bikeAssembly,
+      crankMesh,
+      flywheelMesh,
+      pelvisMesh,
+      torsoGroup,
+      headGroup,
+      leftThigh: makeLimb(opts.raceGeos.thigh, bibMat),
+      leftCalf: makeLimb(opts.raceGeos.lowerLeg, skinMat),
+      leftSock: makeLimb(opts.raceGeos.proSock, sockMat),
+      leftShoe: makeLimb(opts.raceGeos.shoe, sockMat),
+      rightThigh: makeLimb(opts.raceGeos.thigh, bibMat),
+      rightCalf: makeLimb(opts.raceGeos.lowerLeg, skinMat),
+      rightSock: makeLimb(opts.raceGeos.proSock, sockMat),
+      rightShoe: makeLimb(opts.raceGeos.shoe, sockMat),
+      leftUpperArm: makeLimb(opts.raceGeos.upperArm, sleeveMat),
+      leftForearm: makeLimb(opts.raceGeos.forearm, skinMat),
+      rightUpperArm: makeLimb(opts.raceGeos.upperArm, sleeveMat),
+      rightForearm: makeLimb(opts.raceGeos.forearm, skinMat),
+      physique,
+      pedalAngle: opts.phaseSeed,
+      baseCadenceRpm: opts.baseCadenceRpm,
+      phaseSeed: opts.phaseSeed,
+    };
 
-    // Saddle & stem/handlebars
-    const saddle = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.24, 0.04, 0.12)),
-      opts.darkMetalMat
+    this.applyRacePedalerKinematics(rig, 0);
+    return rig;
+  }
+
+  /**
+   * Exact analytical 2-bone IK pose update mirrored from `PelotonRenderer3D` (Tier-0)
+   * so stationary riders animate with the same crisp pedaling, ankling, arm bend, and subtle sway.
+   */
+  private applyRacePedalerKinematics(rig: RacePedalerRig, timeSec: number): void {
+    const p = rig.physique;
+    const heightScale = p.heightScale;
+    const girthScale = p.girthScale;
+    const thighGirthScale = p.thighGirthScale;
+    const armGirthScale = p.armGirthScale;
+    const headScale = p.headScale;
+    const shoeLengthScale = p.shoeLengthScale;
+
+    const phase = rig.pedalAngle;
+    const sinPedal = Math.sin(phase);
+    const cos2Pedal = Math.cos(phase * 2);
+
+    // 1. Crank rotation matches PelotonRenderer3D (+phase around +X)
+    rig.crankMesh.rotation.set(phase, 0, 0);
+
+    // 2. Hip center & seated recovery torso orientation
+    const scaledHipY = BIKE_BB_Y + (SEATED_HIP_Y - BIKE_BB_Y) * heightScale;
+    const scaledHipZ = BIKE_BB_Z + (SEATED_HIP_Z - BIKE_BB_Z) * p.frameReachScale;
+    const scaledTorsoLen = TORSO_LEN_M * heightScale;
+    const verticalHeave = -0.0025 * heightScale * cos2Pedal;
+    _vHipCenter.set(0, scaledHipY + verticalHeave, scaledHipZ - 0.008);
+
+    const effectiveTorsoPitch = COOLDOWN_TORSO_PITCH_RAD + Math.sin(timeSec * 1.4 + rig.phaseSeed) * 0.012;
+    const torsoSin = Math.sin(effectiveTorsoPitch);
+    const torsoCos = Math.cos(effectiveTorsoPitch);
+    _vTorsoDir.set(0, torsoSin * scaledTorsoLen - verticalHeave * 0.25, torsoCos * scaledTorsoLen);
+    const torsoLen = Math.max(0.32, _vTorsoDir.length());
+    _vTorsoDir.divideScalar(torsoLen);
+
+    _qTorso.setFromUnitVectors(UP_Y, _vTorsoDir);
+    const torsoRollRad = 0.014 * sinPedal;
+    _qRoll.setFromAxisAngle(AXIS_Z, torsoRollRad);
+    _qTorso.premultiply(_qRoll);
+
+    _vTorsoRight.set(1, 0, 0).applyQuaternion(_qTorso);
+    _vTorsoDir.set(0, 1, 0).applyQuaternion(_qTorso);
+    _vTorsoAnt.set(0, 0, 1).applyQuaternion(_qTorso);
+
+    // 3. Pelvis coupled to torso waist pivot
+    const torsoLeanFromVert = Math.acos(Math.max(-1, Math.min(1, _vTorsoDir.y)));
+    const pelvisLeanRad = torsoLeanFromVert * 0.70;
+    const torsoHorizLen = Math.hypot(_vTorsoDir.x, _vTorsoDir.z);
+    if (torsoHorizLen > 1e-5) {
+      const invH = Math.sin(pelvisLeanRad) / torsoHorizLen;
+      _vPelvisUp.set(_vTorsoDir.x * invH, Math.cos(pelvisLeanRad), _vTorsoDir.z * invH);
+    } else {
+      _vPelvisUp.set(0, 1, 0);
+    }
+    _qPelvis.setFromUnitVectors(UP_Y, _vPelvisUp);
+    const torsoWaistPivotDist = 0.132 * torsoLen;
+    const pelvisWaistPivotY = 0.066 * heightScale;
+    rig.pelvisMesh.position.set(
+      _vHipCenter.x + _vTorsoDir.x * torsoWaistPivotDist - _vPelvisUp.x * pelvisWaistPivotY,
+      _vHipCenter.y + _vTorsoDir.y * torsoWaistPivotDist - _vPelvisUp.y * pelvisWaistPivotY,
+      _vHipCenter.z + _vTorsoDir.z * torsoWaistPivotDist - _vPelvisUp.z * pelvisWaistPivotY
     );
-    saddle.position.set(seatTopX - 0.02, seatTopY + 0.07, 0);
-    group.add(saddle);
+    rig.pelvisMesh.quaternion.copy(_qPelvis);
+    rig.pelvisMesh.scale.set(girthScale, heightScale, girthScale);
 
-    addTube(headTopX, headTopY, 0, headTopX + 0.11, headTopY + 0.05, 0, 0.016, opts.darkMetalMat);
-    const handlebar = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(0.014, 0.014, 0.42, 8)),
-      opts.darkMetalMat
+    // 4. Torso + Chest Band + Jersey Back
+    rig.torsoGroup.position.copy(_vHipCenter);
+    rig.torsoGroup.quaternion.copy(_qTorso);
+    rig.torsoGroup.scale.set(girthScale, torsoLen, girthScale);
+
+    // 5. Head + Aero Helmet + Sunglasses with natural relaxed glances toward teammates / bus
+    _vCollarSocket
+      .copy(_vHipCenter)
+      .addScaledVector(_vTorsoDir, scaledTorsoLen * 0.97)
+      .addScaledVector(_vTorsoAnt, 0.036 * girthScale);
+    const headPitch = COOLDOWN_HEAD_PITCH_RAD + Math.sin(timeSec * 0.7 + rig.phaseSeed) * 0.03;
+    const headPitchCos = Math.cos(headPitch);
+    const headPitchSin = Math.sin(headPitch);
+    _vHeadOffset.set(
+      0,
+      (COOLDOWN_NECK_UP_M * headPitchCos - COOLDOWN_NECK_FWD_M * headPitchSin) * headScale,
+      (COOLDOWN_NECK_UP_M * headPitchSin + COOLDOWN_NECK_FWD_M * headPitchCos) * headScale
     );
-    handlebar.rotation.x = Math.PI / 2;
-    handlebar.position.set(headTopX + 0.12, headTopY + 0.05, 0);
-    group.add(handlebar);
+    _vHeadCenter.copy(_vCollarSocket).add(_vHeadOffset);
 
-    // Rotating crankset & chainring at bottom bracket
-    const crankGroup = new THREE.Group();
-    crankGroup.position.set(bbX, bbY, 0);
-    const chainring = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(0.095, 0.095, 0.014, 16)),
-      opts.silverMetalMat
-    );
-    chainring.rotation.x = Math.PI / 2;
-    chainring.position.z = 0.055;
-    crankGroup.add(chainring);
+    const headYaw = Math.sin(timeSec * 0.55 + rig.phaseSeed) * 0.18;
+    _qHead.setFromAxisAngle(AXIS_X, headPitch);
+    _qHeadYaw.setFromAxisAngle(AXIS_Y, headYaw);
+    _qHead.premultiply(_qHeadYaw);
+    _qHeadRoll.setFromAxisAngle(AXIS_Z, -torsoRollRad * 0.6);
+    _qHead.premultiply(_qHeadRoll);
 
-    const crankArmGeo = this.trackGeo(new THREE.BoxGeometry(0.025, 0.17, 0.016));
-    const rightCrank = new THREE.Mesh(crankArmGeo, opts.darkMetalMat);
-    rightCrank.position.set(0, -0.08, 0.08);
-    crankGroup.add(rightCrank);
-    const leftCrank = new THREE.Mesh(crankArmGeo, opts.darkMetalMat);
-    leftCrank.position.set(0, 0.08, -0.08);
-    crankGroup.add(leftCrank);
-    group.add(crankGroup);
+    rig.headGroup.position.copy(_vHeadCenter);
+    rig.headGroup.quaternion.copy(_qHead);
+    rig.headGroup.scale.setScalar(headScale);
 
-    // 4. Mounted Cyclist (Articulated Torso + 2-Bone Pedaling Legs)
-    const hipY = seatTopY + 0.13;
-    const hipX = seatTopX - 0.01;
+    // 6. Left (+1) and Right (-1) Legs & Arms using exact race 2-bone IK
+    const scaledThighLen = THIGH_LEN_M * heightScale;
+    const scaledCalfLen = CALF_LEN_M * heightScale;
+    const scaledUpperArmLen = UPPER_ARM_LEN_M * heightScale;
+    const scaledForearmLen = FOREARM_LEN_M * heightScale;
+    const scaledHandY = BIKE_BB_Y + (COOLDOWN_HAND_Y - BIKE_BB_Y) * p.frameHeightScale;
+    const scaledHandZ = BIKE_BB_Z + (COOLDOWN_HAND_Z - BIKE_BB_Z) * p.frameReachScale;
+    const ballZ = BIKE_SHOE_BALL_Z_M * shoeLengthScale;
 
-    const pelvis = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.22, 0.14, 0.28)),
-      bibMat
-    );
-    pelvis.position.set(hipX, hipY, 0);
+    for (let s = 0; s < 2; s++) {
+      const side = s === 0 ? 1 : -1; // s=0 Left (+X), s=1 Right (-X)
+      const legPhase = s === 0 ? phase + Math.PI : phase;
+
+      // Hip socket
+      _vHip.set(
+        _vHipCenter.x + side * 0.105 * girthScale,
+        _vHipCenter.y - 0.03 * heightScale,
+        _vHipCenter.z + HIP_SOCKET_FWD_OFFSET_M * heightScale
+      );
+
+      // Pedal spindle & dynamic ankling shoe placement
+      const pedalX = side * 0.115;
+      const pedalY = BIKE_BB_Y + BIKE_CRANK_LEN_M * Math.cos(legPhase);
+      const pedalZ = BIKE_BB_Z + BIKE_CRANK_LEN_M * Math.sin(legPhase);
+      const footPitch = computeDynamicAnklingRad(legPhase);
+      const cosFp = Math.cos(footPitch);
+      const sinFp = Math.sin(footPitch);
+      _vAnkle.set(
+        pedalX,
+        pedalY + BIKE_SHOE_SOLE_DROP_Y_M * cosFp + ballZ * sinFp,
+        pedalZ + BIKE_SHOE_SOLE_DROP_Y_M * sinFp - ballZ * cosFp
+      );
+
+      solveLegTwoBoneIK(_vHip, _vAnkle, side, scaledThighLen, scaledCalfLen, 0, _vKnee);
+
+      // Split knee -> ankle into sculpted calf (0..0.62) + pro sock (0.62..1.00)
+      _vCalfMid.lerpVectors(_vKnee, _vAnkle, 0.62);
+
+      const thighMesh = s === 0 ? rig.leftThigh : rig.rightThigh;
+      const calfMesh = s === 0 ? rig.leftCalf : rig.rightCalf;
+      const sockMesh = s === 0 ? rig.leftSock : rig.rightSock;
+      const shoeMesh = s === 0 ? rig.leftShoe : rig.rightShoe;
+
+      orientLimbSegment(thighMesh, _vHip, _vKnee, LEG_LATERAL_AXIS, thighGirthScale);
+      orientLimbSegment(calfMesh, _vKnee, _vCalfMid, LEG_LATERAL_AXIS, girthScale);
+      orientLimbSegment(sockMesh, _vCalfMid, _vAnkle, LEG_LATERAL_AXIS, girthScale);
+
+      shoeMesh.position.copy(_vAnkle);
+      shoeMesh.rotation.set(footPitch, 0, 0);
+      shoeMesh.scale.set(1, 1, shoeLengthScale);
+
+      // Arms reaching smoothly from shoulder sockets to hoods/tops
+      const sxLocal = side * 0.144 * armGirthScale;
+      const syLocal = 0.825 * torsoLen;
+      const szLocal = 0.002 * girthScale;
+      _vShoulder.set(
+        _vHipCenter.x + _vTorsoRight.x * sxLocal + _vTorsoDir.x * syLocal + _vTorsoAnt.x * szLocal,
+        _vHipCenter.y + _vTorsoRight.y * sxLocal + _vTorsoDir.y * syLocal + _vTorsoAnt.y * szLocal,
+        _vHipCenter.z + _vTorsoRight.z * sxLocal + _vTorsoDir.z * syLocal + _vTorsoAnt.z * szLocal
+      );
+
+      _vHand.set(side * COOLDOWN_HAND_X, scaledHandY, scaledHandZ);
+      _vArmPole.set(side * ARM_IK_POLE_X, ARM_IK_POLE_Y, ARM_IK_POLE_Z);
+      solveArmTwoBoneIK(_vShoulder, _vHand, _vArmPole, scaledUpperArmLen, scaledForearmLen, _vElbow);
+      computeArmPlaneNormal(_vShoulder, _vElbow, _vHand, _vArmPole, _vArmPlaneNormal);
+
+      const upperArmMesh = s === 0 ? rig.leftUpperArm : rig.rightUpperArm;
+      const forearmMesh = s === 0 ? rig.leftForearm : rig.rightForearm;
+      orientLimbSegment(upperArmMesh, _vShoulder, _vElbow, _vArmPlaneNormal, armGirthScale);
+      orientLimbSegment(forearmMesh, _vElbow, _vHand, _vArmPlaneNormal, armGirthScale);
+    }
+  }
+
+  /**
+   * Builds standing teammates & team staff by the open bus door using the EXACT same
+   * sculpted low-poly cyclist meshes so every character in the paddock shares one cohesive look.
+   */
+  private buildStandingRacePerson(opts: {
+    rider: RiderState;
+    isStaff: boolean;
+    phaseOffset: number;
+    raceGeos: SharedCyclistGeometries;
+    sharedLensStrapMat: THREE.MeshLambertMaterial;
+    maxAniso: number;
+  }): StandingRacePersonRig {
+    const group = new THREE.Group();
+    const kit = createBlankKitColors();
+    resolveRiderKitColors3D(opts.rider, kit);
+    const physique = computeRiderPhysiqueScales(opts.rider);
+    const h = physique.heightScale;
+    const g = physique.girthScale;
+    const armG = physique.armGirthScale;
+    const headS = physique.headScale;
+
+    const topMat = this.makeRaceLambert(opts.isStaff ? '#1e293b' : kit.jersey);
+    const bandMat = this.makeRaceLambert(opts.isStaff ? kit.jersey : kit.accent);
+    const sleeveMat = this.makeRaceLambert(opts.isStaff ? '#1e293b' : kit.sleeve);
+    const bibMat = this.makeRaceLambert(opts.isStaff ? '#252f3f' : kit.bib);
+    const lowerLegMat = this.makeRaceLambert(opts.isStaff ? '#252f3f' : kit.skin);
+    const sockMat = this.makeRaceLambert(opts.isStaff ? '#1e2430' : kit.sock);
+    const skinMat = this.makeRaceLambert(kit.skin);
+    const helmetMat = this.makeRaceLambert(opts.isStaff ? '#342c28' : kit.helmet);
+
+    // Standing joint elevations (grounded shoes flush on paddock asphalt y = 0)
+    const ankleY = BIKE_SHOE_SOLE_DROP_Y_M + 0.002;
+    const kneeY = ankleY + 0.415 * h;
+    const hipY = kneeY + 0.425 * h;
+    const torsoLen = TORSO_LEN_M * h;
+
+    // 1. Pelvis & Torso upright
+    const pelvis = new THREE.Mesh(opts.raceGeos.pelvis, bibMat);
+    pelvis.position.set(0, hipY + 0.02 * h, 0);
+    pelvis.scale.set(g, h, g);
     pelvis.castShadow = true;
     group.add(pelvis);
 
     const torsoGroup = new THREE.Group();
-    torsoGroup.position.set(hipX, hipY + 0.04, 0);
-    torsoGroup.rotation.z = -0.72; // realistic forward road-bike posture toward +X
-
-    const torsoMesh = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.24, 0.48, 0.32)),
-      jerseyMat
-    );
-    torsoMesh.position.set(0, 0.24, 0);
+    torsoGroup.position.set(0, hipY + 0.015 * h, 0);
+    torsoGroup.scale.set(g, torsoLen, g);
+    const torsoMesh = new THREE.Mesh(opts.raceGeos.torso, topMat);
     torsoMesh.castShadow = true;
     torsoGroup.add(torsoMesh);
 
-    const chestBand = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.252, 0.12, 0.33)),
-      accentMat
-    );
-    chestBand.position.set(0, 0.27, 0);
-    torsoGroup.add(chestBand);
+    const chestBandMesh = new THREE.Mesh(opts.raceGeos.chestBand, bandMat);
+    torsoGroup.add(chestBandMesh);
 
-    // Head & Aero Cycling Helmet
-    const headMesh = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.105, 14, 12)), skinMat);
-    headMesh.position.set(0.05, 0.56, 0);
-    headMesh.castShadow = true;
-    torsoGroup.add(headMesh);
-
-    const helmetMesh = new THREE.Mesh(
-      this.trackGeo(new THREE.SphereGeometry(0.118, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62)),
-      helmetMat
-    );
-    helmetMesh.position.set(0.03, 0.585, 0);
-    helmetMesh.rotation.z = 0.25;
-    helmetMesh.castShadow = true;
-    torsoGroup.add(helmetMesh);
-
-    // Arms reaching forward to the hoods
-    const upperArmGeo = this.trackGeo(new THREE.CylinderGeometry(0.044, 0.038, 0.28, 8));
-    const foreArmGeo = this.trackGeo(new THREE.CylinderGeometry(0.036, 0.03, 0.28, 8));
-    for (const side of [-1, 1]) {
-      const sleeve = new THREE.Mesh(upperArmGeo, sleeveMat);
-      sleeve.position.set(0.13, 0.34, side * 0.19);
-      sleeve.rotation.z = -0.95;
-      sleeve.castShadow = true;
-      torsoGroup.add(sleeve);
-
-      const foreArm = new THREE.Mesh(foreArmGeo, skinMat);
-      foreArm.position.set(0.32, 0.22, side * 0.19);
-      foreArm.rotation.z = -1.25;
-      foreArm.castShadow = true;
-      torsoGroup.add(foreArm);
+    if (!opts.isStaff) {
+      const jerseyBackTex = createSingleJerseyBackTexture(opts.rider, kit, opts.maxAniso);
+      if (jerseyBackTex) {
+        this.trackTex(jerseyBackTex);
+        const jerseyBackMat = this.trackMat(
+          new THREE.MeshLambertMaterial({
+            map: jerseyBackTex,
+            transparent: true,
+            alphaTest: 0.08,
+            side: THREE.FrontSide,
+          })
+        );
+        torsoGroup.add(new THREE.Mesh(opts.raceGeos.jerseyBackPatch, jerseyBackMat));
+      }
     }
     group.add(torsoGroup);
 
-    // Articulated Left & Right Legs (Thigh -> Shin -> Sock -> Cycling Shoe)
-    const buildLeg = (zOffset: number) => {
-      const thighGroup = new THREE.Group();
-      thighGroup.position.set(hipX, hipY - 0.02, zOffset);
+    // 2. Sculpted Standing Legs & Cycling Shoes
+    for (const side of [1, -1]) {
+      const stanceX = side * 0.112 * g;
+      const footYaw = side * 0.12;
+      _vHip.set(side * 0.098 * g, hipY - 0.01 * h, 0);
+      _vKnee.set(stanceX, kneeY, 0.022 * h);
+      _vAnkle.set(stanceX, ankleY, 0);
+      _vCalfMid.lerpVectors(_vKnee, _vAnkle, 0.62);
 
-      const thighMesh = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.068, 0.054, 0.41, 10)),
-        bibMat
-      );
-      thighMesh.position.y = -0.205;
-      thighMesh.castShadow = true;
-      thighGroup.add(thighMesh);
+      const thigh = new THREE.Mesh(opts.raceGeos.thigh, bibMat);
+      thigh.castShadow = true;
+      orientLimbSegment(thigh, _vHip, _vKnee, LEG_LATERAL_AXIS, physique.thighGirthScale);
+      group.add(thigh);
 
-      const shinGroup = new THREE.Group();
-      shinGroup.position.y = -0.41;
+      const calf = new THREE.Mesh(opts.raceGeos.lowerLeg, lowerLegMat);
+      calf.castShadow = true;
+      orientLimbSegment(calf, _vKnee, _vCalfMid, LEG_LATERAL_AXIS, g);
+      group.add(calf);
 
-      const calfMesh = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.048, 0.038, 0.27, 10)),
-        skinMat
-      );
-      calfMesh.position.y = -0.135;
-      calfMesh.castShadow = true;
-      shinGroup.add(calfMesh);
+      const sock = new THREE.Mesh(opts.raceGeos.proSock, sockMat);
+      sock.castShadow = true;
+      orientLimbSegment(sock, _vCalfMid, _vAnkle, LEG_LATERAL_AXIS, g);
+      group.add(sock);
 
-      const sockMesh = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.04, 0.036, 0.15, 10)),
-        sockMat
-      );
-      sockMesh.position.y = -0.34;
-      shinGroup.add(sockMesh);
-
-      const shoeMesh = new THREE.Mesh(
-        this.trackGeo(new THREE.BoxGeometry(0.22, 0.075, 0.088)),
-        sockMat
-      );
-      shoeMesh.position.set(0.055, -0.43, 0);
-      shoeMesh.castShadow = true;
-      shinGroup.add(shoeMesh);
-
-      thighGroup.add(shinGroup);
-      group.add(thighGroup);
-      return { thighGroup, shinGroup };
-    };
-
-    const leftLeg = buildLeg(-0.11);
-    const rightLeg = buildLeg(0.11);
-
-    const rig: AnimatedPedalerRig = {
-      group,
-      crankGroup,
-      flywheelMesh,
-      leftThigh: leftLeg.thighGroup,
-      leftShin: leftLeg.shinGroup,
-      rightThigh: rightLeg.thighGroup,
-      rightShin: rightLeg.shinGroup,
-      torsoGroup,
-      pedalAngle: opts.baseCadenceRpm * 0.03,
-      baseCadenceRpm: opts.baseCadenceRpm,
-    };
-
-    this.applyLegKinematics(rig, 0);
-    return rig;
-  }
-
-  private applyLegKinematics(rig: AnimatedPedalerRig, timeSec: number): void {
-    const bbX = -0.1;
-    const bbY = 0.29;
-    const hipX = -0.27;
-    const hipY = 0.97;
-    const crankR = 0.17;
-    const l1 = 0.41;
-    const l2 = 0.41;
-
-    rig.crankGroup.rotation.z = -rig.pedalAngle;
-
-    const solveLeg = (angle: number, thigh: THREE.Group, shin: THREE.Group) => {
-      const px = bbX + Math.sin(angle) * crankR;
-      const py = bbY + Math.cos(angle) * crankR;
-      const dx = px - hipX;
-      const dy = py - hipY;
-      const dist = Math.max(0.18, Math.min(l1 + l2 - 0.02, Math.hypot(dx, dy)));
-
-      // Law of cosines for knee bend (knee bends forward toward +X)
-      const cosKnee = Math.max(-1, Math.min(1, (l1 * l1 + l2 * l2 - dist * dist) / (2 * l1 * l2)));
-      const kneeInterior = Math.acos(cosKnee);
-      const cosHipOffset = Math.max(
-        -1,
-        Math.min(1, (l1 * l1 + dist * dist - l2 * l2) / (2 * l1 * dist))
-      );
-      const hipOffset = Math.acos(cosHipOffset);
-      // Angle from straight down (-Y) toward +X
-      const baseAngle = Math.atan2(dx, -dy);
-      const thighAngle = baseAngle + hipOffset;
-      const shinRelAngle = -(Math.PI - kneeInterior);
-
-      thigh.rotation.z = thighAngle;
-      shin.rotation.z = shinRelAngle;
-    };
-
-    solveLeg(rig.pedalAngle, rig.rightThigh, rig.rightShin);
-    solveLeg(rig.pedalAngle + Math.PI, rig.leftThigh, rig.leftShin);
-
-    // Subtle realistic cadence shoulder sway
-    rig.torsoGroup.rotation.x = Math.sin(rig.pedalAngle) * 0.035;
-    rig.torsoGroup.rotation.z = -0.72 + Math.sin(timeSec * 2.1) * 0.015;
-  }
-
-  private buildStandingPerson(
-    rider: RiderState,
-    isStaff: boolean,
-    phaseOffset: number
-  ): StandingTeammateRig {
-    const group = new THREE.Group();
-    const kit = createBlankKitColors();
-    resolveRiderKitColors3D(rider, kit);
-
-    const topMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: isStaff ? '#1e293b' : kit.jersey,
-        roughness: 0.72,
-      })
-    );
-    const bandMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: isStaff ? kit.jersey : kit.accent,
-        roughness: 0.65,
-      })
-    );
-    const bottomMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: isStaff ? '#252f3f' : kit.bib,
-        roughness: 0.8,
-      })
-    );
-    const skinMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: kit.skin, roughness: 0.72 })
-    );
-    const helmetMat = this.trackMat(
-      new THREE.MeshStandardMaterial({
-        color: isStaff ? '#3b2f2f' : kit.helmet,
-        roughness: isStaff ? 0.85 : 0.35,
-      })
-    );
-    const shoeMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: isStaff ? '#1f242e' : kit.sock, roughness: 0.7 })
-    );
-
-    // Legs (grounded cleanly at y = 0)
-    const legGeo = this.trackGeo(new THREE.CylinderGeometry(0.055, 0.045, 0.44, 10));
-    const lowerLegGeo = this.trackGeo(new THREE.CylinderGeometry(0.044, 0.036, 0.42, 10));
-    const shoeGeo = this.trackGeo(new THREE.BoxGeometry(0.11, 0.07, 0.24));
-
-    for (const side of [-0.1, 0.1]) {
-      const upper = new THREE.Mesh(legGeo, bottomMat);
-      upper.position.set(side, 0.68, 0);
-      upper.castShadow = true;
-      group.add(upper);
-
-      const lower = new THREE.Mesh(lowerLegGeo, isStaff ? bottomMat : skinMat);
-      lower.position.set(side, 0.26, 0);
-      lower.castShadow = true;
-      group.add(lower);
-
-      const shoe = new THREE.Mesh(shoeGeo, shoeMat);
-      shoe.position.set(side, 0.035, 0.04);
+      const shoe = new THREE.Mesh(opts.raceGeos.shoe, sockMat);
+      shoe.position.copy(_vAnkle);
+      shoe.rotation.set(0, footYaw, 0);
+      shoe.scale.set(1, 1, physique.shoeLengthScale);
       shoe.castShadow = true;
       group.add(shoe);
     }
 
-    // Torso
-    const torso = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.36, 0.54, 0.21)), topMat);
-    torso.position.set(0, 1.16, 0);
-    torso.castShadow = true;
-    group.add(torso);
-
-    const band = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.37, 0.11, 0.22)), bandMat);
-    band.position.set(0, 1.2, 0);
-    group.add(band);
-
-    // Left arm hanging naturally
-    const armGeo = this.trackGeo(new THREE.CylinderGeometry(0.042, 0.034, 0.52, 8));
-    const leftArm = new THREE.Mesh(armGeo, isStaff ? topMat : skinMat);
-    leftArm.position.set(-0.23, 1.12, 0);
-    leftArm.rotation.z = 0.08;
-    leftArm.castShadow = true;
-    group.add(leftArm);
-
-    // Right arm (with subtle gesture / holding bidon)
-    const rightArmGroup = new THREE.Group();
-    rightArmGroup.position.set(0.23, 1.36, 0);
-    const rightArm = new THREE.Mesh(armGeo, isStaff ? topMat : skinMat);
-    rightArm.position.y = -0.24;
-    rightArm.castShadow = true;
-    rightArmGroup.add(rightArm);
-    if (!isStaff) {
-      const bottle = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.034, 0.034, 0.19, 8)),
-        bandMat
-      );
-      bottle.position.set(0, -0.5, 0.07);
-      rightArmGroup.add(bottle);
-    }
-    group.add(rightArmGroup);
-
-    // Head & Helmet / Hair
+    // 3. Sculpted Head + Aero Helmet + Sunglasses (cyclists) or Cap (staff)
     const headGroup = new THREE.Group();
-    headGroup.position.set(0, 1.54, 0);
-    const head = new THREE.Mesh(this.trackGeo(new THREE.SphereGeometry(0.105, 12, 10)), skinMat);
-    head.castShadow = true;
-    headGroup.add(head);
+    headGroup.position.set(0, hipY + torsoLen * 1.15, 0.055 * g);
+    headGroup.scale.setScalar(headS);
 
-    const cap = new THREE.Mesh(
-      this.trackGeo(new THREE.SphereGeometry(0.116, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58)),
-      helmetMat
-    );
-    cap.position.y = 0.02;
-    cap.castShadow = true;
-    headGroup.add(cap);
+    const headMesh = new THREE.Mesh(opts.raceGeos.headAndNeck, skinMat);
+    headMesh.castShadow = true;
+    headGroup.add(headMesh);
+
+    if (opts.isStaff) {
+      // Clean low-poly team baseball cap / hair crown for team staff
+      const capCrown = new THREE.Mesh(
+        this.trackGeo(new THREE.SphereGeometry(0.098, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.52)),
+        helmetMat
+      );
+      capCrown.position.set(0, 0.032, -0.004);
+      capCrown.castShadow = true;
+      headGroup.add(capCrown);
+
+      const capBrim = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.13, 0.014, 0.085)), bandMat);
+      capBrim.position.set(0, 0.044, 0.095);
+      capBrim.rotation.x = 0.08;
+      headGroup.add(capBrim);
+    } else {
+      const helmetMesh = new THREE.Mesh(opts.raceGeos.aeroHelmet, helmetMat);
+      helmetMesh.castShadow = true;
+      headGroup.add(helmetMesh);
+      headGroup.add(new THREE.Mesh(opts.raceGeos.sunglassesFrame, helmetMat));
+      headGroup.add(new THREE.Mesh(opts.raceGeos.sunglassesLensStrap, opts.sharedLensStrapMat));
+    }
     group.add(headGroup);
 
-    return { group, headGroup, rightArmGroup, phaseOffset };
-  }
+    // 4. Sculpted Arms: Left arm relaxed at side, Right arm holding recovery bidon / gesturing
+    const shoulderY = hipY + 0.015 * h + 0.835 * torsoLen;
+    const upperArmLen = UPPER_ARM_LEN_M * h;
+    const forearmLen = FOREARM_LEN_M * h;
 
-  private buildStaticRoadBike(
-    frameColor: THREE.Color,
-    darkMetalMat: THREE.MeshStandardMaterial,
-    silverMetalMat: THREE.MeshStandardMaterial,
-    rubberMat: THREE.MeshStandardMaterial
-  ): THREE.Group {
-    const bike = new THREE.Group();
-    const frameMat = this.trackMat(
-      new THREE.MeshStandardMaterial({ color: frameColor, roughness: 0.3, metalness: 0.32 })
-    );
-    const wheelGeo = this.trackGeo(new THREE.TorusGeometry(0.32, 0.022, 8, 22));
-    for (const wx of [-0.52, 0.52]) {
-      const wheel = new THREE.Mesh(wheelGeo, rubberMat);
-      wheel.position.set(wx, 0.34, 0);
-      wheel.castShadow = true;
-      bike.add(wheel);
-      const hub = new THREE.Mesh(
-        this.trackGeo(new THREE.CylinderGeometry(0.02, 0.02, 0.09, 8)),
-        silverMetalMat
+    // Left arm (+X) resting naturally
+    const leftShoulder = new THREE.Vector3(0.168 * g, shoulderY, -0.012);
+    const leftHand = new THREE.Vector3(0.205 * g, hipY - 0.08 * h, 0.055);
+    const leftPole = new THREE.Vector3(0.35, -0.25, -0.9);
+    solveArmTwoBoneIK(leftShoulder, leftHand, leftPole, upperArmLen, forearmLen, _vElbow);
+    computeArmPlaneNormal(leftShoulder, _vElbow, leftHand, leftPole, _vArmPlaneNormal);
+
+    const leftUpper = new THREE.Mesh(opts.raceGeos.upperArm, sleeveMat);
+    leftUpper.castShadow = true;
+    orientLimbSegment(leftUpper, leftShoulder, _vElbow, _vArmPlaneNormal, armG);
+    group.add(leftUpper);
+
+    const leftFore = new THREE.Mesh(opts.raceGeos.forearm, opts.isStaff ? sleeveMat : skinMat);
+    leftFore.castShadow = true;
+    orientLimbSegment(leftFore, _vElbow, leftHand, _vArmPlaneNormal, armG);
+    group.add(leftFore);
+
+    // Right arm (-X) dynamically animated in update()
+    const rightShoulderPos = new THREE.Vector3(-0.168 * g, shoulderY, -0.012);
+    const rightUpperArm = new THREE.Mesh(opts.raceGeos.upperArm, sleeveMat);
+    rightUpperArm.castShadow = true;
+    group.add(rightUpperArm);
+
+    const rightForearm = new THREE.Mesh(opts.raceGeos.forearm, opts.isStaff ? sleeveMat : skinMat);
+    rightForearm.castShadow = true;
+    group.add(rightForearm);
+
+    let bidonMesh: THREE.Mesh | null = null;
+    if (!opts.isStaff) {
+      bidonMesh = new THREE.Mesh(
+        this.trackGeo(new THREE.CylinderGeometry(0.033, 0.033, 0.19, 8)),
+        bandMat
       );
-      hub.rotation.x = Math.PI / 2;
-      hub.position.set(wx, 0.34, 0);
-      bike.add(hub);
+      bidonMesh.castShadow = true;
+      group.add(bidonMesh);
     }
 
-    const topTube = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(0.016, 0.016, 0.58, 8)),
-      frameMat
-    );
-    topTube.rotation.z = Math.PI / 2;
-    topTube.position.set(0.04, 0.78, 0);
-    topTube.castShadow = true;
-    bike.add(topTube);
+    const standingRig: StandingRacePersonRig = {
+      group,
+      headGroup,
+      rightUpperArm,
+      rightForearm,
+      bidonMesh,
+      rightShoulderPos,
+      armGirthScale: armG,
+      upperArmLen,
+      forearmLen,
+      phaseOffset: opts.phaseOffset,
+    };
 
-    const downTube = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(0.018, 0.018, 0.66, 8)),
-      frameMat
-    );
-    downTube.position.set(0.1, 0.54, 0);
-    downTube.rotation.z = -0.78;
-    downTube.castShadow = true;
-    bike.add(downTube);
+    this.applyStandingIdlePose(standingRig, 0);
+    return standingRig;
+  }
 
-    const seatTube = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(0.016, 0.016, 0.58, 8)),
-      frameMat
-    );
-    seatTube.position.set(-0.18, 0.58, 0);
-    seatTube.rotation.z = 0.25;
-    bike.add(seatTube);
+  private applyStandingIdlePose(rig: StandingRacePersonRig, timeSec: number): void {
+    const t = timeSec + rig.phaseOffset;
+    rig.headGroup.rotation.set(-0.04 + Math.sin(t * 0.48) * 0.03, Math.sin(t * 0.8) * 0.22, 0);
 
-    const saddle = new THREE.Mesh(
-      this.trackGeo(new THREE.BoxGeometry(0.22, 0.035, 0.11)),
-      darkMetalMat
+    // Subtle gesturing / sipping bidon motion on right arm
+    const wave = Math.sin(t * 1.05);
+    _vHand.set(
+      rig.rightShoulderPos.x + 0.02 + Math.cos(t * 0.7) * 0.015,
+      rig.rightShoulderPos.y - 0.34 + wave * 0.045,
+      0.24 + wave * 0.025
     );
-    saddle.position.set(-0.26, 0.9, 0);
-    bike.add(saddle);
+    _vArmPole.set(-0.28, -0.55, -0.82);
+    solveArmTwoBoneIK(
+      rig.rightShoulderPos,
+      _vHand,
+      _vArmPole,
+      rig.upperArmLen,
+      rig.forearmLen,
+      _vElbow
+    );
+    computeArmPlaneNormal(rig.rightShoulderPos, _vElbow, _vHand, _vArmPole, _vArmPlaneNormal);
 
-    const bars = new THREE.Mesh(
-      this.trackGeo(new THREE.CylinderGeometry(0.013, 0.013, 0.38, 8)),
-      darkMetalMat
+    orientLimbSegment(
+      rig.rightUpperArm,
+      rig.rightShoulderPos,
+      _vElbow,
+      _vArmPlaneNormal,
+      rig.armGirthScale
     );
-    bars.rotation.x = Math.PI / 2;
-    bars.position.set(0.42, 0.84, 0);
-    bike.add(bars);
+    orientLimbSegment(rig.rightForearm, _vElbow, _vHand, _vArmPlaneNormal, rig.armGirthScale);
+
+    if (rig.bidonMesh) {
+      rig.bidonMesh.position.set(_vHand.x, _vHand.y + 0.03, _vHand.z + 0.03);
+      rig.bidonMesh.rotation.set(0.28 - wave * 0.14, 0, 0.08);
+    }
+  }
+
+  /**
+   * Builds a spare team road bike using the exact race aero bike frame, accents, crankset, and wheels.
+   */
+  private buildRaceStaticRoadBike(
+    raceGeos: SharedCyclistGeometries,
+    bikeFrameMat: THREE.MeshLambertMaterial,
+    bikeAccentMat: THREE.MeshLambertMaterial,
+    crankMat: THREE.MeshLambertMaterial,
+    wheelMat: THREE.MeshLambertMaterial
+  ): THREE.Group {
+    const bike = new THREE.Group();
+
+    const frame = new THREE.Mesh(raceGeos.bikeFrame, bikeFrameMat);
+    frame.castShadow = true;
+    bike.add(frame);
+
+    const accents = new THREE.Mesh(raceGeos.bikeAccent, bikeAccentMat);
+    accents.castShadow = true;
+    bike.add(accents);
+
+    const crank = new THREE.Mesh(raceGeos.crankset, crankMat);
+    crank.position.set(0, BIKE_BB_Y, BIKE_BB_Z);
+    crank.rotation.x = 0.6;
+    bike.add(crank);
+
+    for (const wz of [BIKE_REAR_HUB_Z, BIKE_FRONT_HUB_Z]) {
+      const wheel = new THREE.Mesh(raceGeos.wheelWithSpokes, wheelMat);
+      wheel.position.set(0, BIKE_HUB_Y, wz);
+      wheel.castShadow = true;
+      bike.add(wheel);
+    }
 
     return bike;
   }
@@ -1359,7 +1745,6 @@ export class TeamBusCooldown3D {
       this.root.add(post);
     }
 
-    // Retractable barrier ribbons between posts (leaving clean view gap in front of player)
     for (const segCenter of [-4.62, 1.72, 4.07]) {
       const ribbon = new THREE.Mesh(tapeGeo, accentMat);
       ribbon.position.set(segCenter, 0.88, 2.95);
@@ -1413,7 +1798,7 @@ export class TeamBusCooldown3D {
     const dt = params.isPaused ? 0 : Math.min(0.05, Math.max(0, params.dt));
     this.animClockSec += dt;
 
-    // 1. Animate player pedaling & flywheel driven by real-time BLE cadence/watts
+    // 1. Animate player pedaling & direct-drive flywheel driven by live BLE cadence/watts
     if (this.playerPedaler) {
       const effectiveCadence =
         params.playerCadenceRpm > 5
@@ -1424,8 +1809,8 @@ export class TeamBusCooldown3D {
       const rps = effectiveCadence / 60;
       this.playerPedaler.pedalAngle =
         (this.playerPedaler.pedalAngle + rps * Math.PI * 2 * dt) % (Math.PI * 2);
-      this.playerPedaler.flywheelMesh.rotation.z -= rps * Math.PI * 10 * dt;
-      this.applyLegKinematics(this.playerPedaler, this.animClockSec);
+      this.playerPedaler.flywheelMesh.rotation.x += rps * Math.PI * 10 * dt;
+      this.applyRacePedalerKinematics(this.playerPedaler, this.animClockSec);
     }
 
     // 2. Animate adjacent spinning teammate
@@ -1433,29 +1818,25 @@ export class TeamBusCooldown3D {
       const mateRps = this.teammatePedaler.baseCadenceRpm / 60;
       this.teammatePedaler.pedalAngle =
         (this.teammatePedaler.pedalAngle + mateRps * Math.PI * 2 * dt) % (Math.PI * 2);
-      this.teammatePedaler.flywheelMesh.rotation.z -= mateRps * Math.PI * 10 * dt;
-      this.applyLegKinematics(this.teammatePedaler, this.animClockSec + 1.4);
+      this.teammatePedaler.flywheelMesh.rotation.x += mateRps * Math.PI * 10 * dt;
+      this.applyRacePedalerKinematics(this.teammatePedaler, this.animClockSec + 1.4);
     }
 
-    // 3. Subtle natural idle animations on standing teammates by the bus door
+    // 3. Subtle natural idle animations on standing teammates & staff by the bus door
     for (let i = 0; i < this.standingTeammates.length; i++) {
-      const st = this.standingTeammates[i];
-      const t = this.animClockSec + st.phaseOffset;
-      st.headGroup.rotation.y = Math.sin(t * 0.85) * 0.18;
-      st.rightArmGroup.rotation.x = -0.18 + Math.sin(t * 1.1) * 0.12;
+      this.applyStandingIdlePose(this.standingTeammates[i], this.animClockSec);
     }
 
     // 4. Smoothly damped camera across the 3 paddock presets
     this.currentPreset = params.cameraPreset;
-    const subtleDrift = Math.sin(this.animClockSec * 0.28) * 0.18;
+    const subtleDrift = Math.sin(this.animClockSec * 0.28) * 0.16;
     if (this.currentPreset === 'rider-side') {
-      _camTargetPos.set(-0.55 + subtleDrift * 0.4, 1.48, 3.85);
-      _camTargetLook.set(-1.35, 1.05, 0.75);
+      _camTargetPos.set(-0.55 + subtleDrift * 0.4, 1.45, 3.75);
+      _camTargetLook.set(-1.35, 1.05, 0.85);
     } else if (this.currentPreset === 'paddock-wide') {
       _camTargetPos.set(5.4 + subtleDrift, 3.15, 9.2);
       _camTargetLook.set(-0.4, 1.45, -0.5);
     } else {
-      // 'bus-awning' hero framing matching the WorldTour team bus paddock photo
       _camTargetPos.set(1.65 + subtleDrift * 0.6, 1.92, 6.95);
       _camTargetLook.set(-0.45, 1.48, -0.85);
     }

@@ -12807,7 +12807,9 @@ export default function App() {
                     })()}
 
                     {/* Live Finishers Banner & Controls */}
-                    {finishersState.length > 0 && !isGroupRideRider(playerState) && (
+                    {cooldownState.phase !== 'active' &&
+                      finishersState.length > 0 &&
+                      !isGroupRideRider(playerState) && (
                       <div className="pointer-events-auto flex items-center gap-1.5 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-2 border-[#070B14] rounded px-2.5 py-0.5 text-[#121824] shadow-md whitespace-nowrap">
                         <span className="font-mono text-[11px] font-bold tabular-nums">
                           FINISH: {finishersState.length}/{allRidersState.length} OVER LINE
@@ -12843,7 +12845,10 @@ export default function App() {
                         </button>
                       </div>
                     )}
-                    {finishersState.length > 0 && isGroupRideRider(playerState) && playerState.hasFinished && (
+                    {cooldownState.phase !== 'active' &&
+                      finishersState.length > 0 &&
+                      isGroupRideRider(playerState) &&
+                      playerState.hasFinished && (
                       <div className="pointer-events-auto flex items-center gap-2 bg-emerald-700/92 border-2 border-[#070B14] rounded px-3 py-0.5 text-white shadow-md whitespace-nowrap">
                         <span className="font-pixel text-[11px]">TRAINING ROUTE COMPLETE</span>
                         {postFinishAutoFastForwardActive && (
