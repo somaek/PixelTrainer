@@ -40,6 +40,7 @@ import {
   Link2,
   Loader2,
   RefreshCw,
+  Settings,
 } from 'lucide-react';
 
 interface PauseModalProps {
@@ -57,6 +58,7 @@ interface PauseModalProps {
   onOpenTrainerSetup?: () => void;
   onOpenRiders?: () => void;
   onOpenPlayerGuide?: () => void;
+  onOpenSettings?: () => void;
   isBleTrainerConnected?: boolean;
   difficulty?: DifficultyLevel;
   onChangeDifficulty?: (next: DifficultyLevel) => void;
@@ -113,6 +115,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onOpenTrainerSetup,
   onOpenRiders,
   onOpenPlayerGuide,
+  onOpenSettings,
   isBleTrainerConnected = false,
   difficulty = 'normal',
   onChangeDifficulty,
@@ -252,6 +255,22 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 className="pixel-btn bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#121824] font-bold py-2 px-2 cursor-pointer"
               >
                 🏆 STANDINGS [L]
+              </button>
+            )}
+            {onOpenSettings && (
+              <button
+                type="button"
+                data-testid="pause-settings-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  onOpenSettings();
+                }}
+                className={`pixel-btn bg-[#1E2A42] hover:bg-[#2A3B5B] text-[#00E5FF] border-[#3A4D73] hover:border-[#00E5FF] py-2 px-2 cursor-pointer flex items-center justify-center gap-1.5 ${
+                  !isGroupRide ? 'col-span-2' : ''
+                }`}
+              >
+                <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>SETTINGS</span>
               </button>
             )}
           </div>

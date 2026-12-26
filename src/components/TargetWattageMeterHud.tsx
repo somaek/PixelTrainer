@@ -14,6 +14,8 @@ import {
 interface TargetWattageMeterHudProps {
   meter: PlayerTargetWattageMeterState;
   onRotateOff: () => void;
+  isBleTrainerConnected?: boolean;
+  smallScreenMode?: boolean;
 }
 
 interface MeterVisualState {
@@ -62,6 +64,8 @@ function isVisualSettled(cur: MeterVisualState, target: PlayerTargetWattageMeter
 export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
   meter,
   onRotateOff,
+  isBleTrainerConnected = false,
+  smallScreenMode = false,
 }) => {
   const [visual, setVisual] = useState<MeterVisualState>(() => snapshotVisualFromMeter(meter));
   const visualRef = useRef<MeterVisualState>(visual);
@@ -430,16 +434,22 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
             <div className="flex items-baseline gap-1 min-w-0">
               <strong
                 data-testid="hud-meter-target-real-range"
-                className="text-white font-bold text-[11.5px] whitespace-nowrap"
+                className={`text-white font-bold whitespace-nowrap ${
+                  smallScreenMode ? 'text-[13px]' : 'text-[11.5px]'
+                }`}
               >
-                {shownMinReal}–{shownMaxReal}W YOU
+                {isBleTrainerConnected
+                  ? `${shownMinReal}–${shownMaxReal}W`
+                  : `${shownMinReal}–${shownMaxReal}W YOU`}
               </strong>
-              <span
-                data-testid="hud-meter-target-pro-range"
-                className="text-[10px] text-slate-400 truncate"
-              >
-                ({shownMinPro}–{shownMaxPro}W PRO)
-              </span>
+              {!isBleTrainerConnected && (
+                <span
+                  data-testid="hud-meter-target-pro-range"
+                  className="text-[10px] text-slate-400 truncate"
+                >
+                  ({shownMinPro}–{shownMaxPro}W PRO)
+                </span>
+              )}
             </div>
 
             <div className="flex items-baseline gap-1 shrink-0">
@@ -451,7 +461,7 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
               </span>
               <strong
                 data-testid="hud-meter-live-real-watts"
-                className={`text-[11.5px] font-bold ${
+                className={`font-bold ${smallScreenMode ? 'text-[13px]' : 'text-[11.5px]'} ${
                   meter.zoneStatus === 'in-zone'
                     ? 'text-emerald-300'
                     : meter.zoneStatus === 'high'
@@ -461,14 +471,18 @@ export const TargetWattageMeterHud: React.FC<TargetWattageMeterHudProps> = ({
               >
                 {shownLiveReal}W
               </strong>
-              <span className="text-[10px] text-[#FFD700]">({shownLivePro}W)</span>
+              {!isBleTrainerConnected && (
+                <span className="text-[10px] text-[#FFD700]">({shownLivePro}W)</span>
+              )}
             </div>
           </div>
 
           {/* Row 3: Horizontal Target-Wattage Mini-Game Meter Track */}
           <div
             data-testid="hud-meter-track"
-            className="relative w-full h-4 bg-[#080C14] border-2 border-[#2C3B59] overflow-hidden mb-1"
+            className={`relative w-full ${
+              smallScreenMode ? 'h-5' : 'h-4'
+            } bg-[#080C14] border-2 border-[#2C3B59] overflow-hidden mb-1`}
           >
             {/* Background quarter grid ticks */}
             <div className="absolute inset-y-0 left-1/4 w-px bg-[#1E293B]" />

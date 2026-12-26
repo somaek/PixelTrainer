@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { GroupChaingangState, RiderState } from '../game/types.ts';
 import { getRiderLastName } from '../game/riderNames.ts';
 import { getStageJobShortTag } from '../game/stageTactics.ts';
@@ -35,6 +35,7 @@ interface TeamControlSidebarProps {
   escortFormationMode?: EscortFormationMode | null;
   bottomOffsetPx?: number;
   embedded?: boolean;
+  smallScreenMode?: boolean;
   onSelectControlRider: (riderId: string) => void;
 }
 
@@ -65,9 +66,16 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   escortFormationMode = null,
   bottomOffsetPx = 142,
   embedded = false,
+  smallScreenMode = false,
   onSelectControlRider,
 }) => {
-  const [isHidden, setIsHidden] = useState(false);
+  const [isHidden, setIsHidden] = useState(Boolean(smallScreenMode));
+  const [isDsRadioCollapsed, setIsDsRadioCollapsed] = useState(Boolean(smallScreenMode));
+
+  useEffect(() => {
+    setIsHidden(Boolean(smallScreenMode));
+    setIsDsRadioCollapsed(Boolean(smallScreenMode));
+  }, [smallScreenMode]);
 
   const rankMap = useMemo(() => {
     const sorted = [...riders].sort((a, b) => {
@@ -146,6 +154,33 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         ? 'text-[#00E5FF]'
         : 'text-emerald-300';
 
+    if (isDsRadioCollapsed) {
+      return (
+        <button
+          type="button"
+          data-testid="ds-domestique-order-hud"
+          data-order-id={order.id}
+          data-target-role={order.targetRole}
+          aria-expanded={false}
+          title="Expand DS Radio order"
+          onClick={() => setIsDsRadioCollapsed(false)}
+          className={`w-full bg-slate-950/84 hover:bg-slate-900/90 backdrop-blur-sm border ${borderClass} rounded-lg px-2 py-1 text-slate-100 font-mono shadow-lg pointer-events-auto cursor-pointer flex items-center justify-between gap-1.5 text-left transition-colors`}
+        >
+          <span className="flex items-center gap-1 min-w-0 text-[10.5px]">
+            <span className="text-slate-400 shrink-0" aria-hidden="true">▸</span>
+            <span className="font-bold uppercase text-[#FFD700] shrink-0">DS</span>
+            <span className="text-slate-500 shrink-0" aria-hidden="true">·</span>
+            <span className={`font-bold uppercase truncate ${titleClass}`}>
+              {order.directiveTitle}
+            </span>
+          </span>
+          <span className="text-[9.5px] text-[#00E5FF] font-bold uppercase shrink-0">
+            {order.jobBadge}
+          </span>
+        </button>
+      );
+    }
+
     return (
       <div
         data-testid="ds-domestique-order-hud"
@@ -153,14 +188,22 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         data-target-role={order.targetRole}
         className={`w-full bg-slate-950/80 backdrop-blur-sm border ${borderClass} rounded-lg px-2 py-1.5 text-slate-100 font-mono shadow-lg pointer-events-auto`}
       >
-        <div className="flex items-center justify-between gap-1.5 border-b border-white/10 pb-0.5 mb-1 text-[10px]">
-          <span className="font-bold uppercase tracking-wider text-[#FFD700] whitespace-nowrap">
-            DS Radio
+        <button
+          type="button"
+          data-testid="ds-domestique-order-toggle"
+          aria-expanded={true}
+          title="Collapse DS Radio order"
+          onClick={() => setIsDsRadioCollapsed(true)}
+          className="w-full flex items-center justify-between gap-1.5 border-b border-white/10 pb-0.5 mb-1 text-[10px] cursor-pointer text-left hover:opacity-90"
+        >
+          <span className="font-bold uppercase tracking-wider text-[#FFD700] whitespace-nowrap flex items-center gap-1">
+            <span className="text-slate-400" aria-hidden="true">▾</span>
+            <span>DS Radio</span>
           </span>
           <span className="text-[#00E5FF] font-bold uppercase truncate">
             {order.jobBadge}
           </span>
-        </div>
+        </button>
 
         <div className="flex items-center gap-1.5 leading-tight mb-0.5">
           <span
@@ -535,7 +578,14 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
                   <div className="flex items-center gap-1 shrink-0 text-[10px] tabular-nums whitespace-nowrap">
                     {isGroupRide ? (
-                      <span className="text-slate-400">{Math.round(r.power)}W</span>
+                      <span className={isTrainerRider ? 'text-sky-300 font-bold' : 'text-slate-400'}>
+                        {Math.round(
+                          isTrainerRider
+                            ? r.hudRealTrainerWatts3s ?? r.realTrainerWatts ?? fallbackRealWatts
+                            : r.power
+                        )}
+                        W
+                      </span>
                     ) : (
                       <span
                         className={`font-bold ${
@@ -554,18 +604,12 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
                   </div>
                 </div>
 
-                {/* Line 2: Compact W' & Glycogen micro-bars (or live real -> pro trainer watts) */}
+                {/* Line 2: Compact W' & Glycogen micro-bars (or live player real trainer watts) */}
                 {isTrainerRider ? (
                   <div className="flex items-center justify-between gap-1 text-[10px] text-amber-100/90 tabular-nums leading-none">
-                    <span>
-                      <strong className="text-sky-300">
-                        {Math.round(r.hudRealTrainerWatts3s ?? r.realTrainerWatts ?? fallbackRealWatts)}W
-                      </strong>
-                      <span className="text-slate-500 mx-0.5">→</span>
-                      <strong className="text-amber-300">
-                        {Math.round(r.hudProWatts3s ?? r.power)}W
-                      </strong>
-                    </span>
+                    <strong className="text-sky-300">
+                      {Math.round(r.hudRealTrainerWatts3s ?? r.realTrainerWatts ?? fallbackRealWatts)}W
+                    </strong>
                     <span className="text-slate-300">{Math.round(r.speed * 3.6)} km/h</span>
                   </div>
                 ) : (

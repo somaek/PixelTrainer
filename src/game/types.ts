@@ -1343,6 +1343,19 @@ export interface FtmsSimTelemetry {
   surface: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou';
 }
 
+export interface BikeGearState {
+  frontGear: number | null; // 1-based chainring index (OpenBikeControl 0x04)
+  rearGear: number | null; // 1-based cassette cog index (OpenBikeControl 0x05)
+  flatGear: number | null; // 1-based flat virtual gear index (OpenBikeControl 0x03)
+  mode: 'chainring-cassette' | 'flat';
+  updatedAtMs: number;
+}
+
+export type BikeControlAction = {
+  type: 'steer';
+  direction: 'left' | 'right';
+};
+
 export interface BluetoothTelemetryState {
   supported: boolean;
   trainerStatus: 'disconnected' | 'connecting' | 'connected' | 'error';
@@ -1352,6 +1365,12 @@ export interface BluetoothTelemetryState {
   hrStatus: 'disconnected' | 'connecting' | 'connected' | 'error';
   hrName: string | null;
   hrError: string | null;
+  controllerStatus?: 'disconnected' | 'connecting' | 'connected' | 'error';
+  controllerName?: string | null;
+  controllerError?: string | null;
+  controllerSource?: 'trainer' | 'standalone' | null;
+  bikeGear?: BikeGearState | null;
+  lastControllerPacketMs?: number;
   rawPowerWatts: number;
   cadenceRpm: number | null;
   trainerSpeedKph: number | null;

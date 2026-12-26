@@ -295,6 +295,17 @@ import { RiderSelectModal } from './components/RiderSelectModal.tsx';
 import { TitleHomeScreen } from './components/TitleHomeScreen.tsx';
 import { PlayerGuideModal } from './components/PlayerGuideModal.tsx';
 import { PrivacyPolicyModal } from './components/PrivacyPolicyModal.tsx';
+import { SettingsModal } from './components/SettingsModal.tsx';
+import {
+  SMALL_SCREEN_PROFILE_HEIGHT_PX,
+  computePlayerHudPowerMetrics,
+  loadShowFpsPref,
+  loadSmallScreenHudPref,
+  loadSoundMutedPref,
+  saveShowFpsPref,
+  saveSmallScreenHudPref,
+  saveSoundMutedPref,
+} from './game/hudDisplayPrefs.ts';
 import {
   CloudSyncModal,
   CloudSyncStatusState,
@@ -490,7 +501,7 @@ import {
   resolvePendingLaunchSummary,
   shouldOpenStartLinePairing,
 } from './game/preRideFlow.ts';
-import { bluetoothCyclingManager } from './game/bluetooth.ts';
+import { bluetoothCyclingManager, formatBikeGearLabel } from './game/bluetooth.ts';
 import {
   computeSmoothedPower,
   loadUserPowerProfile,
@@ -949,6 +960,11 @@ export default function App() {
   const [isRaceHistoryOpen, setIsRaceHistoryOpen] = useState<boolean>(false);
   const [isPlayerGuideOpen, setIsPlayerGuideOpen] = useState<boolean>(false);
   const [isPrivacyPolicyOpen, setIsPrivacyPolicyOpen] = useState<boolean>(false);
+  const [isSettingsModalOpen, setIsSettingsModalOpen] = useState<boolean>(false);
+  const [smallScreenHud, setSmallScreenHud] = useState<boolean>(() => loadSmallScreenHudPref());
+  const [isTopLeftHudCollapsed, setIsTopLeftHudCollapsed] = useState<boolean>(() =>
+    loadSmallScreenHudPref()
+  );
   const [isCloudSyncModalOpen, setIsCloudSyncModalOpen] = useState<boolean>(false);
   const [cloudUser, setCloudUser] = useState<GoogleAccountProfile | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatusState>(() =>
@@ -1305,7 +1321,20 @@ export default function App() {
     syncHudSnapshotRef.current?.();
   }, []);
 
-  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [isMuted, setIsMuted] = useState<boolean>(() => loadSoundMutedPref());
+  useEffect(() => {
+    soundManager.setMuted(isMuted);
+  }, [isMuted]);
+  const handleToggleMute = useCallback(() => {
+    const muted = soundManager.toggleMute();
+    setIsMuted(muted);
+    saveSoundMutedPref(muted);
+  }, []);
+  const handleToggleSmallScreenHud = useCallback((next: boolean) => {
+    setSmallScreenHud(next);
+    setIsTopLeftHudCollapsed(next);
+    saveSmallScreenHudPref(next);
+  }, []);
   const [selectedRiderId, setSelectedRiderId] = useState<string>('player');
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(false);
   const [selectedArchetype] = useState<RiderArchetype>('all-rounder');
@@ -2481,14 +2510,11 @@ export default function App() {
 
   const [hudVisible, setHudVisible] = useState<boolean>(true);
   const hudVisibleRef = useRef<boolean>(true);
-  const [showFpsCounter, setShowFpsCounter] = useState<boolean>(() => {
-    try {
-      const saved = localStorage.getItem('velopixel_show_fps_v1');
-      return saved === null ? true : saved === '1';
-    } catch {
-      return true;
-    }
-  });
+  const [showFpsCounter, setShowFpsCounter] = useState<boolean>(() => loadShowFpsPref());
+  const handleSetShowFpsCounter = useCallback((next: boolean) => {
+    setShowFpsCounter(next);
+    saveShowFpsPref(next);
+  }, []);
   const [showPerfProfiler, setShowPerfProfiler] = useState<boolean>(false);
   const showPerfProfilerRef = useRef<boolean>(showPerfProfiler);
   showPerfProfilerRef.current = showPerfProfiler;
@@ -2627,7 +2653,8 @@ export default function App() {
     isCloudSyncModalOpen ||
     isSavedRidesModalOpen ||
     isRaceHistoryOpen ||
-    isPrivacyPolicyOpen;
+    isPrivacyPolicyOpen ||
+    isSettingsModalOpen;
 
   // Sync dataset.state on document.body for ultra mode and testing
   useEffect(() => {
@@ -7999,6 +8026,7 @@ export default function App() {
           !isRaceHistoryOpen &&
           !isPlayerGuideOpen &&
           !isPrivacyPolicyOpen &&
+          !isSettingsModalOpen &&
           !isCloudSyncModalOpen &&
           !isRouteEditorOpen &&
           !isStandaloneRosterOpen &&
@@ -8022,7 +8050,8 @@ export default function App() {
       } else if (e.code === 'Escape') {
         if (hasSecondaryRaceModalOpen) {
           e.preventDefault();
-          if (isPrivacyPolicyOpen) setIsPrivacyPolicyOpen(false);
+          if (isSettingsModalOpen) setIsSettingsModalOpen(false);
+          else if (isPrivacyPolicyOpen) setIsPrivacyPolicyOpen(false);
           else if (isCloudSyncModalOpen) setIsCloudSyncModalOpen(false);
           else if (isPlayerGuideOpen) setIsPlayerGuideOpen(false);
           else if (isRouteEditorOpen) {
@@ -8342,9 +8371,7 @@ export default function App() {
         e.preventDefault();
         setShowFpsCounter((prev) => {
           const next = !prev;
-          try {
-            localStorage.setItem('velopixel_show_fps_v1', next ? '1' : '0');
-          } catch {}
+          saveShowFpsPref(next);
           return next;
         });
       } else if (e.code === 'KeyF' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -8401,6 +8428,7 @@ export default function App() {
     isRaceHistoryOpen,
     isPlayerGuideOpen,
     isPrivacyPolicyOpen,
+    isSettingsModalOpen,
     isCloudSyncModalOpen,
     isRouteEditorOpen,
     isStandaloneRosterOpen,
@@ -8435,6 +8463,16 @@ export default function App() {
     handleAdjustManualErgWatts,
     handleAdjustCareerWorkoutBias,
   ]);
+
+  // OpenBikeControl (Stages SB200 & compatible controllers) left/right steering buttons -> lane stepping
+  useEffect(() => {
+    return bluetoothCyclingManager.subscribeControllerActions((action) => {
+      if (gameState !== 'playing' || hasSecondaryRaceModalOpen || briefingContext) return;
+      if (action.type === 'steer') {
+        handleStepPlayerLaneSide(action.direction);
+      }
+    });
+  }, [gameState, hasSecondaryRaceModalOpen, briefingContext, handleStepPlayerLaneSide]);
 
   // Main 60 Hz Simulation & Canvas Animation Loop
   useEffect(() => {
@@ -11100,6 +11138,19 @@ export default function App() {
               const realWatts = isStartCountdownHoldingHud
                 ? 0
                 : Math.round(playerState.hudRealTrainerWatts3s ?? playerState.realTrainerWatts ?? 0);
+              const hudPowerMetrics = computePlayerHudPowerMetrics({
+                isBleTrainerLive,
+                realWatts,
+                proWatts: displayProWattsRaw,
+                proWeightKg: playerState.weightKg,
+                boxedGovernedProWatts: boxedGovernedWatts,
+                userProfile: userPowerProfile,
+                proTarget: {
+                  criticalPower: playerState.criticalPower,
+                  maxSprintPower: playerState.maxSprintPower,
+                  wPrimeMax: playerState.wPrimeMax,
+                },
+              });
               const playerWPrimePct = Math.max(
                 0,
                 Math.min(
@@ -11270,8 +11321,11 @@ export default function App() {
               const hasLeftContextual =
                 showBreakawayCoopLeft || showChasseLeft || showBaroudeurLeft;
 
+              const effectiveProfileHeightPx = smallScreenHud
+                ? Math.min(profileHeightPx, SMALL_SCREEN_PROFILE_HEIGHT_PX)
+                : profileHeightPx;
               const columnHeightStyle = {
-                height: `calc(100% - ${profileHeightPx + 26}px)`,
+                height: `calc(100% - ${effectiveProfileHeightPx + 26}px)`,
               };
 
               return (
@@ -11279,58 +11333,95 @@ export default function App() {
                   {/* LEFT FLEX COLUMN: Stage/Cam/Zoom -> Groups & Gaps -> Contextual Widgets -> Team Roster (mt-auto) */}
                   <div
                     style={columnHeightStyle}
-                    className="pointer-events-none absolute top-2 left-3 z-20 w-[250px] sm:w-[268px] flex flex-col gap-2"
+                    className={`pointer-events-none absolute top-2 left-3 z-20 ${
+                      smallScreenHud ? 'w-[208px] sm:w-[224px]' : 'w-[250px] sm:w-[268px]'
+                    } flex flex-col gap-2`}
                   >
                     {/* 1. Compact Stage / Cam / Zoom bar */}
                     <div className="shrink-0 flex flex-col items-start gap-1.5 w-full">
-                      <div
-                        data-testid="hud-stage-label"
-                        title={`${activeRoute.name} (${activeRoute.totalDistanceKm}km · ${activeRoute.totalAscentMeters}m D+)`}
-                        className="w-full bg-slate-950/78 border border-white/15 rounded px-2 py-0.5 text-[11px] font-mono text-slate-100 truncate shadow-sm"
-                      >
-                        {compactStageLabel}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 w-full">
-                        <div className="flex-1 min-w-0 bg-slate-950/78 text-[#FFD700] text-[11px] font-mono px-2 py-1 border border-white/15 rounded flex items-center gap-1">
-                          <span className="truncate">
-                            CAM:{' '}
-                            <b className="text-white">
-                              {allRidersState.find((r) => r.id === selectedRiderId)?.name || playerState.name}
-                            </b>
+                      {isTopLeftHudCollapsed ? (
+                        <button
+                          type="button"
+                          data-testid="hud-stage-compact-strip"
+                          aria-expanded={false}
+                          title={`${activeRoute.name} — Click to expand Stage, Camera & Zoom controls`}
+                          onClick={() => setIsTopLeftHudCollapsed(false)}
+                          className="pointer-events-auto w-full bg-slate-950/84 hover:bg-slate-900/92 border border-white/15 hover:border-[#00E5FF]/75 rounded px-2 py-1 text-[11px] font-mono text-slate-100 shadow-sm cursor-pointer flex items-center justify-between gap-1.5 text-left transition-colors"
+                        >
+                          <span className="flex items-center gap-1 min-w-0">
+                            <span className="text-slate-400 shrink-0" aria-hidden="true">▸</span>
+                            <span data-testid="hud-stage-label" className="truncate">
+                              {compactStageLabel}
+                            </span>
                           </span>
-                          {selectedRiderId !== playerState.id && (
-                            <span className="text-[#00E5FF] font-bold shrink-0">(Spec)</span>
-                          )}
-                        </div>
-                        <div className="shrink-0 bg-slate-950/78 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-white/15 rounded flex items-center gap-1 shadow-md pointer-events-auto">
-                          <span className="text-[10px] text-[#FFD700] font-pixel mr-0.5">ZOOM</span>
-                          <button
-                            onClick={handleZoomOut}
-                            aria-label="Zoom Out"
-                            title="Zoom Out (Mouse Wheel Down, '-' or 'X')"
-                            className="w-[20px] h-[20px] flex items-center justify-center bg-slate-900/75 hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-white/15 rounded-sm select-none cursor-pointer"
-                          >
-                            -
-                          </button>
-                          <button
-                            onClick={handleResetZoom}
-                            aria-label="Reset Zoom"
-                            title="Reset Zoom to 100% ('0')"
-                            className="px-1 h-[20px] flex items-center justify-center bg-slate-900/75 hover:bg-slate-800/80 text-[#00E5FF] font-bold border border-white/15 rounded-sm select-none text-[10.5px] cursor-pointer tabular-nums"
-                          >
+                          <span className="text-[10.5px] text-[#00E5FF] font-bold tabular-nums shrink-0">
                             {Math.round(zoom * 100)}%
-                          </button>
-                          <button
-                            onClick={handleZoomIn}
-                            aria-label="Zoom In"
-                            title="Zoom In (Mouse Wheel Up, '+' or 'Z')"
-                            className="w-[20px] h-[20px] flex items-center justify-center bg-slate-900/75 hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-white/15 rounded-sm select-none cursor-pointer"
-                          >
-                            +
-                          </button>
-                        </div>
-                      </div>
+                          </span>
+                        </button>
+                      ) : (
+                        <>
+                          <div className="w-full flex items-center gap-1 bg-slate-950/78 border border-white/15 rounded px-2 py-0.5 text-[11px] font-mono text-slate-100 shadow-sm pointer-events-auto">
+                            <button
+                              type="button"
+                              data-testid="hud-stage-collapse-btn"
+                              aria-expanded={true}
+                              title="Collapse Stage, Camera & Zoom into compact strip"
+                              onClick={() => setIsTopLeftHudCollapsed(true)}
+                              className="text-slate-400 hover:text-white shrink-0 cursor-pointer leading-none px-0.5"
+                            >
+                              ▾
+                            </button>
+                            <div
+                              data-testid="hud-stage-label"
+                              title={`${activeRoute.name} (${activeRoute.totalDistanceKm}km · ${activeRoute.totalAscentMeters}m D+)`}
+                              className="min-w-0 flex-1 truncate"
+                            >
+                              {compactStageLabel}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5 w-full">
+                            <div className="flex-1 min-w-0 bg-slate-950/78 text-[#FFD700] text-[11px] font-mono px-2 py-1 border border-white/15 rounded flex items-center gap-1">
+                              <span className="truncate">
+                                CAM:{' '}
+                                <b className="text-white">
+                                  {allRidersState.find((r) => r.id === selectedRiderId)?.name || playerState.name}
+                                </b>
+                              </span>
+                              {selectedRiderId !== playerState.id && (
+                                <span className="text-[#00E5FF] font-bold shrink-0">(Spec)</span>
+                              )}
+                            </div>
+                            <div className="shrink-0 bg-slate-950/78 text-[#FFD700] text-[11px] font-mono px-1.5 py-0.5 border border-white/15 rounded flex items-center gap-1 shadow-md pointer-events-auto">
+                              <span className="text-[10px] text-[#FFD700] font-pixel mr-0.5">ZOOM</span>
+                              <button
+                                onClick={handleZoomOut}
+                                aria-label="Zoom Out"
+                                title="Zoom Out (Mouse Wheel Down, '-' or 'X')"
+                                className="w-[20px] h-[20px] flex items-center justify-center bg-slate-900/75 hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-white/15 rounded-sm select-none cursor-pointer"
+                              >
+                                -
+                              </button>
+                              <button
+                                onClick={handleResetZoom}
+                                aria-label="Reset Zoom"
+                                title="Reset Zoom to 100% ('0')"
+                                className="px-1 h-[20px] flex items-center justify-center bg-slate-900/75 hover:bg-slate-800/80 text-[#00E5FF] font-bold border border-white/15 rounded-sm select-none text-[10.5px] cursor-pointer tabular-nums"
+                              >
+                                {Math.round(zoom * 100)}%
+                              </button>
+                              <button
+                                onClick={handleZoomIn}
+                                aria-label="Zoom In"
+                                title="Zoom In (Mouse Wheel Up, '+' or 'Z')"
+                                className="w-[20px] h-[20px] flex items-center justify-center bg-slate-900/75 hover:bg-[#FF8C00] hover:text-[#121824] active:bg-[#FFD700] text-white font-bold border border-white/15 rounded-sm select-none cursor-pointer"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     {/* 2. Groups & Gaps (capped height, scrolls cleanly with thin dark scrollbar) */}
@@ -11347,6 +11438,7 @@ export default function App() {
                         raceFormationHud={raceFormationHudState}
                         isCareerEscortActive={isCareerCompanionEscortHud}
                         isBotErgRacePackActive={isCareerBotErgPackHud}
+                        smallScreenMode={smallScreenHud}
                       />
                     )}
 
@@ -11374,6 +11466,7 @@ export default function App() {
                     {/* 4. Team Roster (anchored to bottom of left column via mt-auto) */}
                     <TeamControlSidebar
                       embedded
+                      smallScreenMode={smallScreenHud}
                       riders={allRidersState}
                       teamRiders={squadList}
                       activeRiderId={selectedRiderId}
@@ -11401,7 +11494,13 @@ export default function App() {
                   </div>
 
                   {/* TOP-CENTER TRAINER TELEMETRY + FLANKING STATUS CARDS + BANNERS + RADIO */}
-                  <div className="pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 max-w-[calc(100vw-562px)] sm:max-w-[calc(100vw-612px)]">
+                  <div
+                    className={`pointer-events-none absolute top-2 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 ${
+                      smallScreenHud
+                        ? 'max-w-[calc(100vw-300px)] sm:max-w-[calc(100vw-340px)]'
+                        : 'max-w-[calc(100vw-562px)] sm:max-w-[calc(100vw-612px)]'
+                    }`}
+                  >
                     <div className="relative flex items-center justify-center">
                       {/* Left Flanking Card: Exposed Outside Wind (zero-shift outside center HUD) */}
                       {isPlayerInOutsideWind && (
@@ -11421,63 +11520,162 @@ export default function App() {
 
                       <div
                         data-testid="hud-player-telemetry"
-                        className="bg-slate-950/92 text-white font-mono px-3.5 py-1.5 border border-[#FFD700]/80 rounded-lg flex flex-col items-center gap-1 shadow-xl whitespace-nowrap tabular-nums"
+                        data-small-screen={smallScreenHud ? 'true' : 'false'}
+                        className={`bg-slate-950/92 text-white font-mono border border-[#FFD700]/80 rounded-lg flex flex-col items-center shadow-xl whitespace-nowrap tabular-nums ${
+                          smallScreenHud ? 'px-4 py-2 gap-1.5' : 'px-3.5 py-1.5 gap-1'
+                        }`}
                       >
-                        {/* Row 1: Rider Output (SPD, PRO, YOU/W', HR, CAD) */}
+                        {/* Row 1: Rider Output (SPD, PWR [or PRO + W' in sim], HR, CAD) */}
                         <div
                           data-testid="hud-telemetry-row-1"
-                          className="flex items-center justify-center gap-2 sm:gap-2.5 border-b border-white/15 pb-1 w-full"
+                          className={`flex items-center justify-center border-b border-white/15 w-full ${
+                            smallScreenHud ? 'gap-2.5 sm:gap-3.5 pb-1.5' : 'gap-2 sm:gap-2.5 pb-1'
+                          }`}
                         >
                           <div className="flex items-baseline gap-1">
-                            <span className="text-[10.5px] text-[#FFD700] font-pixel">SPD</span>
-                            <span className="text-[15px] lg:text-[17px] font-bold text-white leading-none">
+                            <span
+                              className={`${
+                                smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                              } text-[#FFD700] font-pixel`}
+                            >
+                              SPD
+                            </span>
+                            <span
+                              className={`${
+                                smallScreenHud
+                                  ? 'text-[22px] sm:text-[26px] font-extrabold'
+                                  : 'text-[15px] lg:text-[17px] font-bold'
+                              } text-white leading-none`}
+                            >
                               {speedKph}
                             </span>
-                            <span className="text-[10.5px] text-slate-300">km/h</span>
-                          </div>
-                          <span className="text-white/25">|</span>
-                          <div className="flex items-baseline gap-1">
-                            <span className="text-[10.5px] text-[#FFD700] font-pixel">PRO</span>
-                            <span className="text-[16px] lg:text-[19px] font-extrabold text-[#FFD700] leading-none tracking-tight">
-                              {proWatts}W
+                            <span
+                              className={`${
+                                smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                              } text-slate-300`}
+                            >
+                              km/h
                             </span>
-                            <span className="text-[11px] text-slate-200 font-semibold">({proWkg})</span>
                           </div>
                           <span className="text-white/25">|</span>
-                          {isBleTrainerLive ? (
-                            <div className="flex items-baseline gap-1">
-                              <span className="text-[10.5px] text-[#00E5FF] font-pixel">YOU</span>
-                              <span className="text-[16px] lg:text-[19px] font-extrabold text-[#00E5FF] leading-none tracking-tight">
-                                {realWatts}W
+                          {hudPowerMetrics.showPlayerOnly ? (
+                            <div
+                              data-testid="hud-player-power"
+                              className="flex items-baseline gap-1"
+                            >
+                              <span
+                                className={`${
+                                  smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                                } text-[#00E5FF] font-pixel`}
+                              >
+                                PWR
+                              </span>
+                              <span
+                                className={`${
+                                  smallScreenHud
+                                    ? 'text-[23px] sm:text-[27px]'
+                                    : 'text-[16px] lg:text-[19px]'
+                                } font-extrabold text-[#00E5FF] leading-none tracking-tight`}
+                              >
+                                {hudPowerMetrics.displayWatts}W
+                              </span>
+                              <span
+                                className={`${
+                                  smallScreenHud ? 'text-[13px]' : 'text-[11px]'
+                                } text-slate-200 font-semibold`}
+                              >
+                                ({hudPowerMetrics.displayWkg})
                               </span>
                             </div>
                           ) : (
-                            <div className="flex items-baseline gap-1" data-testid="hud-player-wprime">
-                              <span className="text-[10.5px] text-[#00E5FF] font-pixel">W&apos;</span>
-                              <span
-                                className={`text-[16px] lg:text-[19px] font-extrabold leading-none tracking-tight ${
-                                  playerWPrimePct <= 15
-                                    ? 'text-rose-400'
-                                    : playerWPrimePct <= 40
-                                    ? 'text-[#FFD700]'
-                                    : 'text-[#00E5FF]'
-                                }`}
-                              >
-                                {playerWPrimePct}%
-                              </span>
-                            </div>
+                            <>
+                              <div className="flex items-baseline gap-1">
+                                <span
+                                  className={`${
+                                    smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                                  } text-[#FFD700] font-pixel`}
+                                >
+                                  PRO
+                                </span>
+                                <span
+                                  className={`${
+                                    smallScreenHud
+                                      ? 'text-[23px] sm:text-[27px]'
+                                      : 'text-[16px] lg:text-[19px]'
+                                  } font-extrabold text-[#FFD700] leading-none tracking-tight`}
+                                >
+                                  {proWatts}W
+                                </span>
+                                <span
+                                  className={`${
+                                    smallScreenHud ? 'text-[13px]' : 'text-[11px]'
+                                  } text-slate-200 font-semibold`}
+                                >
+                                  ({proWkg})
+                                </span>
+                              </div>
+                              <span className="text-white/25">|</span>
+                              <div className="flex items-baseline gap-1" data-testid="hud-player-wprime">
+                                <span
+                                  className={`${
+                                    smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                                  } text-[#00E5FF] font-pixel`}
+                                >
+                                  W&apos;
+                                </span>
+                                <span
+                                  className={`${
+                                    smallScreenHud
+                                      ? 'text-[23px] sm:text-[27px]'
+                                      : 'text-[16px] lg:text-[19px]'
+                                  } font-extrabold leading-none tracking-tight ${
+                                    playerWPrimePct <= 15
+                                      ? 'text-rose-400'
+                                      : playerWPrimePct <= 40
+                                      ? 'text-[#FFD700]'
+                                      : 'text-[#00E5FF]'
+                                  }`}
+                                >
+                                  {playerWPrimePct}%
+                                </span>
+                              </div>
+                            </>
                           )}
                           <span className="text-white/25">|</span>
                           <div className="flex items-baseline gap-1">
-                            <span className="text-[10.5px] text-rose-400 font-pixel">HR</span>
-                            <span className="text-[15px] lg:text-[17px] font-bold text-rose-300 leading-none">
+                            <span
+                              className={`${
+                                smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                              } text-rose-400 font-pixel`}
+                            >
+                              HR
+                            </span>
+                            <span
+                              className={`${
+                                smallScreenHud
+                                  ? 'text-[22px] sm:text-[26px] font-extrabold'
+                                  : 'text-[15px] lg:text-[17px] font-bold'
+                              } text-rose-300 leading-none`}
+                            >
                               {hrBpm}
                             </span>
                           </div>
                           <span className="text-white/25">|</span>
                           <div className="flex items-baseline gap-1">
-                            <span className="text-[10.5px] text-slate-300 font-pixel">CAD</span>
-                            <span className="text-[15px] lg:text-[17px] font-bold text-slate-100 leading-none">
+                            <span
+                              className={`${
+                                smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                              } text-slate-300 font-pixel`}
+                            >
+                              CAD
+                            </span>
+                            <span
+                              className={`${
+                                smallScreenHud
+                                  ? 'text-[22px] sm:text-[26px] font-extrabold'
+                                  : 'text-[15px] lg:text-[17px] font-bold'
+                              } text-slate-100 leading-none`}
+                            >
                               {cadRpm}
                             </span>
                           </div>
@@ -11486,16 +11684,34 @@ export default function App() {
                         {/* Row 2: Race & Course Info (DRAFT, GRADE, TO GO, LAP, POS) */}
                         <div
                           data-testid="hud-telemetry-row-2"
-                          className="flex items-center justify-center gap-2 sm:gap-2.5 pt-0.5 w-full"
+                          className={`flex items-center justify-center pt-0.5 w-full ${
+                            smallScreenHud ? 'gap-2.5 sm:gap-3.5' : 'gap-2 sm:gap-2.5'
+                          }`}
                         >
                           <div className="flex items-baseline gap-1">
                             {isCareerBotErgPackHud ? (
-                              <span className="text-[10.5px] text-slate-400 font-pixel">NO DRAFT</span>
+                              <span
+                                className={`${
+                                  smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                                } text-slate-400 font-pixel`}
+                              >
+                                NO DRAFT
+                              </span>
                             ) : (
                               <>
-                                <span className="text-[10.5px] text-emerald-400 font-pixel">DRAFT</span>
                                 <span
-                                  className={`text-[15px] lg:text-[16px] font-bold leading-none ${
+                                  className={`${
+                                    smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                                  } text-emerald-400 font-pixel`}
+                                >
+                                  DRAFT
+                                </span>
+                                <span
+                                  className={`${
+                                    smallScreenHud
+                                      ? 'text-[19px] sm:text-[22px] font-extrabold'
+                                      : 'text-[15px] lg:text-[16px] font-bold'
+                                  } leading-none ${
                                     draftPct > 5 ? 'text-emerald-300' : 'text-slate-300'
                                   }`}
                                 >
@@ -11506,9 +11722,19 @@ export default function App() {
                           </div>
                         <span className="text-white/25">|</span>
                         <div className="flex items-baseline gap-1">
-                          <span className="text-[10.5px] text-amber-400 font-pixel">GRADE</span>
                           <span
-                            className={`text-[16px] lg:text-[19px] font-extrabold leading-none tracking-tight ${
+                            className={`${
+                              smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                            } text-amber-400 font-pixel`}
+                          >
+                            GRADE
+                          </span>
+                          <span
+                            className={`${
+                              smallScreenHud
+                                ? 'text-[20px] sm:text-[24px]'
+                                : 'text-[16px] lg:text-[19px]'
+                            } font-extrabold leading-none tracking-tight ${
                               playerState.currentGradient >= 0.06
                                 ? 'text-rose-400'
                                 : playerState.currentGradient >= 0.02
@@ -11521,14 +11747,28 @@ export default function App() {
                             {playerState.currentGradient >= 0 ? '+' : ''}
                             {(playerState.currentGradient * 100).toFixed(1)}%
                           </span>
-                          <span className="hidden lg:inline text-[10.5px] text-slate-300">
-                            · {surfaceName}
-                          </span>
+                          {!smallScreenHud && (
+                            <span className="hidden lg:inline text-[10.5px] text-slate-300">
+                              · {surfaceName}
+                            </span>
+                          )}
                         </div>
                         <span className="text-white/25">|</span>
                         <div className="flex items-baseline gap-1">
-                          <span className="text-[10.5px] text-amber-400 font-pixel">TO GO</span>
-                          <span className="text-[16px] lg:text-[19px] font-extrabold text-white leading-none tracking-tight">
+                          <span
+                            className={`${
+                              smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                            } text-amber-400 font-pixel`}
+                          >
+                            TO GO
+                          </span>
+                          <span
+                            className={`${
+                              smallScreenHud
+                                ? 'text-[20px] sm:text-[24px]'
+                                : 'text-[16px] lg:text-[19px]'
+                            } font-extrabold text-white leading-none tracking-tight`}
+                          >
                             {toGoLabel}
                           </span>
                         </div>
@@ -11539,8 +11779,20 @@ export default function App() {
                             <>
                               <span className="text-white/25">|</span>
                               <div data-testid="hud-active-lap" className="flex items-baseline gap-1">
-                                <span className="text-[10.5px] text-sky-400 font-pixel">LAP</span>
-                                <span className="text-[15px] lg:text-[17px] font-bold text-sky-200 leading-none">
+                                <span
+                                  className={`${
+                                    smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                                  } text-sky-400 font-pixel`}
+                                >
+                                  LAP
+                                </span>
+                                <span
+                                  className={`${
+                                    smallScreenHud
+                                      ? 'text-[19px] sm:text-[22px] font-extrabold'
+                                      : 'text-[15px] lg:text-[17px] font-bold'
+                                  } text-sky-200 leading-none`}
+                                >
                                   {lapInfo.currentLap}/{lapInfo.totalLaps}
                                 </span>
                               </div>
@@ -11551,12 +11803,20 @@ export default function App() {
                           <>
                             <span className="text-white/25">|</span>
                             <div className="flex items-baseline gap-1">
-                              <span className="text-[10.5px] text-amber-400 font-pixel">
+                              <span
+                                className={`${
+                                  smallScreenHud ? 'text-[11.5px]' : 'text-[10.5px]'
+                                } text-amber-400 font-pixel`}
+                              >
                                 {isGroupRideHud ? 'ZONE' : 'POS'}
                               </span>
                               <span
                                 data-testid={isGroupRideHud ? 'hud-group-ride-zone' : 'hud-race-pos'}
-                                className={`text-[16px] lg:text-[19px] font-extrabold leading-none tracking-tight ${
+                                className={`${
+                                  smallScreenHud
+                                    ? 'text-[20px] sm:text-[24px]'
+                                    : 'text-[16px] lg:text-[19px]'
+                                } font-extrabold leading-none tracking-tight ${
                                   isGroupRideHud && playerState.groupRideRegroupActive
                                     ? 'text-amber-300'
                                     : 'text-white'
@@ -11584,48 +11844,94 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* Right Flanking Cards: Boxed In & Active Feathered Brake (zero-shift outside center HUD) */}
-                      {(isPlayerBoxedIn || isPlayerManualBraking) && (
-                        <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-                          {isPlayerBoxedIn && (
-                            <div
-                              data-testid="hud-boxed-in-badge"
-                              title={`Boxed in behind slower traffic — physiological W' burn governed to ${boxedGovernedWatts}W until lane opens`}
-                              className="bg-slate-950/92 border border-amber-400/75 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
-                            >
-                              <span className="text-[10px] font-pixel text-amber-300 tracking-wide">
-                                BOXED IN
-                              </span>
-                              <span className="text-[11px] font-mono font-bold text-amber-100 mt-0.5">
-                                {boxedGovernedWatts}W
-                              </span>
-                            </div>
-                          )}
-                          {isPlayerManualBraking && (
-                            <div
-                              data-testid="hud-manual-brake-badge"
-                              title="Feathered brakes active (Hold B to ramp braking pressure, release to let off)"
-                              className="bg-slate-950/92 border border-rose-400/80 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
-                            >
-                              <span className="text-[10px] font-pixel text-rose-300 tracking-wide">
-                                BRAKE
-                              </span>
-                              <div className="flex items-center gap-0.5 mt-1" aria-hidden="true">
-                                {[0.15, 0.35, 0.55, 0.75, 0.92].map((threshold, segIdx) => (
-                                  <span
-                                    key={segIdx}
-                                    className={`w-2 h-1.5 rounded-[2px] transition-colors duration-75 ${
-                                      manualBrakeLevel >= threshold
-                                        ? 'bg-rose-400'
-                                        : 'bg-rose-950/90 border border-rose-400/25'
-                                    }`}
-                                  />
-                                ))}
+                      {/* Right Flanking Cards: Live Bike Gearing (Stages SB200 / OpenBikeControl), Boxed In & Active Feathered Brake */}
+                      {(() => {
+                        const bikeGearLabel = formatBikeGearLabel(bleState.bikeGear);
+                        const showBikeGearBadge =
+                          bleState.controllerStatus === 'connected' || bikeGearLabel !== null;
+                        if (!showBikeGearBadge && !isPlayerBoxedIn && !isPlayerManualBraking) {
+                          return null;
+                        }
+                        const gearTitle = bleState.bikeGear
+                          ? bleState.bikeGear.mode === 'chainring-cassette' &&
+                            bleState.bikeGear.frontGear !== null &&
+                            bleState.bikeGear.rearGear !== null
+                            ? `${bleState.controllerName ?? 'Smart Bike'} · Chainring ${bleState.bikeGear.frontGear}, Cassette ${bleState.bikeGear.rearGear} (L/R buttons steer lanes)`
+                            : `${bleState.controllerName ?? 'Smart Bike'} · Virtual Gear ${bikeGearLabel ?? '--'} (L/R buttons steer lanes)`
+                          : `${bleState.controllerName ?? 'OpenBikeControl'} connected · Shift to display live gear (L/R buttons steer lanes)`;
+                        return (
+                          <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                            {showBikeGearBadge && (
+                              <div
+                                data-testid="hud-bike-gear-badge"
+                                title={gearTitle}
+                                className={`bg-slate-950/92 border border-[#00E5FF]/75 rounded-lg shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums ${
+                                  smallScreenHud ? 'px-3 py-2' : 'px-2.5 py-1.5'
+                                }`}
+                              >
+                                <span
+                                  className={`${
+                                    smallScreenHud ? 'text-[11px]' : 'text-[10px]'
+                                  } font-pixel text-[#00E5FF] tracking-wide`}
+                                >
+                                  GEAR
+                                </span>
+                                <span
+                                  data-testid="hud-bike-gear-value"
+                                  className={`${
+                                    smallScreenHud
+                                      ? 'text-[22px] sm:text-[26px]'
+                                      : 'text-[16px] lg:text-[18px]'
+                                  } font-extrabold font-mono text-white leading-none mt-0.5 tracking-tight`}
+                                >
+                                  {bikeGearLabel ?? '--'}
+                                </span>
                               </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
+                            )}
+                            {isPlayerBoxedIn && (
+                              <div
+                                data-testid="hud-boxed-in-badge"
+                                title={`Boxed in behind slower traffic — physiological W' burn governed to ${hudPowerMetrics.boxedCapWatts}W until lane opens`}
+                                className="bg-slate-950/92 border border-amber-400/75 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
+                              >
+                                <span className="text-[10px] font-pixel text-amber-300 tracking-wide">
+                                  BOXED IN
+                                </span>
+                                <span
+                                  className={`${
+                                    smallScreenHud ? 'text-[14px]' : 'text-[11px]'
+                                  } font-mono font-bold text-amber-100 mt-0.5`}
+                                >
+                                  {hudPowerMetrics.boxedCapWatts}W
+                                </span>
+                              </div>
+                            )}
+                            {isPlayerManualBraking && (
+                              <div
+                                data-testid="hud-manual-brake-badge"
+                                title="Feathered brakes active (Hold B to ramp braking pressure, release to let off)"
+                                className="bg-slate-950/92 border border-rose-400/80 rounded-lg px-2.5 py-1.5 shadow-xl flex flex-col items-center justify-center leading-tight whitespace-nowrap tabular-nums"
+                              >
+                                <span className="text-[10px] font-pixel text-rose-300 tracking-wide">
+                                  BRAKE
+                                </span>
+                                <div className="flex items-center gap-0.5 mt-1" aria-hidden="true">
+                                  {[0.15, 0.35, 0.55, 0.75, 0.92].map((threshold, segIdx) => (
+                                    <span
+                                      key={segIdx}
+                                      className={`w-2 h-1.5 rounded-[2px] transition-colors duration-75 ${
+                                        manualBrakeLevel >= threshold
+                                          ? 'bg-rose-400'
+                                          : 'bg-rose-950/90 border border-rose-400/25'
+                                      }`}
+                                    />
+                                  ))}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {isGroupRideHud &&
@@ -11857,7 +12163,9 @@ export default function App() {
                   {/* RIGHT FLEX COLUMN: Speed/Pause + Clean Next Checkpoint + Side-Docked Career Objectives -> Paceline Rotation / Orders Dock */}
                   <div
                     style={columnHeightStyle}
-                    className="pointer-events-none absolute top-2 right-3 z-20 w-[288px] sm:w-[304px] flex flex-col items-end gap-2"
+                    className={`pointer-events-none absolute top-2 right-3 z-20 ${
+                      smallScreenHud ? 'w-[254px] sm:w-[272px]' : 'w-[288px] sm:w-[304px]'
+                    } flex flex-col items-end gap-2`}
                   >
                     {/* Top-Right: Sim Speed & Pause + Clean Checkpoint */}
                     <div className="shrink-0 flex flex-col items-end gap-1.5 w-full">
@@ -11968,7 +12276,10 @@ export default function App() {
                         })()}
 
                       {activeCareerSession?.kind === 'race' && careerDsHudSnapshot && (
-                        <CareerDsHud snapshot={careerDsHudSnapshot} />
+                        <CareerDsHud
+                          snapshot={careerDsHudSnapshot}
+                          smallScreenMode={smallScreenHud}
+                        />
                       )}
                     </div>
 
@@ -11978,10 +12289,13 @@ export default function App() {
                         <TargetWattageMeterHud
                           meter={pullMeterState}
                           onRotateOff={handleTriggerPlayerRotateOff}
+                          isBleTrainerConnected={isBleTrainerLive}
+                          smallScreenMode={smallScreenHud}
                         />
                       )}
                       <RaceHudOverlays
                         embedded
+                        smallScreenMode={smallScreenHud}
                         player={playerState}
                         focusedRiderId={selectedRiderId}
                         groups={groupsState}
@@ -12088,7 +12402,13 @@ export default function App() {
             <div
               data-testid="elevation-profile-viewport"
               className="pointer-events-auto absolute bottom-2 left-3 right-3 z-20"
-              style={{ height: `${profileHeightPx}px` }}
+              style={{
+                height: `${
+                  smallScreenHud
+                    ? Math.min(profileHeightPx, SMALL_SCREEN_PROFILE_HEIGHT_PX)
+                    : profileHeightPx
+                }px`,
+              }}
             >
               <div
                 data-testid="elevation-profile-resize-handle"
@@ -12124,7 +12444,13 @@ export default function App() {
             data-testid="hud-action-toast"
             style={
               hudVisible && gameState !== 'title'
-                ? { bottom: `${profileHeightPx + 18}px` }
+                ? {
+                    bottom: `${
+                      (smallScreenHud
+                        ? Math.min(profileHeightPx, SMALL_SCREEN_PROFILE_HEIGHT_PX)
+                        : profileHeightPx) + 18
+                    }px`,
+                  }
                 : undefined
             }
             className={`pointer-events-none absolute z-40 px-2.5 py-1 rounded-md bg-slate-950/78 border border-[#FFD700]/75 text-[#FFD700] font-mono text-[11px] font-bold tracking-wide shadow-lg select-none ${
@@ -12257,6 +12583,7 @@ export default function App() {
               onOpenRaceHistory={() => handleOpenRaceHistory()}
               onOpenPlayerGuide={() => setIsPlayerGuideOpen(true)}
               onOpenPrivacyPolicy={() => setIsPrivacyPolicyOpen(true)}
+              onOpenSettings={() => setIsSettingsModalOpen(true)}
               trainerHistoryCount={careerSummary.totalRaces}
               trainerHistoryWins={careerSummary.wins}
               cloudUser={cloudUser}
@@ -12380,6 +12707,21 @@ export default function App() {
       <PrivacyPolicyModal
         isOpen={isPrivacyPolicyOpen}
         onClose={() => setIsPrivacyPolicyOpen(false)}
+      />
+
+      {/* Display, Graphics, Audio & HUD Settings Modal */}
+      <SettingsModal
+        isOpen={isSettingsModalOpen}
+        onClose={() => setIsSettingsModalOpen(false)}
+        smallScreenHud={smallScreenHud}
+        onToggleSmallScreenHud={handleToggleSmallScreenHud}
+        graphicsPreset={graphicsPreset}
+        onChangeGraphicsPreset={handleChangeGraphicsPreset}
+        isMuted={isMuted}
+        onToggleMute={handleToggleMute}
+        showFpsCounter={showFpsCounter}
+        onToggleShowFpsCounter={handleSetShowFpsCounter}
+        isMidRide={gameState === 'paused' || gameState === 'playing'}
       />
 
       {/* Google Drive Cloud Save & Conflict Resolution Modal */}
@@ -13251,6 +13593,12 @@ export default function App() {
             onDisconnectHr={() => {
               bluetoothCyclingManager.disconnectHeartRateMonitor();
             }}
+            onConnectController={() => {
+              void bluetoothCyclingManager.connectBikeController();
+            }}
+            onDisconnectController={() => {
+              bluetoothCyclingManager.disconnectBikeController();
+            }}
             onOpenFullTrainerSetup={() => setIsTrainerSetupOpen(true)}
             onStartRide={() => {
               void executePendingRideLaunch(pendingRideLaunch);
@@ -13465,6 +13813,12 @@ export default function App() {
         onDisconnectHr={() => {
           bluetoothCyclingManager.disconnectHeartRateMonitor();
         }}
+        onConnectController={() => {
+          void bluetoothCyclingManager.connectBikeController();
+        }}
+        onDisconnectController={() => {
+          bluetoothCyclingManager.disconnectBikeController();
+        }}
         onOpenRiderPicker={
           gameState === 'title' && !pendingRideLaunch
             ? () => {
@@ -13587,6 +13941,7 @@ export default function App() {
           onOpenTrainerSetup={() => setIsTrainerSetupOpen(true)}
           onOpenRiders={() => setIsStandaloneRosterOpen(true)}
           onOpenPlayerGuide={() => setIsPlayerGuideOpen(true)}
+          onOpenSettings={() => setIsSettingsModalOpen(true)}
           isBleTrainerConnected={bleState.trainerStatus === 'connected'}
           difficulty={difficulty}
           onChangeDifficulty={(nextDiff) => {
@@ -13601,10 +13956,7 @@ export default function App() {
           hudVisible={hudVisible}
           onToggleHudVisible={toggleHudVisibility}
           isMuted={isMuted}
-          onToggleMute={() => {
-            const muted = soundManager.toggleMute();
-            setIsMuted(muted);
-          }}
+          onToggleMute={handleToggleMute}
           graphicsPreset={graphicsPreset}
           onChangeGraphicsPreset={handleChangeGraphicsPreset}
           onSaveAndExitTour={handleSaveAndExitTour}

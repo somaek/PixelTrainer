@@ -1,0 +1,176 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  SHOW_FPS_STORAGE_KEY,
+  SMALL_SCREEN_HUD_STORAGE_KEY,
+  SOUND_MUTED_STORAGE_KEY,
+  computePlayerHudPowerMetrics,
+  formatHudWPrimeKj,
+  loadShowFpsPref,
+  loadSmallScreenHudPref,
+  loadSoundMutedPref,
+  resolvePlayerDisplayWeightKg,
+  saveShowFpsPref,
+  saveSmallScreenHudPref,
+  saveSoundMutedPref,
+} from './hudDisplayPrefs.ts';
+import { scaleRealWattsToPro } from './powerScaling.ts';
+
+function withMockLocalStorage(fn: (store: Map<string, string>) => void): void {
+  const store = new Map<string, string>();
+  const original = (globalThis as { localStorage?: Storage }).localStorage;
+  const mockStorage = {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+    clear: () => {
+      store.clear();
+    },
+    key: (index: number) => Array.from(store.keys())[index] ?? null,
+    get length() {
+      return store.size;
+    },
+  } as Storage;
+
+  (globalThis as { localStorage?: Storage }).localStorage = mockStorage;
+  try {
+    fn(store);
+  } finally {
+    if (original === undefined) {
+      delete (globalThis as { localStorage?: Storage }).localStorage;
+    } else {
+      (globalThis as { localStorage?: Storage }).localStorage = original;
+    }
+  }
+}
+
+test('resolvePlayerDisplayWeightKg returns valid user weight and falls back to 70kg', () => {
+  assert.equal(resolvePlayerDisplayWeightKg({ weightKg: 82 }), 82);
+  assert.equal(resolvePlayerDisplayWeightKg({ weightKg: 58.5 }), 58.5);
+  assert.equal(resolvePlayerDisplayWeightKg({ weightKg: 0 }), 70);
+  assert.equal(resolvePlayerDisplayWeightKg({ weightKg: 25 }), 70);
+  assert.equal(resolvePlayerDisplayWeightKg(null), 70);
+});
+
+test('computePlayerHudPowerMetrics displays only player watts, player W/kg, and inverse-scaled boxed cap when trainer is live', () => {
+  const userProfile = {
+    userCpWatts: 250,
+    userMaxSprintWatts: 950,
+    userWPrimeJoules: 16000,
+    weightKg: 80,
+  };
+  const proTarget = {
+    criticalPower: 400,
+    maxSprintPower: 1350,
+    wPrimeMax: 24000,
+  };
+  const realBoxedWatts = 200;
+  const proBoxedWatts = scaleRealWattsToPro(realBoxedWatts, userProfile, proTarget);
+
+  const metrics = computePlayerHudPowerMetrics({
+    isBleTrainerLive: true,
+    realWatts: 240,
+    proWatts: 384,
+    proWeightKg: 66,
+    boxedGovernedProWatts: proBoxedWatts,
+    userProfile,
+    proTarget,
+  });
+
+  assert.equal(metrics.showPlayerOnly, true);
+  assert.equal(metrics.displayWatts, 240);
+  assert.equal(metrics.displayWkg, '3.0'); // 240 / 80kg (NOT 384 / 66kg)
+  assert.ok(
+    Math.abs(metrics.boxedCapWatts - realBoxedWatts) <= 2,
+    `Expected inverse-scaled boxed cap near ${realBoxedWatts}W, got ${metrics.boxedCapWatts}W`
+  );
+});
+
+test('computePlayerHudPowerMetrics preserves pro HUD metrics when trainer is not connected', () => {
+  const metrics = computePlayerHudPowerMetrics({
+    isBleTrainerLive: false,
+    realWatts: 0,
+    proWatts: 330,
+    proWeightKg: 66,
+    boxedGovernedProWatts: 295,
+    userProfile: {
+      userCpWatts: 250,
+      userMaxSprintWatts: 950,
+      userWPrimeJoules: 16000,
+      weightKg: 80,
+    },
+    proTarget: {
+      criticalPower: 400,
+      maxSprintPower: 1350,
+      wPrimeMax: 24000,
+    },
+  });
+
+  assert.equal(metrics.showPlayerOnly, false);
+  assert.equal(metrics.displayWatts, 330);
+  assert.equal(metrics.displayWkg, '5.0');
+  assert.equal(metrics.boxedCapWatts, 295);
+});
+
+test('formatHudWPrimeKj maps live W prime fraction to player own kJ capacity when trainer connected', () => {
+  // Pro rider has 24kJ max, currently at 80% (19.2kJ). Player has 15kJ capacity -> 12.0kJ.
+  const playerKj = formatHudWPrimeKj({
+    wPrimeBal: 19200,
+    wPrimeMax: 24000,
+    isBleTrainerConnected: true,
+    trainerProfile: {
+      userCpWatts: 250,
+      userWPrimeJoules: 15000,
+    },
+  });
+  assert.equal(playerKj, '12.0');
+
+  // When trainer disconnected, displays pro W' kJ unchanged.
+  const simKj = formatHudWPrimeKj({
+    wPrimeBal: 19200,
+    wPrimeMax: 24000,
+    isBleTrainerConnected: false,
+    trainerProfile: {
+      userCpWatts: 250,
+      userWPrimeJoules: 15000,
+    },
+  });
+  assert.equal(simKj, '19.2');
+});
+
+test('HUD display preferences load defaults and persist cleanly in localStorage', () => {
+  withMockLocalStorage((store) => {
+    assert.equal(loadSmallScreenHudPref(), false);
+    assert.equal(loadSoundMutedPref(), false);
+    assert.equal(loadShowFpsPref(), true);
+
+    saveSmallScreenHudPref(true);
+    saveSoundMutedPref(true);
+    saveShowFpsPref(false);
+
+    assert.equal(store.get(SMALL_SCREEN_HUD_STORAGE_KEY), '1');
+    assert.equal(store.get(SOUND_MUTED_STORAGE_KEY), '1');
+    assert.equal(store.get(SHOW_FPS_STORAGE_KEY), '0');
+
+    assert.equal(loadSmallScreenHudPref(), true);
+    assert.equal(loadSoundMutedPref(), true);
+    assert.equal(loadShowFpsPref(), false);
+
+    saveSmallScreenHudPref(false);
+    saveSoundMutedPref(false);
+    saveShowFpsPref(true);
+
+    assert.equal(loadSmallScreenHudPref(), false);
+    assert.equal(loadSoundMutedPref(), false);
+    assert.equal(loadShowFpsPref(), true);
+  });
+});

@@ -6,6 +6,19 @@ import {
   parseHeartRateMeasurement,
   encodeFtmsSimulationParameters,
   encodeFtmsTargetPower,
+  parseOpenBikeControlButtonState,
+  applyOpenBikeControlGearUpdate,
+  formatBikeGearLabel,
+  encodeOpenBikeControlAppInfo,
+  OBC_MSG_BUTTON_STATE,
+  OBC_MSG_APP_INFO,
+  OBC_BTN_GEAR_SET,
+  OBC_BTN_CHAINRING_SET,
+  OBC_BTN_CASSETTE_SET,
+  OBC_BTN_NAV_LEFT,
+  OBC_BTN_NAV_RIGHT,
+  OBC_BTN_STEER_LEFT,
+  OBC_BTN_STEER_RIGHT,
 } from './bluetooth.ts';
 import { CRR_COBBLES, CRR_STERRATO, CRR_TARMAC, calculateWindResistanceCoeff } from './physics.ts';
 
@@ -349,6 +362,137 @@ test('BluetoothCyclingManager retries grade after transient GATT error and recov
     `expected Request Control (0x00), Start (0x07), and replayed SIM (0x11), got ${opcodesAfterRecover}`
   );
   assert.equal(new DataView(writes.at(-1)!.buffer).getInt16(3, true), 1000);
+});
+
+test('OpenBikeControl parser decodes 2x chainring/cassette gears, flat Dream Drive gears, and ignores invalid frames', () => {
+  // Invalid message type should return []
+  const badBytes = new Uint8Array([0x03, 0x04, 0x03]);
+  assert.deepEqual(parseOpenBikeControlButtonState(new DataView(badBytes.buffer)), []);
+
+  // Combined 2x drivetrain packet: Chainring 2 (0x03), Cassette 7 (0x08), plus optional flat index 18 (0x13)
+  const twoByBytes = new Uint8Array([
+    OBC_MSG_BUTTON_STATE,
+    OBC_BTN_CHAINRING_SET,
+    0x03, // 2 + 1
+    OBC_BTN_CASSETTE_SET,
+    0x08, // 7 + 1
+    OBC_BTN_GEAR_SET,
+    0x13, // 18 + 1
+  ]);
+  const entries = parseOpenBikeControlButtonState(new DataView(twoByBytes.buffer));
+  assert.equal(entries.length, 3);
+
+  const g1 = applyOpenBikeControlGearUpdate(null, entries, 1000);
+  assert.equal(g1?.mode, 'chainring-cassette');
+  assert.equal(g1?.frontGear, 2);
+  assert.equal(g1?.rearGear, 7);
+  assert.equal(g1?.flatGear, 18);
+  assert.equal(formatBikeGearLabel(g1), '2-7');
+
+  // State 0x00 (released) and 0x01 (pressed no-op for gear) should not clobber gear state
+  const noopEntries = parseOpenBikeControlButtonState(
+    new DataView(
+      new Uint8Array([
+        OBC_MSG_BUTTON_STATE,
+        OBC_BTN_CASSETTE_SET,
+        0x00,
+        OBC_BTN_CHAINRING_SET,
+        0x01,
+      ]).buffer
+    )
+  );
+  const gNoop = applyOpenBikeControlGearUpdate(g1, noopEntries, 1500);
+  assert.equal(formatBikeGearLabel(gNoop), '2-7');
+
+  // Switching to flat/Dream Drive virtual gear (only 0x03 sent with a new value)
+  const flatEntries = parseOpenBikeControlButtonState(
+    new DataView(new Uint8Array([OBC_MSG_BUTTON_STATE, OBC_BTN_GEAR_SET, 15]).buffer) // gear 14
+  );
+  const gFlat = applyOpenBikeControlGearUpdate(g1, flatEntries, 2000);
+  assert.equal(gFlat?.mode, 'flat');
+  assert.equal(gFlat?.flatGear, 14);
+  assert.equal(formatBikeGearLabel(gFlat), '14');
+});
+
+test('encodeOpenBikeControlAppInfo builds spec-compliant 0x04 App Info packet', () => {
+  const bytes = encodeOpenBikeControlAppInfo('peloton-pro', '1.0.0', [
+    OBC_BTN_CHAINRING_SET,
+    OBC_BTN_CASSETTE_SET,
+    OBC_BTN_STEER_LEFT,
+    OBC_BTN_STEER_RIGHT,
+  ]);
+  assert.equal(bytes[0], OBC_MSG_APP_INFO);
+  assert.equal(bytes[1], 0x01); // format version 1
+  const idLen = bytes[2];
+  assert.equal(idLen, 'peloton-pro'.length);
+  const idStr = new TextDecoder().decode(bytes.slice(3, 3 + idLen));
+  assert.equal(idStr, 'peloton-pro');
+  const verLenIdx = 3 + idLen;
+  const verLen = bytes[verLenIdx];
+  const verStr = new TextDecoder().decode(bytes.slice(verLenIdx + 1, verLenIdx + 1 + verLen));
+  assert.equal(verStr, '1.0.0');
+  const btnCountIdx = verLenIdx + 1 + verLen;
+  assert.equal(bytes[btnCountIdx], 4);
+  assert.deepEqual(
+    Array.from(bytes.slice(btnCountIdx + 1)),
+    [OBC_BTN_CHAINRING_SET, OBC_BTN_CASSETTE_SET, OBC_BTN_STEER_LEFT, OBC_BTN_STEER_RIGHT]
+  );
+});
+
+test('BluetoothCyclingManager dispatches rising-edge L/R steering actions and updates live bikeGear from OpenBikeControl notifications', async () => {
+  const { BluetoothCyclingManager } = await import('./bluetooth.ts');
+  const listeners: Array<(e: Event) => void> = [];
+  const mockObcChar = {
+    startNotifications: async () => {},
+    addEventListener: (type: string, fn: (e: Event) => void) => {
+      if (type === 'characteristicvaluechanged') listeners.push(fn);
+    },
+  };
+
+  const mgr = new BluetoothCyclingManager();
+  mgr.attachTestObcCharacteristic(
+    mockObcChar as unknown as Parameters<typeof mgr.attachTestObcCharacteristic>[0],
+    'Stages SB200'
+  );
+
+  const actions: Array<{ type: string; direction: string }> = [];
+  const unsub = mgr.subscribeControllerActions((a) => actions.push(a));
+
+  const sendPacket = (bytes: number[]) => {
+    const arr = new Uint8Array(bytes);
+    listeners[0]({ target: { value: new DataView(arr.buffer) } } as unknown as Event);
+  };
+
+  // Shift to 2-9
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_CHAINRING_SET, 3, OBC_BTN_CASSETTE_SET, 10]);
+  assert.equal(formatBikeGearLabel(mgr.getState().bikeGear), '2-9');
+  assert.equal(actions.length, 0);
+
+  // Press Steer Left (0x18), hold (repeated 0x01 should NOT re-trigger), release (0x00), then press again
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_STEER_LEFT, 0x01]);
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_STEER_LEFT, 0x01]);
+  assert.deepEqual(actions, [{ type: 'steer', direction: 'left' }]);
+
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_STEER_LEFT, 0x00]);
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_STEER_LEFT, 0x01]);
+  assert.deepEqual(actions, [
+    { type: 'steer', direction: 'left' },
+    { type: 'steer', direction: 'left' },
+  ]);
+
+  // Steer Right (0x19) and Navigation Left/Right (0x12 / 0x13) also map to lane steps
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_STEER_RIGHT, 0x01]);
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_NAV_LEFT, 0x01]);
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_NAV_RIGHT, 0x01]);
+  assert.deepEqual(actions, [
+    { type: 'steer', direction: 'left' },
+    { type: 'steer', direction: 'left' },
+    { type: 'steer', direction: 'right' },
+    { type: 'steer', direction: 'left' },
+    { type: 'steer', direction: 'right' },
+  ]);
+
+  unsub();
 });
 
 

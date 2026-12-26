@@ -10,6 +10,7 @@ import {
   TourDivision,
   UserPowerProfile,
 } from '../game/types.ts';
+import { formatBikeGearLabel } from '../game/bluetooth.ts';
 import { ProRiderDefinition } from '../game/rosterData.ts';
 import {
   calculateRiderRating,
@@ -89,6 +90,8 @@ interface TrainerSetupModalProps {
   onDisconnectTrainer: () => void;
   onConnectHr: () => void;
   onDisconnectHr: () => void;
+  onConnectController?: () => void;
+  onDisconnectController?: () => void;
   onOpenRiderPicker?: () => void;
   virtualTrainerWatts?: number;
   onChangeVirtualTrainerWatts?: (watts: number) => void;
@@ -118,6 +121,8 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
   onDisconnectTrainer,
   onConnectHr,
   onDisconnectHr,
+  onConnectController,
+  onDisconnectController,
   onOpenRiderPicker,
   onChangeVirtualTrainerWatts,
   intervalsStatus,
@@ -434,8 +439,13 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                               bleState.supportsSimControl
                                 ? '· FTMS Road Grade Sim Ready'
                                 : '· BLE Power Stream'
+                            }${
+                              bleState.controllerStatus === 'connected' &&
+                              bleState.controllerSource === 'trainer'
+                                ? ' · Gears & Steer Ready'
+                                : ''
                             }`
-                          : 'Supports FTMS (0x1826) & Cycling Power (0x1818)'}
+                          : 'Supports FTMS (0x1826), Cycling Power (0x1818) & Stages SB200'}
                       </div>
                     </div>
 
@@ -554,6 +564,77 @@ export const TrainerSetupModal: React.FC<TrainerSetupModalProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Shifters & Steering Row (OpenBikeControl / Stages SB200) */}
+                {(() => {
+                  const gearLabel = formatBikeGearLabel(bleState.bikeGear);
+                  const isControllerConnected = bleState.controllerStatus === 'connected';
+                  const isControllerViaTrainer =
+                    isControllerConnected && bleState.controllerSource === 'trainer';
+                  return (
+                    <div className="p-2 bg-[#0B0F1A] border border-[#2C3B59] mt-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div>
+                          <div className="font-pixel text-[11px] text-[#00E5FF] flex items-center gap-1.5">
+                            <span>⚙️ SHIFTERS &amp; STEERING</span>
+                            {isControllerConnected && (
+                              <span className="bg-emerald-600 text-white px-1.5 py-0.2 text-[10px]">
+                                CONNECTED
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
+                            {isControllerConnected
+                              ? `${
+                                  isControllerViaTrainer
+                                    ? `Auto-linked via ${bleState.controllerName ?? 'Trainer'}`
+                                    : bleState.controllerName ?? 'OpenBikeControl'
+                                } · Gear ${gearLabel ?? '--'} · L/R Buttons Steer Lanes`
+                              : 'Stages SB200 & OpenBikeControl (Live Gear HUD + L/R Lane Steer)'}
+                          </div>
+                        </div>
+
+                        {isControllerViaTrainer ? (
+                          <span className="text-[10px] font-pixel text-emerald-300 bg-emerald-950/60 border border-emerald-500/40 px-2 py-1 shrink-0 whitespace-nowrap">
+                            AUTO-LINKED
+                          </span>
+                        ) : isControllerConnected && onDisconnectController ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundManager.playClick();
+                              onDisconnectController();
+                            }}
+                            className="pixel-btn bg-[#E52521] hover:bg-[#F43F3B] text-white font-pixel text-[11px] px-2.5 py-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            DISCONNECT
+                          </button>
+                        ) : onConnectController ? (
+                          <button
+                            type="button"
+                            data-testid="pair-controller-btn"
+                            disabled={bleState.controllerStatus === 'connecting'}
+                            onClick={() => {
+                              soundManager.playClick();
+                              onConnectController();
+                            }}
+                            className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] disabled:opacity-50 text-[#00E5FF] font-pixel text-[11px] px-2.5 py-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                          >
+                            {bleState.controllerStatus === 'connecting'
+                              ? 'PAIRING...'
+                              : '⚙️ PAIR SHIFTERS'}
+                          </button>
+                        ) : null}
+                      </div>
+
+                      {bleState.controllerError && (
+                        <div className="mt-1.5 text-[11px] text-rose-200 bg-[#E52521]/25 border border-[#E52521]/70 p-1.5 leading-snug">
+                          {bleState.controllerError}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* 2. Your Real Power Profile Inputs */}

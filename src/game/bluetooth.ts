@@ -3,7 +3,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { AeroPosture, BluetoothTelemetryState, FtmsSimTelemetry } from './types.ts';
+import {
+  AeroPosture,
+  BikeControlAction,
+  BikeGearState,
+  BluetoothTelemetryState,
+  FtmsSimTelemetry,
+} from './types.ts';
 import { CRR_TARMAC, calculateWindResistanceCoeff } from './physics.ts';
 import { computeEffectiveGearCwMultiplier } from './drivetrain.ts';
 
@@ -17,6 +23,176 @@ export const BLE_CPS_MEASUREMENT = 0x2a63;
 
 export const BLE_HRS_SERVICE = 0x180d; // Heart Rate Service
 export const BLE_HRS_MEASUREMENT = 0x2a37;
+
+// OpenBikeControl (OBC) BLE GATT Service & Characteristics (Stages SB200 & compatible controllers)
+export const BLE_OBC_SERVICE = 'd273f680-d548-419d-b9d1-fa0472345229';
+export const BLE_OBC_BUTTON_STATE = 'd273f681-d548-419d-b9d1-fa0472345229';
+export const BLE_OBC_HAPTIC_FEEDBACK = 'd273f682-d548-419d-b9d1-fa0472345229';
+export const BLE_OBC_APP_INFO = 'd273f683-d548-419d-b9d1-fa0472345229';
+
+export const OBC_MSG_BUTTON_STATE = 0x01;
+export const OBC_MSG_APP_INFO = 0x04;
+
+export const OBC_BTN_SHIFT_UP = 0x01;
+export const OBC_BTN_SHIFT_DOWN = 0x02;
+export const OBC_BTN_GEAR_SET = 0x03; // Flat virtual gear (value = gear + 1; 0x02 => gear 1)
+export const OBC_BTN_CHAINRING_SET = 0x04; // Front chainring (value = front + 1; 0x02 => ring 1)
+export const OBC_BTN_CASSETTE_SET = 0x05; // Rear cassette cog (value = rear + 1; 0x02 => cog 1)
+export const OBC_BTN_NAV_LEFT = 0x12; // Navigation Left (digital)
+export const OBC_BTN_NAV_RIGHT = 0x13; // Navigation Right (digital)
+export const OBC_BTN_STEER_LEFT = 0x18; // Steer Left (digital)
+export const OBC_BTN_STEER_RIGHT = 0x19; // Steer Right (digital)
+
+export const OBC_SUPPORTED_BUTTON_IDS = [
+  OBC_BTN_GEAR_SET,
+  OBC_BTN_CHAINRING_SET,
+  OBC_BTN_CASSETTE_SET,
+  OBC_BTN_NAV_LEFT,
+  OBC_BTN_NAV_RIGHT,
+  OBC_BTN_STEER_LEFT,
+  OBC_BTN_STEER_RIGHT,
+] as const;
+
+export interface OpenBikeControlButtonEntry {
+  buttonId: number;
+  state: number;
+}
+
+/**
+ * Parses an OpenBikeControl Button State packet (characteristic d273f681):
+ * [0x01, buttonId1, state1, buttonId2, state2, ...]
+ */
+export function parseOpenBikeControlButtonState(
+  dataView: DataView
+): OpenBikeControlButtonEntry[] {
+  if (dataView.byteLength < 3) return [];
+  if (dataView.getUint8(0) !== OBC_MSG_BUTTON_STATE) return [];
+  const entries: OpenBikeControlButtonEntry[] = [];
+  for (let offset = 1; offset + 1 < dataView.byteLength; offset += 2) {
+    entries.push({
+      buttonId: dataView.getUint8(offset),
+      state: dataView.getUint8(offset + 1),
+    });
+  }
+  return entries;
+}
+
+/**
+ * Applies OpenBikeControl gear updates (0x04 chainring, 0x05 cassette, 0x03 flat gear)
+ * to the current BikeGearState. Per OBC spec, gear position is encoded as (position + 1),
+ * so 0x02 = gear 1, 0x03 = gear 2, etc., while 0x00/0x01 are ignored for gear selection.
+ */
+export function applyOpenBikeControlGearUpdate(
+  prev: BikeGearState | null | undefined,
+  entries: OpenBikeControlButtonEntry[],
+  nowMs = Date.now()
+): BikeGearState | null {
+  let frontGear = prev?.frontGear ?? null;
+  let rearGear = prev?.rearGear ?? null;
+  let flatGear = prev?.flatGear ?? null;
+  let mode: 'chainring-cassette' | 'flat' = prev?.mode ?? 'chainring-cassette';
+  let sawChainringOrCassette = false;
+  let sawFlatGear = false;
+  let changed = false;
+
+  for (const { buttonId, state } of entries) {
+    if (state < 0x02) continue;
+    const gearNumber = state - 1;
+    if (buttonId === OBC_BTN_CHAINRING_SET) {
+      frontGear = gearNumber;
+      sawChainringOrCassette = true;
+      changed = true;
+    } else if (buttonId === OBC_BTN_CASSETTE_SET) {
+      rearGear = gearNumber;
+      sawChainringOrCassette = true;
+      changed = true;
+    } else if (buttonId === OBC_BTN_GEAR_SET) {
+      if (flatGear !== gearNumber) {
+        sawFlatGear = true;
+      }
+      flatGear = gearNumber;
+      changed = true;
+    }
+  }
+
+  if (!changed) {
+    return prev ?? null;
+  }
+
+  if (sawChainringOrCassette) {
+    mode = 'chainring-cassette';
+  } else if (sawFlatGear || (frontGear === null && rearGear === null && flatGear !== null)) {
+    mode = 'flat';
+  }
+
+  return {
+    frontGear,
+    rearGear,
+    flatGear,
+    mode,
+    updatedAtMs: nowMs,
+  };
+}
+
+/**
+ * Formats live bike gearing for HUD display (e.g., "2-7" for 2x drivetrains or "14" for flat/Dream Drive).
+ */
+export function formatBikeGearLabel(gear: BikeGearState | null | undefined): string | null {
+  if (!gear) return null;
+  if (gear.mode === 'chainring-cassette') {
+    if (gear.frontGear !== null && gear.rearGear !== null) {
+      return `${gear.frontGear}-${gear.rearGear}`;
+    }
+    if (gear.rearGear !== null) {
+      return `R${gear.rearGear}`;
+    }
+    if (gear.frontGear !== null) {
+      return `F${gear.frontGear}`;
+    }
+  }
+  if (gear.flatGear !== null) {
+    return `${gear.flatGear}`;
+  }
+  if (gear.frontGear !== null && gear.rearGear !== null) {
+    return `${gear.frontGear}-${gear.rearGear}`;
+  }
+  if (gear.rearGear !== null) {
+    return `R${gear.rearGear}`;
+  }
+  return null;
+}
+
+/**
+ * Encodes an OpenBikeControl App Information packet (0x04) for characteristic d273f683:
+ * [0x04, version=0x01, idLen, ...idUtf8, verLen, ...verUtf8, btnCount, ...buttonIds]
+ */
+export function encodeOpenBikeControlAppInfo(
+  appId = 'peloton-pro',
+  appVersion = '1.0.0',
+  supportedButtons: readonly number[] = OBC_SUPPORTED_BUTTON_IDS
+): Uint8Array<ArrayBuffer> {
+  const encoder = new TextEncoder();
+  const idBytes = encoder.encode(appId.slice(0, 32));
+  const verBytes = encoder.encode(appVersion.slice(0, 32));
+  const btnCount = Math.min(255, supportedButtons.length);
+  const out = new Uint8Array(
+    new ArrayBuffer(2 + 1 + idBytes.length + 1 + verBytes.length + 1 + btnCount)
+  );
+  let offset = 0;
+  out[offset++] = OBC_MSG_APP_INFO;
+  out[offset++] = 0x01;
+  out[offset++] = idBytes.length;
+  out.set(idBytes, offset);
+  offset += idBytes.length;
+  out[offset++] = verBytes.length;
+  out.set(verBytes, offset);
+  offset += verBytes.length;
+  out[offset++] = btnCount;
+  for (let i = 0; i < btnCount; i++) {
+    out[offset++] = supportedButtons[i] & 0xff;
+  }
+  return out;
+}
 
 export interface ParsedIndoorBikeData {
   speedKph?: number;
@@ -271,7 +447,9 @@ export function isWebBluetoothSupported(): boolean {
 interface BleCharacteristicLike {
   startNotifications: () => Promise<unknown>;
   addEventListener: (type: string, listener: (e: Event) => void) => void;
+  readValue?: () => Promise<DataView>;
   writeValueWithResponse?: (value: BufferSource) => Promise<void>;
+  writeValueWithoutResponse?: (value: BufferSource) => Promise<void>;
   writeValue?: (value: BufferSource) => Promise<void>;
 }
 
@@ -330,6 +508,12 @@ export class BluetoothCyclingManager {
     hrStatus: 'disconnected',
     hrName: null,
     hrError: null,
+    controllerStatus: 'disconnected',
+    controllerName: null,
+    controllerError: null,
+    controllerSource: null,
+    bikeGear: null,
+    lastControllerPacketMs: 0,
     rawPowerWatts: 0,
     cadenceRpm: null,
     trainerSpeedKph: null,
@@ -341,11 +525,15 @@ export class BluetoothCyclingManager {
   };
 
   private listeners = new Set<(state: BluetoothTelemetryState) => void>();
+  private controllerActionListeners = new Set<(action: BikeControlAction) => void>();
   private trainerDevice: BleDeviceLike | null = null;
   private trainerServer: BleServerLike | null = null;
   private ftmsControlChar: BleCharacteristicLike | null = null;
   private hrDevice: BleDeviceLike | null = null;
   private hrServer: BleServerLike | null = null;
+  private controllerDevice: BleDeviceLike | null = null;
+  private controllerServer: BleServerLike | null = null;
+  private obcButtonStates = new Map<number, number>();
   private prevCrank: CrankRevState | undefined;
 
   private controlMode: 'sim' | 'erg' = 'sim';
@@ -443,6 +631,144 @@ export class BluetoothCyclingManager {
     return () => {
       this.listeners.delete(listener);
     };
+  }
+
+  public subscribeControllerActions(listener: (action: BikeControlAction) => void): () => void {
+    this.controllerActionListeners.add(listener);
+    return () => {
+      this.controllerActionListeners.delete(listener);
+    };
+  }
+
+  private emitControllerAction(action: BikeControlAction): void {
+    this.controllerActionListeners.forEach((fn) => fn(action));
+  }
+
+  private handleOpenBikeControlPayload(dataView: DataView, suppressActions = false): void {
+    const entries = parseOpenBikeControlButtonState(dataView);
+    if (entries.length === 0) return;
+
+    const now = Date.now();
+    const nextGear = applyOpenBikeControlGearUpdate(this.state.bikeGear, entries, now);
+
+    let steerLeftTriggered = false;
+    let steerRightTriggered = false;
+
+    for (const { buttonId, state } of entries) {
+      const prevState = this.obcButtonStates.get(buttonId) ?? 0;
+      this.obcButtonStates.set(buttonId, state);
+
+      if (!suppressActions && prevState === 0 && state >= 1) {
+        if (buttonId === OBC_BTN_STEER_LEFT || buttonId === OBC_BTN_NAV_LEFT) {
+          steerLeftTriggered = true;
+        } else if (buttonId === OBC_BTN_STEER_RIGHT || buttonId === OBC_BTN_NAV_RIGHT) {
+          steerRightTriggered = true;
+        }
+      }
+    }
+
+    const patch: Partial<BluetoothTelemetryState> = {
+      lastControllerPacketMs: now,
+    };
+    if (nextGear !== this.state.bikeGear) {
+      patch.bikeGear = nextGear;
+    }
+    this.emit(patch);
+
+    if (steerLeftTriggered) {
+      this.emitControllerAction({ type: 'steer', direction: 'left' });
+    }
+    if (steerRightTriggered) {
+      this.emitControllerAction({ type: 'steer', direction: 'right' });
+    }
+  }
+
+  private async attachOpenBikeControlService(
+    server: BleServerLike,
+    deviceName: string,
+    source: 'trainer' | 'standalone'
+  ): Promise<boolean> {
+    try {
+      const obcService = await server.getPrimaryService(BLE_OBC_SERVICE);
+      const buttonStateChar = await obcService.getCharacteristic(BLE_OBC_BUTTON_STATE);
+      this.obcButtonStates.clear();
+
+      await buttonStateChar.startNotifications();
+      buttonStateChar.addEventListener('characteristicvaluechanged', (ev: Event) => {
+        const target = ev.target as unknown as { value?: DataView };
+        if (!target?.value) return;
+        this.handleOpenBikeControlPayload(target.value, false);
+      });
+
+      // Announce supported actions to OpenBikeControl hardware (non-fatal if unavailable)
+      try {
+        const appInfoChar = await obcService.getCharacteristic(BLE_OBC_APP_INFO);
+        const appInfoPayload = encodeOpenBikeControlAppInfo();
+        if (typeof appInfoChar.writeValueWithResponse === 'function') {
+          await appInfoChar.writeValueWithResponse(appInfoPayload);
+        } else if (typeof appInfoChar.writeValueWithoutResponse === 'function') {
+          await appInfoChar.writeValueWithoutResponse(appInfoPayload);
+        } else if (typeof appInfoChar.writeValue === 'function') {
+          await appInfoChar.writeValue(appInfoPayload);
+        }
+      } catch {
+        // Optional characteristic on some OpenBikeControl devices
+      }
+
+      // Seed initial gear state if the controller exposes a readable snapshot
+      try {
+        if (typeof buttonStateChar.readValue === 'function') {
+          const initialValue = await buttonStateChar.readValue();
+          if (initialValue && initialValue.byteLength >= 3) {
+            this.handleOpenBikeControlPayload(initialValue, true);
+          }
+        }
+      } catch {
+        // Some controllers only notify on change
+      }
+
+      this.emit({
+        controllerStatus: 'connected',
+        controllerName: deviceName,
+        controllerError: null,
+        controllerSource: source,
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Test hook for unit tests to inject a mock OpenBikeControl Button State characteristic.
+   */
+  public attachTestObcCharacteristic(
+    char: BleCharacteristicLike | null,
+    name = 'Stages SB200'
+  ): void {
+    this.obcButtonStates.clear();
+    if (!char) {
+      this.emit({
+        controllerStatus: 'disconnected',
+        controllerName: null,
+        controllerError: null,
+        controllerSource: null,
+        bikeGear: null,
+      });
+      return;
+    }
+    char.addEventListener('characteristicvaluechanged', (ev: Event) => {
+      const target = ev.target as unknown as { value?: DataView };
+      if (!target?.value) return;
+      this.handleOpenBikeControlPayload(target.value, false);
+    });
+    this.emit({
+      controllerStatus: 'connected',
+      controllerName: name,
+      controllerError: null,
+      controllerSource: 'trainer',
+      bikeGear: null,
+    });
   }
 
   private emit(patch: Partial<BluetoothTelemetryState>) {
@@ -595,7 +921,7 @@ export class BluetoothCyclingManager {
 
       const device = await ble.requestDevice({
         filters: [{ services: [BLE_FTMS_SERVICE] }, { services: [BLE_CPS_SERVICE] }],
-        optionalServices: [BLE_FTMS_SERVICE, BLE_CPS_SERVICE, BLE_HRS_SERVICE],
+        optionalServices: [BLE_FTMS_SERVICE, BLE_CPS_SERVICE, BLE_HRS_SERVICE, BLE_OBC_SERVICE],
       });
 
       this.trainerDevice = device;
@@ -609,7 +935,7 @@ export class BluetoothCyclingManager {
           this.trainerServer = null;
           this.controlMode = 'sim';
           this.lastSentErgWatts = null;
-          this.emit({
+          const patch: Partial<BluetoothTelemetryState> = {
             trainerStatus: 'disconnected',
             trainerName: null,
             supportsSimControl: false,
@@ -618,7 +944,16 @@ export class BluetoothCyclingManager {
             trainerSpeedKph: null,
             trainerControlMode: 'sim',
             ergTargetWatts: null,
-          });
+          };
+          if (this.state.controllerSource === 'trainer') {
+            this.obcButtonStates.clear();
+            patch.controllerStatus = 'disconnected';
+            patch.controllerName = null;
+            patch.controllerError = null;
+            patch.controllerSource = null;
+            patch.bikeGear = null;
+          }
+          this.emit(patch);
         }
       });
 
@@ -711,9 +1046,15 @@ export class BluetoothCyclingManager {
         throw new Error('Device does not expose FTMS Indoor Bike Data or Cycling Power.');
       }
 
+      // 3. Auto-attach OpenBikeControl (e.g. Stages SB200 gears & handlebar steering buttons) if exposed on the trainer
+      const trainerDisplayName = device.name || 'Smart Trainer';
+      if (this.state.controllerSource !== 'standalone') {
+        await this.attachOpenBikeControlService(server, trainerDisplayName, 'trainer');
+      }
+
       this.emit({
         trainerStatus: 'connected',
-        trainerName: device.name || 'Smart Trainer',
+        trainerName: trainerDisplayName,
         trainerError: null,
         supportsSimControl: supportsSim,
       });
@@ -813,6 +1154,95 @@ export class BluetoothCyclingManager {
     }
   }
 
+  public async connectBikeController(): Promise<boolean> {
+    if (!isWebBluetoothSupported()) {
+      this.emit({
+        controllerStatus: 'error',
+        controllerError:
+          'Web Bluetooth is unavailable in this browser. Use Chrome, Edge, or Opera over HTTPS/localhost.',
+      });
+      return false;
+    }
+
+    this.emit({ controllerStatus: 'connecting', controllerError: null });
+
+    try {
+      const ble = (navigator as unknown as {
+        bluetooth: { requestDevice: (opts: unknown) => Promise<BleDeviceLike> };
+      }).bluetooth;
+
+      const device = await ble.requestDevice({
+        filters: [{ services: [BLE_OBC_SERVICE] }],
+        optionalServices: [BLE_OBC_SERVICE],
+      });
+
+      this.controllerDevice = device;
+
+      device.addEventListener('gattserverdisconnected', () => {
+        if (this.controllerDevice === device) {
+          this.controllerServer = null;
+          this.obcButtonStates.clear();
+          this.emit({
+            controllerStatus: 'disconnected',
+            controllerName: null,
+            controllerSource: null,
+            bikeGear: null,
+          });
+        }
+      });
+
+      if (!device.gatt) {
+        throw new Error('Selected bike controller does not expose a GATT server.');
+      }
+
+      const server = await device.gatt.connect();
+      this.controllerServer = server;
+
+      const attached = await this.attachOpenBikeControlService(
+        server,
+        device.name || 'OpenBikeControl Controller',
+        'standalone'
+      );
+      if (!attached) {
+        throw new Error('Device does not expose the OpenBikeControl button state service.');
+      }
+      return true;
+    } catch (err) {
+      const rawMsg =
+        err instanceof Error ? err.message : 'Bike controller pairing cancelled or failed.';
+      const isCancelled = /cancel|chosen|abort/i.test(rawMsg);
+      const isPolicyBlocked = /permissions policy|disallowed|securityerror|cross-origin|iframe/i.test(
+        `${err instanceof Error ? err.name : ''} ${rawMsg}`
+      );
+      const friendlyMsg = isPolicyBlocked
+        ? 'Bluetooth is blocked inside embedded preview iframes. Open in a full browser tab to pair your bike controller.'
+        : rawMsg;
+      this.emit({
+        controllerStatus: isCancelled ? 'disconnected' : 'error',
+        controllerError: isCancelled ? null : friendlyMsg,
+      });
+      return false;
+    }
+  }
+
+  public disconnectBikeController() {
+    try {
+      if (this.controllerServer?.connected) {
+        this.controllerServer.disconnect();
+      }
+    } catch {}
+    this.controllerDevice = null;
+    this.controllerServer = null;
+    this.obcButtonStates.clear();
+    this.emit({
+      controllerStatus: 'disconnected',
+      controllerName: null,
+      controllerError: null,
+      controllerSource: null,
+      bikeGear: null,
+    });
+  }
+
   public disconnectTrainer() {
     try {
       if (this.trainerServer?.connected) {
@@ -826,7 +1256,7 @@ export class BluetoothCyclingManager {
     this.ftmsControlChar = null;
     this.controlMode = 'sim';
     this.lastSentErgWatts = null;
-    this.emit({
+    const patch: Partial<BluetoothTelemetryState> = {
       trainerStatus: 'disconnected',
       trainerName: null,
       trainerError: null,
@@ -836,7 +1266,16 @@ export class BluetoothCyclingManager {
       trainerSpeedKph: null,
       trainerControlMode: 'sim',
       ergTargetWatts: null,
-    });
+    };
+    if (this.state.controllerSource === 'trainer') {
+      this.obcButtonStates.clear();
+      patch.controllerStatus = 'disconnected';
+      patch.controllerName = null;
+      patch.controllerError = null;
+      patch.controllerSource = null;
+      patch.bikeGear = null;
+    }
+    this.emit(patch);
   }
 
   public disconnectHeartRateMonitor() {

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Shield, Star } from 'lucide-react';
 import type { DsMeterTrend } from '../career/dsExecutionGrader.ts';
 import type { StageJob, StageRaceTeamRole } from '../game/types.ts';
@@ -24,6 +24,7 @@ export interface CareerDsHudSnapshot {
 interface CareerDsHudProps {
   snapshot: CareerDsHudSnapshot | null;
   docked?: boolean;
+  smallScreenMode?: boolean;
 }
 
 function formatStageJobShort(stageJob: StageJob): string {
@@ -64,8 +65,16 @@ function formatRateDisplay(
   return { label: '— 0.0/m', colorClass: 'text-slate-400' };
 }
 
-export const CareerDsHud: React.FC<CareerDsHudProps> = ({ snapshot, docked = false }) => {
-  const [isCompact, setIsCompact] = useState(false);
+export const CareerDsHud: React.FC<CareerDsHudProps> = ({
+  snapshot,
+  docked = false,
+  smallScreenMode = false,
+}) => {
+  const [isCompact, setIsCompact] = useState(Boolean(smallScreenMode));
+
+  useEffect(() => {
+    setIsCompact(Boolean(smallScreenMode));
+  }, [smallScreenMode]);
 
   if (!snapshot || snapshot.role !== 'domestique') return null;
 

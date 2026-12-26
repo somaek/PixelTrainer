@@ -59,6 +59,7 @@ import {
   getRiderActiveGelRemaining,
   getRiderGels,
 } from '../game/nutrition.ts';
+import { formatHudWPrimeKj } from '../game/hudDisplayPrefs.ts';
 
 interface RaceHudOverlaysProps {
   player: RiderState;
@@ -107,6 +108,7 @@ interface RaceHudOverlaysProps {
   onChaingangRoll?: () => void;
   isCareerAdaptiveTrainingHud?: boolean;
   isCareerCompanionEscortHud?: boolean;
+  smallScreenMode?: boolean;
 }
 
 export interface HudGroupGapsPanelProps {
@@ -121,6 +123,7 @@ export interface HudGroupGapsPanelProps {
   raceFormationHud?: RaceFormationHudSummary | null;
   isCareerEscortActive?: boolean;
   isBotErgRacePackActive?: boolean;
+  smallScreenMode?: boolean;
 }
 
 const RACE_BASE_ORDER_OPTIONS: Array<{
@@ -167,7 +170,14 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
   raceFormationHud = null,
   isCareerEscortActive = false,
   isBotErgRacePackActive = false,
+  smallScreenMode = false,
 }) => {
+  const [isCollapsed, setIsCollapsed] = React.useState(Boolean(smallScreenMode));
+
+  React.useEffect(() => {
+    setIsCollapsed(Boolean(smallScreenMode));
+  }, [smallScreenMode]);
+
   const ladder = React.useMemo(
     () => buildGroupGapLadder(groups, player.id, 5),
     [groups, player.id]
@@ -230,21 +240,72 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
         }
       : null;
 
+  const playerLadderEntry = ladder.find(
+    (entry): entry is Extract<(typeof ladder)[number], { kind: 'group' }> =>
+      entry.kind === 'group' && entry.isPlayerGroup
+  );
+  const compactSummaryLabel = isChaingang
+    ? isChaingangRegroup
+      ? 'Chaingang · Regroup'
+      : `Chaingang · ${Math.round((chaingangState?.cruiseSpeedMps ?? 11) * 3.6)} km/h`
+    : isGroupRide
+    ? activePullerSecsLeft !== null
+      ? `Paceline · ${activePullerSecsLeft}s`
+      : 'Paceline'
+    : playerLadderEntry
+    ? playerLadderEntry.isLeaderGroup
+      ? `Leaders (${playerLadderEntry.riderCount})`
+      : `Grp ${playerLadderEntry.groupNumber} ${playerLadderEntry.clockGapText}`
+    : `${groups.length} ${groups.length === 1 ? 'GRP' : 'GRPS'}`;
+
   return (
     <>
+    {isCollapsed ? (
+      <button
+        type="button"
+        data-testid="hud-group-gaps"
+        data-collapsed="true"
+        aria-expanded={false}
+        title="Expand Groups & Gaps panel"
+        onClick={() => setIsCollapsed(false)}
+        className="pointer-events-auto w-full shrink-0 bg-slate-950/88 hover:bg-slate-900/92 border border-white/15 hover:border-[#FFD700]/75 rounded-lg px-2.5 py-1 font-mono shadow-lg select-none cursor-pointer flex items-center justify-between gap-2 text-left transition-colors"
+      >
+        <span className="flex items-center gap-1 min-w-0 text-[11px]">
+          <span className="text-slate-400 shrink-0" aria-hidden="true">▸</span>
+          <span className="font-bold text-[#FFD700] truncate">{compactSummaryLabel}</span>
+        </span>
+        <span
+          data-testid="hud-race-elapsed-time"
+          className="text-[11px] text-white font-bold tabular-nums shrink-0"
+        >
+          {formatRaceElapsedTime(elapsedSeconds)}
+        </span>
+      </button>
+    ) : (
     <div
       data-testid="hud-group-gaps"
+      data-collapsed="false"
       className="pointer-events-auto w-full max-h-[236px] min-h-[76px] shrink flex flex-col overflow-hidden bg-slate-950/90 border border-white/15 rounded-lg px-2.5 py-1.5 font-mono shadow-lg select-none"
     >
       <div className="shrink-0 border-b border-white/10 pb-1.5 mb-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-bold uppercase tracking-wider text-[#FFD700] whitespace-nowrap">
-            {isChaingang
-              ? 'Chaingang'
-              : isGroupRide
-              ? 'Training Paceline'
-              : 'Groups & Gaps'}
-          </span>
+          <button
+            type="button"
+            data-testid="hud-group-gaps-toggle"
+            aria-expanded={true}
+            title="Collapse Groups & Gaps into compact strip"
+            onClick={() => setIsCollapsed(true)}
+            className="flex items-center gap-1 text-xs font-bold uppercase tracking-wider text-[#FFD700] hover:text-[#FFE44D] whitespace-nowrap cursor-pointer text-left"
+          >
+            <span className="text-slate-400 text-[10px]" aria-hidden="true">▾</span>
+            <span>
+              {isChaingang
+                ? 'Chaingang'
+                : isGroupRide
+                ? 'Training Paceline'
+                : 'Groups & Gaps'}
+            </span>
+          </button>
           <span className="text-[11px] text-[#00E5FF] shrink-0 tabular-nums whitespace-nowrap">
             {isChaingangRegroup
               ? 'REGROUP · 60%'
@@ -406,6 +467,7 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
         )}
       </div>
     </div>
+    )}
     {showRaceFormationPill && raceFormationHud && (
       <div
         data-testid="hud-race-formation-pill"
@@ -453,6 +515,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   isDomestiqueMode,
   yellCooldownSec,
   bleState,
+  trainerProfile,
   onSelectRiderCamera,
   onSetTeamOrder,
   onYellAtGroup,
@@ -482,6 +545,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onChaingangRoll,
   isCareerAdaptiveTrainingHud = false,
   isCareerCompanionEscortHud = false,
+  smallScreenMode = false,
 }) => {
   void groups;
 
@@ -532,7 +596,12 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   const wPrimeMax = Math.max(1000, player.wPrimeMax || 20000);
   const wPrimeBal = Math.max(0, Math.min(wPrimeMax, player.wPrimeBal ?? wPrimeMax));
   const wPrimePct = Math.round((wPrimeBal / wPrimeMax) * 100);
-  const wPrimeKj = (wPrimeBal / 1000).toFixed(1);
+  const wPrimeKj = formatHudWPrimeKj({
+    wPrimeBal,
+    wPrimeMax,
+    isBleTrainerConnected,
+    trainerProfile,
+  });
   const glycogenPct = Math.max(0, Math.min(100, Math.round(player.glycogenPercent ?? 100)));
   const maxGels = Math.max(1, Math.floor(player.maxGels ?? MAX_GELS));
   const gelsRemaining = getRiderGels(player);
@@ -1115,7 +1184,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   aria-pressed={rawRoadSide === 'left'}
                   onClick={() => onSetPlayerLaneSide('left')}
                   title="Shortcut [←]: Move to left side of road (45s timer; tap → to return to center)"
-                  className={`px-1.5 py-1 text-[10.5px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:outline-[#00E5FF] ${
+                  className={`px-1.5 ${smallScreenMode ? 'py-1.5 text-[11.5px]' : 'py-1 text-[10.5px]'} font-bold border rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:outline-[#00E5FF] ${
                     rawRoadSide === 'left'
                       ? 'bg-[#00E5FF] border-white text-[#121824]'
                       : 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
@@ -1130,7 +1199,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   aria-pressed={rawRoadSide === null}
                   onClick={() => onSetPlayerLaneSide(null)}
                   title="Return to normal AI center-line steering (or tap opposite arrow key)"
-                  className={`px-1.5 py-1 text-[10.5px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-[#00E5FF] ${
+                  className={`px-1.5 ${smallScreenMode ? 'py-1.5 text-[11.5px]' : 'py-1 text-[10.5px]'} font-bold border rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center focus-visible:outline-2 focus-visible:outline-[#00E5FF] ${
                     rawRoadSide === null
                       ? 'bg-slate-200 border-white text-[#121824]'
                       : 'bg-slate-900/75 border-white/12 text-slate-300 hover:border-white/40 hover:text-white'
@@ -1144,7 +1213,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                   aria-pressed={rawRoadSide === 'right'}
                   onClick={() => onSetPlayerLaneSide('right')}
                   title="Shortcut [→]: Move to right side of road (45s timer; tap ← to return to center)"
-                  className={`px-1.5 py-1 text-[10.5px] font-bold border rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:outline-[#00E5FF] ${
+                  className={`px-1.5 ${smallScreenMode ? 'py-1.5 text-[11.5px]' : 'py-1 text-[10.5px]'} font-bold border rounded transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:outline-[#00E5FF] ${
                     rawRoadSide === 'right'
                       ? 'bg-[#00E5FF] border-white text-[#121824]'
                       : 'bg-slate-900/75 border-white/12 text-slate-200 hover:border-[#00E5FF] hover:text-[#00E5FF]'
@@ -1409,10 +1478,14 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
 
               {/* Compact W', Glycogen & Gel Row */}
               <div className="flex items-center gap-1.5">
-                <div className="flex-1 min-w-0 flex flex-col gap-1">
+                <div className={`flex-1 min-w-0 flex flex-col ${smallScreenMode ? 'gap-1.5' : 'gap-1'}`}>
                   {/* W' Bar */}
                   <div data-testid="sim-wprime-gauge">
-                    <div className="flex items-center justify-between text-[9.5px] leading-none tabular-nums">
+                    <div
+                      className={`flex items-center justify-between ${
+                        smallScreenMode ? 'text-[12px]' : 'text-[9.5px]'
+                      } leading-none tabular-nums`}
+                    >
                       <span className="text-slate-400 font-bold">W&apos;</span>
                       <span
                         className={`font-bold ${
@@ -1426,7 +1499,11 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         {wPrimeKj}kJ · {wPrimePct}%
                       </span>
                     </div>
-                    <div className="h-1 bg-slate-800/90 rounded-full overflow-hidden mt-0.5">
+                    <div
+                      className={`${
+                        smallScreenMode ? 'h-2' : 'h-1'
+                      } bg-slate-800/90 rounded-full overflow-hidden mt-0.5`}
+                    >
                       <div
                         className={`h-full transition-[width] duration-150 ${
                           wPrimePct <= 15
@@ -1442,7 +1519,11 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
 
                   {/* Glycogen Bar + Gel Absorption */}
                   <div data-testid="sim-glycogen-gauge">
-                    <div className="flex items-center justify-between text-[9.5px] leading-none tabular-nums gap-1">
+                    <div
+                      className={`flex items-center justify-between ${
+                        smallScreenMode ? 'text-[12px]' : 'text-[9.5px]'
+                      } leading-none tabular-nums gap-1`}
+                    >
                       <span className="text-slate-400 font-bold flex items-center gap-1 min-w-0">
                         <span>GLY</span>
                         {isAbsorbingGel && (
@@ -1453,7 +1534,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                                 ? 'Riding above Critical Power — gut gel absorption throttled to 0.5x rate'
                                 : 'Absorbing gel from gut at full 1.0x rate (+0.8%/min)'
                             }
-                            className={`text-[9px] font-bold truncate ${
+                            className={`${
+                              smallScreenMode ? 'text-[10.5px]' : 'text-[9px]'
+                            } font-bold truncate ${
                               isAboveCpNow ? 'text-amber-300' : 'text-[#00E5FF]'
                             }`}
                           >
@@ -1473,7 +1556,11 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         {glycogenPct}%
                       </span>
                     </div>
-                    <div className="h-1 bg-slate-800/90 rounded-full overflow-hidden mt-0.5 relative flex">
+                    <div
+                      className={`${
+                        smallScreenMode ? 'h-2' : 'h-1'
+                      } bg-slate-800/90 rounded-full overflow-hidden mt-0.5 relative flex`}
+                    >
                       <div
                         className={`h-full transition-[width] duration-150 ${
                           glycogenPct <= 15
@@ -1532,7 +1619,9 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         ? '0/2 gels in pockets — cross a Feed Station at <=125% CP to restock +1 gel'
                         : `Shortcut [G]: Consume an energy gel (+12% Glycogen absorbed over 15m · ${gelsRemaining}/${maxGels} available)`
                     }
-                    className={`relative overflow-hidden shrink-0 px-2 py-1.5 text-[10.5px] font-bold border rounded transition-colors whitespace-nowrap tabular-nums flex flex-col items-center justify-center gap-0.5 ${
+                    className={`relative overflow-hidden shrink-0 ${
+                      smallScreenMode ? 'px-2.5 py-2 text-[11.5px]' : 'px-2 py-1.5 text-[10.5px]'
+                    } font-bold border rounded transition-colors whitespace-nowrap tabular-nums flex flex-col items-center justify-center gap-0.5 ${
                       canTakeGelNow
                         ? 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/80 text-emerald-300 cursor-pointer'
                         : isAbsorbingGel

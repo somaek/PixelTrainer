@@ -16,6 +16,7 @@ import {
   Globe,
   Map as MapIcon,
   Play,
+  Settings,
   Shield,
   Trophy,
 } from 'lucide-react';
@@ -78,6 +79,7 @@ interface TitleHomeScreenProps {
   onOpenRaceHistory: () => void;
   onOpenPlayerGuide?: () => void;
   onOpenPrivacyPolicy?: () => void;
+  onOpenSettings?: () => void;
   trainerHistoryCount: number;
   trainerHistoryWins: number;
   cloudUser?: GoogleAccountProfile | null;
@@ -116,6 +118,7 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   onOpenRaceHistory,
   onOpenPlayerGuide,
   onOpenPrivacyPolicy,
+  onOpenSettings,
   trainerHistoryCount,
   trainerHistoryWins,
   cloudUser = null,
@@ -239,6 +242,22 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                     </button>
                   ) : null}
                 </>
+              )}
+
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  data-testid="title-open-settings-btn"
+                  title="Open Display, Graphics, Audio & HUD Settings"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onOpenSettings();
+                  }}
+                  className="px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#FFD700] shadow-[2px_2px_0px_#070B14] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
+                >
+                  <Settings className="w-3.5 h-3.5 text-[#FFD700] shrink-0" aria-hidden="true" />
+                  <span>Settings</span>
+                </button>
               )}
 
               {onOpenPlayerGuide && (

@@ -4,12 +4,13 @@
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bike, Bluetooth, Cpu, Heart, Lock, Play, SlidersHorizontal } from 'lucide-react';
+import { Bike, Bluetooth, Cpu, Gamepad2, Heart, Lock, Play, SlidersHorizontal } from 'lucide-react';
 import {
   BluetoothTelemetryState,
   CourseRoute,
   UserPowerProfile,
 } from '../game/types.ts';
+import { formatBikeGearLabel } from '../game/bluetooth.ts';
 import { ProRiderDefinition } from '../game/rosterData.ts';
 import {
   calculateRiderRating,
@@ -136,6 +137,8 @@ interface StartLinePairingModalProps {
   onDisconnectTrainer: () => void;
   onConnectHr: () => void;
   onDisconnectHr: () => void;
+  onConnectController?: () => void;
+  onDisconnectController?: () => void;
   onOpenFullTrainerSetup: () => void;
   onStartRide: () => void;
   onBack: () => void;
@@ -163,6 +166,8 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
   onDisconnectTrainer,
   onConnectHr,
   onDisconnectHr,
+  onConnectController,
+  onDisconnectController,
   onOpenFullTrainerSetup,
   onStartRide,
   onBack,
@@ -549,8 +554,13 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                           bleState.supportsSimControl
                             ? '· FTMS Road Grade & Draft Sim Ready'
                             : '· BLE Power Stream Active'
+                        }${
+                          bleState.controllerStatus === 'connected' &&
+                          bleState.controllerSource === 'trainer'
+                            ? ' · Gears & Steer Ready'
+                            : ''
                         }`
-                      : 'FTMS Smart Trainers (0x1826) & Cycling Power Meters (0x1818)'}
+                      : 'FTMS Smart Trainers (0x1826), Cycling Power (0x1818) & Stages SB200'}
                   </div>
                 </div>
 
@@ -662,6 +672,77 @@ export const StartLinePairingModal: React.FC<StartLinePairingModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Bike Shifters & Steering Controller Card (OpenBikeControl / Stages SB200) */}
+            {(() => {
+              const gearLabel = formatBikeGearLabel(bleState.bikeGear);
+              const isControllerConnected = bleState.controllerStatus === 'connected';
+              const isControllerViaTrainer =
+                isControllerConnected && bleState.controllerSource === 'trainer';
+              return (
+                <div className="p-3 bg-[#0B0F1A] border-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-pixel text-xs text-[#00E5FF] flex items-center gap-2 flex-wrap">
+                      <Gamepad2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>SHIFTERS &amp; STEERING</span>
+                      {isControllerConnected && (
+                        <span className="bg-emerald-600 text-white px-1.5 py-0.5 text-[10px] font-bold">
+                          CONNECTED
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-slate-300 mt-0.5 tabular-nums">
+                      {isControllerConnected
+                        ? `${
+                            isControllerViaTrainer
+                              ? `Auto-linked via ${bleState.controllerName ?? 'Trainer'}`
+                              : bleState.controllerName ?? 'OpenBikeControl'
+                          } · Gear ${gearLabel ?? '--'} · L/R Buttons Steer Lanes`
+                        : 'Optional · Stages SB200 & OpenBikeControl (Live Gear + L/R Steer)'}
+                    </div>
+                  </div>
+
+                  {isControllerViaTrainer ? (
+                    <span className="text-[10px] font-pixel text-emerald-300 bg-emerald-950/60 border border-emerald-500/40 px-2 py-1 shrink-0 whitespace-nowrap">
+                      AUTO-LINKED
+                    </span>
+                  ) : isControllerConnected && onDisconnectController ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundManager.playClick();
+                        onDisconnectController();
+                      }}
+                      className="pixel-btn bg-[#E52521] hover:bg-[#F43F3B] text-white font-pixel text-[11px] px-3 py-1.5 cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      DISCONNECT
+                    </button>
+                  ) : onConnectController ? (
+                    <button
+                      type="button"
+                      data-testid="start-line-pair-controller-btn"
+                      disabled={bleState.controllerStatus === 'connecting' || !bleState.supported}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onConnectController();
+                      }}
+                      className="pixel-btn bg-[#243049] hover:bg-[#2F3E5E] disabled:opacity-45 text-[#00E5FF] border-[#00E5FF]/50 font-pixel text-[11px] px-3 py-1.5 cursor-pointer shrink-0 whitespace-nowrap inline-flex items-center gap-1.5"
+                    >
+                      <Gamepad2 className="w-3.5 h-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                      <span>
+                        {bleState.controllerStatus === 'connecting' ? 'PAIRING...' : 'PAIR SHIFTERS'}
+                      </span>
+                    </button>
+                  ) : null}
+
+                  {bleState.controllerError && (
+                    <div className="w-full mt-1.5 text-xs text-rose-200 bg-[#E52521]/25 border border-[#E52521]/70 p-2 leading-snug">
+                      {bleState.controllerError}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
           </div>
 
           {/* Expandable CP Curve & Bike Settings Drawer (Collapsed by default) */}
