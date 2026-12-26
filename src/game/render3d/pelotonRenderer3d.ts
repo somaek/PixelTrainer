@@ -2611,40 +2611,68 @@ export class PelotonRenderer3D {
         state.smoothBrakeIntensity = rawBrakeIntensity;
       }
 
-      // Curvature-lookahead lean target: sample signed spline curvature ahead of each rider
-      // (`s + clamp(v * effLookSec, 2.5, 13.5)`), blending with a speed-scaled smoothed turn
-      // curvature window at higher speeds so localized angular road kinks roll smoothly into
-      // progressive lean instead of snapping right at the vertex.
-      const highSpeedLookAddSec = clamp((speed - 12.0) * 0.014, 0, 0.14);
+      // Curvature-lookahead lean target: drive lean from smoothed turn curvature over a
+      // speed-scaled window (up to ±12.5m at high descent speed) so localized angular GPX
+      // vertices roll into realistic progressive lean instead of MotoGP knee-dragger spikes.
+      // Keep lookahead compact (<= 8.5m) and blend current + lookahead smoothed curvature so
+      // lean builds smoothly into the turn, peaks AT the apex, and avoids phantom exit counter-lean.
       const leanLookaheadMaxM =
-        speed > 13.0 ? clamp(LEAN_LOOKAHEAD_MAX_M + (speed - 13.0) * 0.45, LEAN_LOOKAHEAD_MAX_M, 13.5) : LEAN_LOOKAHEAD_MAX_M;
+        speed > 13.0 ? 8.5 : LEAN_LOOKAHEAD_MAX_M;
       const leanLookaheadDist = clamp(
-        speed * (this.leanTuning.leanLookaheadSec + highSpeedLookAddSec),
+        speed * this.leanTuning.leanLookaheadSec,
         LEAN_LOOKAHEAD_MIN_M,
         leanLookaheadMaxM
       );
       const roadCurvNow = spline.sampleRoadCurvature(state.smoothDistM);
       const rawRoadCurvLook = spline.sampleRoadCurvature(state.smoothDistM + leanLookaheadDist);
-      const highSpeedSmoothBlend = clamp((speed - 11.0) / 8.0, 0, 1);
+      const smoothHalfWindowM = clamp(4.5 + Math.max(0, speed - 9.0) * 0.65, 4.5, 12.5);
+      const smoothRoadCurvNow = spline.sampleSmoothedTurnCurvature(
+        state.smoothDistM,
+        smoothHalfWindowM
+      );
+      const smoothRoadCurvLook = spline.sampleSmoothedTurnCurvature(
+        state.smoothDistM + leanLookaheadDist,
+        smoothHalfWindowM
+      );
+      const smoothBlend = clamp((speed - 6.0) / 7.0, 0, 1);
+      const apexBalancedSmooth =
+        speed > 10.0
+          ? smoothRoadCurvNow * 0.38 + smoothRoadCurvLook * 0.62
+          : smoothRoadCurvLook;
+      const rawBlendedLook =
+        rawRoadCurvLook * (1 - smoothBlend) + apexBalancedSmooth * smoothBlend;
+      // Gently suppress tiny Catmull-Rom opposite-sign ringing (< 0.002 rad/m, R > 500m)
+      // on fast straightaways so riders don't twitch ±4° leaving an angular bend.
       const roadCurvLook =
-        highSpeedSmoothBlend > 0.01
-          ? rawRoadCurvLook * (1 - 0.65 * highSpeedSmoothBlend) +
-            spline.sampleSmoothedTurnCurvature(
-              state.smoothDistM + leanLookaheadDist,
-              clamp(5.5 + (speed - 11.0) * 0.45, 5.5, 10.0)
-            ) *
-              (0.65 * highSpeedSmoothBlend)
-          : rawRoadCurvLook;
+        speed > 11.0 && Math.abs(rawBlendedLook) < 0.0022
+          ? rawBlendedLook * smoothstep01Unit((Math.abs(rawBlendedLook) - 0.0008) / 0.0014)
+          : rawBlendedLook;
       let leanTargetCurvature: number;
       if (hasEffectiveKappa) {
         const roadCurvAhead = spline.sampleRoadCurvature(state.smoothDistM + CORNER_TUCK_LOOKAHEAD_M);
-        if (Math.abs(roadCurvLook) > 1e-4 || Math.abs(roadCurvNow) > 1e-4) {
-          const effScale =
-            Math.abs(roadCurvNow) > 1e-4
-              ? clamp(turnCurvature / roadCurvNow, 0.35, 2.0)
-              : Math.abs(roadCurvAhead) > 1e-4
-                ? clamp(aheadCurvature / roadCurvAhead, 0.35, 2.0)
-                : 1.0;
+        const absNow = Math.abs(roadCurvNow);
+        const absAhead = Math.abs(roadCurvAhead);
+        if (Math.abs(roadCurvLook) > 1e-4 || absNow > 1e-4) {
+          // Only scale by effectiveCurvature / roadCurvature when genuinely inside a turn
+          // (never divide by near-zero entry/overshoot curvature or amplify an upcoming peak).
+          const hasReliableNow = absNow >= 0.008 && turnCurvature * roadCurvNow > 0;
+          const hasReliableAhead = absAhead >= 0.008 && aheadCurvature * roadCurvAhead > 0;
+          let effScale = 1.0;
+          if (hasReliableNow) {
+            effScale = clamp(turnCurvature / roadCurvNow, 0.35, 1.55);
+          } else if (hasReliableAhead) {
+            effScale = clamp(aheadCurvature / roadCurvAhead, 0.35, 1.40);
+          }
+          // Avoid multiplying a sharp upcoming peak by >1.0 when still entering the bend
+          if (effScale > 1.0 && Math.abs(roadCurvLook) > absNow * 1.15) {
+            effScale = 1.0;
+          }
+          // On fast wide bends (>13 m/s), prevent localized centerline spikes from multiplying
+          // above the rider's actual effective racing-line curvature.
+          if (speed > 13.0 && effScale > 1.0 && smoothBlend >= 0.99) {
+            const maxSensibleScale = 1.0 + 0.30 * clamp((absNow - 0.015) / 0.025, 0, 1);
+            if (effScale > maxSensibleScale) effScale = maxSensibleScale;
+          }
           leanTargetCurvature = roadCurvLook * effScale;
         } else {
           const u = clamp(leanLookaheadDist / CORNER_TUCK_LOOKAHEAD_M, 0, 1);

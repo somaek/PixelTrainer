@@ -587,16 +587,16 @@ function fitSmoothCentripetalPolylineXZ(
     };
   }
 
-  // Smoothly fillet angular GPX/route corners (> 5 deg) with tangent-continuous quadratic
-  // Bézier arcs [A, M, B] whose reach scales with both turn angle and adjacent chord length
-  // (up to ~22m on sparse straightaways while keeping tight hairpins crisp), eliminating sharp
-  // polygonal kinks while preserving smooth bends (<= 5 deg per vertex) untouched.
+  // Smoothly fillet angular GPX/route corners (> 5 deg) with a 5-point tangent-continuous
+  // quadratic Bézier arc whose reach scales with both turn angle and adjacent chord length
+  // (up to ~28m on sparse straightaways while keeping tight hairpins crisp), preventing
+  // centripetal Catmull-Rom ringing/overshoot and localized curvature spikes at vertices.
   const smoothXList: number[] = [ctrlXList[0]];
   const smoothZList: number[] = [ctrlZList[0]];
   const cornerThreshRad = 5 * DEG_TO_RAD;
   const cornerThreshCos = Math.cos(cornerThreshRad);
-  const tightCornerStartRad = 70 * DEG_TO_RAD;
-  const tightCornerSpanRad = 50 * DEG_TO_RAD;
+  const tightCornerStartRad = 68 * DEG_TO_RAD;
+  const tightCornerSpanRad = 52 * DEG_TO_RAD;
   for (let i = 1; i < rawCtrlLen - 1; i++) {
     const px = ctrlXList[i];
     const pz = ctrlZList[i];
@@ -610,16 +610,16 @@ function fitSmoothCentripetalPolylineXZ(
       const cosAng = (dxIn * dxOut + dzIn * dzOut) / (lenIn * lenOut);
       if (cosAng < cornerThreshCos) {
         const turnRad = Math.acos(cosAng < -1 ? -1 : cosAng > 1 ? 1 : cosAng);
-        const tW = Math.min(1, Math.max(0, (turnRad - cornerThreshRad) / (17 * DEG_TO_RAD)));
+        const tW = Math.min(1, Math.max(0, (turnRad - cornerThreshRad) / (15 * DEG_TO_RAD)));
         const weight = tW * tW * (3 - 2 * tW);
         const minLeg = Math.min(lenIn, lenOut);
-        const legScale = Math.min(1, Math.max(0, (minLeg - 10) / 40));
+        const legScale = Math.min(1, Math.max(0, (minLeg - 10) / 48));
         const tightCap =
           turnRad > tightCornerStartRad
-            ? 1.0 - 0.42 * Math.min(1, (turnRad - tightCornerStartRad) / tightCornerSpanRad)
+            ? 1.0 - 0.45 * Math.min(1, (turnRad - tightCornerStartRad) / tightCornerSpanRad)
             : 1.0;
-        const targetReach = (9.5 + 12.5 * legScale) * weight * tightCap;
-        const reach = Math.min(targetReach, 0.40 * minLeg);
+        const targetReach = (11.0 + 17.0 * legScale) * weight * tightCap;
+        const reach = Math.min(targetReach, 0.44 * minLeg);
         if (reach >= 0.4) {
           const ax = px - (dxIn / lenIn) * reach;
           const az = pz - (dzIn / lenIn) * reach;
@@ -631,15 +631,20 @@ function fitSmoothCentripetalPolylineXZ(
             smoothXList.push(ax);
             smoothZList.push(az);
           }
-          if (reach >= 3.5) {
-            // Exact quadratic Bézier midpoint u=0.5 tangent to both incoming & outgoing legs
-            const mx = 0.25 * ax + 0.5 * px + 0.25 * bx;
-            const mz = 0.25 * az + 0.5 * pz + 0.25 * bz;
+          // Sample quadratic Bézier interior points so Catmull-Rom tracks a true smooth arc
+          // with minimal Gibbs overshoot and far lower peak curvature than a single midpoint.
+          const interiorUs: readonly number[] =
+            reach >= 4.0 ? [0.25, 0.5, 0.75] : reach >= 2.0 ? [0.5] : [];
+          for (let ui = 0; ui < interiorUs.length; ui++) {
+            const u = interiorUs[ui];
+            const om = 1 - u;
+            const qx = om * om * ax + 2 * om * u * px + u * u * bx;
+            const qz = om * om * az + 2 * om * u * pz + u * u * bz;
             const prevX = smoothXList[smoothXList.length - 1];
             const prevZ = smoothZList[smoothZList.length - 1];
-            if (Math.hypot(mx - prevX, mz - prevZ) >= 0.25 && Math.hypot(bx - mx, bz - mz) >= 0.25) {
-              smoothXList.push(mx);
-              smoothZList.push(mz);
+            if (Math.hypot(qx - prevX, qz - prevZ) >= 0.25 && Math.hypot(bx - qx, bz - qz) >= 0.25) {
+              smoothXList.push(qx);
+              smoothZList.push(qz);
             }
           }
           smoothXList.push(bx);
