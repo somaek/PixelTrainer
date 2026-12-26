@@ -1037,22 +1037,22 @@ test('WorldTour bike fit produces saddle-to-bar drop, low torso pitch, tucked he
     `steady aero hoods forearm must run nearly parallel to road (got ${steadyStats.forearmPitchDeg.toFixed(1)}°)`
   );
 
-  // 2. Hard pull / drops attack: aggressive 12-18° aero torso & lower tucked helmet
+  // 2. Hard pull / drops attack: athletic pro 18-23° torso with clear gaze over the bars
   const pullStats = measureState(
     makeProTestRider({ id: 'pull-pro', power: 410, posture: 'drops', targetRole: 'pull' })
   );
   assert.ok(
-    pullStats.torsoPitchDeg >= 12 && pullStats.torsoPitchDeg <= 18,
-    `hardPull drops torso pitch must be 12-18° (got ${pullStats.torsoPitchDeg.toFixed(1)}°)`
-  );
-  assert.ok(
-    pullStats.helmetCrownY < steadyStats.helmetCrownY - 0.04,
-    `hardPull helmet (${pullStats.helmetCrownY.toFixed(3)}m) must tuck lower than steady (${steadyStats.helmetCrownY.toFixed(3)}m)`
+    pullStats.torsoPitchDeg >= 18 && pullStats.torsoPitchDeg <= 23,
+    `hardPull drops torso pitch must be 18-23° (got ${pullStats.torsoPitchDeg.toFixed(1)}°)`
   );
 
   // 3. Drafting / sitting in: relaxed hoods 25-30° torso pitch
   const draftStats = measureState(
     makeProTestRider({ id: 'draft-pro', power: 220, draftBenefit: 0.45, targetRole: 'draft' })
+  );
+  assert.ok(
+    pullStats.helmetCrownY < draftStats.helmetCrownY,
+    `hardPull helmet (${pullStats.helmetCrownY.toFixed(3)}m) must sit lower than drafting (${draftStats.helmetCrownY.toFixed(3)}m)`
   );
   assert.ok(
     draftStats.torsoPitchDeg >= 25 && draftStats.torsoPitchDeg <= 30,

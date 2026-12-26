@@ -1187,24 +1187,24 @@ const POSE_DESCRIPTORS: Record<RiderPoseStateId, Readonly<RiderPoseDescriptor>> 
     elbowFlexAmpM: 0,
     blendSpeed: 2.2,
   },
-  // 4. Hard Pulling / Attacking / Threshold: aggressive aero hoods (~15° back, horizontal forearms, tucked helmet)
+  // 4. Hard Pulling / Attacking / Threshold: athletic pro hoods (~22° back, bent elbows, clear gaze over bars)
   hardPull: {
-    pelvisOffsetY: -0.008,
+    pelvisOffsetY: 0.0,
     pelvisOffsetZ: 0.015,
-    torsoPitchRad: 15.0 * DEG_TO_RAD,
-    headPitchOffsetRad: -0.18,
-    neckUpOffsetM: 0.072,
-    neckFwdOffsetM: 0.086,
+    torsoPitchRad: 22.0 * DEG_TO_RAD,
+    headPitchOffsetRad: -0.11,
+    neckUpOffsetM: 0.088,
+    neckFwdOffsetM: 0.074,
     handAnchorX: 0.180,
-    handAnchorY: 0.916,
-    handAnchorZ: 0.556,
+    handAnchorY: 0.920,
+    handAnchorZ: 0.542,
     elbowFlare: 0,
-    bikeRockAmpRad: 0.9 * DEG_TO_RAD,
+    bikeRockAmpRad: 1.0 * DEG_TO_RAD,
     torsoCounterRockRatio: 0.35,
     verticalHeaveAmpM: 0.008,
-    shoulderPumpAmpM: 0.014,
-    torsoRollAmpRad: 2.3 * DEG_TO_RAD,
-    elbowFlexAmpM: 0.011,
+    shoulderPumpAmpM: 0.015,
+    torsoRollAmpRad: 1.8 * DEG_TO_RAD,
+    elbowFlexAmpM: 0.008,
     blendSpeed: 2.6,
   },
   // 5. Drafting / Sitting In: relaxed hoods (~27° torso, slightly straighter arms, calm cadence motion)
@@ -2883,14 +2883,29 @@ export class PelotonRenderer3D {
       const scaledPelvisOffsetZ = basePelvisOffsetZ + (cornerPelvisZ - basePelvisOffsetZ) * tuckW;
       const scaledTorsoLen = TORSO_LEN_M * heightScale;
 
+      // Subtle deterministic per-rider torso/head variation so riders pulling hard don't look copy-pasted
+      const postureVarW =
+        state.activePoseState === 'superTuck'
+          ? 0
+          : state.activePoseState === 'sprint'
+            ? 0.35
+            : 1.0 - tuckW;
+      const riderPitchVarRad =
+        (((state.riderSeed & 255) / 255) - 0.5) * 3.6 * DEG_TO_RAD * postureVarW;
+      const riderHeadVarRad =
+        ((((state.riderSeed >>> 8) & 255) / 255) - 0.5) * 0.036 * postureVarW;
+
       const baseTorsoPitch =
-        pose.torsoPitchRad + sitUpBlend * 0.20 + BRAKE_TORSO_BRACE_PITCH_RAD * brakePoseW;
+        pose.torsoPitchRad +
+        riderPitchVarRad +
+        sitUpBlend * 0.20 +
+        BRAKE_TORSO_BRACE_PITCH_RAD * brakePoseW;
       const cornerCrouchPitch = Math.min(baseTorsoPitch, CORNER_CROUCH_TORSO_PITCH_RAD);
       const effectiveTorsoPitch = baseTorsoPitch + (cornerCrouchPitch - baseTorsoPitch) * tuckW;
       const cornerHeadPitchTarget = Math.min(pose.headPitchOffsetRad, -0.18);
       const blendedHeadPitchOffset =
         pose.headPitchOffsetRad + (cornerHeadPitchTarget - pose.headPitchOffsetRad) * tuckW;
-      const effectiveHeadPitch = blendedHeadPitchOffset + 0.055;
+      const effectiveHeadPitch = blendedHeadPitchOffset + riderHeadVarRad + 0.055;
       const effectiveNeckUp = pose.neckUpOffsetM + (0.072 - pose.neckUpOffsetM) * tuckW;
       const effectiveNeckFwd = pose.neckFwdOffsetM + (0.086 - pose.neckFwdOffsetM) * tuckW;
 
@@ -4149,10 +4164,13 @@ export class PelotonRenderer3D {
       state.casualSitUpBlend = 0;
     }
 
-    // Smoothly damp continuous pose descriptor toward the active state's target (aero hoods vs drops tuck)
+    // Smoothly damp continuous pose descriptor toward the active state's target (athletic hoods vs drops pull)
     if (state.activePoseState === 'hardPull' && rider.posture === 'drops' && speed > 9.5) {
       copyPoseDescriptorInPlace(this.tmpTargetPose, POSE_DESCRIPTORS.hardPull);
-      this.tmpTargetPose.torsoPitchRad = 14.0 * DEG_TO_RAD;
+      this.tmpTargetPose.torsoPitchRad = 20.0 * DEG_TO_RAD;
+      this.tmpTargetPose.headPitchOffsetRad = -0.13;
+      this.tmpTargetPose.neckUpOffsetM = 0.084;
+      this.tmpTargetPose.neckFwdOffsetM = 0.076;
       this.tmpTargetPose.handAnchorX = 0.195;
       this.tmpTargetPose.handAnchorY = 0.772;
       this.tmpTargetPose.handAnchorZ = 0.508;
