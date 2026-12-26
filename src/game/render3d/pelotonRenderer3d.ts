@@ -1742,6 +1742,8 @@ export class PelotonRenderer3D {
   private readonly tmpFrame: RoadFrame3D = createRoadFrame3D();
   private readonly tmpFrontFrame: RoadFrame3D = createRoadFrame3D();
   private readonly tmpRearFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpHeadingFrontFrame: RoadFrame3D = createRoadFrame3D();
+  private readonly tmpHeadingRearFrame: RoadFrame3D = createRoadFrame3D();
   private readonly tmpTurnCurv: TurnCurvatureSample3D = createTurnCurvatureSample3D();
   private readonly tmpRacingGuidance: RacingLineGuidance = createGuidanceScratch();
   private readonly tmpLeftAxis = new THREE.Vector3();
@@ -2417,12 +2419,52 @@ export class PelotonRenderer3D {
       const midZ = 0.5 * (ff.position.z + rf.position.z);
 
       // Right-handed road-tangent wheelbase basis:
-      // local +Z = road tangent along wheelbase, local +Y = road normal, local +X = rider-left.
+      // Keep vertical pitch & tire grounding strictly on the ±0.50m wheelbase (ff/rf) so tires
+      // stay glued to crests, while computing horizontal XZ heading across a speed-scaled
+      // symmetric centered chord (±0.50m..±4.2m). On circular arcs the centered chord is
+      // parallel to the exact tangent (zero lag), and across sharp angular road vertices it
+      // rotates smoothly over 2h meters instead of snapping at the kink.
       const fwdDx = ff.position.x - rf.position.x;
       const fwdDy = ff.position.y - rf.position.y;
       const fwdDz = ff.position.z - rf.position.z;
       const chordLen = Math.hypot(fwdDx, fwdDy, fwdDz);
-      if (chordLen > 1e-4) {
+      const pitchY =
+        chordLen > 1e-4 ? clamp(fwdDy / chordLen, -0.35, 0.35) : clamp(f.tangent.y, -0.35, 0.35);
+
+      const headingHalfSpanM = clamp(
+        BIKE_HALF_WHEELBASE_M + speed * 0.19,
+        BIKE_HALF_WHEELBASE_M,
+        4.2
+      );
+      let hFwdX = fwdDx;
+      let hFwdZ = fwdDz;
+      if (headingHalfSpanM > BIKE_HALF_WHEELBASE_M + 0.05) {
+        spline.sampleRoadFrame(
+          state.smoothDistM + headingHalfSpanM,
+          state.smoothLaneM,
+          this.tmpHeadingFrontFrame
+        );
+        spline.sampleRoadFrame(
+          state.smoothDistM - headingHalfSpanM,
+          state.smoothLaneM,
+          this.tmpHeadingRearFrame
+        );
+        const arcDx = this.tmpHeadingFrontFrame.position.x - this.tmpHeadingRearFrame.position.x;
+        const arcDz = this.tmpHeadingFrontFrame.position.z - this.tmpHeadingRearFrame.position.z;
+        if (arcDx * arcDx + arcDz * arcDz > 1e-4) {
+          hFwdX = arcDx;
+          hFwdZ = arcDz;
+        }
+      }
+      const horizChordLen = Math.hypot(hFwdX, hFwdZ);
+      if (horizChordLen > 1e-4) {
+        const horizScale = Math.sqrt(Math.max(1e-6, 1 - pitchY * pitchY));
+        this.tmpFwdAxis.set(
+          (hFwdX / horizChordLen) * horizScale,
+          pitchY,
+          (hFwdZ / horizChordLen) * horizScale
+        );
+      } else if (chordLen > 1e-4) {
         this.tmpFwdAxis.set(fwdDx / chordLen, fwdDy / chordLen, fwdDz / chordLen);
       } else {
         this.tmpFwdAxis.set(f.tangent.x, f.tangent.y, f.tangent.z).normalize();
@@ -2471,13 +2513,18 @@ export class PelotonRenderer3D {
         ? 0.60 * smoothedLaneYaw + 0.40 * placement.steerYawRad
         : smoothedLaneYaw;
 
-      // Exponentially smooth visual heading quaternion and integrate wheel spin at render framerate
+      // Exponentially smooth visual heading quaternion and integrate wheel spin at render framerate.
+      // At higher speeds, ease yaw rate gently (12 -> 8.2) so abrupt angular road vertices flow
+      // seamlessly without twitching while slow hairpins remain crisp and responsive.
       if (!state.headingInit) {
         state.smoothBaseQuat.copy(this.tmpTargetRootQuat);
         state.smoothSpeedMps = rollingSpeedMps;
         state.headingInit = true;
       } else if (safeDt > 0) {
-        state.smoothBaseQuat.slerp(this.tmpTargetRootQuat, alphaYaw);
+        const speedYawEase = clamp((speed - 11.0) / 11.0, 0, 1);
+        const effYawRate = YAW_SMOOTH_RATE - 3.8 * speedYawEase;
+        const riderAlphaYaw = 1 - Math.exp(-effYawRate * safeDt);
+        state.smoothBaseQuat.slerp(this.tmpTargetRootQuat, riderAlphaYaw);
         state.smoothBaseQuat.normalize();
         state.smoothSpeedMps += (rollingSpeedMps - state.smoothSpeedMps) * alphaSpeed;
       }
@@ -2565,15 +2612,29 @@ export class PelotonRenderer3D {
       }
 
       // Curvature-lookahead lean target: sample signed spline curvature ahead of each rider
-      // (`s + clamp(v * leanLookaheadSec, 2.5, 10.0)`) so bikes initiate lean before the apex
-      // and recover cleanly before exiting onto the straight (zero backward realized-arc lag).
+      // (`s + clamp(v * effLookSec, 2.5, 13.5)`), blending with a speed-scaled smoothed turn
+      // curvature window at higher speeds so localized angular road kinks roll smoothly into
+      // progressive lean instead of snapping right at the vertex.
+      const highSpeedLookAddSec = clamp((speed - 12.0) * 0.014, 0, 0.14);
+      const leanLookaheadMaxM =
+        speed > 13.0 ? clamp(LEAN_LOOKAHEAD_MAX_M + (speed - 13.0) * 0.45, LEAN_LOOKAHEAD_MAX_M, 13.5) : LEAN_LOOKAHEAD_MAX_M;
       const leanLookaheadDist = clamp(
-        speed * this.leanTuning.leanLookaheadSec,
+        speed * (this.leanTuning.leanLookaheadSec + highSpeedLookAddSec),
         LEAN_LOOKAHEAD_MIN_M,
-        LEAN_LOOKAHEAD_MAX_M
+        leanLookaheadMaxM
       );
       const roadCurvNow = spline.sampleRoadCurvature(state.smoothDistM);
-      const roadCurvLook = spline.sampleRoadCurvature(state.smoothDistM + leanLookaheadDist);
+      const rawRoadCurvLook = spline.sampleRoadCurvature(state.smoothDistM + leanLookaheadDist);
+      const highSpeedSmoothBlend = clamp((speed - 11.0) / 8.0, 0, 1);
+      const roadCurvLook =
+        highSpeedSmoothBlend > 0.01
+          ? rawRoadCurvLook * (1 - 0.65 * highSpeedSmoothBlend) +
+            spline.sampleSmoothedTurnCurvature(
+              state.smoothDistM + leanLookaheadDist,
+              clamp(5.5 + (speed - 11.0) * 0.45, 5.5, 10.0)
+            ) *
+              (0.65 * highSpeedSmoothBlend)
+          : rawRoadCurvLook;
       let leanTargetCurvature: number;
       if (hasEffectiveKappa) {
         const roadCurvAhead = spline.sampleRoadCurvature(state.smoothDistM + CORNER_TUCK_LOOKAHEAD_M);

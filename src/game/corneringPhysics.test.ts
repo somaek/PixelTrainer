@@ -769,6 +769,196 @@ test('PelotonRenderer3D couples realized effectiveKappa to lean/tuck and brakeIn
   renderer.dispose();
 });
 
+test('High-speed descent (~72 km/h) into coarse angular GPX bend: smooth road fillet, sweeping outside-apex-outside arc, smooth exit unwind, and smooth world heading & lean', () => {
+  // Construct two long 220m straight GPX chords meeting at an unsmoothed 38° right kink on -10% descent
+  const lat0 = 46.2;
+  const lon0 = 6.8;
+  const mPerLat = 111320;
+  const mPerLon = 111320 * Math.cos((lat0 * Math.PI) / 180);
+  const kinkAngleRad = (38 * Math.PI) / 180;
+  const chordLenM = 220;
+  const grade = -0.10;
+
+  const rawCoords: Array<{ x: number; z: number; distM: number }> = [
+    { x: 0, z: 0, distM: 0 },
+    { x: 0, z: chordLenM * 0.5, distM: chordLenM * 0.5 },
+    { x: 0, z: chordLenM, distM: chordLenM },
+    {
+      x: Math.sin(kinkAngleRad) * chordLenM * 0.5,
+      z: chordLenM + Math.cos(kinkAngleRad) * chordLenM * 0.5,
+      distM: chordLenM * 1.5,
+    },
+    {
+      x: Math.sin(kinkAngleRad) * chordLenM,
+      z: chordLenM + Math.cos(kinkAngleRad) * chordLenM,
+      distM: chordLenM * 2.0,
+    },
+  ];
+
+  const gpxTrackPoints = rawCoords.map((p) => ({
+    lat: lat0 + p.z / mPerLat,
+    lon: lon0 + p.x / mPerLon,
+    ele: 1400 + p.distM * grade,
+    cumulativeDistanceMeters: p.distM,
+  }));
+
+  const angularDescentCourse: CourseRoute = {
+    id: 'angular-gpx-descent-test',
+    name: 'Angular GPX Descent Test',
+    description: 'Coarse 38-degree GPX kink on -10% descent',
+    theme: 'alpine',
+    totalDistanceKm: (chordLenM * 2) / 1000,
+    totalAscentMeters: 0,
+    maxGradient: 10,
+    sectors: [
+      {
+        id: 'sec-descent',
+        name: 'Fast Descent',
+        startKm: 0,
+        endKm: (chordLenM * 2) / 1000,
+        description: '',
+        avgGradient: -10,
+        maxGradient: 10,
+        roadType: 'tarmac',
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints,
+  };
+
+  const spline = new CourseSpline3D(angularDescentCourse, {
+    stepMeters: 2.0,
+    leadInMeters: 0,
+    leadOutMeters: 0,
+  });
+
+  // 1. Road filleting must smooth the 38° angular kink into a gradual arc without a curvature spike
+  let apexDist = 0;
+  let peakRoadCurv = 0;
+  let maxRoadCurvStep = 0;
+  let prevK = 0;
+  for (let d = 120; d <= 320; d += 2.0) {
+    const k = spline.sampleRoadCurvature(d);
+    if (k > peakRoadCurv) {
+      peakRoadCurv = k;
+      apexDist = d;
+    }
+    if (d > 120) {
+      const dk = Math.abs(k - prevK);
+      if (dk > maxRoadCurvStep) maxRoadCurvStep = dk;
+    }
+    prevK = k;
+  }
+  assert.ok(
+    peakRoadCurv > 0.010 && peakRoadCurv < 0.032,
+    `angular 38° GPX kink must be filleted into a smooth moderate arc (peakRoadCurv=${peakRoadCurv.toFixed(4)} rad/m)`
+  );
+  assert.ok(
+    maxRoadCurvStep < 0.006,
+    `filleted road curvature must transition smoothly without sharp spikes (maxCurvStep=${maxRoadCurvStep.toFixed(5)} per 2m)`
+  );
+
+  // 2. Solo rider descending at 72 km/h (20 m/s) sweeps wide before bend, clips inside at apex,
+  //    and unwinds smoothly outward on exit without snapping back inside
+  const pack = new PackPositioning3D();
+  const renderer = new PelotonRenderer3D(4);
+  const dt = 1 / 60;
+  const rider = makeCornerTestRider({
+    id: 'fast-angular-rider',
+    distance: Math.max(20, apexDist - 95),
+    speed: 20.0, // 72 km/h
+    currentGradient: -10,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+    lane3dM: 0,
+  });
+
+  let preBendMinLane = 0;
+  let atApexMaxLane = -99;
+  let postExitMinLane = 99;
+  let exitSnapInsideDelta = 0;
+  let prevExitLane: number | null = null;
+  const prevFwd = new THREE.Vector3();
+  const curFwd = new THREE.Vector3();
+  let hasPrevFwd = false;
+  let maxHeadingStepRad = 0;
+  let peakRightLeanRad = 0;
+  let minOppositeLeanRad = 0;
+
+  for (let f = 0; f < 660 && rider.distance < apexDist + 85; f++) {
+    rider.distance += rider.speed * dt;
+    rider.pedalAngle = (rider.pedalAngle + (90 / 60) * Math.PI * 2 * dt) % (Math.PI * 2);
+    pack.update([rider], spline, dt, spline.totalDistanceM);
+    renderer.update(
+      [rider],
+      spline,
+      rider.id,
+      dt,
+      false,
+      null,
+      spline.totalDistanceM,
+      [],
+      null,
+      angularDescentCourse
+    );
+
+    const l = rider.lane3dM ?? 0;
+    const relD = rider.distance - apexDist;
+    if (relD >= -75 && relD <= -18 && l < preBendMinLane) {
+      preBendMinLane = l;
+    }
+    if (Math.abs(relD) <= 14 && l > atApexMaxLane) {
+      atApexMaxLane = l;
+    }
+    if (relD >= 15 && relD <= 65) {
+      if (l < postExitMinLane) postExitMinLane = l;
+      if (prevExitLane !== null && l - prevExitLane > exitSnapInsideDelta) {
+        exitSnapInsideDelta = l - prevExitLane;
+      }
+      prevExitLane = l;
+    }
+
+    const st = renderer.getRiderVisualState(rider.id)!;
+    curFwd.set(0, 0, 1).applyQuaternion(st.smoothBaseQuat);
+    curFwd.y = 0;
+    curFwd.normalize();
+    if (hasPrevFwd) {
+      const dot = Math.max(-1, Math.min(1, prevFwd.dot(curFwd)));
+      const stepAngle = Math.acos(dot);
+      if (stepAngle > maxHeadingStepRad) maxHeadingStepRad = stepAngle;
+    }
+    prevFwd.copy(curFwd);
+    hasPrevFwd = true;
+
+    if (st.currentLean > peakRightLeanRad) peakRightLeanRad = st.currentLean;
+    if (st.currentLean < minOppositeLeanRad) minOppositeLeanRad = st.currentLean;
+  }
+
+  assert.ok(
+    preBendMinLane < -0.6,
+    `72 km/h descender must sweep wide before angular kink (preBendMinLane=${preBendMinLane.toFixed(2)}m)`
+  );
+  assert.ok(
+    atApexMaxLane > 1.0,
+    `72 km/h descender must clip inside apex smoothly (atApexMaxLane=${atApexMaxLane.toFixed(2)}m)`
+  );
+  assert.ok(
+    postExitMinLane < atApexMaxLane - 0.8 && exitSnapInsideDelta < 0.08,
+    `72 km/h descender must unwind cleanly outward on exit with no snap-back inside (postExitMin=${postExitMinLane.toFixed(2)}m, maxInwardStep=${exitSnapInsideDelta.toFixed(3)}m)`
+  );
+  assert.ok(
+    maxHeadingStepRad < 0.04,
+    `world-space bike heading at 72 km/h must rotate butter-smoothly through angular bend (maxStep=${(maxHeadingStepRad * 180 / Math.PI).toFixed(2)}°/frame)`
+  );
+  assert.ok(
+    peakRightLeanRad > 0.14 && minOppositeLeanRad > -0.11,
+    `bike roll at 72 km/h must lean smoothly into the bend without opposite-direction twitch (peakRight=${(peakRightLeanRad * 180 / Math.PI).toFixed(1)}°, minOpp=${(minOppositeLeanRad * 180 / Math.PI).toFixed(1)}°)`
+  );
+
+  renderer.dispose();
+});
+
+
 test('Sharp 90-degree street corner: oscillation-free racing line, true apex phase, parallel peloton arcs, and smooth world heading & lean', () => {
   // Tight 9m radius 90-degree urban corner (high localized curvature |κ| ~ 0.11 rad/m)
   const sharpCourse = buildBendCourse({

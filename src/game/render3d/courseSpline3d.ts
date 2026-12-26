@@ -185,24 +185,24 @@ export function getAdaptiveSubdivisionConfig(
   if (quality === 'low') {
     return {
       maxStepM: 15.0,
-      minStepM: 5.0,
-      maxHeadingDeltaRad: 4.0 * DEG_TO_RAD,
-      maxChordErrorM: 0.14,
+      minStepM: 3.5,
+      maxHeadingDeltaRad: 3.2 * DEG_TO_RAD,
+      maxChordErrorM: 0.11,
     };
   }
   if (quality === 'medium') {
     return {
       maxStepM: 13.5,
-      minStepM: 3.0,
-      maxHeadingDeltaRad: 2.5 * DEG_TO_RAD,
-      maxChordErrorM: 0.08,
+      minStepM: 2.2,
+      maxHeadingDeltaRad: 2.0 * DEG_TO_RAD,
+      maxChordErrorM: 0.06,
     };
   }
   return {
     maxStepM: 12.0,
-    minStepM: 1.5,
-    maxHeadingDeltaRad: 1.5 * DEG_TO_RAD,
-    maxChordErrorM: 0.05,
+    minStepM: 1.25,
+    maxHeadingDeltaRad: 1.25 * DEG_TO_RAD,
+    maxChordErrorM: 0.04,
   };
 }
 
@@ -587,12 +587,16 @@ function fitSmoothCentripetalPolylineXZ(
     };
   }
 
-  // Softly bevel sharp GPX polygonal corners (> 12 deg) symmetrically within 0.36 * minAdjacentChord
-  // so abrupt intersection/switchback vertices curve smoothly instead of spiking angular velocity,
-  // while leaving smooth bends (<= 12 deg per vertex) untouched.
+  // Smoothly fillet angular GPX/route corners (> 5 deg) with tangent-continuous quadratic
+  // Bézier arcs [A, M, B] whose reach scales with both turn angle and adjacent chord length
+  // (up to ~22m on sparse straightaways while keeping tight hairpins crisp), eliminating sharp
+  // polygonal kinks while preserving smooth bends (<= 5 deg per vertex) untouched.
   const smoothXList: number[] = [ctrlXList[0]];
   const smoothZList: number[] = [ctrlZList[0]];
-  const cornerThreshCos = Math.cos(12 * DEG_TO_RAD);
+  const cornerThreshRad = 5 * DEG_TO_RAD;
+  const cornerThreshCos = Math.cos(cornerThreshRad);
+  const tightCornerStartRad = 70 * DEG_TO_RAD;
+  const tightCornerSpanRad = 50 * DEG_TO_RAD;
   for (let i = 1; i < rawCtrlLen - 1; i++) {
     const px = ctrlXList[i];
     const pz = ctrlZList[i];
@@ -606,8 +610,16 @@ function fitSmoothCentripetalPolylineXZ(
       const cosAng = (dxIn * dxOut + dzIn * dzOut) / (lenIn * lenOut);
       if (cosAng < cornerThreshCos) {
         const turnRad = Math.acos(cosAng < -1 ? -1 : cosAng > 1 ? 1 : cosAng);
-        const weight = Math.min(1, Math.max(0, (turnRad - 12 * DEG_TO_RAD) / (18 * DEG_TO_RAD)));
-        const reach = Math.min(9.0 * weight, 0.36 * Math.min(lenIn, lenOut));
+        const tW = Math.min(1, Math.max(0, (turnRad - cornerThreshRad) / (17 * DEG_TO_RAD)));
+        const weight = tW * tW * (3 - 2 * tW);
+        const minLeg = Math.min(lenIn, lenOut);
+        const legScale = Math.min(1, Math.max(0, (minLeg - 10) / 40));
+        const tightCap =
+          turnRad > tightCornerStartRad
+            ? 1.0 - 0.42 * Math.min(1, (turnRad - tightCornerStartRad) / tightCornerSpanRad)
+            : 1.0;
+        const targetReach = (9.5 + 12.5 * legScale) * weight * tightCap;
+        const reach = Math.min(targetReach, 0.40 * minLeg);
         if (reach >= 0.4) {
           const ax = px - (dxIn / lenIn) * reach;
           const az = pz - (dzIn / lenIn) * reach;
@@ -618,6 +630,17 @@ function fitSmoothCentripetalPolylineXZ(
           if (Math.hypot(ax - lastX, az - lastZ) >= 0.25) {
             smoothXList.push(ax);
             smoothZList.push(az);
+          }
+          if (reach >= 3.5) {
+            // Exact quadratic Bézier midpoint u=0.5 tangent to both incoming & outgoing legs
+            const mx = 0.25 * ax + 0.5 * px + 0.25 * bx;
+            const mz = 0.25 * az + 0.5 * pz + 0.25 * bz;
+            const prevX = smoothXList[smoothXList.length - 1];
+            const prevZ = smoothZList[smoothZList.length - 1];
+            if (Math.hypot(mx - prevX, mz - prevZ) >= 0.25 && Math.hypot(bx - mx, bz - mz) >= 0.25) {
+              smoothXList.push(mx);
+              smoothZList.push(mz);
+            }
           }
           smoothXList.push(bx);
           smoothZList.push(bz);

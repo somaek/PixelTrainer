@@ -1196,15 +1196,19 @@ export class PackPositioning3D {
       }
 
       // Force A: World Engine v1 Two-Line Racing Guidance (dShort climb <-> dFast descent)
-      // Combines three-horizon lookahead (L_steer, L_brake, L_link) with station-phased
-      // kinematic lead sized to offset Pass 2 + Pass 4 lateral smoothing lag so riders swing
-      // wide on entry, clip the inside apex AT the geometric corner peak, and unwind smoothly
-      // outward through the second half of the turn as curvature decays.
+      // Combines speed-scaled approach lookahead with apex-preserving phase lead so riders
+      // swing wide well before high-speed/angular turns, commit cleanly to the inside apex
+      // without far lookahead aborting turn-in early, and unwind smoothly on exit.
+      const speedLookScale = clamp(speedMps / 12.0, 1.0, 1.85);
       const roadCurvBack = spline.sampleRoadCurvature(st.smoothBaseDistM - 10.0);
       const roadCurvNow = spline.sampleRoadCurvature(st.smoothBaseDistM);
       const roadCurvNear = spline.sampleRoadCurvature(st.smoothBaseDistM + 12.0);
       const roadCurvMid = spline.sampleRoadCurvature(st.smoothBaseDistM + 26.0);
-      const roadCurvApproach = spline.sampleRoadCurvature(st.smoothBaseDistM + 38.0);
+      const roadCurvMidFar =
+        speedLookScale > 1.05
+          ? spline.sampleRoadCurvature(st.smoothBaseDistM + 26.0 * speedLookScale)
+          : roadCurvMid;
+      const roadCurvApproach = spline.sampleRoadCurvature(st.smoothBaseDistM + 38.0 * speedLookScale);
       const localBendCurv = Math.max(
         Math.abs(roadCurvNow),
         Math.abs(roadCurvNear),
@@ -1243,18 +1247,78 @@ export class PackPositioning3D {
         st.cornerCompression = guidance.cornerCompression;
         st.isSCurveLinked = guidance.isSCurveLinked;
         st.racingLineBlendLambda = guidance.blendLambda;
-        const stationBlendedOff = spline.sampleBlendedRacingOffset(
+
+        // Apex-preserving multi-horizon preview: on localized/angular bends, far lookahead
+        // (s + L_steer or s + kinematicLeadM) can jump past a narrow vertex onto the exit unwind
+        // before the rider has even reached the apex. Detect the active turn direction and hold
+        // peak-apex commitment until the rider actually passes the local curvature peak.
+        const offNear = spline.sampleBlendedRacingOffset(
+          st.smoothBaseDistM + Math.min(4.0, kinematicLeadM * 0.28),
+          guidance.blendLambda
+        );
+        const offMid = spline.sampleBlendedRacingOffset(
+          st.smoothBaseDistM + kinematicLeadM * 0.58,
+          guidance.blendLambda
+        );
+        const offLead = spline.sampleBlendedRacingOffset(
           st.smoothBaseDistM + kinematicLeadM,
           guidance.blendLambda
         );
-        // S-curves weight L_steer lookahead higher to eliminate outward recovery overshoot;
-        // sharp tight vertices keep moderate L_steer blend so exit unwind starts in phase.
+
+        let dominantCurv = roadCurvNow;
+        if (Math.abs(roadCurvNear) > Math.abs(dominantCurv)) dominantCurv = roadCurvNear;
+        if (Math.abs(roadCurvMid) > Math.abs(dominantCurv)) dominantCurv = roadCurvMid;
+        const turnSign =
+          Math.abs(dominantCurv) > 0.008 ? (dominantCurv > 0 ? 1 : -1) : 0;
+
+        let stationBlendedOff = offLead;
+        let farTarget = guidance.targetOffset;
+        if (turnSign !== 0 && !guidance.isSCurveLinked) {
+          const nearInside = offNear * turnSign;
+          const midInside = offMid * turnSign;
+          const leadInside = offLead * turnSign;
+          const farInside = farTarget * turnSign;
+          const sharpApproach = Math.abs(roadCurvMid) >= 0.032 || Math.abs(roadCurvNear) >= 0.032;
+          const offExtended = sharpApproach
+            ? spline.sampleBlendedRacingOffset(
+                st.smoothBaseDistM + Math.min(24.0, kinematicLeadM * 1.32),
+                guidance.blendLambda
+              )
+            : offLead;
+          const extInside = offExtended * turnSign;
+          // Rider is approaching or at the apex peak (not yet unwinding past apex)
+          const nearOrEnteringApex =
+            Math.abs(roadCurvNow) >= 0.012 ||
+            Math.abs(roadCurvNear) >= 0.015 ||
+            Math.abs(roadCurvMid) >= 0.030;
+          const pastPeakUnwinding =
+            Math.abs(roadCurvBack) > Math.abs(roadCurvNow) * 1.15 &&
+            Math.abs(roadCurvNear) < Math.abs(roadCurvNow) * 0.72 &&
+            midInside < nearInside;
+          if (nearOrEnteringApex && !pastPeakUnwinding) {
+            const bestInside = Math.max(nearInside, midInside, leadInside, extInside);
+            if (bestInside > 0.15) {
+              // Commit toward the inside apex rather than letting a post-apex sample cancel it out
+              if (extInside >= leadInside && extInside >= midInside && extInside >= nearInside) {
+                stationBlendedOff = offExtended;
+              } else if (midInside >= leadInside && midInside >= nearInside) {
+                stationBlendedOff = offMid;
+              } else if (nearInside > leadInside) {
+                stationBlendedOff = offNear;
+              }
+              if (farInside < stationBlendedOff * turnSign) {
+                farTarget = stationBlendedOff;
+              }
+            }
+          }
+        }
+
         const tightVertexAtten = 1 - 0.55 * smoothstep01((Math.abs(roadCurvNow) - 0.045) / 0.04);
         const steerBlendW = guidance.isSCurveLinked
           ? 0.62 * tightVertexAtten
-          : 0.50 * tightVertexAtten;
+          : 0.45 * tightVertexAtten;
         idealOffPhased =
-          stationBlendedOff * (1 - steerBlendW) + guidance.targetOffset * steerBlendW;
+          stationBlendedOff * (1 - steerBlendW) + farTarget * steerBlendW;
       } else {
         st.cornerCompression = 0;
         st.isSCurveLinked = false;
@@ -1267,10 +1331,11 @@ export class PackPositioning3D {
         Math.abs(roadCurvBack) * 0.65,
         Math.abs(roadCurvNow),
         Math.abs(roadCurvNear),
-        Math.abs(roadCurvMid) * 0.90,
-        Math.abs(roadCurvApproach) * 0.72
+        Math.abs(roadCurvMid) * 0.92,
+        Math.abs(roadCurvMidFar) * 0.85,
+        Math.abs(roadCurvApproach) * 0.78
       );
-      const geomBendFactor = smoothstep01((peakBendCurv - 0.0065) / 0.0175);
+      const geomBendFactor = smoothstep01((peakBendCurv - 0.0055) / 0.0165);
       const gentleGeomFactor = smoothstep01((peakBendCurv - 0.0028) / 0.0052);
       // Smooth S-curve activation across wide anticipation window (zero abrupt 0->1 snap at sharp angles)
       const baseCornerSeverity = geomBendFactor * speedFactor;
@@ -1282,7 +1347,7 @@ export class PackPositioning3D {
       if (!st.hasRenderedOnce) {
         st.cornerSeverity = targetCornerSeverity;
       } else {
-        const sevRate = targetCornerSeverity > st.cornerSeverity ? 2.6 : 2.1;
+        const sevRate = targetCornerSeverity > st.cornerSeverity ? 3.4 : 2.1;
         const sevAlpha = 1 - Math.exp(-sevRate * dt);
         st.cornerSeverity += (targetCornerSeverity - st.cornerSeverity) * sevAlpha;
       }
@@ -6613,7 +6678,33 @@ export class PackPositioning3D {
         ? wdCfg.playerAutoSeekLaneVelMps
         : MAX_LANE_VEL_MPS + (CALM_LANE_VEL_MPS - MAX_LANE_VEL_MPS) * calmBlend;
       const speedScaledMaxVel = computeSpeedScaledMaxLatSpeedMps(st.speedMps);
-      const maxVel = Math.min(Math.max(baseMaxVel, baseMaxVel + cornerLatBoost), speedScaledMaxVel);
+      // Inside active corners, cutting outside -> apex -> outside means riding a straighter
+      // world-space arc that naturally crosses the bending centerline at up to ~12.5° (vs 7° on
+      // straights). Keep straight-road lane changes strictly at computeSpeedScaledMaxLatSpeedMps.
+      const upcomingTurnSign =
+        Math.abs(st.upcomingCornerCurvRadPerM) >= 0.015
+          ? st.upcomingCornerCurvRadPerM > 0
+            ? 1
+            : -1
+          : 0;
+      const isSteeringIntoApex =
+        upcomingTurnSign !== 0 && (st.targetLaneM - st.laneM) * upcomingTurnSign > 0.15;
+      const isActivelyCarvingTurn =
+        st.speedMps > 14.5 ||
+        st.isSCurveLinked ||
+        Math.abs(st.localRoadCurvRadPerM) >= 0.008 ||
+        isSteeringIntoApex;
+      const cornerCarveBlend =
+        !isCalmNonPacelineBase && st.cornerSeverity > 0.08 && isActivelyCarvingTurn
+          ? smoothstep01((st.cornerSeverity - 0.08) / 0.28)
+          : 0;
+      const cornerPathVelCap =
+        cornerCarveBlend > 0
+          ? speedScaledMaxVel +
+            (clamp(st.speedMps * 0.222, MIN_PATH_LAT_SPEED_MPS, 2.65) - speedScaledMaxVel) *
+              cornerCarveBlend
+          : speedScaledMaxVel;
+      const maxVel = Math.min(Math.max(baseMaxVel, baseMaxVel + cornerLatBoost), cornerPathVelCap);
       const envReturnBoost = isOutsideEnv ? clamp(envOvershoot / 0.85, 0, 1) : 0;
       const activeSteerGain = 2.25 + envReturnBoost * 0.65 + st.cornerSeverity * 0.78;
       const calmSteerGain = CALM_STEER_GAIN + envReturnBoost * 0.45;
@@ -7776,6 +7867,31 @@ export class PackPositioning3D {
       const renderCalmBlend = isCalmRenderBase ? getCornerCalmFactor(st.cornerSeverity) : 0;
       const cornerLatBoost = st.cornerSeverity * clamp(st.speedMps * 0.12, 0.20, 1.65);
       const speedScaledRenderMaxVel = computeSpeedScaledMaxLatSpeedMps(st.speedMps);
+      const upcomingRenderTurnSign =
+        Math.abs(st.upcomingCornerCurvRadPerM) >= 0.015
+          ? st.upcomingCornerCurvRadPerM > 0
+            ? 1
+            : -1
+          : 0;
+      const isSteeringIntoApexRender =
+        upcomingRenderTurnSign !== 0 &&
+        (st.laneM - st.renderLaneM) * upcomingRenderTurnSign > 0.1;
+      const isActivelyCarvingRender =
+        st.speedMps > 14.5 ||
+        st.isSCurveLinked ||
+        Math.abs(st.localRoadCurvRadPerM) >= 0.008 ||
+        isSteeringIntoApexRender;
+      const cornerRenderCarveBlend =
+        renderCalmBlend < 0.5 && st.cornerSeverity > 0.08 && isActivelyCarvingRender
+          ? smoothstep01((st.cornerSeverity - 0.08) / 0.28)
+          : 0;
+      const cornerRenderPathVelCap =
+        cornerRenderCarveBlend > 0
+          ? speedScaledRenderMaxVel +
+            (clamp(st.speedMps * 0.222, MIN_PATH_LAT_SPEED_MPS, 2.65) -
+              speedScaledRenderMaxVel) *
+              cornerRenderCarveBlend
+          : speedScaledRenderMaxVel;
       const baseMaxVel = isFastLat
         ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS
         : isDeliberatePassRender
@@ -7785,7 +7901,7 @@ export class PackPositioning3D {
         : MAX_LANE_VEL_MPS + (CALM_LANE_VEL_MPS - MAX_LANE_VEL_MPS) * renderCalmBlend;
       const maxVel = Math.min(
         Math.max(baseMaxVel, baseMaxVel + cornerLatBoost),
-        speedScaledRenderMaxVel
+        cornerRenderPathVelCap
       );
 
       const realizedVel =
@@ -7827,7 +7943,7 @@ export class PackPositioning3D {
             (CALM_RENDER_LANE_MAX_VEL_MPS - RENDER_LANE_MAX_VEL_MPS) * renderCalmBlend;
         const maxRenderLatVel = Math.min(
           Math.max(baseRenderVel, baseRenderVel + cornerLatBoost),
-          speedScaledRenderMaxVel
+          cornerRenderPathVelCap
         );
         const maxRenderAccel = MAX_LAT_ACCEL_MPS2;
         // Critically damped 2nd-order render-layer tracker with velocity feedforward so Pass 4 adds
@@ -7860,6 +7976,8 @@ export class PackPositioning3D {
           ? Math.max(st.maxLaneM, st.renderLaneM)
           : st.maxLaneM;
         st.renderLaneM = clamp(nextRenderLane, renderMinB, renderMaxB);
+        if (nextRenderLane <= renderMinB && st.renderLaneVelMps < 0) st.renderLaneVelMps = 0;
+        if (nextRenderLane >= renderMaxB && st.renderLaneVelMps > 0) st.renderLaneVelMps = 0;
 
         const rawDistStep = (st.visualDistOffsetM - st.renderDistOffsetM) * renderDistAlpha;
         const nextRenderDistOffset =

@@ -510,9 +510,10 @@ function solveRacingLineLUTCore(
     const len = activeSpans[sp + 1] - activeSpans[sp] + 1;
     if (len > maxSpanLen) maxSpanLen = len;
   }
-  const strideCoarse = Math.max(3, Math.round(16 / ds));
-  const strideMed = Math.max(2, Math.round(8 / ds));
-  const localCap = maxSpanLen + strideCoarse * 2 + 16;
+  const strideWide = Math.max(4, Math.round(22 / ds));
+  const strideCoarse = Math.max(3, Math.round(14 / ds));
+  const strideMed = Math.max(2, Math.round(7 / ds));
+  const localCap = maxSpanLen + strideWide * 2 + 16;
 
   const qxLocal = new Float64Array(localCap);
   const qzLocal = new Float64Array(localCap);
@@ -530,9 +531,10 @@ function solveRacingLineLUTCore(
     [2, 10],
   ];
   const fastStages: ReadonlyArray<readonly [number, number]> = [
-    [strideCoarse, 18],
-    [strideMed, 18],
-    [1, 24],
+    [strideWide, 14],
+    [strideCoarse, 14],
+    [strideMed, 14],
+    [1, 22],
   ];
   const invDs = 1.0 / ds;
 
@@ -540,11 +542,12 @@ function solveRacingLineLUTCore(
   for (let sp = 0; sp < spanCount; sp += 2) {
     const sStart = activeSpans[sp];
     const sEnd = activeSpans[sp + 1];
-    const padStart = sStart - strideCoarse > 0 ? sStart - strideCoarse : 0;
-    const padEnd = sEnd + strideCoarse < n - 1 ? sEnd + strideCoarse : n - 1;
+    const padStart = sStart - strideWide > 0 ? sStart - strideWide : 0;
+    const padEnd = sEnd + strideWide < n - 1 ? sEnd + strideWide : n - 1;
 
-    // Smooth grade & curvature within span
+    // Smooth grade & curvature within span (two passes diffuse localized GPX kinks cleanly)
     gaussianSmooth5Range(grade, sStart, sEnd, scratchLocal);
+    gaussianSmooth5Range(curvature, sStart, sEnd, scratchLocal);
     gaussianSmooth5Range(curvature, sStart, sEnd, scratchLocal);
 
     // Local bounds for this span (indexed by i - padStart)
@@ -757,6 +760,7 @@ function solveRacingLineLUTCore(
     if (sStart === 1) dFast[0] = dFast[1];
     if (sEnd === n - 2) dFast[n - 1] = dFast[n - 2];
     gaussianSmooth5Range(dFast, sStart, sEnd, scratchLocal);
+    gaussianSmooth5Range(dFast, sStart, sEnd, scratchLocal);
     for (let i = sStart; i <= sEnd; i++) {
       const li = i - padStart;
       dFast[i] = clamp(dFast[i], minDLocal[li], maxDLocal[li]);
@@ -815,6 +819,7 @@ function solveRacingLineLUTCore(
       qxLocal,
       qzLocal
     );
+    gaussianSmooth5Range(kappaFast, sStart, sEnd, scratchLocal);
     gaussianSmooth5Range(kappaFast, sStart, sEnd, scratchLocal);
     if (sStart === 1) kappaFast[0] = kappaFast[1];
     if (sEnd === n - 2) kappaFast[n - 1] = kappaFast[n - 2];
@@ -1100,7 +1105,9 @@ export function sampleRacingLineGuidance(
   const iBrakeEndRaw = Math.ceil((sClamped + lBrake) * invDs);
   const iBrakeEnd = iBrakeEndRaw < iStart ? iStart : iBrakeEndRaw > maxIdx ? maxIdx : iBrakeEndRaw;
 
-  // 2. Scan L_link horizon for peak curvature & opposite-sign S-curve linkage
+  // 2. Scan L_link horizon for peak curvature & opposite-sign S-curve linkage,
+  //    plus a short trailing exit window for blendLambda so fast riders unwind smoothly along
+  //    dFast past the apex instead of snapping back to dShort right as the road straightens.
   const curvArr = lut.curvature;
   let peakAbsKappa = 0;
   let firstSign = 0;
@@ -1125,8 +1132,18 @@ export function sampleRacingLineGuidance(
     }
   }
 
+  let peakAbsKappaForBlend = peakAbsKappa;
+  const lExitTrail = clamp(1.5 * v, 10.0, 32.0);
+  const iTrailStartRaw = Math.floor((sClamped - lExitTrail) * invDs);
+  const iTrailStart = iTrailStartRaw < 0 ? 0 : iTrailStartRaw > iStart ? iStart : iTrailStartRaw;
+  for (let i = iTrailStart; i < iStart; i++) {
+    const k = curvArr[i];
+    const ak = k < 0 ? -k : k;
+    if (ak > peakAbsKappaForBlend) peakAbsKappaForBlend = ak;
+  }
+
   // 3. Speed-dependent blend between shortest-path (dShort) and minimum-curvature (dFast)
-  const latDemand = (v * v * peakAbsKappa) / (lut.aLatMax > 1e-3 ? lut.aLatMax : 1e-3);
+  const latDemand = (v * v * peakAbsKappaForBlend) / (lut.aLatMax > 1e-3 ? lut.aLatMax : 1e-3);
   const lambda = smoothstep(0.14, 0.42, latDemand);
   const invLambda = 1.0 - lambda;
 
