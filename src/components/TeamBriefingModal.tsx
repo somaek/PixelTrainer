@@ -101,6 +101,7 @@ import {
 } from '../game/season.ts';
 import { soundManager } from '../game/audio.ts';
 import { BriefingCourseProfile } from './BriefingCourseProfile.tsx';
+import { buildCareerDsRacePlan } from '../career/careerRaceBriefing.ts';
 
 interface TeamBriefingModalProps {
   isOpen: boolean;
@@ -133,6 +134,8 @@ interface TeamBriefingModalProps {
   careerAssignedRole?: StageRaceTeamRole | null;
   careerReadOnlyJobs?: boolean;
   careerLockedSquad?: boolean;
+  careerEventName?: string;
+  careerEventKind?: 'season' | 'classic' | 'monument' | 'nationals' | 'worlds';
 }
 
 interface BriefingSlotRider {
@@ -307,6 +310,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   careerAssignedRole = null,
   careerReadOnlyJobs = false,
   careerLockedSquad = false,
+  careerEventName,
+  careerEventKind,
 }) => {
   const isGroupRide = mode === 'group-ride';
   const isWorldChamp = mode === 'world-championships';
@@ -757,6 +762,70 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     });
   };
 
+  const careerBriefingPlayerId = useMemo(
+    () => getResolvedPlayerRiderIdInSelection(teamSelection),
+    [teamSelection]
+  );
+
+  const careerDsRacePlan = useMemo(() => {
+    if (!careerLockedSquad || !careerAssignedRole || squadSlots.length === 0) return null;
+    const squadMembers = squadSlots.map((slot) => {
+      const fallbackJob: StageJob = isLeaderTeamRole(slot.teamRole)
+        ? 'win-stage'
+        : 'protect-leader';
+      const job = jobsByRiderId[slot.id] || initialJobs?.[slot.id] || fallbackJob;
+      return {
+        id: slot.id,
+        proId: slot.proId,
+        name: slot.name,
+        teamRole: slot.teamRole,
+        teamTarget: slot.teamTarget,
+        job,
+      };
+    });
+    const playerMember = squadMembers.find(
+      (m) =>
+        resolveCanonicalRiderId(m.proId || m.id) === careerBriefingPlayerId ||
+        m.id === careerBriefingPlayerId
+    );
+    const effectivePlayerRole: StageRaceTeamRole =
+      careerEventKind === 'nationals' || squadMembers.length <= 1
+        ? careerAssignedRole
+        : playerMember?.teamRole ?? careerAssignedRole;
+    const effectivePlayerJob: StageJob =
+      playerMember?.job ||
+      (careerAssignedRole === 'domestique' ? 'protect-leader' : 'win-stage');
+
+    return buildCareerDsRacePlan({
+      route,
+      eventName: careerEventName || tourName,
+      eventKind: careerEventKind,
+      isStageRace: mode === 'stage-race',
+      stageNumber,
+      totalStages,
+      playerId: playerMember?.id || careerBriefingPlayerId,
+      playerRole: effectivePlayerRole,
+      playerJob: effectivePlayerJob,
+      squad: squadMembers,
+      protectedSprinterId: effectiveProtectedSprinterId,
+    });
+  }, [
+    careerLockedSquad,
+    careerAssignedRole,
+    careerEventName,
+    careerEventKind,
+    careerBriefingPlayerId,
+    squadSlots,
+    jobsByRiderId,
+    initialJobs,
+    route,
+    tourName,
+    mode,
+    stageNumber,
+    totalStages,
+    effectiveProtectedSprinterId,
+  ]);
+
   if (!isOpen) return null;
 
   const activeTeamPalette = isWorldChamp
@@ -928,10 +997,13 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     ? isChaingangMode
       ? chosenGroupRiders.length >= CHAINGANG_MIN_RIDERS
       : chosenGroupRiders.length >= 1
+    : careerLockedSquad
+    ? squadSlots.length >= 1
     : isWorldChamp
     ? squadSlots.length === maxSquadSize && squadSlots.length >= 1
     : squadSlots.length === maxSquadSize;
-  const twoColumnPickerLayout = mode === 'single-team' || isGroupRide || isWorldChamp;
+  const twoColumnPickerLayout =
+    !careerLockedSquad && (mode === 'single-team' || isGroupRide || isWorldChamp);
 
   const stageDisplayTitle = formatBriefingStageTitle(route, stageNumber, tourName);
   const stageHeaderLabel =
@@ -1137,6 +1209,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   ? tourName
                     ? `${tourName} · ${stageHeaderLabel}`
                     : stageHeaderLabel
+                  : careerLockedSquad && careerEventName
+                  ? careerEventName
                   : isGroupRide
                   ? `GROUP RIDE · ${route.name}`
                   : isWorldChamp
@@ -1987,12 +2061,16 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                   <div className="flex items-center justify-between gap-2 flex-wrap flex-shrink-0">
                     <div className="flex items-center gap-2 min-w-0">
                       <span className="font-pixel text-[11px] text-[#FFD700] uppercase">
-                        {isWorldChamp
+                        {isWorldChamp && !careerLockedSquad
                           ? `RACE JOBS (${squadSlots.length}/${maxSquadSize} RIDERS)`
+                          : careerLockedSquad && mode !== 'stage-race'
+                          ? `RACE JOBS (${squadSlots.length} ${squadSlots.length === 1 ? 'RIDER' : 'RIDERS'})`
                           : `STAGE JOBS (${squadSlots.length} RIDERS)`}
                       </span>
                       <span className="font-mono text-[11px] text-slate-400 hidden sm:inline">
-                        {isWorldChamp
+                        {careerEventKind === 'nationals' && careerLockedSquad
+                          ? 'Solo Entry · Trade Kit'
+                          : isWorldChamp
                           ? `${activeTeamName}`
                           : `${squadSlots.filter((s) => isLeaderTeamRole(s.teamRole)).length}L · ${Math.max(
                               0,
@@ -2003,7 +2081,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     </div>
 
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      {!careerReadOnlyJobs && (
+                      {!careerReadOnlyJobs && !(careerLockedSquad && squadSlots.length <= 1) && (
                         <button
                           type="button"
                           onClick={handleAutoAssignBestTactics}
@@ -2090,21 +2168,45 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                     </div>
                   )}
 
-                  {careerLockedSquad && careerAssignedRole && (
+                  {careerLockedSquad && careerDsRacePlan && (
                     <div
                       data-testid="briefing-career-role-banner"
-                      className={`px-2 py-1 border font-mono text-[11px] flex-shrink-0 ${
-                        careerReadOnlyJobs
-                          ? 'bg-[#A855F7]/15 border-[#D8B4FE]/70 text-purple-200'
-                          : 'bg-[#FFD700]/15 border-[#FFD700]/70 text-amber-200'
-                      }`}
+                      className="px-3 py-2.5 bg-[#0D1422] border border-[#2C3B59] flex flex-col gap-1.5 flex-shrink-0"
                     >
-                      <strong className={careerReadOnlyJobs ? 'text-[#E9D5FF]' : 'text-[#FFD700]'}>
-                        CAREER MODE · {careerAssignedRole.toUpperCase()}:
-                      </strong>{' '}
-                      {careerReadOnlyJobs
-                        ? 'AI DS has assigned read-only stage jobs. Follow live DS radio orders during the race.'
-                        : 'Squad locked to your Career roster. Review or adjust teammate stage jobs below.'}
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 font-mono text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`font-bold uppercase tracking-wide ${
+                              careerDsRacePlan.isSoloEntry
+                                ? 'text-[#00E5FF]'
+                                : careerDsRacePlan.isReadOnlyOrders
+                                ? 'text-[#D8B4FE]'
+                                : 'text-[#FFD700]'
+                            }`}
+                          >
+                            Team Director Plan
+                          </span>
+                          <span className="text-slate-500">·</span>
+                          <span className="text-slate-200 font-semibold">
+                            {careerDsRacePlan.roleLabel}
+                          </span>
+                          <span className="text-slate-500">·</span>
+                          <span className="text-slate-300">
+                            {careerDsRacePlan.jobShortLabel}
+                          </span>
+                        </div>
+                        <span className="text-slate-400 tabular-nums whitespace-nowrap">
+                          {careerDsRacePlan.archetypeLabel} ·{' '}
+                          {Math.round(careerDsRacePlan.distanceKm * 10) / 10} km · +
+                          {Math.round(careerDsRacePlan.ascentMeters)} m
+                        </span>
+                      </div>
+                      <p className="text-[13px] leading-relaxed text-slate-200">
+                        {careerDsRacePlan.paragraph}
+                      </p>
+                      <div className="font-mono text-[11px] text-slate-400">
+                        {careerDsRacePlan.ordersNote}
+                      </div>
                     </div>
                   )}
 
@@ -2483,7 +2585,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                 className="pixel-btn text-[13px] sm:text-[15px] py-2 px-6 bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] disabled:opacity-45 text-[#121824] font-bold cursor-pointer shadow-lg whitespace-nowrap"
               >
                 {launchLabel ||
-                  (mode === 'stage-race'
+                  (mode === 'stage-race' || careerLockedSquad
                     ? 'NEXT: START LINE →'
                     : isGroupRide
                     ? 'START GROUP RIDE →'

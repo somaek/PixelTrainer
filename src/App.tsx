@@ -685,6 +685,28 @@ type BriefingContext =
       saveData: StageRaceSaveData;
       route: CourseRoute;
       source: 'new-tour' | 'next-stage' | 'resume-between' | 'restart-stage';
+    }
+  | {
+      mode: 'career-single-day';
+      slotIndex: CareerSlotIndex;
+      scheduleItem: CareerScheduleItem;
+      playerRiderId: string;
+      route: CourseRoute;
+      pelotonSize: number;
+      makeup: 'team' | 'national-championships' | 'world-championships';
+      difficulty: DifficultyLevel;
+      division: TourDivision;
+      teamSelection: StageRaceTeamSelection;
+      initialJobs: Record<string, StageJob>;
+      competitionMultiplier: 1 | 1.5 | 2 | 4;
+      preRaceRatingRank: number;
+      fieldSize: number;
+      expectedRank: number;
+      protectedLeaderId?: string;
+      referenceCpWatts: number;
+      referenceMaxSprintWatts: number;
+      reconBuffActive: boolean;
+      eventKind: 'season' | 'nationals' | 'worlds';
     };
 
 const TOUR_DIVISION_STORAGE_KEY = 'velopixel_tour_division_v1';
@@ -6489,9 +6511,6 @@ export default function App() {
             lockedPlayerRole: item.assignedRole,
           })
         : null;
-      const stageJob: StageJob =
-        racePlan?.jobs[career.playerRiderId] ??
-        (item.assignedRole === 'domestique' ? 'protect-leader' : 'win-stage');
       const dayProtectedLeaderId =
         racePlan && racePlan.stageLeaderId && racePlan.stageLeaderId !== career.playerRiderId
           ? racePlan.stageLeaderId
@@ -6504,11 +6523,26 @@ export default function App() {
       const clampedPreRaceRank = Math.min(fieldSize, preRaceRatingRank);
 
       // Defer session refs and DS execution tracker until executePendingRideLaunch so backing out
-      // of Start-Line Bluetooth Pairing leaves zero stale Career race state.
+      // of the Pre-Race Briefing or Start-Line Pairing leaves zero stale Career race state.
       setIsCareerHubOpen(false);
       if (item.kind === 'nationals') {
-        requestRideLaunchRef.current?.({
-          kind: 'career-single-day-race',
+        const natSel: StageRaceTeamSelection = {
+          division: tourDiv,
+          teamName: career.currentTeam,
+          playerRiderId: career.playerRiderId,
+          riderIds: [career.playerRiderId],
+          ridersPerTeam: 1,
+          leaderCount: 1,
+          teamCount: 1,
+          leaderTarget: 'gc',
+          secondaryLeaderTarget: 'sprint',
+          opponentMode: 'rival-match',
+        };
+        const natJobs: Record<string, StageJob> = {
+          [career.playerRiderId]: 'win-stage',
+        };
+        setBriefingContext({
+          mode: 'career-single-day',
           slotIndex: slotIdx,
           scheduleItem: item,
           playerRiderId: career.playerRiderId,
@@ -6517,25 +6551,65 @@ export default function App() {
           makeup: 'national-championships',
           difficulty,
           division: tourDiv,
+          teamSelection: natSel,
+          initialJobs: natJobs,
           competitionMultiplier,
           preRaceRatingRank: clampedPreRaceRank,
           fieldSize,
           expectedRank,
-          stageJob,
-          protectedLeaderId: dayProtectedLeaderId,
+          protectedLeaderId: undefined,
           referenceCpWatts: effectiveCareer.playerStats.criticalPower,
           referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
           reconBuffActive: Boolean(item.reconBuffActive),
-          returnTo: 'career-hub',
+          eventKind: 'nationals',
         });
       } else if (item.kind === 'worlds') {
-        const wSel = buildDefaultWorldChampionshipsTeamSelection(
+        const baseWSel = buildDefaultWorldChampionshipsTeamSelection(
           career.playerRiderId,
           tourDiv,
           60
         );
-        requestRideLaunchRef.current?.({
-          kind: 'career-single-day-race',
+        const worldSquad = baseWSel.riderIds
+          .map((id) => liveRoster.find((r) => r.id === id))
+          .filter((r): r is NonNullable<typeof r> => Boolean(r));
+        const worldPlan = resolveTeamStagePlan({
+          squad: worldSquad,
+          route: routeToUse,
+          division: tourDiv,
+          isStageRace: false,
+          lockedPlayerId: career.playerRiderId,
+          lockedPlayerRole: item.assignedRole,
+        });
+        const orderedWorldIds =
+          worldPlan.orderedRiderIds.length > 0
+            ? worldPlan.orderedRiderIds
+            : baseWSel.riderIds;
+        const wSel: StageRaceTeamSelection = {
+          ...baseWSel,
+          playerRiderId: career.playerRiderId,
+          riderIds: orderedWorldIds,
+          leaderCount: worldPlan.leaderCount,
+          leaderTarget: worldPlan.leaderTarget,
+          secondaryLeaderTarget: worldPlan.secondaryLeaderTarget,
+          thirdLeaderTarget: worldPlan.thirdLeaderTarget,
+          protectedSprinterId: worldPlan.protectedSprinterId,
+        };
+        const worldJobs: Record<string, StageJob> = {};
+        for (const rId of orderedWorldIds) {
+          worldJobs[rId] =
+            worldPlan.jobs[rId] ??
+            (rId === career.playerRiderId && item.assignedRole !== 'domestique'
+              ? 'win-stage'
+              : 'protect-leader');
+        }
+        const worldProtectedLeaderId =
+          worldPlan.stageLeaderId && worldPlan.stageLeaderId !== career.playerRiderId
+            ? worldPlan.stageLeaderId
+            : worldPlan.secondaryLeaderId && worldPlan.secondaryLeaderId !== career.playerRiderId
+              ? worldPlan.secondaryLeaderId
+              : orderedWorldIds.find((id) => id !== career.playerRiderId);
+        setBriefingContext({
+          mode: 'career-single-day',
           slotIndex: slotIdx,
           scheduleItem: item,
           playerRiderId: career.playerRiderId,
@@ -6544,17 +6618,17 @@ export default function App() {
           makeup: 'world-championships',
           difficulty,
           division: tourDiv,
-          customTeamSelection: wSel,
+          teamSelection: wSel,
+          initialJobs: worldJobs,
           competitionMultiplier,
           preRaceRatingRank: clampedPreRaceRank,
           fieldSize,
           expectedRank,
-          stageJob,
-          protectedLeaderId: dayProtectedLeaderId,
+          protectedLeaderId: worldProtectedLeaderId,
           referenceCpWatts: effectiveCareer.playerStats.criticalPower,
           referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
           reconBuffActive: Boolean(item.reconBuffActive),
-          returnTo: 'career-hub',
+          eventKind: 'worlds',
         });
       } else {
         const orderedSquadIds =
@@ -6585,8 +6659,8 @@ export default function App() {
         } else {
           jobs[career.playerRiderId] = 'win-stage';
         }
-        requestRideLaunchRef.current?.({
-          kind: 'career-single-day-race',
+        setBriefingContext({
+          mode: 'career-single-day',
           slotIndex: slotIdx,
           scheduleItem: item,
           playerRiderId: career.playerRiderId,
@@ -6595,18 +6669,17 @@ export default function App() {
           makeup: 'team',
           difficulty,
           division: tourDiv,
-          customTeamSelection: tSel,
-          stageJobs: jobs,
+          teamSelection: tSel,
+          initialJobs: jobs,
           competitionMultiplier,
           preRaceRatingRank: clampedPreRaceRank,
           fieldSize,
           expectedRank,
-          stageJob,
           protectedLeaderId: dayProtectedLeaderId,
           referenceCpWatts: effectiveCareer.playerStats.criticalPower,
           referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
           reconBuffActive: Boolean(item.reconBuffActive),
-          returnTo: 'career-hub',
+          eventKind: 'season',
         });
       }
     },
@@ -13997,26 +14070,51 @@ export default function App() {
 
       {/* Stage Race Step 3 (Team Tactics) / Single Team Race Step 3 / Training Ride Step 2 */}
       {briefingContext && (() => {
+        const isCareerSingleDayBriefing = briefingContext.mode === 'career-single-day';
         const isCareerStageBriefing =
           briefingContext.mode === 'stage-race' &&
           activeCareerSessionRef.current?.kind === 'race' &&
           activeCareerSessionRef.current.isStageRace;
-        const careerBriefingRole =
-          isCareerStageBriefing && activeCareerSessionRef.current?.kind === 'race'
-            ? activeCareerSessionRef.current.scheduleItem.assignedRole
-            : null;
+        const isCareerBriefing = isCareerStageBriefing || isCareerSingleDayBriefing;
+        const careerBriefingRole = isCareerSingleDayBriefing
+          ? briefingContext.scheduleItem.assignedRole
+          : isCareerStageBriefing && activeCareerSessionRef.current?.kind === 'race'
+          ? activeCareerSessionRef.current.scheduleItem.assignedRole
+          : null;
+        const careerEventName = isCareerSingleDayBriefing
+          ? briefingContext.scheduleItem.eventName
+          : isCareerStageBriefing && activeCareerSessionRef.current?.kind === 'race'
+          ? activeCareerSessionRef.current.scheduleItem.eventName
+          : undefined;
+        const careerEventKind = isCareerSingleDayBriefing
+          ? briefingContext.eventKind
+          : isCareerStageBriefing && activeCareerSessionRef.current?.kind === 'race'
+          ? activeCareerSessionRef.current.scheduleItem.kind
+          : undefined;
+        const modalMode: 'stage-race' | 'single-team' | 'group-ride' | 'world-championships' =
+          briefingContext.mode === 'career-single-day'
+            ? briefingContext.makeup === 'world-championships'
+              ? 'world-championships'
+              : 'single-team'
+            : briefingContext.mode;
         return (
         <TeamBriefingModal
           isOpen={true}
-          mode={briefingContext.mode}
+          mode={modalMode}
           careerAssignedRole={careerBriefingRole}
-          careerLockedSquad={isCareerStageBriefing}
+          careerLockedSquad={isCareerBriefing}
           careerReadOnlyJobs={Boolean(
-            isCareerStageBriefing && careerBriefingRole === 'domestique'
+            isCareerBriefing &&
+              careerBriefingRole === 'domestique' &&
+              careerEventKind !== 'nationals'
           )}
+          careerEventName={careerEventName}
+          careerEventKind={careerEventKind}
           tourDivision={
             briefingContext.mode === 'stage-race'
               ? inferTourDivision(briefingContext.saveData)
+              : briefingContext.mode === 'career-single-day'
+              ? briefingContext.division
               : tourDivision
           }
           route={briefingContext.route}
@@ -14052,7 +14150,9 @@ export default function App() {
               : null
           }
           teamSelection={
-            briefingContext.mode === 'stage-race' && briefingContext.saveData.teamSelection
+            briefingContext.mode === 'career-single-day'
+              ? briefingContext.teamSelection
+              : briefingContext.mode === 'stage-race' && briefingContext.saveData.teamSelection
               ? briefingContext.saveData.teamSelection
               : briefingContext.mode === 'world-championships'
               ? worldChampTeamSelection
@@ -14060,6 +14160,9 @@ export default function App() {
           }
           worldChampPelotonSize={
             briefingContext.mode === 'world-championships'
+              ? briefingContext.pelotonSize
+              : briefingContext.mode === 'career-single-day' &&
+                briefingContext.makeup === 'world-championships'
               ? briefingContext.pelotonSize
               : undefined
           }
@@ -14077,6 +14180,15 @@ export default function App() {
               : undefined
           }
           onChangeTeamSelection={(nextSel) => {
+            if (briefingContext.mode === 'career-single-day') {
+              const withDiv = { ...nextSel, division: briefingContext.division };
+              setBriefingContext((prev) =>
+                prev && prev.mode === 'career-single-day'
+                  ? { ...prev, teamSelection: withDiv }
+                  : prev
+              );
+              return;
+            }
             const activeDiv =
               briefingContext.mode === 'stage-race'
                 ? inferTourDivision(briefingContext.saveData)
@@ -14112,14 +14224,22 @@ export default function App() {
             } catch {}
           }}
           initialJobs={
-            briefingContext.mode === 'stage-race'
+            briefingContext.mode === 'career-single-day'
+              ? briefingContext.initialJobs
+              : briefingContext.mode === 'stage-race'
               ? briefingContext.saveData.pendingStageJobs
               : briefingContext.mode === 'world-championships'
               ? worldChampJobsRef.current
               : singleTeamJobsRef.current
           }
           stepBadgeLabel={
-            briefingContext.mode === 'stage-race' && briefingContext.source === 'new-tour'
+            briefingContext.mode === 'career-single-day'
+              ? briefingContext.eventKind === 'worlds'
+                ? '★ CAREER MODE · WORLD CHAMPIONSHIPS · PRE-RACE BRIEFING ★'
+                : briefingContext.eventKind === 'nationals'
+                ? '★ CAREER MODE · NATIONAL CHAMPIONSHIPS · PRE-RACE BRIEFING ★'
+                : '★ CAREER MODE · PRE-RACE BRIEFING ★'
+              : briefingContext.mode === 'stage-race' && briefingContext.source === 'new-tour'
               ? `★ STAGE RACE · STEP 3 OF 3: TEAM TACTICS · STAGE ${
                   Math.min(
                     briefingContext.saveData.currentStageIndex + 1,
@@ -14135,7 +14255,7 @@ export default function App() {
               : undefined
           }
           backLabel={
-            isCareerStageBriefing
+            isCareerBriefing
               ? '← BACK TO CAREER HUB'
               : briefingContext.mode === 'stage-race'
               ? briefingContext.saveData.seasonSlotIndex !== undefined
@@ -14158,6 +14278,10 @@ export default function App() {
             const ctx = briefingContext;
             setBriefingContext(null);
             setIsTrainingCourseOverrideOpen(false);
+            if (isCareerSingleDayBriefing) {
+              setIsCareerHubOpen(true);
+              return;
+            }
             if (isCareerStageBriefing && ctx.mode === 'stage-race') {
               const slotIdx = activeCareerSlotIndexRef.current;
               if (slotIdx !== null && ctx.saveData.completedStages.length === 0) {
@@ -14199,7 +14323,7 @@ export default function App() {
                 setWizardFlow('training-ride');
                 setWizardStep('route');
               }
-            } else {
+            } else if (ctx.mode === 'stage-race') {
               if (ctx.source === 'new-tour') {
                 setWizardFlow('stage-race');
                 setWizardStep('stage-race-team');
@@ -14208,7 +14332,45 @@ export default function App() {
           }}
           onLaunch={(finalSelection, assignedJobs) => {
             const ctx = briefingContext;
-            if (ctx.mode === 'single-team') {
+            if (ctx.mode === 'career-single-day') {
+              const finalPlayerJob: StageJob =
+                assignedJobs[ctx.playerRiderId] ??
+                (ctx.scheduleItem.assignedRole === 'domestique'
+                  ? 'protect-leader'
+                  : 'win-stage');
+              const resolvedProtectedLeaderId =
+                finalSelection.riderIds[0] && finalSelection.riderIds[0] !== ctx.playerRiderId
+                  ? finalSelection.riderIds[0]
+                  : ctx.protectedLeaderId;
+              requestRideLaunch(
+                {
+                  kind: 'career-single-day-race',
+                  slotIndex: ctx.slotIndex,
+                  scheduleItem: ctx.scheduleItem,
+                  playerRiderId: ctx.playerRiderId,
+                  route: ctx.route,
+                  pelotonSize: ctx.pelotonSize,
+                  makeup: ctx.makeup,
+                  difficulty: ctx.difficulty,
+                  division: ctx.division,
+                  customTeamSelection:
+                    ctx.makeup === 'national-championships' ? undefined : finalSelection,
+                  stageJobs:
+                    ctx.makeup === 'national-championships' ? undefined : assignedJobs,
+                  competitionMultiplier: ctx.competitionMultiplier,
+                  preRaceRatingRank: ctx.preRaceRatingRank,
+                  fieldSize: ctx.fieldSize,
+                  expectedRank: ctx.expectedRank,
+                  stageJob: finalPlayerJob,
+                  protectedLeaderId: resolvedProtectedLeaderId,
+                  referenceCpWatts: ctx.referenceCpWatts,
+                  referenceMaxSprintWatts: ctx.referenceMaxSprintWatts,
+                  reconBuffActive: ctx.reconBuffActive,
+                  returnTo: 'briefing',
+                },
+                { ...ctx, teamSelection: finalSelection, initialJobs: assignedJobs }
+              );
+            } else if (ctx.mode === 'single-team') {
               const withDiv = { ...finalSelection, division: tourDivision };
               singleTeamSelectionRef.current = withDiv;
               singleTeamJobsRef.current = assignedJobs;

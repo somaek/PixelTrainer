@@ -142,7 +142,7 @@ export type PendingRideLaunch =
       referenceCpWatts: number;
       referenceMaxSprintWatts: number;
       reconBuffActive: boolean;
-      returnTo: 'career-hub';
+      returnTo: 'briefing' | 'career-hub';
     };
 
 export interface PendingLaunchSummary {
