@@ -1251,8 +1251,8 @@ export class PackPositioning3D {
         // sharp tight vertices keep moderate L_steer blend so exit unwind starts in phase.
         const tightVertexAtten = 1 - 0.55 * smoothstep01((Math.abs(roadCurvNow) - 0.045) / 0.04);
         const steerBlendW = guidance.isSCurveLinked
-          ? 0.52 * tightVertexAtten
-          : 0.22 * tightVertexAtten;
+          ? 0.62 * tightVertexAtten
+          : 0.50 * tightVertexAtten;
         idealOffPhased =
           stationBlendedOff * (1 - steerBlendW) + guidance.targetOffset * steerBlendW;
       } else {
@@ -1271,7 +1271,7 @@ export class PackPositioning3D {
         Math.abs(roadCurvApproach) * 0.72
       );
       const geomBendFactor = smoothstep01((peakBendCurv - 0.0065) / 0.0175);
-      const gentleGeomFactor = smoothstep01((peakBendCurv - 0.0040) / 0.0045);
+      const gentleGeomFactor = smoothstep01((peakBendCurv - 0.0028) / 0.0052);
       // Smooth S-curve activation across wide anticipation window (zero abrupt 0->1 snap at sharp angles)
       const baseCornerSeverity = geomBendFactor * speedFactor;
       const targetCornerSeverity =
@@ -1282,7 +1282,7 @@ export class PackPositioning3D {
       if (!st.hasRenderedOnce) {
         st.cornerSeverity = targetCornerSeverity;
       } else {
-        const sevRate = targetCornerSeverity > st.cornerSeverity ? 4.2 : 2.4;
+        const sevRate = targetCornerSeverity > st.cornerSeverity ? 2.6 : 2.1;
         const sevAlpha = 1 - Math.exp(-sevRate * dt);
         st.cornerSeverity += (targetCornerSeverity - st.cornerSeverity) * sevAlpha;
       }
@@ -2558,11 +2558,24 @@ export class PackPositioning3D {
         : this.groupEnvRatio[g] > 0
         ? this.groupEnvRatio[g]
         : getPhasePackEnvelopeRatio(st.racePhaseTension, false);
-      // In bends, smoothly expand usable pack corridor toward the full road width so side-by-side
-      // riders carve parallel concentric arcs instead of pinching into a single-file apex funnel.
+      const groupSize = this.groupEndRank[g] - this.groupStartRank[g];
+      const fastSmallGroupCornerBlend =
+        groupSize <= 14 &&
+        st.speedMps >= 10.5 &&
+        st.cornerSeverity > 0.05 &&
+        !st.isAttacking &&
+        !st.isSprinting &&
+        !st.isNeutralized &&
+        st.twoWayBlend <= 0.5
+          ? clamp(st.cornerSeverity, 0, 1) * smoothstep01((st.speedMps - 10.5) / 5.5)
+          : 0;
+      // In bends, large pelotons smoothly expand usable corridor toward the full road width so
+      // side-by-side riders carve parallel concentric arcs. Smaller fast groups tighten around the
+      // shared outside->apex->outside racing ribbon for silky single-file / staggered-pair flow.
+      const cornerBandTargetRatio = 0.94 + (Math.max(baseRiderDynEnvRatio, 0.55) - 0.94) * fastSmallGroupCornerBlend;
       const cornerFullWidthRatio =
         !st.isNeutralized && st.twoWayBlend <= 0.5 && st.cornerSeverity > 0.02
-          ? baseRiderDynEnvRatio + (0.94 - baseRiderDynEnvRatio) * st.cornerSeverity
+          ? baseRiderDynEnvRatio + (cornerBandTargetRatio - baseRiderDynEnvRatio) * st.cornerSeverity
           : baseRiderDynEnvRatio;
       const bandHalfW = st.isBotErgRacePack
         ? clamp(st.envelopeHalfWidthM, 0.25, roadSpanHalf)
@@ -2620,8 +2633,11 @@ export class PackPositioning3D {
             )
           : st.corridorCenterM;
 
+      const ribbonScatterScale = 1 - 0.55 * fastSmallGroupCornerBlend;
       let desiredLane = clamp(
-        bandCenter + st.slotFrac * bandHalfW * 0.55 + st.personalBiasM * 0.3 + weave,
+        bandCenter +
+          (st.slotFrac * bandHalfW * 0.55 + st.personalBiasM * 0.3) * ribbonScatterScale +
+          weave * ribbonScatterScale,
         envMin,
         envMax
       );
@@ -6638,7 +6654,10 @@ export class PackPositioning3D {
           : isPlayerAutoWindSeek
           ? Math.min(wdCfg.playerAutoSeekAccelMps2, MAX_LAT_ACCEL_MPS2)
           : Math.min(calmBaseAccel + envReturnBoost * 0.75, MAX_LAT_ACCEL_MPS2);
-      const cornerAccelFloor = (1 - cornerCalmFactor) * MAX_LAT_ACCEL_MPS2;
+      const cornerAccelIntensity = clamp((1 - cornerCalmFactor) * Math.max(0.35, st.cornerSeverity), 0, 1);
+      const cornerAccelFloor =
+        NORMAL_MAX_LAT_ACCEL_MPS2 * (1 - cornerCalmFactor) +
+        (MAX_LAT_ACCEL_MPS2 - NORMAL_MAX_LAT_ACCEL_MPS2) * cornerAccelIntensity;
       const maxAccel = Math.min(
         MAX_LAT_ACCEL_MPS2,
         Math.max(rawMaxAccel, cornerAccelFloor)

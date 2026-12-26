@@ -1127,7 +1127,7 @@ export function sampleRacingLineGuidance(
 
   // 3. Speed-dependent blend between shortest-path (dShort) and minimum-curvature (dFast)
   const latDemand = (v * v * peakAbsKappa) / (lut.aLatMax > 1e-3 ? lut.aLatMax : 1e-3);
-  const lambda = smoothstep(0.20, 0.80, latDemand);
+  const lambda = smoothstep(0.14, 0.42, latDemand);
   const invLambda = 1.0 - lambda;
 
   // 4. Lateral target at s + L_steer

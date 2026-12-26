@@ -885,4 +885,79 @@ test('Dense 72-rider bunch in a rising bend enforces step-capped separation with
   );
 });
 
+test('Fast 8-rider descending group carves a smooth shared outside-to-apex ribbon through a sweeping bend', () => {
+  // Sweeping left bend (turnSign = -1, radius = 85m, mild -5% descent)
+  const course = makeHairpinCourse(85, -1, -0.05);
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const pack = new PackPositioning3D();
+  const dt = 1 / 30;
+  const speed = 15.5; // ~56 km/h fast descent
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 8; i++) {
+    riders.push(
+      makeTestRider({
+        id: `break-${i}`,
+        distance: 95 - i * 2.5,
+        speed,
+        power: 260,
+        targetPower: 260,
+        targetRole: i === 0 ? 'pull' : 'draft',
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        currentGradient: -0.05,
+        lane3dM: (i % 2 === 0 ? -0.45 : 0.45) + (i - 3.5) * 0.08,
+      })
+    );
+  }
+
+  let sawOutsideSetup = false;
+  let sawInsideApex = false;
+  let maxSpreadAtApex = 0;
+  let maxSingleStep = 0;
+  const prevLanes = new Float64Array(8);
+  let initialized = false;
+
+  for (let f = 0; f < 340; f++) {
+    for (let i = 0; i < riders.length; i++) {
+      riders[i].distance += speed * dt;
+    }
+    pack.update(riders, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0, course);
+
+    let minL = Infinity;
+    let maxL = -Infinity;
+    for (let i = 0; i < riders.length; i++) {
+      const pl = pack.getPlacement(riders[i].id)!;
+      if (pl.laneM < minL) minL = pl.laneM;
+      if (pl.laneM > maxL) maxL = pl.laneM;
+      if (initialized) {
+        const step = Math.abs(pl.laneM - prevLanes[i]);
+        if (step > maxSingleStep) maxSingleStep = step;
+      }
+      prevLanes[i] = pl.laneM;
+    }
+    initialized = true;
+
+    const leadState = pack.getRiderSpatialState(riders[0].id)!;
+    const leadLane = leadState.laneM;
+    const leadCurv = spline.sampleRoadCurvature(riders[0].distance);
+    if (riders[0].distance < 160 && leadState.apexLineM > 0.25 && leadLane > 0.15) {
+      sawOutsideSetup = true;
+    }
+    if (Math.abs(leadCurv) > 0.008 && leadLane < -0.50) {
+      sawInsideApex = true;
+      const spread = maxL - minL;
+      if (spread > maxSpreadAtApex) maxSpreadAtApex = spread;
+    }
+  }
+
+  assert.equal(sawOutsideSetup, true, 'lead rider should swing outside (+laneM/+apexLineM) early before sweeping left bend');
+  assert.equal(sawInsideApex, true, 'lead rider should carve cleanly to the inside left apex (-laneM)');
+  assert.ok(
+    maxSpreadAtApex < 2.1,
+    `fast 8-rider group should maintain cohesive shared ribbon at apex (spread=${maxSpreadAtApex.toFixed(2)}m)`
+  );
+  assert.ok(
+    maxSingleStep < 0.09,
+    `cornering trajectory must stay smooth with no snappy jumps (maxStep=${maxSingleStep.toFixed(4)}m)`
+  );
+});
 
