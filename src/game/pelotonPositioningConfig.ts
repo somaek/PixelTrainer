@@ -13,10 +13,16 @@ export const PELOTON_POSITIONING_CONFIG = {
   blocked: {
     /** Sustained surplus above blocker-match wattage required for manual Surge-to-Slip (W) */
     surgeSlipMinSurplusManualW: 28,
-    /** Smart-trainer surplus gate (~20W) — responsive move-ups while still ignoring minor cadence jitter (W) */
+    /** Smart-trainer surplus gate (~20W) when auto brake feathering is OFF (W) */
     surgeSlipMinSurplusTrainerW: 20,
+    /** Smart-trainer surplus gate (~50W) when Auto Brake Feathering / Wheel-Hold is ON (W) */
+    surgeSlipMinSurplusTrainerFeatherW: 50,
     /** Continuous sustain duration before Surge-to-Slip steps laterally into clean air (s) */
     surgeSlipSustainSec: 0.25,
+    /** Smoother sustain duration for smart-trainer riders when Auto Brake Feathering is ON (s) */
+    surgeSlipSustainTrainerFeatherSec: 0.45,
+    /** Wheel-lock sustained acceleration breakout delta for smart-trainer riders when Auto Brake Feathering is ON (m/s^2) */
+    wheelLockBreakoutAccelTrainerFeatherMps2: 0.12,
     /** Higher sustained surplus required for AI cruising/drafting riders behind a wheel (W) */
     surgeSlipCruisingBreakoutSurplusW: 55,
     /** Rapid re-arm cooldown for active surging human players so multi-wheel move-ups never stall (s) */

@@ -13,6 +13,7 @@ import {
 export const SMALL_SCREEN_HUD_STORAGE_KEY = 'cp_small_screen_hud_v1';
 export const SOUND_MUTED_STORAGE_KEY = 'cp_sound_muted_v1';
 export const SHOW_FPS_STORAGE_KEY = 'velopixel_show_fps_v1';
+export const AUTO_BRAKE_FEATHERING_STORAGE_KEY = 'cp_auto_brake_feathering_v1';
 
 export const SMALL_SCREEN_PROFILE_HEIGHT_PX = 84;
 
@@ -56,6 +57,21 @@ export function loadShowFpsPref(): boolean {
 export function saveShowFpsPref(show: boolean): void {
   try {
     localStorage.setItem(SHOW_FPS_STORAGE_KEY, show ? '1' : '0');
+  } catch {}
+}
+
+export function loadAutoBrakeFeatheringPref(): boolean {
+  try {
+    const saved = localStorage.getItem(AUTO_BRAKE_FEATHERING_STORAGE_KEY);
+    return saved === null ? true : saved === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function saveAutoBrakeFeatheringPref(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_BRAKE_FEATHERING_STORAGE_KEY, enabled ? '1' : '0');
   } catch {}
 }
 
@@ -142,4 +158,31 @@ export function computePlayerHudPowerMetrics(params: {
     displayWkg: (safePro / proWeight).toFixed(1),
     boxedCapWatts: Math.round(Math.max(0, params.boxedGovernedProWatts)),
   };
+}
+
+/**
+ * Returns true whenever the player's bike is actively being braked (manual feathered brake,
+ * automatic corner braking, or in-draft auto brake feathering) so the center top HUD can
+ * pulse gently red and show the "BRAKING" indicator.
+ */
+export function isPlayerActivelyBraking(params: {
+  isBraking?: boolean;
+  brakeIntensity?: number;
+  isManualBraking?: boolean;
+  packFeatherBrakeDecelMps2?: number;
+  isTrainerControlled?: boolean;
+  autoBrakeFeathering?: boolean;
+  hasFinished?: boolean;
+  isStartCountdownHolding?: boolean;
+}): boolean {
+  if (params.hasFinished || params.isStartCountdownHolding) return false;
+  if (params.isManualBraking) return true;
+  if (params.isBraking && (params.brakeIntensity === undefined || params.brakeIntensity > 0.05)) {
+    return true;
+  }
+  const featherAllowed = !params.isTrainerControlled || Boolean(params.autoBrakeFeathering);
+  if (featherAllowed && (params.packFeatherBrakeDecelMps2 ?? 0) >= 0.05) {
+    return true;
+  }
+  return false;
 }

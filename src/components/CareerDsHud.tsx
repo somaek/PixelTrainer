@@ -173,13 +173,23 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({
     );
   }
 
+  const compactLarge = isCompact && smallScreenMode;
+
   return (
     <div
       data-testid="career-ds-hud"
       className="pointer-events-auto flex flex-col gap-1 font-mono w-full max-w-[304px]"
     >
-      <div className="bg-slate-950/84 backdrop-blur-sm border border-white/15 rounded-lg px-2.5 py-1.5 shadow-lg">
-        <div className="flex items-center justify-between gap-1.5 text-[10px]">
+      <div
+        className={`bg-slate-950/84 backdrop-blur-sm border border-white/15 rounded-lg shadow-lg ${
+          compactLarge ? 'px-3 py-2' : 'px-2.5 py-1.5'
+        }`}
+      >
+        <div
+          className={`flex items-center justify-between gap-1.5 ${
+            compactLarge ? 'text-[12.5px]' : 'text-[10px]'
+          }`}
+        >
           <button
             type="button"
             data-testid="career-ds-hud-toggle"
@@ -190,11 +200,13 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({
             className="flex items-center gap-1 min-w-0 font-bold uppercase tracking-wider text-[#FFD700] hover:text-[#FFE44D] cursor-pointer text-left"
           >
             {isCompact ? (
-              <ChevronRight className="w-3 h-3 shrink-0 text-slate-400" />
+              <ChevronRight
+                className={`${compactLarge ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0 text-slate-400`}
+              />
             ) : (
               <ChevronDown className="w-3 h-3 shrink-0 text-slate-400" />
             )}
-            <Shield className="w-3 h-3 shrink-0" />
+            <Shield className={`${compactLarge ? 'w-3.5 h-3.5' : 'w-3 h-3'} shrink-0`} />
             <span className="truncate">
               {isCompact
                 ? formatStageJobShort(snapshot.stageJob)
@@ -205,7 +217,9 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({
             {isCompact && snapshot.freeRoleUnlocked && (
               <span
                 data-testid="career-ds-free-role-badge"
-                className="px-1 py-0.5 bg-[#FFD700]/20 border border-[#FFD700]/80 rounded text-[9px] font-bold text-[#FFD700]"
+                className={`px-1 py-0.5 bg-[#FFD700]/20 border border-[#FFD700]/80 rounded font-bold text-[#FFD700] ${
+                  compactLarge ? 'text-[10.5px]' : 'text-[9px]'
+                }`}
               >
                 FREE
               </span>
@@ -222,7 +236,9 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({
             {isCompact && (
               <span
                 data-testid="career-ds-rate"
-                className={`text-[9.5px] font-bold tabular-nums shrink-0 ${rateDisplay.colorClass}`}
+                className={`${
+                  compactLarge ? 'text-[11.5px]' : 'text-[9.5px]'
+                } font-bold tabular-nums shrink-0 ${rateDisplay.colorClass}`}
               >
                 {rateDisplay.label}
               </span>

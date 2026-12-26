@@ -268,15 +268,23 @@ export const HudGroupGapsPanel: React.FC<HudGroupGapsPanelProps> = ({
         aria-expanded={false}
         title="Expand Groups & Gaps panel"
         onClick={() => setIsCollapsed(false)}
-        className="pointer-events-auto w-full shrink-0 bg-slate-950/88 hover:bg-slate-900/92 border border-white/15 hover:border-[#FFD700]/75 rounded-lg px-2.5 py-1 font-mono shadow-lg select-none cursor-pointer flex items-center justify-between gap-2 text-left transition-colors"
+        className={`pointer-events-auto w-full shrink-0 bg-slate-950/88 hover:bg-slate-900/92 border border-white/15 hover:border-[#FFD700]/75 rounded-lg font-mono shadow-lg select-none cursor-pointer flex items-center justify-between gap-2 text-left transition-colors ${
+          smallScreenMode ? 'px-2.5 py-1.5' : 'px-2.5 py-1'
+        }`}
       >
-        <span className="flex items-center gap-1 min-w-0 text-[11px]">
+        <span
+          className={`flex items-center gap-1 min-w-0 ${
+            smallScreenMode ? 'text-[13px]' : 'text-[11px]'
+          }`}
+        >
           <span className="text-slate-400 shrink-0" aria-hidden="true">▸</span>
           <span className="font-bold text-[#FFD700] truncate">{compactSummaryLabel}</span>
         </span>
         <span
           data-testid="hud-race-elapsed-time"
-          className="text-[11px] text-white font-bold tabular-nums shrink-0"
+          className={`${
+            smallScreenMode ? 'text-[13px]' : 'text-[11px]'
+          } text-white font-bold tabular-nums shrink-0`}
         >
           {formatRaceElapsedTime(elapsedSeconds)}
         </span>

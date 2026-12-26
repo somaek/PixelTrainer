@@ -8,7 +8,7 @@ import { RiderState } from './types.ts';
 export const START_COUNTDOWN_DURATION_SEC = 5.0;
 export const START_COUNTDOWN_GO_FLASH_SEC = 1.05;
 
-export type StartCountdownPhase = 'idle' | 'counting' | 'go-flash';
+export type StartCountdownPhase = 'idle' | 'ready' | 'counting' | 'go-flash';
 export type StartCountdownMode = 'race' | 'ride';
 
 export interface StartCountdownState {
@@ -19,6 +19,7 @@ export interface StartCountdownState {
   lastAnnouncedSecond: number | null;
   goFlashRemainingSec: number;
   hasStructuredErgHold: boolean;
+  preserveStandingZero?: boolean;
 }
 
 export interface StartCountdownStepResult {
@@ -39,6 +40,30 @@ export function createIdleStartCountdownState(
     lastAnnouncedSecond: null,
     goFlashRemainingSec: 0,
     hasStructuredErgHold: false,
+    preserveStandingZero: true,
+  };
+}
+
+export function createReadyStartCountdownState(options: {
+  mode: StartCountdownMode;
+  hasStructuredErgHold?: boolean;
+  durationSec?: number;
+  preserveStandingZero?: boolean;
+}): StartCountdownState {
+  const safeDuration =
+    Number.isFinite(options.durationSec) && (options.durationSec as number) > 0
+      ? (options.durationSec as number)
+      : START_COUNTDOWN_DURATION_SEC;
+  const initialSecond = Math.max(1, Math.ceil(safeDuration));
+  return {
+    phase: 'ready',
+    mode: options.mode,
+    remainingSec: safeDuration,
+    displaySecond: initialSecond,
+    lastAnnouncedSecond: null,
+    goFlashRemainingSec: 0,
+    hasStructuredErgHold: Boolean(options.hasStructuredErgHold),
+    preserveStandingZero: options.preserveStandingZero ?? true,
   };
 }
 
@@ -46,6 +71,7 @@ export function createActiveStartCountdownState(options: {
   mode: StartCountdownMode;
   hasStructuredErgHold?: boolean;
   durationSec?: number;
+  preserveStandingZero?: boolean;
 }): StartCountdownState {
   const safeDuration =
     Number.isFinite(options.durationSec) && (options.durationSec as number) > 0
@@ -60,11 +86,31 @@ export function createActiveStartCountdownState(options: {
     lastAnnouncedSecond: initialSecond,
     goFlashRemainingSec: 0,
     hasStructuredErgHold: Boolean(options.hasStructuredErgHold),
+    preserveStandingZero: options.preserveStandingZero ?? true,
+  };
+}
+
+export function beginStartCountdownFromReady(
+  state: StartCountdownState
+): StartCountdownState {
+  if (state.phase !== 'ready') return state;
+  const safeDuration =
+    Number.isFinite(state.remainingSec) && state.remainingSec > 0
+      ? state.remainingSec
+      : START_COUNTDOWN_DURATION_SEC;
+  const initialSecond = Math.max(1, Math.ceil(safeDuration));
+  return {
+    ...state,
+    phase: 'counting',
+    remainingSec: safeDuration,
+    displaySecond: initialSecond,
+    lastAnnouncedSecond: initialSecond,
+    goFlashRemainingSec: 0,
   };
 }
 
 export function isStartCountdownBlocking(state: StartCountdownState): boolean {
-  return state.phase === 'counting';
+  return state.phase === 'ready' || state.phase === 'counting';
 }
 
 /**
@@ -78,7 +124,7 @@ export function stepStartCountdown(
 ): StartCountdownStepResult {
   const safeDt = Number.isFinite(realDtSeconds) && realDtSeconds > 0 ? Math.min(0.25, realDtSeconds) : 0;
 
-  if (state.phase === 'idle' || safeDt <= 0) {
+  if (state.phase === 'idle' || state.phase === 'ready' || safeDt <= 0) {
     return {
       nextState: state,
       beepSecond: null,

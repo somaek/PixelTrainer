@@ -6,15 +6,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  AUTO_BRAKE_FEATHERING_STORAGE_KEY,
   SHOW_FPS_STORAGE_KEY,
   SMALL_SCREEN_HUD_STORAGE_KEY,
   SOUND_MUTED_STORAGE_KEY,
   computePlayerHudPowerMetrics,
   formatHudWPrimeKj,
+  isPlayerActivelyBraking,
+  loadAutoBrakeFeatheringPref,
   loadShowFpsPref,
   loadSmallScreenHudPref,
   loadSoundMutedPref,
   resolvePlayerDisplayWeightKg,
+  saveAutoBrakeFeatheringPref,
   saveShowFpsPref,
   saveSmallScreenHudPref,
   saveSoundMutedPref,
@@ -152,25 +156,80 @@ test('HUD display preferences load defaults and persist cleanly in localStorage'
     assert.equal(loadSmallScreenHudPref(), false);
     assert.equal(loadSoundMutedPref(), false);
     assert.equal(loadShowFpsPref(), true);
+    assert.equal(loadAutoBrakeFeatheringPref(), true);
 
     saveSmallScreenHudPref(true);
     saveSoundMutedPref(true);
     saveShowFpsPref(false);
+    saveAutoBrakeFeatheringPref(false);
 
     assert.equal(store.get(SMALL_SCREEN_HUD_STORAGE_KEY), '1');
     assert.equal(store.get(SOUND_MUTED_STORAGE_KEY), '1');
     assert.equal(store.get(SHOW_FPS_STORAGE_KEY), '0');
+    assert.equal(store.get(AUTO_BRAKE_FEATHERING_STORAGE_KEY), '0');
 
     assert.equal(loadSmallScreenHudPref(), true);
     assert.equal(loadSoundMutedPref(), true);
     assert.equal(loadShowFpsPref(), false);
+    assert.equal(loadAutoBrakeFeatheringPref(), false);
 
     saveSmallScreenHudPref(false);
     saveSoundMutedPref(false);
     saveShowFpsPref(true);
+    saveAutoBrakeFeatheringPref(true);
 
     assert.equal(loadSmallScreenHudPref(), false);
     assert.equal(loadSoundMutedPref(), false);
     assert.equal(loadShowFpsPref(), true);
+    assert.equal(loadAutoBrakeFeatheringPref(), true);
   });
+});
+
+test('isPlayerActivelyBraking detects manual, corner, and auto-feather braking while respecting guards', () => {
+  assert.equal(isPlayerActivelyBraking({}), false);
+  assert.equal(isPlayerActivelyBraking({ isManualBraking: true }), true);
+  assert.equal(isPlayerActivelyBraking({ isBraking: true, brakeIntensity: 0.25 }), true);
+  assert.equal(isPlayerActivelyBraking({ isBraking: true, brakeIntensity: 0.02 }), false);
+
+  // Auto brake feathering triggers for sim riders and for trainer riders when enabled
+  assert.equal(
+    isPlayerActivelyBraking({
+      packFeatherBrakeDecelMps2: 0.22,
+      isTrainerControlled: false,
+      autoBrakeFeathering: false,
+    }),
+    true
+  );
+  assert.equal(
+    isPlayerActivelyBraking({
+      packFeatherBrakeDecelMps2: 0.22,
+      isTrainerControlled: true,
+      autoBrakeFeathering: true,
+    }),
+    true
+  );
+  assert.equal(
+    isPlayerActivelyBraking({
+      packFeatherBrakeDecelMps2: 0.22,
+      isTrainerControlled: true,
+      autoBrakeFeathering: false,
+    }),
+    false
+  );
+  // Tiny sub-threshold decay tail does not flicker
+  assert.equal(
+    isPlayerActivelyBraking({
+      packFeatherBrakeDecelMps2: 0.02,
+      isTrainerControlled: true,
+      autoBrakeFeathering: true,
+    }),
+    false
+  );
+
+  // Suppressed after finish or during start countdown hold
+  assert.equal(isPlayerActivelyBraking({ isManualBraking: true, hasFinished: true }), false);
+  assert.equal(
+    isPlayerActivelyBraking({ isManualBraking: true, isStartCountdownHolding: true }),
+    false
+  );
 });

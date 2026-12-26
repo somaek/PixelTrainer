@@ -126,8 +126,9 @@ import {
   type ManualBrakeState,
 } from './game/manualBraking.ts';
 import {
-  createActiveStartCountdownState,
+  beginStartCountdownFromReady,
   createIdleStartCountdownState,
+  createReadyStartCountdownState,
   isStartCountdownBlocking,
   stageRidersForStandingStart,
   stepStartCountdown,
@@ -299,9 +300,12 @@ import { SettingsModal } from './components/SettingsModal.tsx';
 import {
   SMALL_SCREEN_PROFILE_HEIGHT_PX,
   computePlayerHudPowerMetrics,
+  isPlayerActivelyBraking,
+  loadAutoBrakeFeatheringPref,
   loadShowFpsPref,
   loadSmallScreenHudPref,
   loadSoundMutedPref,
+  saveAutoBrakeFeatheringPref,
   saveShowFpsPref,
   saveSmallScreenHudPref,
   saveSoundMutedPref,
@@ -965,6 +969,11 @@ export default function App() {
   const [isTopLeftHudCollapsed, setIsTopLeftHudCollapsed] = useState<boolean>(() =>
     loadSmallScreenHudPref()
   );
+  const [autoBrakeFeathering, setAutoBrakeFeathering] = useState<boolean>(() =>
+    loadAutoBrakeFeatheringPref()
+  );
+  const autoBrakeFeatheringRef = useRef<boolean>(autoBrakeFeathering);
+  autoBrakeFeatheringRef.current = autoBrakeFeathering;
   const [isCloudSyncModalOpen, setIsCloudSyncModalOpen] = useState<boolean>(false);
   const [cloudUser, setCloudUser] = useState<GoogleAccountProfile | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatusState>(() =>
@@ -1334,6 +1343,11 @@ export default function App() {
     setSmallScreenHud(next);
     setIsTopLeftHudCollapsed(next);
     saveSmallScreenHudPref(next);
+  }, []);
+  const handleToggleAutoBrakeFeathering = useCallback((next: boolean) => {
+    autoBrakeFeatheringRef.current = next;
+    setAutoBrakeFeathering(next);
+    saveAutoBrakeFeatheringPref(next);
   }, []);
   const [selectedRiderId, setSelectedRiderId] = useState<string>('player');
   const [isLeaderboardOpen, setIsLeaderboardOpen] = useState<boolean>(false);
@@ -2719,6 +2733,14 @@ export default function App() {
     }
   }, [gameState]);
 
+  const handleBeginStartCountdown = useCallback(() => {
+    if (startCountdownRef.current.phase !== 'ready') return;
+    const nextCountdown = beginStartCountdownFromReady(startCountdownRef.current);
+    startCountdownRef.current = nextCountdown;
+    setStartCountdownHud({ ...nextCountdown });
+    soundManager.playStartCountdownBeep(nextCountdown.displaySecond);
+  }, []);
+
   const commitActiveRaceSession = useCallback(
     (options: {
       player: RiderState;
@@ -2794,49 +2816,44 @@ export default function App() {
       const sim = simRef.current;
       if (standingStart) {
         stageRidersForStandingStart(sim.riders, isTrainerConnected);
-        let hasErgHold = Boolean(pendingStartErgWattsRef.current);
-        if (
-          !hasErgHold &&
-          activeCareerSessionRef.current?.kind === 'training' &&
-          careerWorkoutErgEnabledRef.current &&
-          isTrainerConnected &&
-          bleStateRef.current.supportsSimControl
-        ) {
-          const initTargetWatts =
-            activeCareerSessionRef.current.structuredWorkout &&
-            careerWorkoutSampleRef.current &&
-            !careerWorkoutSampleRef.current.isComplete
-              ? careerWorkoutSampleRef.current.targetWatts
-              : manualErgWattsRef.current;
-          pendingStartErgWattsRef.current = {
-            targetWatts: initTargetWatts,
-            stepIdx: careerWorkoutSampleRef.current?.activeStep?.index ?? -1,
-          };
-          careerWorkoutLastStepIdxRef.current = -1;
-          careerWorkoutLastErgWattsRef.current = null;
-          careerWorkoutLastErgSentMsRef.current = 0;
-          void bluetoothCyclingManager.exitErgMode();
-          hasErgHold = true;
-        }
-        const activeCountdown = createActiveStartCountdownState({
-          mode: countdownMode,
-          hasStructuredErgHold: hasErgHold,
-        });
-        startCountdownRef.current = activeCountdown;
-        setStartCountdownHud(activeCountdown);
-        pendingFitStartRef.current = {
-          route,
-          riderName: player.name,
-          initialDistanceMeters: Math.max(0, player.distance),
-          initialElapsedSimSeconds: Math.max(0, sim.elapsedSeconds),
-        };
-      } else {
-        const idleCountdown = createIdleStartCountdownState(countdownMode);
-        startCountdownRef.current = idleCountdown;
-        setStartCountdownHud(idleCountdown);
-        pendingFitStartRef.current = null;
-        pendingStartErgWattsRef.current = null;
       }
+      let hasErgHold = Boolean(pendingStartErgWattsRef.current);
+      if (
+        !hasErgHold &&
+        activeCareerSessionRef.current?.kind === 'training' &&
+        careerWorkoutErgEnabledRef.current &&
+        isTrainerConnected &&
+        bleStateRef.current.supportsSimControl
+      ) {
+        const initTargetWatts =
+          activeCareerSessionRef.current.structuredWorkout &&
+          careerWorkoutSampleRef.current &&
+          !careerWorkoutSampleRef.current.isComplete
+            ? careerWorkoutSampleRef.current.targetWatts
+            : manualErgWattsRef.current;
+        pendingStartErgWattsRef.current = {
+          targetWatts: initTargetWatts,
+          stepIdx: careerWorkoutSampleRef.current?.activeStep?.index ?? -1,
+        };
+        careerWorkoutLastStepIdxRef.current = -1;
+        careerWorkoutLastErgWattsRef.current = null;
+        careerWorkoutLastErgSentMsRef.current = 0;
+        void bluetoothCyclingManager.exitErgMode();
+        hasErgHold = true;
+      }
+      const readyCountdown = createReadyStartCountdownState({
+        mode: countdownMode,
+        hasStructuredErgHold: hasErgHold,
+        preserveStandingZero: standingStart,
+      });
+      startCountdownRef.current = readyCountdown;
+      setStartCountdownHud(readyCountdown);
+      pendingFitStartRef.current = {
+        route,
+        riderName: player.name,
+        initialDistanceMeters: Math.max(0, player.distance),
+        initialElapsedSimSeconds: Math.max(0, sim.elapsedSeconds),
+      };
 
       setPlayerState({ ...player });
       setAllRidersState([...sim.riders]);
@@ -2856,12 +2873,6 @@ export default function App() {
       raceSessionIdRef.current = raceSessionId;
       trainerUsedInSessionRef.current = trainerUsedInSession;
       setLatestHistoryReceipt(null);
-      if (!standingStart) {
-        startFitRecordingForRide(route, player.name, {
-          initialDistanceMeters: Math.max(0, player.distance),
-          initialElapsedSimSeconds: Math.max(0, sim.elapsedSeconds),
-        });
-      }
       if (clearActiveSavedSingleRideId) {
         activeSavedSingleRideIdRef.current = null;
       }
@@ -2874,13 +2885,8 @@ export default function App() {
       setWizardStep('none');
       setBriefingContext(null);
       setGameState('playing');
-      if (standingStart) {
-        soundManager.playStartCountdownBeep(5);
-      } else {
-        soundManager.playAttackChime();
-      }
     },
-    [startFitRecordingForRide]
+    []
   );
 
   const startGame = useCallback(
@@ -8529,7 +8535,7 @@ export default function App() {
           setStartCountdownHud({ ...countdownStep.nextState });
         }
         const isCountdownHolding = isStartCountdownBlocking(startCountdownRef.current);
-        if (isCountdownHolding) {
+        if (isCountdownHolding && startCountdownRef.current.preserveStandingZero !== false) {
           stageRidersForStandingStart(simRef.current.riders, isTrainerConnectedNow);
         }
 
@@ -10105,6 +10111,7 @@ export default function App() {
             dtSeconds: simDt,
             teamOrder: playerTeamOrderRef.current,
             getCrrAtDistance: (dM) => getCrrForRoadType(getSectorAtDistance(dM).roadType),
+            playerAutoBrakeFeathering: autoBrakeFeatheringRef.current,
           });
 
           // 2B & 3 & 4. Update Physiology, Pull Timers, and Mechanical Physics for all riders
@@ -10332,7 +10339,10 @@ export default function App() {
             const isHairpin = currentSector.id === 's4' && rider.distance >= 30000 && rider.distance <= 31500;
             const roadCrr = getCrrForRoadType(currentSector.roadType);
             const cornerBrakeDecel = corneringSolver.getBrakeDecelAt(rIdx);
-            const featherBrakeDecel = isTrainerRiderNow ? 0 : (rider.packFeatherBrakeDecelMps2 ?? 0);
+            const featherBrakeDecel =
+              isTrainerRiderNow && !autoBrakeFeatheringRef.current
+                ? 0
+                : (rider.packFeatherBrakeDecelMps2 ?? 0);
             const effectiveBrakeDecel = rider.isPlayer
               ? Math.max(cornerBrakeDecel, featherBrakeDecel, manualPlayerBrakeDecelMps2)
               : Math.max(cornerBrakeDecel, featherBrakeDecel);
@@ -10470,6 +10480,7 @@ export default function App() {
           apply3DSoftWheelLockAndBlocking(riders, simDt, {
             raceTension: liveTension,
             getCrrAtDistance: (dM) => getCrrForRoadType(getSectorAtDistance(dM).roadType),
+            playerAutoBrakeFeathering: autoBrakeFeatheringRef.current,
           });
           enforceNeutralPaceCarCeiling(riders, simRef.current.paceCar);
 
@@ -11104,7 +11115,9 @@ export default function App() {
               const totalField = allRidersState.length || 1;
 
               const isBleTrainerLive = bleState.trainerStatus === 'connected';
-              const isStartCountdownHoldingHud = isStartCountdownBlocking(startCountdownHud);
+              const isStartCountdownBlockingHud = isStartCountdownBlocking(startCountdownHud);
+              const isStartCountdownHoldingHud =
+                isStartCountdownBlockingHud && startCountdownHud.preserveStandingZero !== false;
               const speedKph = isStartCountdownHoldingHud ? 0 : Math.round(mpsToKph(playerState.speed));
               const displayProWattsRaw = isStartCountdownHoldingHud
                 ? 0
@@ -11125,6 +11138,16 @@ export default function App() {
               const isPlayerManualBraking = Boolean(
                 playerState.isManualBraking && !playerState.hasFinished
               );
+              const isPlayerHudBraking = isPlayerActivelyBraking({
+                isBraking: playerState.isBraking,
+                brakeIntensity: playerState.brakeIntensity,
+                isManualBraking: playerState.isManualBraking,
+                packFeatherBrakeDecelMps2: playerState.packFeatherBrakeDecelMps2,
+                isTrainerControlled: playerState.isTrainerControlled,
+                autoBrakeFeathering,
+                hasFinished: playerState.hasFinished,
+                isStartCountdownHolding: isStartCountdownBlockingHud,
+              });
               const manualBrakeLevel = Math.max(
                 0,
                 Math.min(1, playerState.manualBrakeLevel ?? 0)
@@ -11334,7 +11357,7 @@ export default function App() {
                   <div
                     style={columnHeightStyle}
                     className={`pointer-events-none absolute top-2 left-3 z-20 ${
-                      smallScreenHud ? 'w-[208px] sm:w-[224px]' : 'w-[250px] sm:w-[268px]'
+                      smallScreenHud ? 'w-[228px] sm:w-[244px]' : 'w-[250px] sm:w-[268px]'
                     } flex flex-col gap-2`}
                   >
                     {/* 1. Compact Stage / Cam / Zoom bar */}
@@ -11346,15 +11369,21 @@ export default function App() {
                           aria-expanded={false}
                           title={`${activeRoute.name} — Click to expand Stage, Camera & Zoom controls`}
                           onClick={() => setIsTopLeftHudCollapsed(false)}
-                          className="pointer-events-auto w-full bg-slate-950/84 hover:bg-slate-900/92 border border-white/15 hover:border-[#00E5FF]/75 rounded px-2 py-1 text-[11px] font-mono text-slate-100 shadow-sm cursor-pointer flex items-center justify-between gap-1.5 text-left transition-colors"
+                          className={`pointer-events-auto w-full bg-slate-950/84 hover:bg-slate-900/92 border border-white/15 hover:border-[#00E5FF]/75 rounded font-mono text-slate-100 shadow-sm cursor-pointer flex items-center justify-between gap-1.5 text-left transition-colors ${
+                            smallScreenHud ? 'px-2.5 py-1.5 text-[13px]' : 'px-2 py-1 text-[11px]'
+                          }`}
                         >
                           <span className="flex items-center gap-1 min-w-0">
                             <span className="text-slate-400 shrink-0" aria-hidden="true">▸</span>
-                            <span data-testid="hud-stage-label" className="truncate">
+                            <span data-testid="hud-stage-label" className="truncate font-semibold">
                               {compactStageLabel}
                             </span>
                           </span>
-                          <span className="text-[10.5px] text-[#00E5FF] font-bold tabular-nums shrink-0">
+                          <span
+                            className={`${
+                              smallScreenHud ? 'text-[12.5px]' : 'text-[10.5px]'
+                            } text-[#00E5FF] font-bold tabular-nums shrink-0`}
+                          >
                             {Math.round(zoom * 100)}%
                           </span>
                         </button>
@@ -11521,7 +11550,12 @@ export default function App() {
                       <div
                         data-testid="hud-player-telemetry"
                         data-small-screen={smallScreenHud ? 'true' : 'false'}
-                        className={`bg-slate-950/92 text-white font-mono border border-[#FFD700]/80 rounded-lg flex flex-col items-center shadow-xl whitespace-nowrap tabular-nums ${
+                        data-braking={isPlayerHudBraking ? 'true' : 'false'}
+                        className={`${
+                          isPlayerHudBraking
+                            ? 'hud-braking-pulse border-rose-400'
+                            : 'bg-slate-950/92 border-[#FFD700]/80'
+                        } text-white font-mono border rounded-lg flex flex-col items-center shadow-xl whitespace-nowrap tabular-nums transition-colors duration-150 ${
                           smallScreenHud ? 'px-4 py-2 gap-1.5' : 'px-3.5 py-1.5 gap-1'
                         }`}
                       >
@@ -11934,6 +11968,19 @@ export default function App() {
                       })()}
                     </div>
 
+                    {isPlayerHudBraking && (
+                      <div
+                        data-testid="hud-braking-indicator"
+                        role="status"
+                        aria-live="polite"
+                        className={`pointer-events-none select-none font-pixel font-extrabold tracking-[0.22em] uppercase text-rose-400 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] leading-none -mt-0.5 ${
+                          smallScreenHud ? 'text-[11px]' : 'text-[10px]'
+                        }`}
+                      >
+                        BRAKING
+                      </div>
+                    )}
+
                     {isGroupRideHud &&
                       chaingangHudState &&
                       isChaingangField(allRidersState) &&
@@ -11975,8 +12022,10 @@ export default function App() {
                     })()}
 
                     {/* Start-Line 5-Second Countdown & GO Broadcast Gantry Overlay */}
-                    {startCountdownHud.phase !== 'idle' && (() => {
+                    {(startCountdownHud.phase === 'counting' ||
+                      startCountdownHud.phase === 'go-flash') && (() => {
                       const isGo = startCountdownHud.phase === 'go-flash';
+                      const isResumedRide = startCountdownHud.preserveStandingZero === false;
                       const sec = startCountdownHud.displaySecond;
                       const isFinalTwo = !isGo && sec <= 2;
                       const litLights = isGo ? 5 : Math.max(1, Math.min(5, 6 - sec));
@@ -11991,16 +12040,24 @@ export default function App() {
                         ? 'text-amber-300'
                         : 'text-white';
                       const kickerText = isGo
-                        ? startCountdownHud.mode === 'race'
+                        ? isResumedRide
+                          ? 'RIDE LIVE'
+                          : startCountdownHud.mode === 'race'
                           ? 'PACE CAR ROLLING'
                           : 'WATTS LIVE'
+                        : isResumedRide
+                        ? 'RESUMING RIDE'
                         : startCountdownHud.mode === 'race'
                         ? 'STANDING RACE START'
                         : 'STANDING RIDE START';
                       const detailText = isGo
-                        ? startCountdownHud.mode === 'race'
+                        ? isResumedRide
+                          ? 'BACK IN THE PELOTON'
+                          : startCountdownHud.mode === 'race'
                           ? 'NEUTRALIZED ROLLOUT BEGINS'
                           : 'ROLL OUT FROM START LINE'
+                        : isResumedRide
+                        ? 'GET READY · RIDE RESUMES ON GO'
                         : startCountdownHud.mode === 'race'
                         ? 'HOLD AT START LINE · 0W · PACE CAR LAUNCHES ON GO'
                         : startCountdownHud.hasStructuredErgHold
@@ -12439,6 +12496,46 @@ export default function App() {
           </div>
         )}
 
+        {gameState === 'playing' &&
+          startCountdownHud.phase === 'ready' &&
+          !briefingContext &&
+          !hasSecondaryRaceModalOpen && (
+            <div
+              data-testid="start-ride-ready-overlay"
+              className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center px-4"
+            >
+              <div className="pointer-events-auto flex flex-col items-center gap-2.5 bg-slate-950/88 border border-[#FFD700]/75 rounded-xl px-6 py-5 shadow-[0_16px_44px_rgba(0,0,0,0.75)] backdrop-blur-sm">
+                <span className="text-[10.5px] font-pixel tracking-[0.18em] uppercase text-[#FFD700]">
+                  {startCountdownHud.preserveStandingZero === false
+                    ? 'READY TO RESUME'
+                    : startCountdownHud.mode === 'race'
+                    ? 'READY ON START LINE'
+                    : 'READY TO ROLL OUT'}
+                </span>
+                <button
+                  type="button"
+                  data-testid="start-ride-button"
+                  onClick={handleBeginStartCountdown}
+                  className="pixel-btn cursor-pointer px-8 py-3.5 rounded-lg bg-gradient-to-b from-[#FFD700] to-[#FF8C00] hover:from-[#FFE44D] hover:to-[#FFA01A] text-[#070B14] font-pixel text-base sm:text-lg font-extrabold tracking-wider uppercase flex items-center gap-2.5 shadow-xl"
+                >
+                  <span aria-hidden="true" className="text-sm leading-none">
+                    ▶
+                  </span>
+                  <span>
+                    {startCountdownHud.preserveStandingZero === false
+                      ? 'START RESUME'
+                      : startCountdownHud.mode === 'race'
+                      ? 'START RACE'
+                      : 'START RIDE'}
+                  </span>
+                </button>
+                <span className="text-[11px] font-mono text-slate-300 tracking-wide">
+                  Begins 5-second start countdown
+                </span>
+              </div>
+            </div>
+          )}
+
         {hudToast && (
           <div
             data-testid="hud-action-toast"
@@ -12715,6 +12812,8 @@ export default function App() {
         onClose={() => setIsSettingsModalOpen(false)}
         smallScreenHud={smallScreenHud}
         onToggleSmallScreenHud={handleToggleSmallScreenHud}
+        autoBrakeFeathering={autoBrakeFeathering}
+        onToggleAutoBrakeFeathering={handleToggleAutoBrakeFeathering}
         graphicsPreset={graphicsPreset}
         onChangeGraphicsPreset={handleChangeGraphicsPreset}
         isMuted={isMuted}

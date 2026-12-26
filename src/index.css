@@ -153,4 +153,26 @@
   .cp-scrollbar::-webkit-scrollbar-thumb:hover {
     background: #475569;
   }
+
+  @keyframes hudBrakingPulse {
+    0%,
+    100% {
+      border-color: rgba(244, 63, 94, 0.72);
+      box-shadow:
+        0 0 12px rgba(225, 29, 72, 0.28),
+        inset 0 0 14px rgba(225, 29, 72, 0.14);
+      background-color: rgba(28, 11, 20, 0.93);
+    }
+    50% {
+      border-color: rgba(251, 113, 133, 0.98);
+      box-shadow:
+        0 0 22px rgba(244, 63, 94, 0.55),
+        inset 0 0 22px rgba(225, 29, 72, 0.28);
+      background-color: rgba(46, 13, 24, 0.95);
+    }
+  }
+
+  .hud-braking-pulse {
+    animation: hudBrakingPulse 1.15s ease-in-out infinite;
+  }
 }

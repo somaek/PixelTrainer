@@ -8,8 +8,10 @@ import assert from 'node:assert/strict';
 import {
   START_COUNTDOWN_DURATION_SEC,
   START_COUNTDOWN_GO_FLASH_SEC,
+  beginStartCountdownFromReady,
   createActiveStartCountdownState,
   createIdleStartCountdownState,
+  createReadyStartCountdownState,
   isStartCountdownBlocking,
   stageRidersForStandingStart,
   stepStartCountdown,
@@ -94,6 +96,47 @@ test('idle countdown state is non-blocking and unchanged on step', () => {
   assert.equal(res.nextState, idle);
   assert.equal(res.justLaunchedGo, false);
   assert.equal(res.beepSecond, null);
+});
+
+test('ready phase blocks simulation without ticking until Start triggers the 5-second countdown', () => {
+  const ready = createReadyStartCountdownState({
+    mode: 'race',
+    hasStructuredErgHold: true,
+    preserveStandingZero: true,
+  });
+  assert.equal(ready.phase, 'ready');
+  assert.equal(isStartCountdownBlocking(ready), true);
+  assert.equal(ready.remainingSec, START_COUNTDOWN_DURATION_SEC);
+  assert.equal(ready.displaySecond, 5);
+
+  // Stepping time while in ready phase must NOT decrement or emit beeps
+  const held = stepStartCountdown(ready, 0.2);
+  assert.equal(held.nextState, ready);
+  assert.equal(held.beepSecond, null);
+  assert.equal(held.justLaunchedGo, false);
+  assert.equal(held.displayChanged, false);
+
+  // Clicking Start transitions ready -> counting from 5.0s
+  let active = beginStartCountdownFromReady(ready);
+  assert.equal(active.phase, 'counting');
+  assert.equal(active.displaySecond, 5);
+  assert.equal(active.lastAnnouncedSecond, 5);
+  assert.equal(active.hasStructuredErgHold, true);
+  assert.equal(active.preserveStandingZero, true);
+  assert.equal(isStartCountdownBlocking(active), true);
+
+  // Calling beginStartCountdownFromReady again once counting is a no-op
+  assert.equal(beginStartCountdownFromReady(active), active);
+
+  // Resumed ride preserves non-zero flag through ready -> counting -> go-flash
+  const resumeReady = createReadyStartCountdownState({
+    mode: 'ride',
+    preserveStandingZero: false,
+  });
+  assert.equal(resumeReady.preserveStandingZero, false);
+  const resumeCounting = beginStartCountdownFromReady(resumeReady);
+  assert.equal(resumeCounting.phase, 'counting');
+  assert.equal(resumeCounting.preserveStandingZero, false);
 });
 
 test('stageRidersForStandingStart forces every rider to 0 km/h, 0W, and 0 RPM including trainer player', () => {

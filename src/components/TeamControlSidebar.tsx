@@ -164,18 +164,34 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           aria-expanded={false}
           title="Expand DS Radio order"
           onClick={() => setIsDsRadioCollapsed(false)}
-          className={`w-full bg-slate-950/84 hover:bg-slate-900/90 backdrop-blur-sm border ${borderClass} rounded-lg px-2 py-1 text-slate-100 font-mono shadow-lg pointer-events-auto cursor-pointer flex items-center justify-between gap-1.5 text-left transition-colors`}
+          className={`w-full bg-slate-950/84 hover:bg-slate-900/90 backdrop-blur-sm border ${borderClass} rounded-lg ${
+            smallScreenMode ? 'px-2.5 py-1.5' : 'px-2 py-1'
+          } text-slate-100 font-mono shadow-lg pointer-events-auto cursor-pointer flex flex-col gap-0.5 text-left transition-colors`}
         >
-          <span className="flex items-center gap-1 min-w-0 text-[10.5px]">
-            <span className="text-slate-400 shrink-0" aria-hidden="true">▸</span>
-            <span className="font-bold uppercase text-[#FFD700] shrink-0">DS</span>
-            <span className="text-slate-500 shrink-0" aria-hidden="true">·</span>
-            <span className={`font-bold uppercase truncate ${titleClass}`}>
-              {order.directiveTitle}
+          <span
+            className={`w-full flex items-center justify-between gap-1.5 ${
+              smallScreenMode ? 'text-[12px]' : 'text-[10.5px]'
+            }`}
+          >
+            <span className="flex items-center gap-1 min-w-0">
+              <span className="text-slate-400 shrink-0" aria-hidden="true">▸</span>
+              <span className="font-bold uppercase text-[#FFD700] shrink-0">DS</span>
+            </span>
+            <span
+              className={`${
+                smallScreenMode ? 'text-[11.5px]' : 'text-[9.5px]'
+              } text-[#00E5FF] font-bold uppercase shrink-0`}
+            >
+              {order.jobBadge}
             </span>
           </span>
-          <span className="text-[9.5px] text-[#00E5FF] font-bold uppercase shrink-0">
-            {order.jobBadge}
+          <span
+            data-testid="ds-domestique-directive-title"
+            className={`${
+              smallScreenMode ? 'text-[13px]' : 'text-[11px]'
+            } font-bold uppercase leading-snug whitespace-normal break-words pl-3.5 ${titleClass}`}
+          >
+            {order.directiveTitle}
           </span>
         </button>
       );
@@ -186,7 +202,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         data-testid="ds-domestique-order-hud"
         data-order-id={order.id}
         data-target-role={order.targetRole}
-        className={`w-full bg-slate-950/80 backdrop-blur-sm border ${borderClass} rounded-lg px-2 py-1.5 text-slate-100 font-mono shadow-lg pointer-events-auto`}
+        className={`w-full bg-slate-950/80 backdrop-blur-sm border ${borderClass} rounded-lg ${
+          smallScreenMode ? 'px-2.5 py-2' : 'px-2 py-1.5'
+        } text-slate-100 font-mono shadow-lg pointer-events-auto`}
       >
         <button
           type="button"
@@ -194,7 +212,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           aria-expanded={true}
           title="Collapse DS Radio order"
           onClick={() => setIsDsRadioCollapsed(true)}
-          className="w-full flex items-center justify-between gap-1.5 border-b border-white/10 pb-0.5 mb-1 text-[10px] cursor-pointer text-left hover:opacity-90"
+          className={`w-full flex items-center justify-between gap-1.5 border-b border-white/10 pb-0.5 mb-1 ${
+            smallScreenMode ? 'text-[11.5px]' : 'text-[10px]'
+          } cursor-pointer text-left hover:opacity-90`}
         >
           <span className="font-bold uppercase tracking-wider text-[#FFD700] whitespace-nowrap flex items-center gap-1">
             <span className="text-slate-400" aria-hidden="true">▾</span>
@@ -205,17 +225,26 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           </span>
         </button>
 
-        <div className="flex items-center gap-1.5 leading-tight mb-0.5">
+        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 leading-snug mb-0.5">
           <span
             data-testid="ds-domestique-role-badge"
-            className={`text-[10px] font-bold uppercase shrink-0 ${titleClass}`}
+            className={`${
+              smallScreenMode ? 'text-[11.5px]' : 'text-[10px]'
+            } font-bold uppercase shrink-0 ${titleClass}`}
           >
             {order.roleBadge}
           </span>
-          <span className="text-slate-500 text-[10px]" aria-hidden="true">·</span>
+          <span
+            className={`text-slate-500 ${smallScreenMode ? 'text-[11.5px]' : 'text-[10px]'}`}
+            aria-hidden="true"
+          >
+            ·
+          </span>
           <span
             data-testid="ds-domestique-directive-title"
-            className={`text-[11px] font-bold uppercase tracking-wide truncate ${titleClass}`}
+            className={`${
+              smallScreenMode ? 'text-[13px]' : 'text-[11px]'
+            } font-bold uppercase tracking-wide whitespace-normal break-words ${titleClass}`}
           >
             {order.directiveTitle}
           </span>
@@ -223,7 +252,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
 
         <div
           data-testid="ds-domestique-order-message"
-          className="text-[10.5px] text-slate-200 leading-snug"
+          className={`${
+            smallScreenMode ? 'text-[12px]' : 'text-[10.5px]'
+          } text-slate-200 leading-snug`}
         >
           &ldquo;{order.message}&rdquo;
         </div>
@@ -250,14 +281,20 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
           aria-label="Show squad HUD"
           onClick={() => setIsHidden(false)}
           title="Show squad HUD"
-          className="pointer-events-auto flex items-center gap-1.5 bg-slate-950/78 backdrop-blur-sm hover:bg-slate-900/85 border border-white/15 hover:border-[#FFD700] rounded-lg px-2 py-1 text-[#FFD700] font-mono text-[11px] font-bold shadow-lg cursor-pointer whitespace-nowrap select-none transition-colors"
+          className={`pointer-events-auto flex items-center gap-1.5 bg-slate-950/78 backdrop-blur-sm hover:bg-slate-900/85 border border-white/15 hover:border-[#FFD700] rounded-lg text-[#FFD700] font-mono font-bold shadow-lg cursor-pointer whitespace-nowrap select-none transition-colors ${
+            smallScreenMode ? 'px-2.5 py-1.5 text-[13px]' : 'px-2 py-1 text-[11px]'
+          }`}
         >
           <span
-            className="w-2 h-2 border border-white/70 shrink-0"
+            className={`${
+              smallScreenMode ? 'w-2.5 h-2.5' : 'w-2 h-2'
+            } border border-white/70 shrink-0`}
             style={{ backgroundColor: orderedSquad[0]?.jerseyColor || '#FFD700' }}
           />
           <span>{isGroupRide ? 'Group' : 'Squad'} ({orderedSquad.length})</span>
-          <span className="text-[9.5px] text-[#00E5FF]">▲</span>
+          <span className={`${smallScreenMode ? 'text-[11px]' : 'text-[9.5px]'} text-[#00E5FF]`}>
+            ▲
+          </span>
         </button>
       </div>
     );

@@ -1353,4 +1353,127 @@ test('Light corner braking preserves pedaling-in-the-wheels power floor instead 
   );
 });
 
+test('Trainer Auto Brake Feathering enables gentle in-draft braking, holds small ripples, and breaks out on stronger surges or steering', () => {
+  const slowLead = makeRider({
+    id: 'opt-feather-lead',
+    team: 'R1',
+    distance: 1002.7,
+    speed: 9.0,
+    power: 190,
+    targetPower: 190,
+    desiredPowerWatts: 190,
+    lane3dM: 0.0,
+  });
+  const trainerFollow = makeRider({
+    id: 'opt-feather-trainer',
+    isPlayer: true,
+    isTrainerControlled: true,
+    team: 'User Squad',
+    distance: 1000.0, // wheelGap = 0.95m (inside 1.65m)
+    speed: 9.55,      // closing at 0.55 m/s
+    power: 150,
+    targetPower: 150,
+    desiredPowerWatts: 150,
+    targetRole: 'draft',
+    isMovingUp: false,
+    lane3dM: 0.0,
+    draftBenefit: 0.45,
+  });
+
+  // With playerAutoBrakeFeathering: true, trainer rider smoothly feathers brakes to hold the wheel
+  for (let i = 0; i < 12; i++) {
+    apply3DSoftWheelLockAndBlocking([slowLead, trainerFollow], 1 / 30, {
+      playerAutoBrakeFeathering: true,
+    });
+  }
+  const featherOn = trainerFollow.packFeatherBrakeDecelMps2 ?? 0;
+  assert.ok(
+    featherOn > 0.05 && featherOn <= 0.80,
+    `expected trainer rider with Auto Brake Feathering ON to feather brakes (got ${featherOn.toFixed(3)} m/s^2)`
+  );
+  assert.equal(trainerFollow.isWheelLocked3D, true, 'trainer rider stays wheel-locked while gently closing');
+
+  // Small acceleration ripple (0.08 m/s^2 — above 0.055 OFF gate, below 0.12 ON gate) stays locked when ON
+  trainerFollow.speed = 9.05;
+  trainerFollow.lastAccelMps2 = 0.08;
+  slowLead.lastAccelMps2 = 0.0;
+  for (let i = 0; i < 10; i++) {
+    apply3DSoftWheelLockAndBlocking([slowLead, trainerFollow], 1 / 30, {
+      playerAutoBrakeFeathering: true,
+    });
+  }
+  assert.equal(
+    trainerFollow.isWheelLocked3D,
+    true,
+    '0.08 m/s^2 small accel ripple stays locked when Auto Brake Feathering is ON'
+  );
+
+  // Stronger acceleration surge (0.14 m/s^2 >= 0.12 ON gate) breaks out cleanly after 0.16s
+  trainerFollow.lastAccelMps2 = 0.14;
+  for (let i = 0; i < 8; i++) {
+    apply3DSoftWheelLockAndBlocking([slowLead, trainerFollow], 1 / 30, {
+      playerAutoBrakeFeathering: true,
+    });
+  }
+  assert.equal(
+    trainerFollow.isWheelLocked3D,
+    false,
+    '0.14 m/s^2 deliberate surge breaks out cleanly even with Auto Brake Feathering ON'
+  );
+
+  // Surge-to-Slip power gate: +30W surplus holds wheel when ON (< 50W), while +120W sustained >= 0.45s breaks out
+  const blocker = makeRider({
+    id: 'opt-slip-blk',
+    team: 'Rival',
+    distance: 1002.4,
+    speed: 11.5,
+    power: 240,
+    targetPower: 240,
+    lane3dM: 0.0,
+  });
+  const player = makeRider({
+    id: 'opt-slip-player',
+    isPlayer: true,
+    isTrainerControlled: true,
+    team: 'User Squad',
+    distance: 1000.0,
+    speed: 11.5,
+    power: 250,
+    targetPower: 250,
+    lane3dM: 0.02,
+    draftBenefit: 0.40,
+  });
+
+  // First let's test a 0.30s high surge (< 0.45s sustain gate when ON) -> must NOT fire yet
+  for (let i = 0; i < 6; i++) {
+    player.desiredPowerWatts = 460;
+    player.power = 460;
+    applyBlockedPowerGovernor([blocker, player], {
+      dtSeconds: 0.05,
+      playerAutoBrakeFeathering: true,
+    });
+  }
+  assert.equal(
+    player.surgeSlipSide ?? 0,
+    0,
+    '0.30s surge stays in the wheel (< 0.45s sustain gate when Auto Brake Feathering is ON)'
+  );
+
+  // Continuing past 0.45s triggers Surge-to-Slip pass cleanly
+  for (let i = 0; i < 5; i++) {
+    player.desiredPowerWatts = 460;
+    player.power = 460;
+    applyBlockedPowerGovernor([blocker, player], {
+      dtSeconds: 0.05,
+      playerAutoBrakeFeathering: true,
+    });
+  }
+  assert.notEqual(
+    player.surgeSlipSide ?? 0,
+    0,
+    'sustained >= 0.45s strong surge triggers Surge-to-Slip pass with Auto Brake Feathering ON'
+  );
+});
+
+
 

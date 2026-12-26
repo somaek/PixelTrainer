@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Activity, Monitor, Settings, Volume2, VolumeX, X } from 'lucide-react';
+import { Activity, Monitor, Settings, ShieldCheck, Volume2, VolumeX, X } from 'lucide-react';
 import {
   GRAPHICS_PRESETS,
   GRAPHICS_PRESET_TIERS_ORDERED,
@@ -17,6 +17,8 @@ interface SettingsModalProps {
   onClose: () => void;
   smallScreenHud: boolean;
   onToggleSmallScreenHud: (next: boolean) => void;
+  autoBrakeFeathering: boolean;
+  onToggleAutoBrakeFeathering: (next: boolean) => void;
   graphicsPreset: GraphicsPresetTier;
   onChangeGraphicsPreset: (next: GraphicsPresetTier) => void;
   isMuted: boolean;
@@ -31,6 +33,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   smallScreenHud,
   onToggleSmallScreenHud,
+  autoBrakeFeathering,
+  onToggleAutoBrakeFeathering,
   graphicsPreset,
   onChangeGraphicsPreset,
   isMuted,
@@ -108,6 +112,42 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
             <div className="text-[11px] text-slate-400 border-t border-white/8 pt-1.5">
               Saved on this device only. You can still tap any collapsed strip mid-ride to expand it.
+            </div>
+          </div>
+
+          {/* 1B. Riding Feel — Auto Brake Feathering (Wheel-Hold Assist) */}
+          <div className="p-3 bg-[#0B0F1A] border border-[#2C3B59] space-y-2">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 font-pixel text-[11.5px] text-emerald-400">
+                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>AUTO BRAKE FEATHERING</span>
+                </div>
+                <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                  Smoothly feathers the brakes when closing on a wheel ahead so you hold your spot
+                  in the draft. Push harder or tap Left/Right to overtake.
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={autoBrakeFeathering}
+                data-testid="settings-auto-brake-feather-toggle"
+                onClick={() => {
+                  soundManager.playClick();
+                  onToggleAutoBrakeFeathering(!autoBrakeFeathering);
+                }}
+                className={`shrink-0 px-3 py-2 font-pixel text-[11px] font-bold border-2 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
+                  autoBrakeFeathering
+                    ? 'bg-emerald-500 text-[#121824] border-[#070B14]'
+                    : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:bg-[#25314B] hover:text-white'
+                }`}
+              >
+                {autoBrakeFeathering ? 'ON' : 'OFF'}
+              </button>
+            </div>
+            <div className="text-[11px] text-slate-400 border-t border-white/8 pt-1.5">
+              Turn off if you feel boxed in too easily and prefer passing on smaller wattage bumps.
             </div>
           </div>
 

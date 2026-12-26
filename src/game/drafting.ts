@@ -983,6 +983,8 @@ export interface BlockedPowerGovernorOptions {
   teamOrder?: TeamOrder;
   /** Optional road usable half-width callback at a given course distance (m). */
   getRoadHalfWidthAtDistance?: (distanceMeters: number) => number;
+  /** When true, trainer-connected human riders use wheel-hold Auto Brake Feathering breakout thresholds. */
+  playerAutoBrakeFeathering?: boolean;
 }
 
 /**
@@ -2153,8 +2155,13 @@ export function applyBlockedPowerGovernor(
       isActiveSprintTrainMember && (self.sprintTrainSlotIndex ?? -1) === 0;
 
     if (hasAvoidBlock && primaryBlockerId !== null) {
+      const trainerFeatherHoldActive = Boolean(
+        self.isPlayer && self.isTrainerControlled && options?.playerAutoBrakeFeathering
+      );
       const playerSurplusAbovePrimaryW = desiredWatts - primaryMatchWatts;
-      const playerBreakoutSurplusW = self.isTrainerControlled
+      const playerBreakoutSurplusW = trainerFeatherHoldActive
+        ? blockedCfg.surgeSlipMinSurplusTrainerFeatherW
+        : self.isTrainerControlled
         ? blockedCfg.surgeSlipMinSurplusTrainerW
         : blockedCfg.surgeSlipMinSurplusManualW;
       const isPlayerBreakingOut =
@@ -2256,7 +2263,9 @@ export function applyBlockedPowerGovernor(
 
       const surplusW = desiredWatts - primaryMatchWatts;
       const baseMinSurplusW = self.isPlayer
-        ? self.isTrainerControlled
+        ? trainerFeatherHoldActive
+          ? blockedCfg.surgeSlipMinSurplusTrainerFeatherW
+          : self.isTrainerControlled
           ? blockedCfg.surgeSlipMinSurplusTrainerW
           : blockedCfg.surgeSlipMinSurplusManualW
         : isActivePushIntent
@@ -2267,6 +2276,8 @@ export function applyBlockedPowerGovernor(
         : baseMinSurplusW;
       const requiredSustainSec = isCruisingDraftRider
         ? SURGE_SLIP_CRUISING_SUSTAIN_SEC
+        : trainerFeatherHoldActive
+        ? blockedCfg.surgeSlipSustainTrainerFeatherSec
         : blockedCfg.surgeSlipSustainSec;
       const isSlipCooldownActive =
         !isSprinting && !isAttacking && slipMeta.cooldownSec > 0;
@@ -2697,6 +2708,8 @@ export interface SoftWheelLock3DOptions {
   raceTension?: number;
   /** Optional surface rolling-resistance lookup at course distance (m) */
   getCrrAtDistance?: (distanceMeters: number) => number;
+  /** When true, trainer-connected human riders receive gentle in-lane brake feathering & smoother wheel-hold breakout thresholds */
+  playerAutoBrakeFeathering?: boolean;
 }
 
 export function apply3DSoftWheelLockAndBlocking(
@@ -2958,12 +2971,18 @@ export function apply3DSoftWheelLockAndBlocking(
     const isProtectedLeaderOnDomestique = Boolean(
       !self.isPlayer && self.protectTargetKey && bestLeader.id === self.protectTargetKey
     );
+    const trainerFeatherHoldActive = Boolean(
+      self.isPlayer && self.isTrainerControlled && options?.playerAutoBrakeFeathering
+    );
+    const playerDirectWattSustainReq = trainerFeatherHoldActive
+      ? PELOTON_POSITIONING_CONFIG.blocked.surgeSlipSustainTrainerFeatherSec
+      : PELOTON_POSITIONING_CONFIG.blocked.surgeSlipSustainSec;
     const playerDirectWattBreakout = Boolean(
       self.isPlayer &&
         (self.isTrainerControlled || self.controlMode === 'manual') &&
         !self.isBoxedIn &&
         !isPlayerTetheredToBest &&
-        (self.surgeSlipSurplusSec ?? 0) >= PELOTON_POSITIONING_CONFIG.blocked.surgeSlipSustainSec
+        (self.surgeSlipSurplusSec ?? 0) >= playerDirectWattSustainReq
     );
     const wdCfg = PELOTON_POSITIONING_CONFIG.wheelDiscipline;
     const isCalmBotErgFollower = Boolean(self.botErgRacePackMode && !self.isPlayer);
@@ -2981,7 +3000,9 @@ export function apply3DSoftWheelLockAndBlocking(
       (self.isTrainerControlled || self.controlMode === 'manual') &&
       !self.isBoxedIn &&
       !isPlayerTetheredToBest
-        ? 0.055
+        ? trainerFeatherHoldActive
+          ? PELOTON_POSITIONING_CONFIG.blocked.wheelLockBreakoutAccelTrainerFeatherMps2
+          : 0.055
         : isCalmBotErgFollower
         ? Math.max(WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2, 0.36)
         : WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2;
@@ -3076,7 +3097,7 @@ export function apply3DSoftWheelLockAndBlocking(
     //     inside 1.65m of a locked wheel ahead, apply subtle progressive brake drag (<= 0.80 m/s^2)
     //     so they stay orderly in their lane instead of darting sideways to avoid contact.
     const isCalmInLane =
-      !(self.isPlayer && self.isTrainerControlled) &&
+      (!(self.isPlayer && self.isTrainerControlled) || Boolean(options?.playerAutoBrakeFeathering)) &&
       !isRotatingOff &&
       !isFilteringOutToSide &&
       !self.isMovingUp &&
