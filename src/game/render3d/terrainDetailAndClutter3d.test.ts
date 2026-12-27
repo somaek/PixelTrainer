@@ -4,8 +4,12 @@ import * as THREE from 'three';
 
 import type { CourseRoute, GpxTrackPoint } from '../types.ts';
 import {
+  buildCliffRockDetailTextures,
   buildTerrainDetailTextures,
+  CLIFF_ROCK_ATLAS_TUNING,
+  getOrCreateCliffRockDetailTextures,
   getOrCreateTerrainDetailTextures,
+  synthesizeSeamlessCliffRockBuffers,
   synthesizeSeamlessTerrainDetailBuffers,
   TERRAIN_DETAIL_TUNING,
 } from './cliffRockShader3d.ts';
@@ -305,4 +309,69 @@ test('SceneryInstancer3D spawns clumped conifer groves plus opaque mid-slope scr
 
   scenery.dispose();
   terrain.dispose();
+});
+
+test('Startup-generated 512x512 anisotropic cliff rock atlas wraps seamlessly with crevice AO, micro-ledges, and unit Sobel normals', () => {
+  const size = CLIFF_ROCK_ATLAS_TUNING.textureSize;
+  const { heightField, rockPackRgba, rockNormalRgba } = synthesizeSeamlessCliffRockBuffers(size);
+  assert.equal(heightField.length, size * size);
+  assert.equal(rockPackRgba.length, size * size * 4);
+  assert.equal(rockNormalRgba.length, size * size * 4);
+
+  let maxSeamDeltaH = 0;
+  let meanSeamDeltaH = 0;
+  for (let i = 0; i < size; i++) {
+    const dx = Math.abs(heightField[i * size] - heightField[i * size + (size - 1)]);
+    const dy = Math.abs(heightField[i] - heightField[(size - 1) * size + i]);
+    maxSeamDeltaH = Math.max(maxSeamDeltaH, dx, dy);
+    meanSeamDeltaH += (dx + dy) * 0.5;
+  }
+  meanSeamDeltaH /= size;
+  assert.ok(meanSeamDeltaH < 0.08, `expected smooth cliff atlas edge wrap, got mean seam delta ${meanSeamDeltaH}`);
+  assert.ok(maxSeamDeltaH < 0.35, `unexpected hard cliff atlas seam jump ${maxSeamDeltaH}`);
+
+  let minNz = 1;
+  let maxSlopeMag = 0;
+  let minG = 255;
+  let maxG = 0;
+  let maxB = 0;
+  let minA = 255;
+  let maxA = 0;
+  for (let i = 0; i < size * size; i += 7) {
+    const o = i * 4;
+    minG = Math.min(minG, rockPackRgba[o + 1]);
+    maxG = Math.max(maxG, rockPackRgba[o + 1]);
+    maxB = Math.max(maxB, rockPackRgba[o + 2]);
+    minA = Math.min(minA, rockPackRgba[o + 3]);
+    maxA = Math.max(maxA, rockPackRgba[o + 3]);
+
+    const nx = (rockNormalRgba[o] / 255) * 2 - 1;
+    const ny = (rockNormalRgba[o + 1] / 255) * 2 - 1;
+    const nz = (rockNormalRgba[o + 2] / 255) * 2 - 1;
+    const len = Math.hypot(nx, ny, nz);
+    assert.ok(Math.abs(len - 1.0) < 0.04, `cliff normal at ${i} must be unit length, got ${len}`);
+    minNz = Math.min(minNz, nz);
+    maxSlopeMag = Math.max(maxSlopeMag, Math.hypot(nx, ny));
+  }
+  assert.ok(minNz > 0.15, `cliff normal Z should stay upward/outward positive, got ${minNz}`);
+  assert.ok(maxSlopeMag > 0.40, `cliff normal map should capture crisp fractures, got ${maxSlopeMag}`);
+  assert.ok(maxG - minG > 80, `crevice AO (G) must span fractures and crests, got ${minG}..${maxG}`);
+  assert.ok(maxB > 100, `micro-ledge mask (B) must expose stepped shelves, got max=${maxB}`);
+  assert.ok(maxA - minA > 60, `mineral tone (A) must vary across slabs, got ${minA}..${maxA}`);
+
+  const pair = buildCliffRockDetailTextures(8);
+  for (const tex of [pair.rockPackMap, pair.rockNormalMap]) {
+    assert.equal(tex.wrapS, THREE.RepeatWrapping);
+    assert.equal(tex.wrapT, THREE.RepeatWrapping);
+    assert.equal(tex.generateMipmaps, true);
+    assert.equal(tex.minFilter, THREE.LinearMipmapLinearFilter);
+    assert.equal(tex.magFilter, THREE.LinearFilter);
+    assert.equal(tex.anisotropy, 4);
+  }
+  pair.rockPackMap.dispose();
+  pair.rockNormalMap.dispose();
+
+  const cachedA = getOrCreateCliffRockDetailTextures(4);
+  const cachedB = getOrCreateCliffRockDetailTextures(4);
+  assert.strictEqual(cachedA, cachedB, 'startup cliff rock textures must be cached singleton');
 });

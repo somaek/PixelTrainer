@@ -3258,6 +3258,8 @@ export class SceneryInstancer3D {
     const scrubPaletteColors = MIDSLOPE_CLUTTER_TUNING.scrubPaletteHexes.map((hex) => new THREE.Color(hex));
     const boulderPaletteColors = MIDSLOPE_CLUTTER_TUNING.boulderPaletteHexes.map((hex) => new THREE.Color(hex));
     const tmpTiltEuler = new THREE.Euler();
+    const tmpBoulderSlopeN = new THREE.Vector3();
+    const tmpBoulderAlignQuat = new THREE.Quaternion();
 
     const addMidSlopeScrubAt = (
       sx: number,
@@ -3329,19 +3331,32 @@ export class SceneryInstancer3D {
       const slopeDeg = estimateTerrainSlopeDeg(bx, bz, terrain);
       if (slopeDeg < minSlopeDeg || slopeDeg > 52) return false;
 
+      // Reject boulders straddling a sharp cliff or switchback drop edge
+      const footR = 0.90;
+      const gX0 = terrain.sampleVisualGroundHeight(bx - footR, bz);
+      const gX1 = terrain.sampleVisualGroundHeight(bx + footR, bz);
+      const gZ0 = terrain.sampleVisualGroundHeight(bx, bz - footR);
+      const gZ1 = terrain.sampleVisualGroundHeight(bx, bz + footR);
+      const minFootY = Math.min(groundY, gX0, gX1, gZ0, gZ1);
+      if (!Number.isFinite(minFootY) || groundY - minFootY > 2.0) return false;
+
       clutterDedupeGrid.add(cKey);
       // Embed 0.25-0.40m into local ground elevation so boulders sit firmly on 20m slopes and never float
       const embedM =
         MIDSLOPE_CLUTTER_TUNING.boulderEmbedMinM +
         seededRand(seed, bSalt * 23 + 1) *
           (MIDSLOPE_CLUTTER_TUNING.boulderEmbedMaxM - MIDSLOPE_CLUTTER_TUNING.boulderEmbedMinM);
+      const gx = (gX1 - gX0) / (footR * 2.0);
+      const gz = (gZ1 - gZ0) / (footR * 2.0);
+      tmpBoulderSlopeN.set(-gx * 0.48, 1.0, -gz * 0.48).normalize();
+      tmpBoulderAlignQuat.setFromUnitVectors(UP_Y, tmpBoulderSlopeN);
       const yaw = seededRand(seed, bSalt * 23 + 2) * Math.PI * 2.0;
-      const tiltX = (seededRand(seed, bSalt * 23 + 3) - 0.5) * 0.42;
-      const tiltZ = (seededRand(seed, bSalt * 23 + 4) - 0.5) * 0.42;
+      const tiltX = (seededRand(seed, bSalt * 23 + 3) - 0.5) * 0.24;
+      const tiltZ = (seededRand(seed, bSalt * 23 + 4) - 0.5) * 0.24;
       const sBase = 0.68 + seededRand(seed, bSalt * 23 + 5) * 0.88;
       tmpPos.set(bx, groundY - embedM, bz);
       tmpTiltEuler.set(tiltX, yaw, tiltZ, 'YXZ');
-      tmpQuat.setFromEuler(tmpTiltEuler);
+      tmpQuat.setFromEuler(tmpTiltEuler).premultiply(tmpBoulderAlignQuat);
       tmpScale.set(
         sBase * (0.85 + seededRand(seed, bSalt * 23 + 6) * 0.34),
         sBase * (0.72 + seededRand(seed, bSalt * 23 + 7) * 0.42),
@@ -4665,17 +4680,30 @@ export class SceneryInstancer3D {
             }
           }
 
-          // Tight 2-4 slate boulder clusters poking out of steeper grassy banks & slope creases
+          // Tight slate boulder clusters biased toward cliff-foot talus aprons & rocky banks
           if (midSlopeBoulderCount < PER_SEG_MAX_BOULDERS) {
             const bSalt = stepIdx * 29 + sIdx * 13 + 7;
-            if (seededRand(seed, bSalt * 7 + 1) < 0.62 * MIDSLOPE_CLUTTER_TUNING.boulderClusterDensity) {
-              const jitterD = d + (seededRand(seed, bSalt * 7 + 2) - 0.5) * clutterStepM;
-              const latAbs = 20.0 + seededRand(seed, bSalt * 7 + 3) * 165.0;
-              spline.sampleRoadFrame(jitterD, side * latAbs, frame);
-              const bx = frame.position.x;
-              const bz = frame.position.z;
-              if (!this.isWaterAtXZ(bx, bz) && !osmData.isTownAt(bx, bz) && !osmData.isFarmlandAt(bx, bz)) {
-                const rockCount = 2 + Math.floor(seededRand(seed, bSalt * 7 + 4) * 3); // 2-4 boulders
+            const jitterD = d + (seededRand(seed, bSalt * 7 + 2) - 0.5) * clutterStepM;
+            const latAbs = 20.0 + seededRand(seed, bSalt * 7 + 3) * 165.0;
+            spline.sampleRoadFrame(jitterD, side * latAbs, frame);
+            const bx = frame.position.x;
+            const bz = frame.position.z;
+            if (!this.isWaterAtXZ(bx, bz) && !osmData.isTownAt(bx, bz) && !osmData.isFarmlandAt(bx, bz)) {
+              const centerSlopeDeg = estimateTerrainSlopeDeg(bx, bz, terrain);
+              spline.sampleRoadFrame(jitterD, side * (latAbs + 15.0), frame);
+              const upslopeDeg = estimateTerrainSlopeDeg(frame.position.x, frame.position.z, terrain);
+              const isTalusZone = centerSlopeDeg >= 13 && centerSlopeDeg <= 42 && upslopeDeg >= 30;
+              const baseClusterProb = isTalusZone
+                ? 0.90
+                : centerSlopeDeg >= 20
+                  ? 0.62
+                  : centerSlopeDeg < 16 && upslopeDeg < 24
+                    ? 0.28
+                    : 0.52;
+              if (seededRand(seed, bSalt * 7 + 1) < baseClusterProb * MIDSLOPE_CLUTTER_TUNING.boulderClusterDensity) {
+                const rockCount = isTalusZone
+                  ? 3 + Math.floor(seededRand(seed, bSalt * 7 + 4) * 3) // 3-5 talus boulders
+                  : 2 + Math.floor(seededRand(seed, bSalt * 7 + 4) * 3); // 2-4 boulders
                 let placedAnyRock = false;
                 for (let r = 0; r < rockCount && midSlopeBoulderCount < PER_SEG_MAX_BOULDERS; r++) {
                   const rSalt = bSalt * 37 + r * 11 + 3;

@@ -865,7 +865,7 @@ function createBoulderGeometry(): THREE.BufferGeometry {
         0.18 * Math.sin(nx * 2.9 + phase) * Math.cos(nz * 2.6 - phase * 0.7) +
         0.11 * Math.cos(ny * 3.4 + nx * 2.1 + phase * 1.3);
       arr[i] = ux * sx * disp;
-      arr[i + 1] = uy < 0 ? uy * sy * 0.56 * disp : uy * sy * disp;
+      arr[i + 1] = uy < 0 ? uy * sy * 0.92 * disp : uy * sy * disp;
       arr[i + 2] = uz * sz * disp;
     }
     g.rotateY(rotY);
@@ -882,8 +882,8 @@ function createBoulderGeometry(): THREE.BufferGeometry {
 
   const merged = mergeColoredParts(parts);
   merged.computeBoundingBox();
-  if (merged.boundingBox && merged.boundingBox.min.y > -0.24) {
-    merged.translate(0, -0.24 - merged.boundingBox.min.y, 0);
+  if (merged.boundingBox && merged.boundingBox.min.y > -0.50) {
+    merged.translate(0, -0.50 - merged.boundingBox.min.y, 0);
     merged.computeBoundingBox();
   }
   return merged;
@@ -3644,6 +3644,7 @@ export class RoadsideClutter3D {
         if (!Number.isFinite(gy) || this.isSuppressedWater(wx, wz, gy)) continue;
 
         const slopeDeg = this.estimateSlopeDeg(wx, wz);
+        if (slopeDeg > 46.0) continue;
         const isSteepCutBank = slopeDeg > 20.0;
         const prairieRockDamp =
           isTrueDesert && slopeDeg < 14.0
@@ -3674,7 +3675,16 @@ export class RoadsideClutter3D {
           : rScale * (0.85 + seededRand(seed, salt + 7) * 0.35);
         const yaw = seededRand(seed, salt + 8) * Math.PI * 2;
 
-        this.composeUpYawMat(wx, gy, wz, yaw, sx, rScale, sz);
+        const footR = Math.max(0.65, Math.max(sx, sz) * 0.72);
+        const gyX0 = terrain.sampleVisualGroundHeight(wx - footR, wz);
+        const gyX1 = terrain.sampleVisualGroundHeight(wx + footR, wz);
+        const gyZ0 = terrain.sampleVisualGroundHeight(wx, wz - footR);
+        const gyZ1 = terrain.sampleVisualGroundHeight(wx, wz + footR);
+        const minFootY = Math.min(gy, gyX0, gyX1, gyZ0, gyZ1);
+        if (!Number.isFinite(minFootY) || gy - minFootY > 2.2) continue;
+        const slopeSinkM = Math.min(0.85, Math.max(0.0, (gy - minFootY) * 0.55));
+
+        this.composeUpYawMat(wx, gy - slopeSinkM, wz, yaw, sx, rScale, sz);
         tintRockColorAt(wx, wz, salt);
         this.pushSliceInstanceColor(LAYER_ROCK, slot, this.tmpMat, this.tmpColor);
       }

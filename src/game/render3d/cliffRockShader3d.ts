@@ -1,18 +1,28 @@
 import * as THREE from 'three';
 import type { SceneryBiomeId, SceneryPresetId } from '../types.ts';
 import {
+  CLIFF_ROCK_ATLAS_TUNING,
   TERRAIN_DETAIL_TUNING,
+  buildCliffRockDetailTextures,
   buildTerrainDetailTextures,
+  getOrCreateCliffRockDetailTextures,
   getOrCreateTerrainDetailTextures,
+  synthesizeSeamlessCliffRockBuffers,
   synthesizeSeamlessTerrainDetailBuffers,
+  type CliffRockDetailTexturePair,
   type TerrainDetailTexturePair,
 } from './terrainDetailTextures3d.ts';
 
 export {
+  CLIFF_ROCK_ATLAS_TUNING,
   TERRAIN_DETAIL_TUNING,
+  buildCliffRockDetailTextures,
   buildTerrainDetailTextures,
+  getOrCreateCliffRockDetailTextures,
   getOrCreateTerrainDetailTextures,
+  synthesizeSeamlessCliffRockBuffers,
   synthesizeSeamlessTerrainDetailBuffers,
+  type CliffRockDetailTexturePair,
   type TerrainDetailTexturePair,
 };
 
@@ -268,6 +278,10 @@ export interface RockShaderUniforms {
   uTerrainDetailAlbedo: { value: THREE.DataTexture };
   /** Startup-generated seamless 512x512 tangent-space detail normal map */
   uTerrainDetailNormal: { value: THREE.DataTexture };
+  /** Startup-generated seamless 512x512 cliff rock packed-mask texture */
+  uCliffRockPack: { value: THREE.DataTexture };
+  /** Startup-generated seamless 512x512 tangent-space cliff rock normal map */
+  uCliffRockNormal: { value: THREE.DataTexture };
 }
 
 export function buildRockShaderUniforms(
@@ -283,6 +297,7 @@ export function buildRockShaderUniforms(
     resolved === 'arid' || resolved === 'desert' ? 0.22 : 0.30
   );
   const detailPair = getOrCreateTerrainDetailTextures(maxAnisotropy);
+  const cliffPair = getOrCreateCliffRockDetailTextures(maxAnisotropy);
   return {
     uRockBase: { value: new THREE.Color(spec.baseHex) },
     uRockDark: { value: new THREE.Color(spec.darkHex) },
@@ -300,6 +315,8 @@ export function buildRockShaderUniforms(
     },
     uTerrainDetailAlbedo: { value: detailPair.albedoMap },
     uTerrainDetailNormal: { value: detailPair.normalMap },
+    uCliffRockPack: { value: cliffPair.rockPackMap },
+    uCliffRockNormal: { value: cliffPair.rockNormalMap },
   };
 }
 
@@ -397,6 +414,8 @@ uniform vec3 uRockGrass;
 uniform vec4 uRockParams;
 uniform sampler2D uTerrainDetailAlbedo;
 uniform sampler2D uTerrainDetailNormal;
+uniform sampler2D uCliffRockPack;
+uniform sampler2D uCliffRockNormal;
 
 const vec3 RK_WEATHER_COL = vec3(0.1500, 0.1441, 0.1070); // linear #6c6a5c
 const vec3 RK_SCREE_SOIL_COL = vec3(0.0953, 0.0931, 0.0545); // linear #575642 earthy alpine soil/heather
@@ -431,6 +450,16 @@ const float TD_MACRO_FADE_START = ${TERRAIN_DETAIL_TUNING.macroFadeStart.toFixed
 const float TD_MACRO_FADE_END = ${TERRAIN_DETAIL_TUNING.macroFadeEnd.toFixed(1)};
 const float TD_RIDGE_SCREE_BOOST = ${TERRAIN_DETAIL_TUNING.ridgeScreeBoost.toFixed(4)};
 const float TD_MATTE_ROUGHNESS = ${TERRAIN_DETAIL_TUNING.roughness.toFixed(3)};
+
+const float CR_MACRO_INV = ${(1.0 / CLIFF_ROCK_ATLAS_TUNING.macroTileMeters).toFixed(6)};
+const float CR_CLOSE_INV = ${(1.0 / CLIFF_ROCK_ATLAS_TUNING.closeTileMeters).toFixed(6)};
+const float CR_CLOSE_COS = ${Math.cos((CLIFF_ROCK_ATLAS_TUNING.closeRotationDeg * Math.PI) / 180).toFixed(6)};
+const float CR_CLOSE_SIN = ${Math.sin((CLIFF_ROCK_ATLAS_TUNING.closeRotationDeg * Math.PI) / 180).toFixed(6)};
+const float CR_CLOSE_FADE_START = ${CLIFF_ROCK_ATLAS_TUNING.closeFadeStart.toFixed(1)};
+const float CR_CLOSE_FADE_END = ${CLIFF_ROCK_ATLAS_TUNING.closeFadeEnd.toFixed(1)};
+const float CR_FAR_INV = ${(1.0 / CLIFF_ROCK_ATLAS_TUNING.farCliffTileMeters).toFixed(6)};
+const float CR_FAR_FADE_START = ${CLIFF_ROCK_ATLAS_TUNING.farCliffFadeStart.toFixed(1)};
+const float CR_FAR_FADE_END = ${CLIFF_ROCK_ATLAS_TUNING.farCliffFadeEnd.toFixed(1)};
 const float RK_SCREE_BAND_W = ${STYLIZED_ROCK_TUNING.screeBandWidth.toFixed(3)};
 const float RK_HEIGHT_BLEND_STR = ${STYLIZED_ROCK_TUNING.heightBlendStrength.toFixed(3)};
 const float RK_MEADOW_DETAIL_STR = ${STYLIZED_ROCK_TUNING.meadowDetailStrength.toFixed(3)};
@@ -571,6 +600,14 @@ struct TerrainDetailSample {
   float macroFade;
 };
 
+vec3 computeSlopeCompensatedDetailPos(vec3 worldPos, vec3 worldNormal) {
+  return vec3(
+    worldPos.x - worldNormal.x * (worldPos.y * 0.58),
+    worldPos.y,
+    worldPos.z - worldNormal.z * (worldPos.y * 0.58)
+  );
+}
+
 /**
  * Dual-scale hardware-mipmapped alpine turf detail lookup (replaces heavy per-pixel FBM):
  * - Macro pasture/heather scale (~31m, rotated 37 deg) faded cleanly across 320-440m.
@@ -638,11 +675,12 @@ vec3 applyAlpineMeadowDetailSample(
   float steepness = clamp(1.0 - abs(worldNormal.y), 0.0, 1.0);
   vec3 centered = (ds.albedo - vec3(0.5)) * 2.0;
 
-  // Crisp Overlay / centered-Multiply tonal modulation (+-22% local contrast)
-  float contrastScale = TD_ALBEDO_CONTRAST * (1.0 + steepness * 0.35);
-  vec3 mulDark = baseGrass * clamp(1.0 + centered * (contrastScale * 1.45), 0.58, 1.42);
-  vec3 scrLight = 1.0 - (1.0 - baseGrass) * clamp(1.0 - centered * (contrastScale * 1.25), 0.58, 1.42);
-  vec3 varied = mix(mulDark, scrLight, smoothstep(vec3(0.35), vec3(0.65), baseGrass));
+  // Rich saturation-preserving alpine turf modulation (avoids chalky Screen washout on sunlit hills)
+  float contrastScale = TD_ALBEDO_CONTRAST * (0.95 + steepness * 0.25);
+  vec3 lushHollow = baseGrass * vec3(0.76, 0.84, 0.74);
+  vec3 sunlitCrown = baseGrass * vec3(1.20, 1.15, 0.96);
+  float turfT = clamp(0.5 + dot(centered, vec3(0.35, 0.45, 0.20)) * (contrastScale * 2.1), 0.0, 1.0);
+  vec3 varied = mix(lushHollow, sunlitCrown, turfT);
 
   // Subtle olive/heather richness: cool deeper pockets in hollows, warm olive/heather on crests
   float pocketMask = 1.0 - smoothstep(0.18, 0.50, ds.height);
@@ -664,7 +702,7 @@ vec3 applyAlpineMeadowDetailSample(
  * seamless 512x512 detail albedo + normal maps (faded cleanly by 440m).
  */
 vec3 applyAlpineMeadowDetail(vec3 baseGrass, vec3 worldPos, vec3 worldNormal, float camDist) {
-  TerrainDetailSample ds = sampleDualScaleTerrainDetail(worldPos, camDist);
+  TerrainDetailSample ds = sampleDualScaleTerrainDetail(computeSlopeCompensatedDetailPos(worldPos, normalize(worldNormal)), camDist);
   return applyAlpineMeadowDetailSample(baseGrass, ds, worldNormal);
 }
 
@@ -724,10 +762,41 @@ struct CliffRockSample {
   vec3 perturbedWorldNormal;
 };
 
+void sampleCliffAtlasPlane(
+  vec2 wallUV,
+  float closeWeight,
+  out vec4 outPack,
+  out vec2 outNormalXY
+) {
+  vec2 macroUv = wallUV * CR_MACRO_INV;
+  vec4 mPack = texture2D(uCliffRockPack, macroUv);
+  vec2 mN = texture2D(uCliffRockNormal, macroUv).xy * 2.0 - 1.0;
+
+  if (closeWeight > 0.01) {
+    vec2 rotUV = vec2(
+      wallUV.x * CR_CLOSE_COS - wallUV.y * CR_CLOSE_SIN,
+      wallUV.x * CR_CLOSE_SIN + wallUV.y * CR_CLOSE_COS
+    );
+    vec2 closeUv = rotUV * CR_CLOSE_INV;
+    vec4 cPack = texture2D(uCliffRockPack, closeUv);
+    vec2 cN = texture2D(uCliffRockNormal, closeUv).xy * 2.0 - 1.0;
+    // Counter-rotate close tangent normal back into plane frame
+    vec2 cRotN = vec2(
+      cN.x * CR_CLOSE_COS + cN.y * CR_CLOSE_SIN,
+      -cN.x * CR_CLOSE_SIN + cN.y * CR_CLOSE_COS
+    );
+    outPack = mix(mPack, mPack * 0.56 + cPack * 0.44, closeWeight);
+    outNormalXY = normalize(vec3(mN * 0.72 + cRotN * (0.68 * closeWeight), 1.0)).xy;
+  } else {
+    outPack = mPack;
+    outNormalXY = mN;
+  }
+}
+
 /**
- * Evaluates natural fractured alpine bedrock with lighting-driven 3D facets,
- * softened trough crevice AO, upward-facing warm dust/dry lichen micro-ledges,
- * and 20-30m macro weathering.
+ * Evaluates fractured alpine bedrock from the startup-baked anisotropic cliff atlas
+ * using fast dual-scale biplanar projection (skips minor plane taps on aligned walls),
+ * crisp dihedral crevice darkening, and thin stepped micro-ledge dust/moss.
  * - includeTurfLip: true only for uncovered embankment tops (false beneath masonry wall lips).
  */
 CliffRockSample evalStylizedTriplanarRock(
@@ -740,38 +809,61 @@ CliffRockSample evalStylizedTriplanarRock(
   CliffRockSample res;
   float ridgeSharp = uRockParams.z;
   float mossStrength = uRockParams.w;
-
-  // Compute 3D heightfield + 4-tap finite-difference gradient ONCE per pixel
-  float h0 = rockHeight(worldPos);
-  float eps = 0.55;
-  float hx = rockHeight(worldPos + vec3(eps, 0.0, 0.0));
-  float hy = rockHeight(worldPos + vec3(0.0, eps, 0.0));
-  float hz = rockHeight(worldPos + vec3(0.0, 0.0, eps));
-  vec3 grad = vec3(h0 - hx, h0 - hy, h0 - hz) / eps;
-
   vec3 baseN = normalize(worldNormal);
-  vec3 tangGrad = grad - baseN * dot(grad, baseN);
-  float bumpGain = RK_BUMP_STRENGTH * (2.6 + 1.1 * ridgeSharp);
-  vec3 pertN = normalize(baseN + tangGrad * bumpGain);
 
-  // Subtle value shift from softened dark slate -> mid slate -> highlight crest
+  float rkCamDist = length(worldPos - cameraPosition);
+  float closeW = 1.0 - smoothstep(CR_CLOSE_FADE_START, CR_CLOSE_FADE_END, rkCamDist);
+
+  vec2 biW = pow(abs(baseN.xz), vec2(3.0));
+  float biSum = biW.x + biW.y;
+  biW = biSum > 1e-4 ? (biW / biSum) : vec2(0.5, 0.5);
+
+  vec4 pack = vec4(0.5);
+  vec2 nZY = vec2(0.0);
+  vec2 nXY = vec2(0.0);
+  if (biW.x > 0.93) {
+    sampleCliffAtlasPlane(worldPos.zy, closeW, pack, nZY);
+    biW = vec2(1.0, 0.0);
+  } else if (biW.y > 0.93) {
+    sampleCliffAtlasPlane(worldPos.xy, closeW, pack, nXY);
+    biW = vec2(0.0, 1.0);
+  } else {
+    vec4 packZY;
+    vec4 packXY;
+    sampleCliffAtlasPlane(worldPos.zy, closeW, packZY, nZY);
+    sampleCliffAtlasPlane(worldPos.xy, closeW, packXY, nXY);
+    pack = packZY * biW.x + packXY * biW.y;
+  }
+
+  vec3 worldPert = biW.x * vec3(0.0, nZY.y, nZY.x) + biW.y * vec3(nXY.x, nXY.y, 0.0);
+  vec3 tangGrad = worldPert - baseN * dot(worldPert, baseN);
+  vec3 pertN = normalize(baseN + tangGrad * (RK_BUMP_STRENGTH * (1.85 + 0.85 * ridgeSharp)));
+
+  float h0 = pack.r;
+  float creviceVis = pack.g;
+  float shelfMask = pack.b;
+  float mineral = pack.a;
+
+  // Crisp fractured slab tones with bevel highlights strictly along sharp ridge crests
   vec3 softDark = mix(uRockDark, uRockBase, 0.14);
-  vec3 rockCol = mix(softDark, uRockBase, smoothstep(0.10, 0.56, h0));
-  rockCol = mix(rockCol, uRockLight, smoothstep(0.60, 0.94, h0) * 0.56);
+  vec3 rockCol = mix(softDark, uRockBase, smoothstep(0.14, 0.66, h0));
+  rockCol = mix(rockCol, uRockLight, smoothstep(0.74, 0.97, h0) * 0.44);
+  rockCol *= (0.93 + 0.14 * mineral);
 
-  // Slow 20-30m macro weathering (cool slate vs slightly warmer grey-brown)
+  // Restrained 25-35m macro weathering so distant cliffs never look blotchy
   float macroWeather = rkFbm2(worldPos.xz * RK_WEATHER_FREQ + vec2(worldPos.y * 0.025, 5.4));
-  vec3 warmSlate = mix(rockCol, RK_WEATHER_COL, RK_WEATHER_STR);
+  vec3 warmSlate = mix(rockCol, RK_WEATHER_COL, RK_WEATHER_STR * 0.52);
   vec3 coolSlate = rockCol * vec3(0.95, 0.98, 1.04);
   rockCol = mix(coolSlate, warmSlate, smoothstep(0.32, 0.78, macroWeather));
 
-  // Softened crevice AO inside deep erosion troughs (~0.79..1.0, avoids harsh black crush)
-  float troughMask = smoothstep(0.04, 0.42, h0);
-  float creviceAO = mix(1.0 - RK_CREVICE_AO, 1.0, troughMask);
-  rockCol *= creviceAO;
+  // Crisp dihedral fracture & couloir darkening
+  float creviceSmooth = smoothstep(0.18, 0.82, creviceVis);
+  float fissureAO = mix(1.0 - RK_CREVICE_AO * 1.45, 1.0, creviceSmooth);
+  rockCol = mix(uRockDark * 0.68, rockCol, smoothstep(0.12, 0.55, creviceVis)) * fissureAO;
 
-  // Subtle dusty warm-grey / dry lichen tint on upward-facing micro-ledges (pertN.y > 0.55)
-  float ledgeMask = smoothstep(RK_LEDGE_THRESH, RK_LEDGE_THRESH + 0.24, pertN.y);
+  // Dust/lichen/moss restricted strictly to thin stepped micro-ledges
+  float ledgeMask = smoothstep(RK_LEDGE_THRESH, RK_LEDGE_THRESH + 0.22, pertN.y) *
+                    smoothstep(0.32, 0.76, shelfMask);
   float lichenPatch = rkNoise2(worldPos.xz * 0.48 + vec2(worldPos.y * 0.22, 13.7));
   vec3 dustyLichen = mix(RK_SCREE_GRAVEL_COL * 1.06, RK_LICHEN_DUST_COL, smoothstep(0.28, 0.78, lichenPatch));
   vec3 ledgeCol = mix(dustyLichen, uRockMoss * 0.92, 0.28 * mossStrength);
@@ -796,11 +888,42 @@ CliffRockSample evalStylizedTriplanarRock(
 
   res.albedo = rockCol;
   res.mossMask = clamp(turfMask + ledgeMask * RK_LEDGE_STR, 0.0, 1.0);
-  res.creviceAO = 1.0 - troughMask;
+  res.creviceAO = 1.0 - creviceSmooth;
   res.grit = h0;
   res.lipNoise = lipNoise;
   res.perturbedWorldNormal = pertN;
   return res;
+}
+
+/**
+ * Cheap 1-tap far-mountain cliff buttress & couloir relief (460m..1380m)
+ * so huge alpine faces keep sunlit structure beyond the near rock cutoff.
+ */
+void evalFarMountainCliffRelief(
+  vec3 worldPos,
+  vec3 baseN,
+  float camDist,
+  float farWeight,
+  inout vec3 inoutPertN,
+  inout float inoutRockNormalW,
+  inout float inoutCreviceLightAO,
+  inout vec3 inoutDiffuseRgb
+) {
+  float distFade = (1.0 - smoothstep(CR_FAR_FADE_START, CR_FAR_FADE_END, camDist)) * farWeight;
+  float steepMask = 1.0 - smoothstep(0.46, 0.64, baseN.y);
+  float w = distFade * steepMask;
+  if (w <= 0.01) return;
+  bool useZY = abs(baseN.x) >= abs(baseN.z);
+  vec2 uv = (useZY ? worldPos.zy : worldPos.xy) * CR_FAR_INV;
+  vec4 pk = texture2D(uCliffRockPack, uv);
+  vec2 nm = texture2D(uCliffRockNormal, uv).xy * 2.0 - 1.0;
+  vec3 wp = useZY ? vec3(0.0, nm.y, nm.x) : vec3(nm.x, nm.y, 0.0);
+  vec3 tg = wp - baseN * dot(wp, baseN);
+  inoutPertN = normalize(baseN + tg * (RK_BUMP_STRENGTH * 1.35));
+  inoutRockNormalW = max(inoutRockNormalW, w * 0.82);
+  float farCrevice = mix(0.76, 1.06, smoothstep(0.20, 0.82, pk.g));
+  inoutCreviceLightAO = mix(inoutCreviceLightAO, clamp(farCrevice, 0.72, 1.0), w);
+  inoutDiffuseRgb *= mix(1.0, farCrevice, w * 0.65);
 }
 
 /** Backwards-compatible wrapper used by existing callers without explicit worldNormal. */
@@ -836,7 +959,11 @@ if (rockDistFade > 0.002) {
   ) - 0.5;
   float tnMacroWarp = (rkFbm2((${worldPosVar}.xz + tnDomainShift * 9.0) * RK_MACRO_WARP_FREQ + vec2(5.1, 13.7)) - 0.5) * 2.0;
   float tnMicroWarp = (rkNoise2(${worldPosVar}.xz * RK_MICRO_WARP_FREQ + vec2(2.3, 8.9)) - 0.5) * 2.0;
-  tnWarpedUp = tnEffectiveUp + tnMacroWarp * RK_MACRO_WARP_AMP + tnMicroWarp * RK_MICRO_WARP_AMP;
+  float tnRawWarp = tnMacroWarp * RK_MACRO_WARP_AMP + tnMicroWarp * RK_MICRO_WARP_AMP;
+  float tnSteepWarpDamp = smoothstep(0.36, 0.58, tnEffectiveUp);
+  float tnDampedWarp = tnRawWarp > 0.0 ? tnRawWarp * tnSteepWarpDamp : tnRawWarp;
+  float tnSteepRockBias = (1.0 - smoothstep(0.34, 0.50, tnEffectiveUp)) * 0.16;
+  tnWarpedUp = tnEffectiveUp + tnDampedWarp - tnSteepRockBias;
   float tnPreUpper = RK_ROCK_THRESH + RK_SCREE_BAND_W * 0.85 + 0.5 * RK_HEIGHT_BLEND_STR + 0.04;
   float tnPreLower = RK_ROCK_THRESH - RK_SCREE_BAND_W * 0.55;
   rockWeight = (1.0 - smoothstep(tnPreLower, tnPreUpper, tnWarpedUp)) * rockDistFade;
@@ -912,7 +1039,8 @@ export function buildTerrainRockNormalPerturbGlsl(
       float tnTLen = length(tnT);
       tnT = tnTLen > 1e-4 ? (tnT / tnTLen) : vec3(0.0, 0.0, 1.0);
       vec3 tnB = normalize(cross(tnT, tnBase));
-      float tnPertAmp = TD_NORMAL_STR * tnDetFade * tnGrassW;
+      float tnDistCalm = 0.52 + 0.48 * (1.0 - smoothstep(45.0, 175.0, ${camDistVar}));
+      float tnPertAmp = TD_NORMAL_STR * tnDetFade * tnGrassW * tnDistCalm;
       tnFinalW = normalize(tnBase + (tnT * tnDetXY.x + tnB * tnDetXY.y) * tnPertAmp);
     }
   }
