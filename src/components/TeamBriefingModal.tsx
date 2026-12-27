@@ -102,6 +102,11 @@ import {
 import { soundManager } from '../game/audio.ts';
 import { BriefingCourseProfile } from './BriefingCourseProfile.tsx';
 import { buildCareerDsRacePlan } from '../career/careerRaceBriefing.ts';
+import {
+  resolveDomestiqueReleasePoint,
+  resolveRealisticLeaderGoal,
+  type ObjectiveRiderInput,
+} from '../career/careerDsObjectives.ts';
 
 interface TeamBriefingModalProps {
   isOpen: boolean;
@@ -796,6 +801,91 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       playerMember?.job ||
       (careerAssignedRole === 'domestique' ? 'protect-leader' : 'win-stage');
 
+    const objectiveField: ObjectiveRiderInput[] =
+      mode === 'stage-race' && tourSaveData?.lockedRoster && tourSaveData.lockedRoster.length > 0
+        ? tourSaveData.lockedRoster.map((r) => ({
+            id: r.id,
+            criticalPower: r.criticalPower,
+            wPrimeMax: r.wPrimeMax,
+            weightKg: r.weightKg,
+            maxSprintPower: r.maxSprintPower,
+            phenotype: r.phenotype,
+            archetype: r.archetype,
+          }))
+        : divisionRoster.map((r) => ({
+            id: r.id,
+            criticalPower: r.criticalPower,
+            wPrimeMax: resolveRiderWPrimeJoules(r),
+            weightKg: r.weightKg,
+            maxSprintPower: getProRiderSprintPower(r),
+            phenotype: r.phenotype,
+          }));
+
+    const playerSlot = squadSlots.find(
+      (s) =>
+        resolveCanonicalRiderId(s.proId || s.id) === careerBriefingPlayerId ||
+        s.id === careerBriefingPlayerId
+    );
+    const targetLeaderRole: StageRaceTeamRole =
+      effectivePlayerJob === 'protect-secondary'
+        ? 'secondary-leader'
+        : effectivePlayerJob === 'protect-third'
+          ? 'third-leader'
+          : 'leader';
+    const primaryLeaderSlot =
+      squadSlots.find((s) => s.teamRole === targetLeaderRole && s.id !== playerSlot?.id) ??
+      squadSlots.find((s) => isLeaderTeamRole(s.teamRole) && s.id !== playerSlot?.id) ??
+      squadSlots.find((s) => isLeaderTeamRole(s.teamRole)) ??
+      playerSlot;
+
+    const leaderObjectiveInput: ObjectiveRiderInput | undefined = primaryLeaderSlot
+      ? {
+          id: primaryLeaderSlot.proId || primaryLeaderSlot.id,
+          criticalPower: primaryLeaderSlot.criticalPower,
+          wPrimeMax: primaryLeaderSlot.wPrimeMax,
+          weightKg: primaryLeaderSlot.weightKg,
+          maxSprintPower: primaryLeaderSlot.maxSprintPower,
+          phenotype: primaryLeaderSlot.phenotype,
+          isProtectedSprinter:
+            resolveCanonicalRiderId(primaryLeaderSlot.proId || primaryLeaderSlot.id) ===
+            effectiveProtectedSprinterId,
+        }
+      : undefined;
+
+    const leaderGoal =
+      leaderObjectiveInput && objectiveField.length > 0
+        ? resolveRealisticLeaderGoal({
+            route,
+            leader: leaderObjectiveInput,
+            field: objectiveField,
+            division: activeDivision,
+            teamStageGoal:
+              primaryLeaderSlot?.teamTarget === 'sprint' ? 'sprint-stage' : undefined,
+          })
+        : null;
+
+    const domestiqueReleasePlan =
+      effectivePlayerRole === 'domestique' &&
+      playerSlot &&
+      objectiveField.length > 0 &&
+      careerEventKind !== 'nationals'
+        ? resolveDomestiqueReleasePoint({
+            route,
+            domestique: {
+              id: playerSlot.proId || playerSlot.id,
+              criticalPower: playerSlot.criticalPower,
+              wPrimeMax: playerSlot.wPrimeMax,
+              weightKg: playerSlot.weightKg,
+              maxSprintPower: playerSlot.maxSprintPower,
+              phenotype: playerSlot.phenotype,
+            },
+            leader: leaderObjectiveInput,
+            field: objectiveField,
+            stageJob: effectivePlayerJob,
+            division: activeDivision,
+          })
+        : null;
+
     return buildCareerDsRacePlan({
       route,
       eventName: careerEventName || tourName,
@@ -808,6 +898,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       playerJob: effectivePlayerJob,
       squad: squadMembers,
       protectedSprinterId: effectiveProtectedSprinterId,
+      leaderGoal,
+      domestiqueReleasePlan,
     });
   }, [
     careerLockedSquad,
@@ -824,6 +916,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     stageNumber,
     totalStages,
     effectiveProtectedSprinterId,
+    tourSaveData,
+    divisionRoster,
+    activeDivision,
   ]);
 
   if (!isOpen) return null;
@@ -2204,6 +2299,26 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                       <p className="text-[13px] leading-relaxed text-slate-200">
                         {careerDsRacePlan.paragraph}
                       </p>
+                      {(careerDsRacePlan.leaderGoalSummary || careerDsRacePlan.releaseCheckpointSummary) && (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] pt-0.5 border-t border-white/10">
+                          {careerDsRacePlan.leaderGoalSummary && (
+                            <span
+                              data-testid="briefing-ds-leader-goal"
+                              className="text-amber-300 font-semibold"
+                            >
+                              TARGET: {careerDsRacePlan.leaderGoalSummary}
+                            </span>
+                          )}
+                          {careerDsRacePlan.releaseCheckpointSummary && (
+                            <span
+                              data-testid="briefing-ds-release-checkpoint"
+                              className="text-cyan-300 font-semibold"
+                            >
+                              RELEASE: {careerDsRacePlan.releaseCheckpointSummary}
+                            </span>
+                          )}
+                        </div>
+                      )}
                       <div className="font-mono text-[11px] text-slate-400">
                         {careerDsRacePlan.ordersNote}
                       </div>

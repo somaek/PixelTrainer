@@ -409,6 +409,11 @@ import {
   settleCareerBlockSiblings,
 } from './career/careerCalendarAndFastSim.ts';
 import {
+  resolveDomestiqueReleasePoint,
+  resolveRealisticLeaderGoal,
+  type ObjectiveRiderInput,
+} from './career/careerDsObjectives.ts';
+import {
   SHIPPED_COURSE_ROUTES,
   SHIPPED_STAGE_RACE_PRESETS,
 } from './game/shippedCourses.ts';
@@ -838,6 +843,90 @@ function buildCareerDsHudSnapshot(ds: DsExecutionTrackerState): CareerDsHudSnaps
     rateReason: ds.lastMeterReason,
     orderGraceSeconds,
     orderGracePenaltyBlocked: orderGraceSeconds > 0 && ds.orderGracePenaltyBlocked,
+    releaseDistanceKm: ds.releaseDistanceKm,
+    releaseRemainingKm:
+      ds.releaseDistanceKm !== null
+        ? Math.max(0, ds.releaseDistanceKm - ds.lastDistanceCompletedKm)
+        : null,
+    releaseLandmarkLabel: ds.releaseLandmarkLabel,
+    releaseShortLabel: ds.releaseShortLabel,
+    dutyReleased: ds.dutyReleased,
+    lockedScorePct:
+      ds.lockedDomestiqueScore !== null ? Math.round(ds.lockedDomestiqueScore) : null,
+    overtimeBonusFlexXp: ds.overtimeBonusFlexXp,
+    overtimeTrustBonus: ds.overtimeTrustBonus,
+    overtimeCurrentlyEarning: ds.overtimeCurrentlyEarning,
+    protectedLeaderTargetRank: ds.protectedLeaderTargetRank,
+  };
+}
+
+function toObjectiveRiderInput(rider: RiderState): ObjectiveRiderInput {
+  return {
+    id: rider.id,
+    criticalPower: rider.criticalPower,
+    wPrimeMax: rider.wPrimeMax,
+    weightKg: rider.weightKg,
+    maxSprintPower: rider.maxSprintPower,
+    phenotype: rider.phenotype,
+    archetype: rider.archetype,
+    isProtectedSprinter: rider.isProtectedSprinter,
+  };
+}
+
+function computeCareerRaceObjectivesForPeloton(params: {
+  route: CourseRoute;
+  riders: RiderState[];
+  player: RiderState | undefined;
+  protectedLeader: RiderState | undefined;
+  role: DsExecutionTrackerState['role'];
+  stageJob: StageJob;
+  division: TourDivision;
+  isSoloEntry?: boolean;
+}): {
+  protectedLeaderTargetRank: number;
+  protectedLeaderGoalLabel: string;
+  releaseDistanceKm: number | null;
+  releaseLandmarkLabel: string;
+  releaseShortLabel: string;
+} {
+  const field = params.riders.map(toObjectiveRiderInput);
+  const leaderForGoal = params.protectedLeader ?? params.player;
+  const leaderGoal =
+    leaderForGoal && field.length > 0
+      ? resolveRealisticLeaderGoal({
+          route: params.route,
+          leader: toObjectiveRiderInput(leaderForGoal),
+          field,
+          division: params.division,
+          teamStageGoal:
+            leaderForGoal.teamStageGoal ??
+            (leaderForGoal.teamTarget === 'sprint' ? 'sprint-stage' : undefined),
+        })
+      : null;
+
+  const releasePlan =
+    params.role === 'domestique' &&
+    !params.isSoloEntry &&
+    params.player &&
+    field.length > 0
+      ? resolveDomestiqueReleasePoint({
+          route: params.route,
+          domestique: toObjectiveRiderInput(params.player),
+          leader: params.protectedLeader
+            ? toObjectiveRiderInput(params.protectedLeader)
+            : undefined,
+          field,
+          stageJob: params.stageJob,
+          division: params.division,
+        })
+      : null;
+
+  return {
+    protectedLeaderTargetRank: leaderGoal?.targetRank ?? 10,
+    protectedLeaderGoalLabel: leaderGoal?.rationaleLabel ?? 'Top 10',
+    releaseDistanceKm: releasePlan?.releaseDistanceKm ?? null,
+    releaseLandmarkLabel: releasePlan?.landmarkLabel ?? '',
+    releaseShortLabel: releasePlan?.shortLabel ?? '',
   };
 }
 
@@ -3170,6 +3259,40 @@ export default function App() {
             pInit.accentColor = '#121824';
           }
         }
+        if (
+          activeCareerSessionRef.current.kind === 'race' &&
+          !activeCareerSessionRef.current.isStageRace &&
+          careerDsTrackerRef.current &&
+          pInit
+        ) {
+          const protectedLeader = resolveProtectedLeaderRider(
+            initial,
+            pInit.team,
+            careerDsTrackerRef.current.protectedLeaderId,
+            careerDsTrackerRef.current.protectedLeaderRole
+          );
+          const objectives = computeCareerRaceObjectivesForPeloton({
+            route,
+            riders: initial,
+            player: pInit,
+            protectedLeader,
+            role: careerDsTrackerRef.current.role,
+            stageJob: careerDsTrackerRef.current.stageJob,
+            division: raceDivision,
+            isSoloEntry: activeCareerSessionRef.current.scheduleItem.kind === 'nationals',
+          });
+          careerDsTrackerRef.current = {
+            ...careerDsTrackerRef.current,
+            protectedLeaderId:
+              careerDsTrackerRef.current.protectedLeaderId ?? protectedLeader?.id ?? null,
+            protectedLeaderTargetRank: objectives.protectedLeaderTargetRank,
+            protectedLeaderGoalLabel: objectives.protectedLeaderGoalLabel,
+            releaseDistanceKm: objectives.releaseDistanceKm,
+            releaseLandmarkLabel: objectives.releaseLandmarkLabel,
+            releaseShortLabel: objectives.releaseShortLabel,
+          };
+          setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
+        }
       }
 
       const player = initial.find((r) => r.isPlayer) || initial[0];
@@ -3275,7 +3398,7 @@ export default function App() {
         : createNeutralPaceCar(initial, route.totalDistanceKm, { standingStart: true });
       const neutralRolloutNote =
         !isGroupRideStart && initialPaceCar.active && initialPaceCar.neutralEndMeters > 0
-          ? ` Neutralized rollout behind the 65kg Pace Car (250W→350W) for ${(initialPaceCar.neutralEndMeters / 1000).toFixed(2)}km to KM 0.`
+          ? ` Neutralized rollout behind the 65kg Pace Car (200W→300W) for ${(initialPaceCar.neutralEndMeters / 1000).toFixed(2)}km to KM 0.`
           : '';
       const groupPullLabel = formatGroupRidePullDuration(groupRidePullDurationRef.current);
       simSpeedRef.current = 1;
@@ -3502,12 +3625,38 @@ export default function App() {
           const savedDsTracker = sanitizeDsExecutionTrackerState(
             cSlot?.activeCareerStageRace?.midStageDsTrackerState
           );
+          const resumeObjectives = computeCareerRaceObjectivesForPeloton({
+            route,
+            riders: restoredRiders,
+            player,
+            protectedLeader,
+            role: cRole,
+            stageJob,
+            division: inferTourDivision(saveData),
+          });
           careerDsTrackerRef.current = savedDsTracker
             ? {
                 ...savedDsTracker,
                 referenceCpWatts: proScaleCp,
                 protectedLeaderId:
                   savedDsTracker.protectedLeaderId ?? protectedLeader?.id ?? null,
+                protectedLeaderTargetRank:
+                  savedDsTracker.protectedLeaderTargetRank ||
+                  resumeObjectives.protectedLeaderTargetRank,
+                protectedLeaderGoalLabel:
+                  savedDsTracker.protectedLeaderGoalLabel ||
+                  resumeObjectives.protectedLeaderGoalLabel,
+                releaseDistanceKm:
+                  savedDsTracker.releaseDistanceKm ?? resumeObjectives.releaseDistanceKm,
+                releaseLandmarkLabel:
+                  savedDsTracker.releaseLandmarkLabel ||
+                  resumeObjectives.releaseLandmarkLabel,
+                releaseShortLabel:
+                  savedDsTracker.releaseShortLabel || resumeObjectives.releaseShortLabel,
+                lastDistanceCompletedKm: Math.max(
+                  savedDsTracker.lastDistanceCompletedKm,
+                  (player?.distance ?? 0) / 1000
+                ),
               }
             : createDsExecutionTracker({
                 role: cRole,
@@ -3516,6 +3665,11 @@ export default function App() {
                 referenceMaxSprintWatts:
                   player.maxSprintPower || cSlot?.playerStats.maxSprintPower,
                 protectedLeaderId: protectedLeader?.id,
+                protectedLeaderTargetRank: resumeObjectives.protectedLeaderTargetRank,
+                protectedLeaderGoalLabel: resumeObjectives.protectedLeaderGoalLabel,
+                releaseDistanceKm: resumeObjectives.releaseDistanceKm,
+                releaseLandmarkLabel: resumeObjectives.releaseLandmarkLabel,
+                releaseShortLabel: resumeObjectives.releaseShortLabel,
               });
           setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
         }
@@ -3739,6 +3893,15 @@ export default function App() {
         careerTrainingTrackerRef.current = null;
         setLatestCareerTrainingDebrief(null);
         setLatestCareerRaceDebrief(null);
+        const stageObjectives = computeCareerRaceObjectivesForPeloton({
+          route,
+          riders: initialRiders,
+          player: pInit,
+          protectedLeader,
+          role: cRole,
+          stageJob,
+          division: saveDivision,
+        });
         careerDsTrackerRef.current = createDsExecutionTracker({
           role: cRole,
           stageJob,
@@ -3746,6 +3909,11 @@ export default function App() {
           referenceMaxSprintWatts:
             pInit.maxSprintPower || cSlot?.playerStats.maxSprintPower,
           protectedLeaderId: protectedLeader?.id,
+          protectedLeaderTargetRank: stageObjectives.protectedLeaderTargetRank,
+          protectedLeaderGoalLabel: stageObjectives.protectedLeaderGoalLabel,
+          releaseDistanceKm: stageObjectives.releaseDistanceKm,
+          releaseLandmarkLabel: stageObjectives.releaseLandmarkLabel,
+          releaseShortLabel: stageObjectives.releaseShortLabel,
         });
         setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
         if (cSlot && cSlot.activeCareerStageRace) {
@@ -5024,7 +5192,8 @@ export default function App() {
             preRaceRatingRank: cSess.preRaceRatingRank,
             expectedRank: cSess.expectedRank,
             protectedLeaderFinishRank,
-            protectedLeaderTargetRank: 10,
+            protectedLeaderTargetRank:
+              careerDsTrackerRef.current.protectedLeaderTargetRank,
             bannerPointsCollected,
             isBunchSprintFinish,
           },
@@ -5134,6 +5303,26 @@ export default function App() {
           ...(tourOverallRecordId ? { tourOverallRecordId } : {}),
           prDelta: stageAppend.prDelta,
         });
+        const careerSessForLink = activeCareerSessionRef.current;
+        if (isFinalTourStage && careerSessForLink?.kind === 'race') {
+          const curCareer = careerSlotsRef.current[careerSessForLink.slotIndex];
+          const linkedHistoryId = tourOverallRecordId ?? stageRecord.id;
+          if (curCareer) {
+            const patchedCareer: CareerSaveState = {
+              ...curCareer,
+              schedule: curCareer.schedule.map((s) =>
+                s.eventId === careerSessForLink.scheduleItem.eventId
+                  ? { ...s, historyRecordId: linkedHistoryId }
+                  : s
+              ),
+              updatedAt: Date.now(),
+            };
+            const patchedSlots = saveCareerSlot(careerSessForLink.slotIndex, patchedCareer);
+            careerSlotsRef.current = patchedSlots;
+            setCareerSlots(patchedSlots);
+            void flushAppStorageWrites();
+          }
+        }
       }
     } else {
       setLatestHistoryReceipt(null);
@@ -5143,12 +5332,12 @@ export default function App() {
   }, [flushFitBackupToStorage]);
 
   const recordCompletedSingleRaceIfTrainer = useCallback(
-    (latestFitSummary?: FitSummaryStats) => {
+    (latestFitSummary?: FitSummaryStats): string | null => {
       const riders = simRef.current.riders;
       const player = riders.find((r) => r.isPlayer) || riders[0];
       if (!player) {
         setLatestHistoryReceipt(null);
-        return;
+        return null;
       }
 
       const isGroupRide =
@@ -5168,12 +5357,12 @@ export default function App() {
         })
       ) {
         setLatestHistoryReceipt(null);
-        return;
+        return null;
       }
 
       const sessionId = raceSessionIdRef.current;
       if (historyLoggedSessionIdsRef.current.has(sessionId)) {
-        return;
+        return null;
       }
       historyLoggedSessionIdsRef.current.add(sessionId);
 
@@ -5209,6 +5398,7 @@ export default function App() {
         courseName: record.courseName,
         prDelta: appended.prDelta,
       });
+      return record.id;
     },
     [tourDivision, difficulty]
   );
@@ -5341,7 +5531,7 @@ export default function App() {
         if (archived) setActiveFitBackupId(archived.id);
       });
     }
-    recordCompletedSingleRaceIfTrainer(latestFit);
+    const loggedHistoryRecordId = recordCompletedSingleRaceIfTrainer(latestFit);
 
     // Settle Season Classic / Monument points & fatigue if active (once per race session)
     if (
@@ -5526,7 +5716,8 @@ export default function App() {
             preRaceRatingRank: cSess.preRaceRatingRank,
             expectedRank: cSess.expectedRank,
             protectedLeaderFinishRank,
-            protectedLeaderTargetRank: 10,
+            protectedLeaderTargetRank:
+              careerDsTrackerRef.current.protectedLeaderTargetRank,
             bannerPointsCollected,
             isBunchSprintFinish,
             trainingFocus: cState.trainingFocus,
@@ -5634,6 +5825,44 @@ export default function App() {
             cState
           );
           const racedIds = riders.map((r) => r.id);
+          const raceWinFin = simRef.current.finishers[0];
+          const winTimeSec = raceWinFin?.finishTimeSec ?? simRef.current.elapsedSeconds;
+          const completedSingleSummary = {
+            completedAt: Date.now(),
+            isFastSimmed: false,
+            isStageRace: false,
+            fieldSize: Math.max(1, riders.length),
+            playerRank: Math.max(1, pRank),
+            ...(typeof pFin?.finishTimeSec === 'number'
+              ? {
+                  playerFinishTimeSec: Math.max(0, pFin.finishTimeSec),
+                  playerDeltaText:
+                    pRank <= 1
+                      ? '—'
+                      : `+${Math.max(0, Math.round(pFin.finishTimeSec - winTimeSec))}s`,
+                }
+              : {}),
+            ...(raceWinFin
+              ? { winnerName: raceWinFin.name, winnerTeam: raceWinFin.team }
+              : {}),
+            dsGrade: graded.dsGrade,
+            compliancePct: graded.compliancePct,
+            xpEarned: graded.raceReward.totalXp,
+            topFinishers: simRef.current.finishers.slice(0, 10).map((fin, idx) => {
+              const gapSec = Math.max(0, Math.round((fin.finishTimeSec ?? winTimeSec) - winTimeSec));
+              return {
+                rank: fin.rank ?? idx + 1,
+                riderId: fin.riderId,
+                name: fin.name,
+                team: fin.team,
+                nationality: fin.nationality,
+                jerseyColor: fin.jerseyColor,
+                finishTimeSec: fin.finishTimeSec,
+                deltaText: idx === 0 || gapSec <= 0 ? '—' : `+${gapSec}s`,
+                isPlayer: Boolean(fin.isPlayer),
+              };
+            }),
+          };
           const completedSchedule = cState.schedule.map((s) =>
             s.eventId === cSess.scheduleItem.eventId
               ? {
@@ -5641,6 +5870,8 @@ export default function App() {
                   status: 'completed' as const,
                   playerDecision: 'enter' as const,
                   reconBuffActive: false,
+                  ...(loggedHistoryRecordId ? { historyRecordId: loggedHistoryRecordId } : {}),
+                  completedSummary: completedSingleSummary,
                 }
               : s
           );
@@ -7218,6 +7449,16 @@ export default function App() {
         const savedDsTracker = sanitizeDsExecutionTrackerState(
           cSlot?.activeCareerMidRace?.dsTrackerState
         );
+        const resumeSingleObjectives = computeCareerRaceObjectivesForPeloton({
+          route: ride.route,
+          riders: restoredRiders,
+          player,
+          protectedLeader,
+          role: cRole,
+          stageJob,
+          division: cSlot ? toTourDivision(cSlot.division) : tourDivision,
+          isSoloEntry: cSess.scheduleItem.kind === 'nationals',
+        });
         careerSettledForSessionRef.current = false;
         careerHudTimerRef.current = 0;
         careerTrainingTrackerRef.current = null;
@@ -7227,6 +7468,25 @@ export default function App() {
               referenceCpWatts: proScaleCp,
               protectedLeaderId:
                 savedDsTracker.protectedLeaderId ?? protectedLeader?.id ?? null,
+              protectedLeaderTargetRank:
+                savedDsTracker.protectedLeaderTargetRank ||
+                resumeSingleObjectives.protectedLeaderTargetRank,
+              protectedLeaderGoalLabel:
+                savedDsTracker.protectedLeaderGoalLabel ||
+                resumeSingleObjectives.protectedLeaderGoalLabel,
+              releaseDistanceKm:
+                savedDsTracker.releaseDistanceKm ??
+                resumeSingleObjectives.releaseDistanceKm,
+              releaseLandmarkLabel:
+                savedDsTracker.releaseLandmarkLabel ||
+                resumeSingleObjectives.releaseLandmarkLabel,
+              releaseShortLabel:
+                savedDsTracker.releaseShortLabel ||
+                resumeSingleObjectives.releaseShortLabel,
+              lastDistanceCompletedKm: Math.max(
+                savedDsTracker.lastDistanceCompletedKm,
+                (player?.distance ?? 0) / 1000
+              ),
             }
           : createDsExecutionTracker({
               role: cRole,
@@ -7235,6 +7495,13 @@ export default function App() {
               referenceMaxSprintWatts:
                 player.maxSprintPower || cSlot?.playerStats.maxSprintPower,
               protectedLeaderId: protectedLeader?.id,
+              protectedLeaderTargetRank:
+                resumeSingleObjectives.protectedLeaderTargetRank,
+              protectedLeaderGoalLabel:
+                resumeSingleObjectives.protectedLeaderGoalLabel,
+              releaseDistanceKm: resumeSingleObjectives.releaseDistanceKm,
+              releaseLandmarkLabel: resumeSingleObjectives.releaseLandmarkLabel,
+              releaseShortLabel: resumeSingleObjectives.releaseShortLabel,
             });
         setCareerDsHudSnapshot(buildCareerDsHudSnapshot(careerDsTrackerRef.current));
       }
@@ -9495,7 +9762,10 @@ export default function App() {
           // 0. Neutralized Start Pace Car Physics & KM 0 Flag Drop Transition (skipped on training group rides)
           const paceStep = isGroupRideNow
             ? { crossedKmZero: false }
-            : stepNeutralPaceCar(simRef.current.paceCar, simDt, liveRoute);
+            : stepNeutralPaceCar(simRef.current.paceCar, simDt, liveRoute, {
+                spline: threeRendererRef.current?.getCourseSpline() ?? null,
+                isWetRoad: Boolean(threeRendererRef.current?.isRoadWet()),
+              });
           if (paceStep.crossedKmZero) {
             soundManager.playAttackChime();
             pushSimCommentary({
@@ -10167,11 +10437,13 @@ export default function App() {
                 (simPlayerForPull.currentGradient ??
                   getGradientAtDistance(simPlayerForPull.distance)) *
                 100;
+              const wasDutyReleased = careerDsTrackerRef.current.dutyReleased;
               careerDsTrackerRef.current = stepDsExecutionTracker(
                 careerDsTrackerRef.current,
                 {
                   powerWatts: simPlayerForPull.power || 0,
                   distanceRemainingKm: distRemainingKm,
+                  distanceCompletedKm: simPlayerForPull.distance / 1000,
                   wPrimeFraction:
                     simPlayerForPull.wPrimeMax && simPlayerForPull.wPrimeMax > 0
                       ? simPlayerForPull.wPrimeBal / simPlayerForPull.wPrimeMax
@@ -10218,6 +10490,29 @@ export default function App() {
                 },
                 simDt
               );
+              if (!wasDutyReleased && careerDsTrackerRef.current.dutyReleased) {
+                const lockedPct = Math.round(
+                  careerDsTrackerRef.current.lockedDomestiqueScore ??
+                    careerDsTrackerRef.current.domestiqueScore
+                );
+                const landmarkText =
+                  careerDsTrackerRef.current.releaseLandmarkLabel ||
+                  `${(simPlayerForPull.distance / 1000).toFixed(1)} km`;
+                const leaderDisplay = leaderRider
+                  ? getRiderLastName(leaderRider.name)
+                  : careerDsTrackerRef.current.protectedLeaderLabel;
+                pushSimCommentary(
+                  {
+                    id: `c-ds-release-${Date.now()}`,
+                    timestampSec: simRef.current.elapsedSeconds,
+                    distanceKm: Math.round((simPlayerForPull.distance / 1000) * 10) / 10,
+                    message: `📻 DS Radio: Duty complete at ${landmarkText} — Domestique score locked at ${lockedPct}%! Stay with ${leaderDisplay} to earn Overtime Bonus Flex XP & DS Trust.`,
+                    importance: 'finish',
+                  },
+                  true
+                );
+                soundManager.playClick();
+              }
             } else {
               simPlayerForPull.careerProtectedLeaderId = null;
               simPlayerForPull.careerFreeRoleUnlocked = false;
@@ -13863,6 +14158,11 @@ export default function App() {
           onResumeCareerStageRace={handleResumeCareerStageRace}
           onRestartCareerMidStage={handleRestartCareerMidStage}
           onAbandonCareerStageRace={handleAbandonCareerStageRace}
+          trainerRaceHistory={trainerRaceHistory}
+          onOpenRaceHistoryRecord={(recordId) => {
+            setRaceHistoryInitialRecordId(recordId);
+            setIsRaceHistoryOpen(true);
+          }}
           onReturnToTitle={() => exitCareerContext({ keepActiveSlot: false })}
         />
       )}

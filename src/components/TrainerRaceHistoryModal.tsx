@@ -283,7 +283,7 @@ export const TrainerRaceHistoryModal: React.FC<TrainerRaceHistoryModalProps> = (
   return (
     <div
       data-testid="trainer-race-history-modal"
-      className="fixed inset-0 z-50 bg-[#070B14]/88 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-[70] bg-[#070B14]/88 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
     >
       <div className="max-w-5xl w-full pixel-box-navy overflow-hidden relative z-10 shadow-2xl my-auto max-h-[92vh] flex flex-col text-slate-100">
         <div className="racing-stripe-bar flex-shrink-0" />

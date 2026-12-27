@@ -144,6 +144,8 @@ export interface TrainAnchor {
   teamSprintRating: number;
   triggeredAtMetersToGo: number;
   isPlayerTeam: boolean;
+  /** True when the human player is actively commanding this train as leader/sprinter; false for AI & autonomous domestique trains. */
+  isHumanLeaderControlled?: boolean;
   phase: SprintTrainPhase; // Decoupled state: ALIGNING (Form Train) vs PULLING (Full Gas / Drill It / AI trigger)
   fullGasActive: boolean;  // True when train is actively PULLING (player clicked Full Gas / Drill It or AI pull triggered)
   fullGasRiderId: string | null;
@@ -1294,7 +1296,7 @@ export interface NeutralPaceCarState {
   active: boolean;
   distance: number; // meters along track
   speed: number; // m/s
-  powerWatts: number; // 250W at 0m ramping linearly to 350W at neutralEndMeters
+  powerWatts: number; // eased warmup launch ramping smoothly from 200W toward 300W at neutralEndMeters
   massKg: number; // 65 kg
   cdaBase: number; // 0.30 m^2
   neutralEndMeters: number; // min(2500, totalDistanceKm * 1000 * 0.05)

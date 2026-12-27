@@ -40,6 +40,10 @@ export const LEAD_OUT_DELIVERY_KM = 0.5;
 export const LEAD_OUT_DELIVERY_MAX_RANK = 10;
 export const DS_TRUST_MIN_DELTA = -18;
 export const DS_TRUST_MAX_DELTA = 12;
+export const OVERTIME_FLEX_XP_MAX_BASE = 60;
+export const OVERTIME_TRUST_TIER1_SEC = 45;
+export const OVERTIME_TRUST_TIER2_SEC = 120;
+export const OVERTIME_TRUST_TIER3_SEC = 240;
 
 export type DsMeterTrend = 'fast-up' | 'up' | 'steady' | 'down';
 
@@ -74,11 +78,17 @@ export interface DsExecutionTrackerConfig {
   protectedLeaderId?: string;
   protectedLeaderRole?: ProtectedLeaderRole;
   protectedLeaderLabel?: string;
+  protectedLeaderTargetRank?: number;
+  protectedLeaderGoalLabel?: string;
+  releaseDistanceKm?: number | null;
+  releaseLandmarkLabel?: string;
+  releaseShortLabel?: string;
 }
 
 export interface DsExecutionTickSample {
   powerWatts: number;
   distanceRemainingKm: number;
+  distanceCompletedKm?: number;
   wPrimeFraction?: number;            // 0..1 remaining W'
   draftEfficiency?: number;           // 0..1
   gradePct?: number;
@@ -112,6 +122,19 @@ export interface DsExecutionTrackerState {
   protectedLeaderId: string | null;
   protectedLeaderRole: ProtectedLeaderRole;
   protectedLeaderLabel: string;
+  protectedLeaderTargetRank: number;
+  protectedLeaderGoalLabel: string;
+  // Course-aware Domestique Release Point & Overtime Bonus
+  releaseDistanceKm: number | null;
+  releaseLandmarkLabel: string;
+  releaseShortLabel: string;
+  dutyReleased: boolean;
+  lockedDomestiqueScore: number | null;
+  overtimeActiveSeconds: number;
+  overtimeBonusFlexXp: number;
+  overtimeTrustBonus: number;
+  overtimeCurrentlyEarning: boolean;
+  lastDistanceCompletedKm: number;
   totalRaceSeconds: number;
   // Unified domestique points-per-minute meter (0..100, initial 75)
   domestiqueScore: number;
@@ -182,6 +205,11 @@ export interface RaceExecutionGradeResult {
   expectedRank: number;
   freeRoleUnlocked: boolean;
   leaderDelivered: boolean | null;
+  protectedLeaderTargetRank: number;
+  dutyReleased: boolean;
+  lockedScorePct: number | null;
+  overtimeBonusFlexXp: number;
+  overtimeTrustBonus: number;
 }
 
 const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
@@ -244,6 +272,24 @@ export function createDsExecutionTracker(
       ? config.protectedLeaderId
       : null;
 
+  const protectedLeaderTargetRank =
+    typeof config.protectedLeaderTargetRank === 'number' &&
+    Number.isFinite(config.protectedLeaderTargetRank) &&
+    config.protectedLeaderTargetRank >= 1
+      ? Math.round(config.protectedLeaderTargetRank)
+      : 10;
+  const protectedLeaderGoalLabel =
+    typeof config.protectedLeaderGoalLabel === 'string' &&
+    config.protectedLeaderGoalLabel.trim().length > 0
+      ? config.protectedLeaderGoalLabel.trim()
+      : `Top ${protectedLeaderTargetRank}`;
+  const releaseDistanceKm =
+    typeof config.releaseDistanceKm === 'number' &&
+    Number.isFinite(config.releaseDistanceKm) &&
+    config.releaseDistanceKm > 0
+      ? config.releaseDistanceKm
+      : null;
+
   return {
     role: config.role,
     stageJob: config.stageJob,
@@ -255,6 +301,20 @@ export function createDsExecutionTracker(
     protectedLeaderId,
     protectedLeaderRole,
     protectedLeaderLabel,
+    protectedLeaderTargetRank,
+    protectedLeaderGoalLabel,
+    releaseDistanceKm,
+    releaseLandmarkLabel:
+      typeof config.releaseLandmarkLabel === 'string' ? config.releaseLandmarkLabel.trim() : '',
+    releaseShortLabel:
+      typeof config.releaseShortLabel === 'string' ? config.releaseShortLabel.trim() : '',
+    dutyReleased: false,
+    lockedDomestiqueScore: null,
+    overtimeActiveSeconds: 0,
+    overtimeBonusFlexXp: 0,
+    overtimeTrustBonus: 0,
+    overtimeCurrentlyEarning: false,
+    lastDistanceCompletedKm: 0,
     totalRaceSeconds: 0,
     domestiqueScore: DOMESTIQUE_INITIAL_SCORE,
     protectScore: DOMESTIQUE_INITIAL_SCORE,
@@ -357,6 +417,31 @@ export function sanitizeDsExecutionTrackerState(
       typeof r.protectedLeaderLabel === 'string' && r.protectedLeaderLabel.trim().length > 0
         ? r.protectedLeaderLabel
         : defaultLeaderLabel(protectedLeaderRole),
+    protectedLeaderTargetRank: Math.max(1, Math.round(num(r.protectedLeaderTargetRank, 10))),
+    protectedLeaderGoalLabel:
+      typeof r.protectedLeaderGoalLabel === 'string' && r.protectedLeaderGoalLabel.trim().length > 0
+        ? r.protectedLeaderGoalLabel.trim()
+        : `Top ${Math.max(1, Math.round(num(r.protectedLeaderTargetRank, 10)))}`,
+    releaseDistanceKm:
+      typeof r.releaseDistanceKm === 'number' &&
+      Number.isFinite(r.releaseDistanceKm) &&
+      r.releaseDistanceKm > 0
+        ? r.releaseDistanceKm
+        : null,
+    releaseLandmarkLabel:
+      typeof r.releaseLandmarkLabel === 'string' ? r.releaseLandmarkLabel : '',
+    releaseShortLabel:
+      typeof r.releaseShortLabel === 'string' ? r.releaseShortLabel : '',
+    dutyReleased: bool(r.dutyReleased),
+    lockedDomestiqueScore:
+      typeof r.lockedDomestiqueScore === 'number' && Number.isFinite(r.lockedDomestiqueScore)
+        ? clamp(r.lockedDomestiqueScore, 0, 100)
+        : null,
+    overtimeActiveSeconds: Math.max(0, num(r.overtimeActiveSeconds, 0)),
+    overtimeBonusFlexXp: clamp(num(r.overtimeBonusFlexXp, 0), 0, OVERTIME_FLEX_XP_MAX_BASE),
+    overtimeTrustBonus: clamp(Math.round(num(r.overtimeTrustBonus, 0)), 0, 3),
+    overtimeCurrentlyEarning: bool(r.overtimeCurrentlyEarning),
+    lastDistanceCompletedKm: Math.max(0, num(r.lastDistanceCompletedKm, 0)),
     totalRaceSeconds: Math.max(0, num(r.totalRaceSeconds)),
     domestiqueScore,
     protectScore: domestiqueScore,
@@ -999,11 +1084,24 @@ export function stepDsExecutionTracker(
   const highDraftThisTick = draftEfficiency >= 0.78 && pctCp < 0.85;
   const highDraftSeconds = state.highDraftSeconds + (highDraftThisTick ? dtSeconds : 0);
 
-  // --- Dynamic Earned Free Role ---
+  const lastDistanceCompletedKm =
+    sample.distanceCompletedKm !== undefined && Number.isFinite(sample.distanceCompletedKm)
+      ? Math.max(0, sample.distanceCompletedKm)
+      : state.lastDistanceCompletedKm;
+
+  // --- Dynamic Earned Free Role & Domestique Release Point ---
+  let dutyReleased = state.dutyReleased;
+  let lockedDomestiqueScore = state.lockedDomestiqueScore;
+  let overtimeActiveSeconds = state.overtimeActiveSeconds;
+  let overtimeBonusFlexXp = state.overtimeBonusFlexXp;
+  let overtimeTrustBonus = state.overtimeTrustBonus;
+  let overtimeCurrentlyEarning = false;
+
   let freeRoleUnlocked = state.freeRoleUnlocked;
   if (
     state.role === 'domestique' &&
     !freeRoleUnlocked &&
+    !dutyReleased &&
     sample.protectedLeaderCracked === true
   ) {
     freeRoleUnlocked = true;
@@ -1032,12 +1130,73 @@ export function stepDsExecutionTracker(
     const currentFamily = resolveDomestiqueCommandFamily(state, sample);
     lastOrderFamily = currentFamily;
 
+    if (
+      !freeRoleUnlocked &&
+      !dutyReleased &&
+      state.releaseDistanceKm !== null &&
+      lastDistanceCompletedKm >= state.releaseDistanceKm
+    ) {
+      dutyReleased = true;
+      lockedDomestiqueScore = domestiqueScore;
+    }
+
     if (freeRoleUnlocked) {
       lastMeterRatePerMin = 0;
       lastMeterTrend = 'steady';
       lastMeterReason = 'FREE ROLE';
       orderGraceRemainingSeconds = 0;
       orderGracePenaltyBlocked = false;
+    } else if (dutyReleased) {
+      // Score is permanently locked at the release point — zero late-race point bleed.
+      domestiqueScore = lockedDomestiqueScore ?? domestiqueScore;
+      orderGraceRemainingSeconds = 0;
+      orderGracePenaltyBlocked = false;
+
+      const sameGroupForOvertime = sample.inSameGroupAsProtectedLeader === true;
+      if (sameGroupForOvertime) {
+        const evaluated = evaluateUnifiedDomestiqueCommand({
+          state,
+          sample,
+          pctCp,
+          draftEfficiency,
+          wPrimeFraction: lastWPrimeFraction,
+          gapToLeader,
+          emaWPrimeDeltaPerSec,
+          emaGapToLeaderDeltaMps: leaderGapEma.nextEma,
+          emaGapToMarkedRivalDeltaMps: rivalGapEma.nextEma,
+          emaGapToBreakDeltaMps: breakGapEma.nextEma,
+        });
+        if (evaluated.ratePerMin > 0) {
+          overtimeCurrentlyEarning = true;
+          overtimeActiveSeconds += dtSeconds;
+          const xpPerMin =
+            evaluated.ratePerMin >= 6.0 ? 14.0 : evaluated.ratePerMin >= 3.0 ? 10.0 : 6.5;
+          overtimeBonusFlexXp = clamp(
+            overtimeBonusFlexXp + (xpPerMin / 60) * dtSeconds,
+            0,
+            OVERTIME_FLEX_XP_MAX_BASE
+          );
+          overtimeTrustBonus =
+            overtimeActiveSeconds >= OVERTIME_TRUST_TIER3_SEC
+              ? 3
+              : overtimeActiveSeconds >= OVERTIME_TRUST_TIER2_SEC
+                ? 2
+                : overtimeActiveSeconds >= OVERTIME_TRUST_TIER1_SEC
+                  ? 1
+                  : 0;
+          lastMeterRatePerMin = 0;
+          lastMeterTrend = 'fast-up';
+          lastMeterReason = evaluated.reason ? `OVERTIME · ${evaluated.reason}` : 'OVERTIME BONUS';
+        } else {
+          lastMeterRatePerMin = 0;
+          lastMeterTrend = 'steady';
+          lastMeterReason = 'SCORE LOCKED';
+        }
+      } else {
+        lastMeterRatePerMin = 0;
+        lastMeterTrend = 'steady';
+        lastMeterReason = 'SCORE LOCKED';
+      }
     } else {
       const switchedMajorFamily =
         state.lastOrderFamily !== null &&
@@ -1129,7 +1288,7 @@ export function stepDsExecutionTracker(
     sample.activeTeamOrder === 'chase' ||
     sample.activeTeamOrder === 'break';
 
-  if (hasActiveDirective && !freeRoleUnlocked) {
+  if (hasActiveDirective && !freeRoleUnlocked && !dutyReleased) {
     directiveWindowSeconds += dtSeconds;
     const directiveCompliant =
       state.role === 'domestique'
@@ -1142,6 +1301,13 @@ export function stepDsExecutionTracker(
 
   return {
     ...state,
+    dutyReleased,
+    lockedDomestiqueScore,
+    overtimeActiveSeconds,
+    overtimeBonusFlexXp,
+    overtimeTrustBonus,
+    overtimeCurrentlyEarning,
+    lastDistanceCompletedKm,
     totalRaceSeconds: state.totalRaceSeconds + dtSeconds,
     domestiqueScore,
     protectScore: domestiqueScore,
@@ -1392,19 +1558,32 @@ export function gradeRaceExecution(
       expectedRank,
       freeRoleUnlocked: false,
       leaderDelivered: null,
+      protectedLeaderTargetRank: outcome.protectedLeaderTargetRank ?? state.protectedLeaderTargetRank ?? 10,
+      dutyReleased: false,
+      lockedScorePct: null,
+      overtimeBonusFlexXp: 0,
+      overtimeTrustBonus: 0,
     };
   }
 
   // -------------------------------------------------------------------------
   // PATH B: Domestique — Earned Free Role (Protected Leader Cracked)
   // -------------------------------------------------------------------------
-  const targetRank = outcome.protectedLeaderTargetRank ?? 10;
+  const targetRank = clamp(
+    Math.round(outcome.protectedLeaderTargetRank ?? state.protectedLeaderTargetRank ?? 10),
+    1,
+    safeField
+  );
   const leaderDelivered =
     outcome.protectedLeaderFinishRank !== undefined
       ? outcome.protectedLeaderFinishRank <= targetRank
       : null;
 
-  const unifiedCompliance = clamp(state.domestiqueScore / 100, 0, 1);
+  const effectiveDomestiqueScore =
+    state.dutyReleased && state.lockedDomestiqueScore !== null
+      ? state.lockedDomestiqueScore
+      : state.domestiqueScore;
+  const unifiedCompliance = clamp(effectiveDomestiqueScore / 100, 0, 1);
 
   if (state.freeRoleUnlocked) {
     const preCrackLoyalty = unifiedCompliance;
@@ -1476,18 +1655,45 @@ export function gradeRaceExecution(
       expectedRank,
       freeRoleUnlocked: true,
       leaderDelivered,
+      protectedLeaderTargetRank: targetRank,
+      dutyReleased: state.dutyReleased,
+      lockedScorePct:
+        state.dutyReleased && state.lockedDomestiqueScore !== null
+          ? Math.round(state.lockedDomestiqueScore)
+          : null,
+      overtimeBonusFlexXp: 0,
+      overtimeTrustBonus: 0,
     };
   }
 
   // -------------------------------------------------------------------------
-  // PATH C: Domestique — Unified Points-Per-Minute Meter + Leader Delivery + Result
+  // PATH C: Domestique — Unified Points-Per-Minute Meter + Release Lock + Overtime
   // -------------------------------------------------------------------------
   const leadOutDeliveryBonus =
     state.stageJob === 'lead-out' && state.leadOutDeliveredFinal500m ? 0.12 : 0;
   const combinedCompliance = clamp(unifiedCompliance + leadOutDeliveryBonus, 0, 1);
 
+  const overtimeFieldMult =
+    outcome.competitionMultiplier === 4
+      ? 2.0
+      : outcome.competitionMultiplier === 2
+        ? 1.4
+        : outcome.competitionMultiplier === 1.5
+          ? 1.2
+          : 1.0;
+  const overtimeBonusFlexXp =
+    state.dutyReleased && state.overtimeBonusFlexXp > 0
+      ? clamp(Math.round(state.overtimeBonusFlexXp * overtimeFieldMult), 0, 120)
+      : 0;
+  const overtimeTrustBonus = state.dutyReleased
+    ? clamp(Math.round(state.overtimeTrustBonus), 0, 3)
+    : 0;
+
   let jobSummaryNote = '';
-  if (isProtectStageJob(state.stageJob)) {
+  if (state.dutyReleased) {
+    const landmarkSuffix = state.releaseLandmarkLabel ? ` at ${state.releaseLandmarkLabel}` : '';
+    jobSummaryNote = `Duty complete${landmarkSuffix} — score locked at ${Math.round(combinedCompliance * 100)}%`;
+  } else if (isProtectStageJob(state.stageJob)) {
     jobSummaryNote = `Shielded ${state.protectedLeaderLabel} with ${Math.round(combinedCompliance * 100)}% domestique meter`;
   } else if (state.stageJob === 'lead-out') {
     const windowRatio =
@@ -1503,7 +1709,16 @@ export function gradeRaceExecution(
     jobSummaryNote = `Executed ${state.stageJob} orders with ${Math.round(combinedCompliance * 100)}% domestique meter`;
   }
 
-  // Leader delivery bonus
+  if (overtimeBonusFlexXp > 0 || overtimeTrustBonus > 0) {
+    const bonusParts: string[] = [];
+    if (overtimeBonusFlexXp > 0) bonusParts.push(`+${overtimeBonusFlexXp} Flex XP`);
+    if (overtimeTrustBonus > 0) bonusParts.push(`+${overtimeTrustBonus} DS Trust`);
+    debriefNotes.push(
+      `Overtime service past release earned ${bonusParts.join(' & ')}`
+    );
+  }
+
+  // Leader delivery bonus evaluated against realistic metric-ranked targetRank
   let deliveryScore = 0;
   let deliveryResultBonus = 0;
   if (outcome.protectedLeaderFinishRank !== undefined) {
@@ -1512,25 +1727,25 @@ export function gradeRaceExecution(
       deliveryScore = 18;
       deliveryResultBonus = 55;
       debriefNotes.push(
-        `Leader Delivery Bonus: ${state.protectedLeaderLabel} finished on the podium (#${lr})`
+        `Leader Delivery Bonus: ${state.protectedLeaderLabel} finished on the podium (#${lr} vs Top ${targetRank} goal)`
       );
-    } else if (lr <= 5) {
+    } else if (lr <= 5 && lr <= targetRank) {
       deliveryScore = 14;
       deliveryResultBonus = 40;
       debriefNotes.push(
-        `Leader Delivery Bonus: ${state.protectedLeaderLabel} secured top-5 (#${lr})`
+        `Leader Delivery Bonus: ${state.protectedLeaderLabel} secured top-5 (#${lr} vs Top ${targetRank} goal)`
       );
     } else if (lr <= targetRank) {
       deliveryScore = 10;
       deliveryResultBonus = 28;
       debriefNotes.push(
-        `Delivered ${state.protectedLeaderLabel} inside target rank (#${lr}/${targetRank})`
+        `Delivered ${state.protectedLeaderLabel} inside target rank (#${lr} vs Top ${targetRank})`
       );
     } else {
       deliveryScore = -6;
       deliveryResultBonus = 0;
       debriefNotes.push(
-        `${state.protectedLeaderLabel} missed target rank (#${lr} vs top-${targetRank})`
+        `${state.protectedLeaderLabel} missed target rank (#${lr} vs Top ${targetRank})`
       );
     }
   }
@@ -1555,7 +1770,8 @@ export function gradeRaceExecution(
   const dsGrade = scoreToDsGrade(executionScore);
   const rawTrust = Math.round(
     (combinedCompliance - 0.55) * 20 +
-      (deliveryScore > 0 ? 3 : deliveryScore < 0 ? -2 : 0)
+      (deliveryScore > 0 ? 3 : deliveryScore < 0 ? -2 : 0) +
+      overtimeTrustBonus
   );
   const finishTrustSoftener = finishRank === 1 ? 4 : finishRank <= 3 ? 2 : 0;
   const dsTrustDelta = clamp(
@@ -1590,13 +1806,22 @@ export function gradeRaceExecution(
     );
   }
 
-  const raceReward = calculateRaceReward({
+  const baseRaceReward = calculateRaceReward({
     dsGrade,
     competitionMultiplier: outcome.competitionMultiplier,
     resultBonus,
     primaryEffortStat,
     ...(outcome.trainingFocus ? { trainingFocus: outcome.trainingFocus } : {}),
   });
+  const raceReward: RaceRewardResult =
+    overtimeBonusFlexXp > 0
+      ? {
+          ...baseRaceReward,
+          flexXp: baseRaceReward.flexXp + overtimeBonusFlexXp,
+          totalXp: baseRaceReward.totalXp + overtimeBonusFlexXp,
+          grandTotalXp: baseRaceReward.grandTotalXp + overtimeBonusFlexXp,
+        }
+      : baseRaceReward;
 
   return {
     dsGrade,
@@ -1610,5 +1835,13 @@ export function gradeRaceExecution(
     expectedRank,
     freeRoleUnlocked: false,
     leaderDelivered,
+    protectedLeaderTargetRank: targetRank,
+    dutyReleased: state.dutyReleased,
+    lockedScorePct:
+      state.dutyReleased && state.lockedDomestiqueScore !== null
+        ? Math.round(state.lockedDomestiqueScore)
+        : null,
+    overtimeBonusFlexXp,
+    overtimeTrustBonus,
   };
 }

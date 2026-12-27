@@ -322,6 +322,18 @@ export function stepAutonomousDomestiqueDsOrder(
     ? sustainWorkforce.length >= 1
     : readyWorkforce.length >= 1;
 
+  const minMtnWkgRatio = TEAM_TACTICS_CONFIG.rivalAiMountainTrain.minHelperWkgRatioToLeader;
+  const squadLeaderWkg =
+    Math.max(120, squadLeader.criticalPower || 320) / Math.max(42, squadLeader.weightKg || 68);
+  const mtnTrainEligibleHelpers = (isCurrentlyControlOrWork ? sustainWorkforce : readyWorkforce).filter(
+    (r) => {
+      if (r.id === squadLeader.id) return false;
+      const helperWkg = Math.max(120, r.criticalPower || 320) / Math.max(42, r.weightKg || 68);
+      return helperWkg >= squadLeaderWkg * minMtnWkgRatio;
+    }
+  );
+  const mtnTrainWorkforceOk = mtnTrainEligibleHelpers.length >= 1;
+
   let desiredOrder: TeamOrder = 'sit-in';
   let reasonKey = 'conserve';
   let immediateSwitch = false;
@@ -335,8 +347,8 @@ export function stepAutonomousDomestiqueDsOrder(
   let hasTeammateUpRoad = false;
 
   if (
-    (inFinishSprintTrainWindow || inSprintBannerTrainWindow || inMountainTrainWindow) &&
-    trainWorkforceOk
+    (inMountainTrainWindow && mtnTrainWorkforceOk) ||
+    ((inFinishSprintTrainWindow || inSprintBannerTrainWindow) && trainWorkforceOk)
   ) {
     desiredOrder = 'control';
     wantTrainFormation = true;

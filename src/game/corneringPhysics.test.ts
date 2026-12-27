@@ -1363,3 +1363,74 @@ test('Steep +6.7% Sterrato climb at peak final-km tension keeps non-attacking cl
     `non-attacking steep climbers must not ping-pong left/right (maxFlips=${maxFlips})`
   );
 });
+
+test('Dense 72-rider flat/rolling 47 km/h peloton keeps passive riders free of sudden lateral jumps and Pass 4b snaps', () => {
+  const flatCourse = buildBendCourse({
+    id: 'dense-flat-no-jumps',
+    radiusM: 5000,
+    arcAngleRad: 0.002,
+    roadType: 'tarmac',
+    grade: -0.005,
+  });
+  const spline = new CourseSpline3D(flatCourse, {
+    stepMeters: 5.0,
+    leadInMeters: 0,
+    leadOutMeters: 0,
+  });
+  const pack = new PackPositioning3D();
+  const dt = 1 / 60;
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 72; i++) {
+    const row = Math.floor(i / 4);
+    const col = i % 4;
+    riders.push(
+      makeCornerTestRider({
+        id: `pel-${i}`,
+        bib: i + 1,
+        isPlayer: i === 25,
+        distance: 400 - row * 2.35 - (col & 1) * 0.35,
+        speed: 13.06 + (i === 25 ? 0.55 : ((i % 7) - 3) * 0.07),
+        currentGradient: -0.005,
+        targetRole: i === 0 ? 'pull' : 'draft',
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        lane3dM: 0.8 + (col - 1.5) * 0.82,
+      })
+    );
+  }
+  const prevLane = new Map<string, number>();
+  let maxPassiveLatSpeedMps = 0;
+  let maxPassivePass4bStepCm = 0;
+  for (let f = 0; f < 420; f++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    pack.update(riders, spline, dt, 38800, false, undefined, null, null, null, 0, flatCourse);
+    if (f < 60) {
+      for (const r of riders) {
+        const st = pack.getRiderSpatialState(r.id);
+        if (st) prevLane.set(r.id, st.renderLaneM);
+      }
+      continue;
+    }
+    for (let i = 1; i < riders.length; i++) {
+      const r = riders[i];
+      if (r.isPlayer) continue;
+      const st = pack.getRiderSpatialState(r.id);
+      if (!st) continue;
+      const prev = prevLane.get(r.id)!;
+      const frameVel = Math.abs((st.renderLaneM - prev) / dt);
+      const pass4bCm = Math.abs(st.renderLaneM - st.prePass4bLaneM) * 100;
+      if (st.isDraftingOrCruising && !st.isMovingUp && !st.isSprinting && !st.isAttacking) {
+        if (frameVel > maxPassiveLatSpeedMps) maxPassiveLatSpeedMps = frameVel;
+        if (pass4bCm > maxPassivePass4bStepCm) maxPassivePass4bStepCm = pass4bCm;
+      }
+      prevLane.set(r.id, st.renderLaneM);
+    }
+  }
+  assert.ok(
+    maxPassiveLatSpeedMps <= 0.90,
+    `passive riders in a dense 72-rider 47 km/h peloton must not jump laterally (maxPassiveLatSpeed=${maxPassiveLatSpeedMps.toFixed(3)} m/s)`
+  );
+  assert.ok(
+    maxPassivePass4bStepCm <= 1.85,
+    `Pass 4b must not snap passive riders sideways in one frame (maxPassivePass4bStep=${maxPassivePass4bStepCm.toFixed(2)} cm)`
+  );
+});

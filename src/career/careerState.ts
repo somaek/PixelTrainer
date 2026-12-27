@@ -131,6 +131,35 @@ export interface CareerParallelEventRef {
   competitionMultiplier?: SeasonCompetitionMultiplier;
 }
 
+export interface CareerCompletedRaceFinisher {
+  rank: number;
+  riderId: string;
+  name: string;
+  team: string;
+  nationality?: string;
+  jerseyColor?: string;
+  deltaText?: string;
+  finishTimeSec?: number;
+  isPlayer?: boolean;
+}
+
+export interface CareerCompletedRaceSummary {
+  completedAt: number;
+  isFastSimmed?: boolean;
+  isStageRace?: boolean;
+  stagesCompleted?: number;
+  fieldSize?: number;
+  playerRank?: number;
+  playerFinishTimeSec?: number;
+  playerDeltaText?: string;
+  winnerName?: string;
+  winnerTeam?: string;
+  dsGrade?: DsGrade;
+  compliancePct?: number;
+  xpEarned?: number;
+  topFinishers?: CareerCompletedRaceFinisher[];
+}
+
 export interface CareerScheduleItem {
   eventId: string;
   eventName: string;
@@ -150,6 +179,8 @@ export interface CareerScheduleItem {
   assignedRole: StageRaceTeamRole;
   trainingSessionsUsedInBlock: number;
   reconBuffActive: boolean;
+  historyRecordId?: string;
+  completedSummary?: CareerCompletedRaceSummary;
 }
 
 export interface CareerSeasonSummary {

@@ -56,13 +56,21 @@ test('getNeutralZoneDistanceMeters computes 5% of course distance capped at 2.5k
   assert.equal(getNeutralZoneDistanceMeters(0), 0);
 });
 
-test('calculatePaceCarPowerWatts ramps linearly from 250W to 350W across neutral zone', () => {
-  assert.equal(calculatePaceCarPowerWatts(0, 2500), PACE_CAR_START_WATTS);
-  assert.equal(calculatePaceCarPowerWatts(1250, 2500), 300);
+test('calculatePaceCarPowerWatts opens gently for warmup then eases up from 200W to 300W across neutral zone', () => {
+  assert.equal(PACE_CAR_START_WATTS, 200);
+  assert.equal(PACE_CAR_END_WATTS, 300);
+  const startW = calculatePaceCarPowerWatts(0, 2500);
+  const w300 = calculatePaceCarPowerWatts(300, 2500);
+  const w600 = calculatePaceCarPowerWatts(600, 2500);
+  const midW = calculatePaceCarPowerWatts(1250, 2500);
+  assert.ok(startW >= 140 && startW < 155, `Expected gentle warmup launch near 144W, got ${startW}`);
+  assert.ok(w300 > startW && w300 < 185, `Expected easy early rollout at 300m, got ${w300}`);
+  assert.ok(w600 > 200 && w600 < 215, `Expected ramp settled into 200W+ band by 600m, got ${w600}`);
+  assert.equal(midW, 225);
   assert.equal(calculatePaceCarPowerWatts(2500, 2500), PACE_CAR_END_WATTS);
   assert.equal(calculatePaceCarPowerWatts(3000, 2500), PACE_CAR_END_WATTS);
-  // Short 20km course -> 1000m neutral zone: midpoint 500m is 300W
-  assert.equal(calculatePaceCarPowerWatts(500, 1000), 300);
+  // Short 20km course -> 1000m neutral zone: midpoint 500m is past 350m scaled warmup
+  assert.equal(calculatePaceCarPowerWatts(500, 1000), 225);
 });
 
 test('createNeutralPaceCar spawns 65kg pace car ahead of the peloton and skips if already past KM 0', () => {
@@ -80,7 +88,7 @@ test('createNeutralPaceCar spawns 65kg pace car ahead of the peloton and skips i
   assert.equal(freshCar.massKg, PACE_CAR_MASS_KG);
   assert.equal(freshCar.neutralEndMeters, 2500);
   assert.ok(freshCar.distance > maxRiderDist, 'Pace car starts ahead of front rider');
-  assert.ok(freshCar.powerWatts >= PACE_CAR_START_WATTS && freshCar.powerWatts < 260);
+  assert.ok(freshCar.powerWatts > 140 && freshCar.powerWatts < PACE_CAR_START_WATTS);
 
   // Resumed stage past KM 0
   const advancedRiders = peloton.map((r) => ({ ...r, distance: r.distance + 4000 }));
@@ -116,7 +124,7 @@ test('stepNeutralPaceCar obeys 65kg grade physics, transitions at KM 0, and exit
     if (res.crossedKmZero) crossedCount++;
   }
   assert.equal(crossedCount, 1, 'KM 0 flag drop fires once');
-  assert.ok(powerNearEnd >= 340, `Power ramped close to 350W before KM 0 (was ${powerNearEnd})`);
+  assert.ok(powerNearEnd >= 290, `Power ramped close to 300W before KM 0 (was ${powerNearEnd})`);
   assert.equal(shortCar.active, false);
   assert.equal(shortCar.visible, false, 'Pace car fades out after 3s post-KM 0 exit');
   assert.ok(shortCar.laneM <= -2.0, 'Pace car pulls off onto shoulder during exit');
@@ -185,14 +193,47 @@ test('createNeutralPaceCar with standingStart stages at 0 km/h and 0W then accel
   assert.equal(car.speed, 0);
   assert.equal(car.powerWatts, 0);
 
-  // First tick on GO ramps smoothly upward from 0 m/s instead of snapping to 5+ km/h
+  // First tick on GO ramps smoothly upward from 0 m/s with gentle warmup launch power
   stepNeutralPaceCar(car, 1 / 60, flatRoute);
-  assert.ok(car.powerWatts >= PACE_CAR_START_WATTS);
+  assert.ok(car.powerWatts > 140 && car.powerWatts < PACE_CAR_START_WATTS);
   assert.ok(car.speed > 0 && car.speed < 0.5, `Expected smooth launch from 0 m/s, got ${car.speed}`);
 
-  // After 3 seconds of driving at 250W / 65kg, pace car accelerates smoothly to ~4.5 m/s (~16 km/h)
+  // After 3 seconds of gentle warmup driving at 65kg, pace car accelerates smoothly without surging ahead
   for (let i = 0; i < 180; i++) {
     stepNeutralPaceCar(car, 1 / 60, flatRoute);
   }
-  assert.ok(car.speed > 4.0 && car.speed < 6.0, `Pace car should reach rollout speed after 3s (got ${car.speed.toFixed(2)} m/s)`);
+  assert.ok(car.speed > 3.0 && car.speed < 5.0, `Pace car should reach gentle warmup rollout speed after 3s (got ${car.speed.toFixed(2)} m/s)`);
+});
+
+test('stepNeutralPaceCar brakes smoothly into tight corners when course spline is provided', () => {
+  const flatRoute = makeTestRoute(100, 0);
+  const straightCar = createNeutralPaceCar([{ distance: 1000, speed: 12.0 }], 100);
+  const cornerCar = createNeutralPaceCar([{ distance: 1000, speed: 12.0 }], 100);
+  straightCar.speed = 12.0;
+  cornerCar.speed = 12.0;
+
+  const tightBendSpline = {
+    sampleRacingLineData(distM: number, out: { roadCurvature: number; idealCurvature: number; idealOffset: number }) {
+      // Hairpin-like bend (~10m radius) between 1015m and 1045m
+      const kappa = distM >= 1015 && distM <= 1045 ? 0.1 : 0;
+      out.roadCurvature = kappa;
+      out.idealCurvature = kappa * 0.7;
+      out.idealOffset = 0;
+      return out;
+    },
+  };
+
+  for (let i = 0; i < 40; i++) {
+    stepNeutralPaceCar(straightCar, 0.1, flatRoute);
+    stepNeutralPaceCar(cornerCar, 0.1, flatRoute, { spline: tightBendSpline, isWetRoad: false });
+  }
+
+  assert.ok(
+    cornerCar.speed < straightCar.speed - 2.0,
+    `Pace car must brake cleanly into tight bend (corner=${cornerCar.speed.toFixed(2)} m/s vs straight=${straightCar.speed.toFixed(2)} m/s)`
+  );
+  assert.ok(
+    cornerCar.speed < 9.0,
+    `Pace car speed entering 10m-radius corner should drop safely (got ${cornerCar.speed.toFixed(2)} m/s)`
+  );
 });

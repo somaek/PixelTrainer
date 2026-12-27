@@ -150,16 +150,16 @@ test('Mountain Train unlocks anywhere on course, anchors on player (ignoring Pro
   const domRouleur = makeRider({
     id: 'dom-rouleur',
     bib: 3,
-    criticalPower: 375,
-    weightKg: 72, // 5.21 W/kg
+    criticalPower: 380,
+    weightKg: 67, // 5.67 W/kg (85.8% of leader)
     rating: 78,
     distance: 12004,
   });
   const domMid = makeRider({
     id: 'dom-mid',
     bib: 4,
-    criticalPower: 375,
-    weightKg: 66, // 5.68 W/kg
+    criticalPower: 385,
+    weightKg: 66, // 5.83 W/kg (88.2% of leader)
     rating: 82,
     distance: 12006,
   });
@@ -245,8 +245,8 @@ test('[5] MTN TRAIN immediately drives 95-102% CP selection tempo and cleanly ro
   const helper0 = makeRider({
     id: 'h0',
     bib: 2,
-    criticalPower: 360,
-    weightKg: 70,
+    criticalPower: 380,
+    weightKg: 66, // 5.76 W/kg (87.1% of leader)
     rating: 78,
     distance: 15004.3,
     speed: 5.6,
@@ -418,8 +418,8 @@ test('[6] DRILL IT computes 115-130% CP burn-to-empty watts across steep vs stea
 
 test('Multi-rider hip-surge triggers when player surges past immediate wheel ahead (slot N-1) for >= 0.40s, not on brief micro-surge', () => {
   // 4-rider Mountain Train: [h0, h1, h2 (slot N-1), player (slot 3)]
-  const h0 = makeRider({ id: 'h0', bib: 2, criticalPower: 360, weightKg: 70, rating: 78, distance: 16006.45, speed: 5.9 });
-  const h1 = makeRider({ id: 'h1', bib: 3, criticalPower: 375, weightKg: 66, rating: 82, distance: 16004.30, speed: 5.9 });
+  const h0 = makeRider({ id: 'h0', bib: 2, criticalPower: 375, weightKg: 67, rating: 78, distance: 16006.45, speed: 5.9 });
+  const h1 = makeRider({ id: 'h1', bib: 3, criticalPower: 385, weightKg: 66, rating: 82, distance: 16004.30, speed: 5.9 });
   const h2 = makeRider({ id: 'h2', bib: 4, criticalPower: 395, weightKg: 63, rating: 88, distance: 16002.15, speed: 5.9 });
   const player = makeRider({
     id: 'player',
@@ -537,8 +537,8 @@ test('3D Mountain Train gives human anchor hasTrailingTrainTeammate no-cut-in pr
   const h0 = makeRider({
     id: 'p3d-h0',
     bib: 2,
-    criticalPower: 370,
-    weightKg: 67,
+    criticalPower: 380,
+    weightKg: 66, // 5.76 W/kg (87.1% of leader)
     rating: 80,
     distance: 14004.3,
     speed: 6.0,
@@ -687,8 +687,8 @@ test('Rival AI Mountain Train filters out sprinters & weak climbers, while leavi
     isUserTeam: false,
     archetype: 'climber',
     phenotype: 'Climber',
-    criticalPower: 380,
-    weightKg: 66, // 5.76 W/kg (~85%)
+    criticalPower: 385,
+    weightKg: 66, // 5.83 W/kg (~86.1%)
     rating: 82,
     distance: 15002.2,
     speed: 6.2,
@@ -725,11 +725,15 @@ test('Rival AI Mountain Train filters out sprinters & weak climbers, while leavi
     [dom1.id, dom2.id, starLeader.id]
   );
 
-  // Manual (unfiltered) lineup still allows weaker helpers when requested explicitly
-  const manualLineup = resolveMountainTrainLineup('Team Summit', squad, starLeader, 15004);
-  assert.ok(manualLineup);
-  assert.equal(manualLineup.orderedRiders.includes(teamSprinter), true);
-  assert.equal(manualLineup.orderedRiders.includes(weakHelper), true);
+  // Default Mountain Train lineup uniformly enforces the 85% leader W/kg floor
+  const defaultLineup = resolveMountainTrainLineup('Team Summit', squad, starLeader, 15004);
+  assert.ok(defaultLineup);
+  assert.deepEqual(
+    defaultLineup.orderedRiders.map((r) => r.id),
+    [dom1.id, dom2.id, starLeader.id]
+  );
+  assert.equal(defaultLineup.orderedRiders.includes(teamSprinter), false);
+  assert.equal(defaultLineup.orderedRiders.includes(weakHelper), false);
 
   // End-to-end auto-trigger check inside updateSprintTrains
   const allRiders = [...squad, player];
@@ -762,8 +766,8 @@ test('Rival AI Mountain Train drills on 12-15m rival gap, peels slow puller, aba
     isUserTeam: false,
     archetype: 'all-rounder',
     phenotype: 'All-Rounder',
-    criticalPower: 375,
-    weightKg: 67, // 5.60 W/kg (83% of leader -> passes 70% filter, slower than rival!)
+    criticalPower: 388,
+    weightKg: 67, // 5.79 W/kg (85.5% of leader -> passes 85% filter, slower than rival!)
     rating: 82,
     distance: 14004.3,
     speed: 5.5, // 0.9 m/s slower than rival!
@@ -890,10 +894,10 @@ test('Player-controlled Mountain Train ignores AI rival-gap Drill It escalation 
     id: 'p-helper',
     bib: 2,
     isUserTeam: true,
-    archetype: 'sprinter',
-    phenotype: 'Sprinter',
-    criticalPower: 350,
-    weightKg: 76,
+    archetype: 'all-rounder',
+    phenotype: 'All-Rounder',
+    criticalPower: 380,
+    weightKg: 66, // 5.76 W/kg (87.1% of leader)
     distance: 15002.15,
     speed: 5.2,
     currentGradient: 0.08,
@@ -926,4 +930,133 @@ test('Player-controlled Mountain Train ignores AI rival-gap Drill It escalation 
   assert.equal(playerTrain.phase, 'ALIGNING', 'Player-commanded mountain train must stay in ALIGNING until player triggers [6]');
   assert.equal(helper.sprintTrainStatus, 'IN_TRAIN', 'Player-commanded helper must not auto-peel due to AI slow-puller logic');
 });
+
+test('Player domestique NEVER anchors Mountain or Sprint Train and uniform 85% W/kg floor excludes sub-85% domestiques', () => {
+  const leader = makeRider({
+    id: 'team-leader',
+    name: 'GC Captain',
+    bib: 1,
+    isPlayer: false,
+    isUserTeam: true,
+    teamRole: 'leader',
+    criticalPower: 420,
+    weightKg: 62, // 6.77 W/kg
+    maxSprintPower: 1550,
+    isProtectedSprinter: true,
+    distance: 15000,
+    speed: 6.0,
+    currentGradient: 0.08,
+  });
+  const strongHelper = makeRider({
+    id: 'dom-strong',
+    name: 'Mountain Dom',
+    bib: 2,
+    isPlayer: false,
+    isUserTeam: true,
+    teamRole: 'domestique',
+    criticalPower: 395,
+    weightKg: 64, // 6.17 W/kg (91% of leader)
+    distance: 15002,
+    speed: 6.0,
+    currentGradient: 0.08,
+  });
+  const weakPlayerDom = makeRider({
+    id: 'player-dom-weak',
+    name: 'Player Rouleur',
+    bib: 3,
+    isPlayer: true,
+    isUserTeam: true,
+    teamRole: 'domestique',
+    criticalPower: 370,
+    weightKg: 72, // 5.14 W/kg (75.9% of leader -> MUST be excluded from Mountain Train!)
+    distance: 15004,
+    speed: 6.0,
+    currentGradient: 0.08,
+  });
+  const rival = makeRider({
+    id: 'rival-1',
+    team: 'Team Rival',
+    isUserTeam: false,
+    bib: 21,
+    distance: 15003,
+    speed: 6.0,
+    currentGradient: 0.08,
+  });
+
+  // 1. Mountain Train with sub-85% player domestique: anchors on team-leader, excludes weakPlayerDom, autonomous lifecycle
+  const riders1 = [leader, strongHelper, weakPlayerDom, rival];
+  const groups1 = [makeGroup('g1', riders1)];
+  const coord1 = createSprintTrainCoordinatorState();
+  const totalDistM = MOUNTAIN_ROUTE.totalDistanceKm * 1000;
+
+  const mtnRes1 = commandPlayerFormSprintTrain(coord1, riders1, groups1, totalDistM, 'mountain');
+  assert.equal(mtnRes1.ok, true);
+  const train1 = coord1.activeTrains['Team Alpine'];
+  assert.ok(train1);
+  assert.equal(train1.protectedSprinterId, leader.id, 'Mountain Train must anchor on team leader, never player domestique');
+  assert.equal(train1.isHumanLeaderControlled, false, 'Domestique-team train must run autonomous AI lifecycle');
+  assert.deepEqual(train1.riderIds, [strongHelper.id, leader.id], 'Sub-85% W/kg player domestique must be excluded');
+
+  // 2. Mountain Train with >=85% player domestique: included as helper ahead of leader, NEVER as anchor!
+  const strongPlayerDom = makeRider({
+    ...weakPlayerDom,
+    id: 'player-dom-climber',
+    criticalPower: 385,
+    weightKg: 65, // 5.92 W/kg (87.4% of leader -> eligible!)
+    sprintTrainStatus: 'IDLE',
+  });
+  leader.sprintTrainStatus = 'IDLE';
+  strongHelper.sprintTrainStatus = 'IDLE';
+  const riders2 = [leader, strongHelper, strongPlayerDom, rival];
+  const groups2 = [makeGroup('g1', riders2)];
+  const coord2 = createSprintTrainCoordinatorState();
+  const mtnRes2 = commandPlayerFormSprintTrain(coord2, riders2, groups2, totalDistM, 'mountain');
+  assert.equal(mtnRes2.ok, true);
+  const train2 = coord2.activeTrains['Team Alpine'];
+  assert.ok(train2);
+  assert.equal(train2.protectedSprinterId, leader.id);
+  assert.equal(train2.riderIds[train2.riderIds.length - 1], leader.id, 'Leader must remain last rider (anchor)');
+  assert.equal(train2.riderIds.includes(strongPlayerDom.id), true, '87.4% W/kg player domestique is included as helper');
+  assert.notEqual(train2.riderIds[train2.riderIds.length - 1], strongPlayerDom.id);
+
+  // 3. Dropped helper (>8m behind anchor) on autonomous domestique train is pruned so team never stalls waiting
+  strongPlayerDom.distance = leader.distance - 12;
+  updateSprintTrains(coord2, riders2, groups2, MOUNTAIN_ROUTE, 0.25, 350);
+  const updatedTrain2 = coord2.activeTrains['Team Alpine'];
+  assert.ok(updatedTrain2);
+  assert.equal(updatedTrain2.riderIds.includes(strongPlayerDom.id), false, 'Dropped player domestique (>8m behind anchor) must be pruned cleanly');
+  assert.equal(strongPlayerDom.sprintTrainStatus, 'IDLE');
+
+  // 4. Sprint Train with player domestique: anchors on team sprinter, never on player domestique
+  const sLeader = makeRider({
+    id: 'sprinter-leader',
+    teamRole: 'leader',
+    isPlayer: false,
+    isUserTeam: true,
+    maxSprintPower: 1620,
+    distance: 36500,
+    speed: 13.5,
+  });
+  const sPlayerDom = makeRider({
+    id: 'player-sprint-dom',
+    teamRole: 'domestique',
+    isPlayer: true,
+    isUserTeam: true,
+    maxSprintPower: 1200,
+    distance: 36503,
+    speed: 13.5,
+  });
+  const sRival = makeRider({ id: 'srival', team: 'Rival', isUserTeam: false, distance: 36502, speed: 13.5 });
+  const sRiders = [sLeader, sPlayerDom, sRival];
+  const sGroups = [makeGroup('g1', sRiders)];
+  const sCoord = createSprintTrainCoordinatorState();
+  const sRes = commandPlayerFormSprintTrain(sCoord, sRiders, sGroups, 40000, 'sprint');
+  assert.equal(sRes.ok, true);
+  const sTrain = sCoord.activeTrains['Team Alpine'];
+  assert.ok(sTrain);
+  assert.equal(sTrain.protectedSprinterId, sLeader.id);
+  assert.equal(sTrain.isHumanLeaderControlled, false);
+  assert.deepEqual(sTrain.riderIds, [sPlayerDom.id, sLeader.id]);
+});
+
 

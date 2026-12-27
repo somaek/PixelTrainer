@@ -106,8 +106,8 @@ const BOT_ERG_PACK_AXIS_BIAS_M = 0.15;
 // Stabilization & deterministic tie-breaking constants
 const DIST_TIE_EPS_M = 0.05;
 const PASS3_EARLY_EXIT_M = 0.001;
-const PASS4B_HARD_MAX_LAT_VEL_MPS = 3.2;
-const PASS4B_HARD_MAX_LAT_STEP_M = 0.08;
+const PASS4B_HARD_MAX_LAT_VEL_MPS = 1.25;
+const PASS4B_HARD_MAX_LAT_STEP_M = 0.032;
 const BUMPER_ATTACK_RATE_MPS = 1.10;
 const BUMPER_RELEASE_RATE_MPS = 0.55;
 const BUMPER_HOLD_SEC = 0.12;
@@ -6927,10 +6927,14 @@ export class PackPositioning3D {
         MAX_LAT_ACCEL_MPS2,
         Math.max(rawMaxAccel, cornerAccelFloor)
       );
+      const calmRenderPackAccelCap =
+        isCalmNonPacelineBase && cornerCalmFactor > 0.25
+          ? Math.min(blendedMaxAccel, 1.05)
+          : blendedMaxAccel;
       const maxAccel =
         climbSteadyBlend > 0
-          ? Math.min(blendedMaxAccel, blendedMaxAccel + (0.65 - blendedMaxAccel) * climbSteadyBlend)
-          : blendedMaxAccel;
+          ? Math.min(calmRenderPackAccelCap, calmRenderPackAccelCap + (0.65 - calmRenderPackAccelCap) * climbSteadyBlend)
+          : calmRenderPackAccelCap;
 
       const boundMin = isNarrowingIn ? Math.min(minL, st.laneM) : minL;
       const boundMax = isNarrowingIn ? Math.max(maxL, st.laneM) : maxL;
@@ -7600,8 +7604,23 @@ export class PackPositioning3D {
             if (penHard > 0) {
               a.hadHardCoreContact = true;
               b.hadHardCoreContact = true;
-              const hardPush = penHard * 0.98 * Math.max(0.75, tipStrength);
-              const softPush = Math.max(0, penSoft - penHard) * 0.44 * tipStrength;
+              const bothCalmPack =
+                Math.max(a.cornerSeverity, b.cornerSeverity) < 0.08 &&
+                (a.isDraftingOrCruising || a.isBotErgRacePack) &&
+                (b.isDraftingOrCruising || b.isBotErgRacePack) &&
+                !a.isMovingUp &&
+                !b.isMovingUp &&
+                !a.isSprinting &&
+                !b.isSprinting &&
+                !a.isAttacking &&
+                !b.isAttacking &&
+                !a.isChasing &&
+                !b.isChasing &&
+                a.playerLaneSideDir === 0 &&
+                b.playerLaneSideDir === 0;
+              const hardPushScale = bothCalmPack ? 0.78 : 0.98;
+              const hardPush = penHard * hardPushScale * Math.max(0.75, tipStrength);
+              const softPush = Math.max(0, penSoft - penHard) * (bothCalmPack ? 0.28 : 0.44) * tipStrength;
               // Cohesive sprint trains, established riders ahead, and the line-holding human player
               // absorb minimal Hard-Core deflection while guaranteeing strict physical frame non-overlap.
               const isPlayerVsFullTrain =
@@ -7659,9 +7678,11 @@ export class PackPositioning3D {
               deltaA = -dir * push * wA;
               deltaB = dir * push * wB;
               // Feed soft-buffer repulsion smoothly into the 2nd-order controller target bias
-              // so riders steer smoothly away rather than receiving abrupt positional kicks.
-              a.sepLatBiasM = clamp(a.sepLatBiasM + deltaA * 0.45, -1.2, 1.2);
-              b.sepLatBiasM = clamp(b.sepLatBiasM + deltaB * 0.45, -1.2, 1.2);
+              // on iter 0 only so 3 solver iterations do not triple-amplify pack-interior bias.
+              if (iter === 0) {
+                a.sepLatBiasM = clamp(a.sepLatBiasM + deltaA * 0.45, -1.2, 1.2);
+                b.sepLatBiasM = clamp(b.sepLatBiasM + deltaB * 0.45, -1.2, 1.2);
+              }
               deltaA *= 0.35;
               deltaB *= 0.35;
             }
@@ -7838,11 +7859,14 @@ export class PackPositioning3D {
         PELOTON_POSITIONING_CONFIG.magneticSlot.maxLateralKickMps,
         maxSoftKickMps / Math.max(0.85, phaseBumpScale)
       );
-      const riderSoftSepVel =
-        isCalmSoftSepRider && !st.hadTightSoftContact
-          ? Math.min(baseRiderSoftSepVel, 0.48)
-          : baseRiderSoftSepVel;
-      const maxSepLat = st.hadHardCoreContact ? maxHardSepLat : riderSoftSepVel * dt;
+      const riderSoftSepVel = isCalmSoftSepRider
+        ? Math.min(baseRiderSoftSepVel, st.hadTightSoftContact ? 0.58 : 0.42)
+        : baseRiderSoftSepVel;
+      const riderHardSepVel =
+        isCalmSoftSepRider && st.cornerSeverity < 0.08
+          ? Math.min(MAX_LANE_VEL_SPRINT_OR_EVADE_MPS, 0.85)
+          : MAX_LANE_VEL_SPRINT_OR_EVADE_MPS;
+      const maxSepLat = st.hadHardCoreContact ? riderHardSepVel * dt : riderSoftSepVel * dt;
       const latDelta = st.laneM - st.preSepLaneM;
       if (latDelta > maxSepLat || latDelta < -maxSepLat) {
         const minB = Math.min(st.minLaneM, st.preSepLaneM);
@@ -8023,14 +8047,10 @@ export class PackPositioning3D {
         !isFastLat && !isDeliberatePassRender && !isPlayerAutoSeekRender && !isTrainOrSurfRender
           ? computeSteepClimbSteadyBlend(st) * getCornerCalmFactor(st.cornerSeverity)
           : 0;
-      const isCalmRenderBase =
+      const isCalmDenseContactRider =
         !isFastLat &&
         !isDeliberatePassRender &&
         !isPlayerAutoSeekRender &&
-        !st.hadHardCoreContact &&
-        !st.hadTightSoftContact &&
-        st.hardCoreHoldTimerSec <= 0 &&
-        !isOutsideRenderEnv &&
         !isTrainOrSurfRender &&
         !st.isYieldingCorridor &&
         !st.isSprinting &&
@@ -8038,11 +8058,20 @@ export class PackPositioning3D {
         !st.isChasing &&
         !st.isActivelyChasing &&
         !st.activeDutyFilterActive &&
+        !st.isMovingUp &&
         st.surgeSlipTimerSec <= 0 &&
         st.passTargetId === null &&
         !st.isTetherLaneChangeActive &&
         st.playerLaneSideDir === 0 &&
+        st.cornerSeverity < 0.08 &&
         st.archetype !== 'paceline' &&
+        (st.isDraftingOrCruising || st.isBotErgRacePack || st.isNeutralized);
+      const isCalmRenderBase =
+        isCalmDenseContactRider &&
+        !st.hadHardCoreContact &&
+        !st.hadTightSoftContact &&
+        st.hardCoreHoldTimerSec <= 0 &&
+        !isOutsideRenderEnv &&
         (st.archetype === 'easy-bunch' ||
           st.isNeutralized ||
           st.isBotErgRacePack ||
@@ -8076,13 +8105,18 @@ export class PackPositioning3D {
               speedScaledRenderMaxVel) *
               cornerRenderCarveBlend
           : speedScaledRenderMaxVel;
+      const densePackSimVelCap =
+        isCalmDenseContactRider && !isCalmRenderBase ? 0.70 : MAX_LANE_VEL_MPS;
       const baseMaxVel = isFastLat
         ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS
         : isDeliberatePassRender
         ? wdRenderCfg.deliberatePassLaneVelMps
         : isPlayerAutoSeekRender
         ? wdRenderCfg.playerAutoSeekLaneVelMps
-        : MAX_LANE_VEL_MPS + (CALM_LANE_VEL_MPS - MAX_LANE_VEL_MPS) * renderCalmBlend;
+        : Math.min(
+            densePackSimVelCap,
+            MAX_LANE_VEL_MPS + (CALM_LANE_VEL_MPS - MAX_LANE_VEL_MPS) * renderCalmBlend
+          );
       const maxVel = Math.min(
         Math.max(baseMaxVel, baseMaxVel + cornerLatBoost),
         cornerRenderPathVelCap
@@ -8117,14 +8151,19 @@ export class PackPositioning3D {
         st.hasRenderedOnce = true;
       } else {
         st.prevRenderLaneM = st.renderLaneM;
+        const densePackRenderVelCap =
+          isCalmDenseContactRider && !isCalmRenderBase ? 0.72 : RENDER_LANE_MAX_VEL_MPS;
         const baseRenderVel = isFastLat
           ? RENDER_LANE_MAX_VEL_SPRINT_MPS
           : isDeliberatePassRender
           ? wdRenderCfg.deliberatePassRenderVelMps
           : isPlayerAutoSeekRender
           ? wdRenderCfg.playerAutoSeekLaneVelMps + 0.04
-          : RENDER_LANE_MAX_VEL_MPS +
-            (CALM_RENDER_LANE_MAX_VEL_MPS - RENDER_LANE_MAX_VEL_MPS) * renderCalmBlend;
+          : Math.min(
+              densePackRenderVelCap,
+              RENDER_LANE_MAX_VEL_MPS +
+                (CALM_RENDER_LANE_MAX_VEL_MPS - RENDER_LANE_MAX_VEL_MPS) * renderCalmBlend
+            );
         const rawRenderLatVel = Math.min(
           Math.max(baseRenderVel, baseRenderVel + cornerLatBoost),
           cornerRenderPathVelCap
@@ -8133,13 +8172,14 @@ export class PackPositioning3D {
           climbRenderSteadyBlend > 0
             ? Math.min(rawRenderLatVel, rawRenderLatVel + (0.42 - rawRenderLatVel) * climbRenderSteadyBlend)
             : rawRenderLatVel;
+        const baseRenderAccelCap = isCalmDenseContactRider ? 1.15 : MAX_LAT_ACCEL_MPS2;
         const maxRenderAccel =
           climbRenderSteadyBlend > 0
             ? Math.min(
-                MAX_LAT_ACCEL_MPS2,
-                MAX_LAT_ACCEL_MPS2 + (0.75 - MAX_LAT_ACCEL_MPS2) * climbRenderSteadyBlend
+                baseRenderAccelCap,
+                baseRenderAccelCap + (0.75 - baseRenderAccelCap) * climbRenderSteadyBlend
               )
-            : MAX_LAT_ACCEL_MPS2;
+            : baseRenderAccelCap;
         // Critically damped 2nd-order render-layer tracker with velocity feedforward so Pass 4 adds
         // zero steady-state phase lag on top of Pass 2 while strictly capping accel <= 2.2 m/s².
         const laneErr = st.laneM - st.renderLaneM;
@@ -8356,8 +8396,9 @@ export class PackPositioning3D {
     }
 
     // Keep prePass4bLaneM anchored before Pass 4a so Pass 4a + Pass 4b share the cumulative step cap
-    const maxPass4bLatStep = Math.min(HARD_ANTI_OVERLAP_MAX_STEP_M, 1.8 * dt);
-    const maxPass4bSevereLatStep = Math.min(0.055, Math.min(PASS4B_HARD_MAX_LAT_STEP_M, PASS4B_HARD_MAX_LAT_VEL_MPS * dt));
+    const maxPass4bLatStep = Math.min(HARD_ANTI_OVERLAP_MAX_STEP_M, 1.45 * dt);
+    const maxPass4bCalmLatStep = Math.min(HARD_ANTI_OVERLAP_MAX_STEP_M, 0.72 * dt);
+    const maxPass4bSevereLatStep = Math.min(0.028, Math.min(PASS4B_HARD_MAX_LAT_STEP_M, PASS4B_HARD_MAX_LAT_VEL_MPS * dt));
     let pass4bRemainingOverlap = false;
     let pass4bCorrections = 0;
     let pass4bCapHits = 0;
@@ -8464,6 +8505,45 @@ export class PackPositioning3D {
               !aPlayerEscapeRender &&
               !aTetherRender &&
               (b.laneM - b.renderLaneM) * dir >= -0.08;
+            const aOutsideExitDir4b =
+              !a.isPlayer &&
+              !isTenseInternalMoveUpAllowed(a.positioningUrgency)
+                ? a.targetLaneM < a.envMinM - 0.15 && a.targetLaneM < a.laneM - 0.08
+                  ? -1
+                  : a.targetLaneM > a.envMaxM + 0.15 && a.targetLaneM > a.laneM + 0.08
+                  ? 1
+                  : 0
+                : 0;
+            const bOutsideExitDir4b =
+              !b.isPlayer &&
+              !isTenseInternalMoveUpAllowed(b.positioningUrgency)
+                ? b.targetLaneM < b.envMinM - 0.15 && b.targetLaneM < b.laneM - 0.08
+                  ? -1
+                  : b.targetLaneM > b.envMaxM + 0.15 && b.targetLaneM > b.laneM + 0.08
+                  ? 1
+                  : 0
+                : 0;
+            const aOutsideExitVsPassive4b =
+              aOutsideExitDir4b !== 0 &&
+              bOutsideExitDir4b === 0 &&
+              !b.isPlayer &&
+              !bTrain &&
+              !bChase &&
+              !bActiveDutyRender &&
+              !b.isMovingUp &&
+              !b.isSprinting &&
+              !b.isAttacking;
+            const bOutsideExitVsPassive4b =
+              bOutsideExitDir4b !== 0 &&
+              aOutsideExitDir4b === 0 &&
+              !a.isPlayer &&
+              !aTrain &&
+              !aChase &&
+              !aActiveDutyRender &&
+              !a.isMovingUp &&
+              !a.isSprinting &&
+              !a.isAttacking;
+            const exitStayW4b = PELOTON_POSITIONING_CONFIG.speedElongation.outsideExitPass3Weight;
             const protHardW = TEAM_TACTICS_CONFIG.protect.hardCoreWeightVsRival;
             wA =
               aTrain && !bTrain
@@ -8496,6 +8576,10 @@ export class PackPositioning3D {
                 ? 0.82
                 : aActiveDutyRender && !bActiveDutyRender
                 ? 0.18
+                : aOutsideExitVsPassive4b
+                ? 1.0 - exitStayW4b
+                : bOutsideExitVsPassive4b
+                ? exitStayW4b
                 : aNoseProtRender && !bNoseProtRender
                 ? protHardW
                 : bNoseProtRender && !aNoseProtRender
@@ -8506,29 +8590,52 @@ export class PackPositioning3D {
           const dA = -dir * pen * wA;
           const dB = dir * pen * wB;
 
+          const aCalmPass4b =
+            a.cornerSeverity < 0.08 &&
+            (a.isDraftingOrCruising || a.isBotErgRacePack) &&
+            !a.isMovingUp &&
+            !a.isSprinting &&
+            !a.isAttacking &&
+            !a.isChasing &&
+            a.playerLaneSideDir === 0;
+          const bCalmPass4b =
+            b.cornerSeverity < 0.08 &&
+            (b.isDraftingOrCruising || b.isBotErgRacePack) &&
+            !b.isMovingUp &&
+            !b.isSprinting &&
+            !b.isAttacking &&
+            !b.isChasing &&
+            b.playerLaneSideDir === 0;
           const isSevereOverlap =
             dRenderDist < 1.36 &&
             (Math.abs(b.prePass4bLaneM - a.prePass4bLaneM) < HARD_CORE_LAT_M - 0.04 ||
               signedSep < HARD_CORE_LAT_M - 0.04);
-          const pairMaxLatStep = isSevereOverlap
+          const activeMaxLatStep = isSevereOverlap
             ? Math.max(maxPass4bLatStep, maxPass4bSevereLatStep)
             : maxPass4bLatStep;
+          const stepA = aCalmPass4b ? maxPass4bCalmLatStep : activeMaxLatStep;
+          const stepB = bCalmPass4b ? maxPass4bCalmLatStep : activeMaxLatStep;
+          const calmCombinedStep = 0.76 * dt;
 
           const minA = Math.max(
             Math.min(a.minLaneM, a.renderLaneM),
-            a.prePass4bLaneM - pairMaxLatStep
+            a.prePass4bLaneM - stepA,
+            aCalmPass4b ? Math.min(a.renderLaneM, a.prevRenderLaneM - calmCombinedStep) : -Infinity
           );
           const maxA = Math.min(
             Math.max(a.maxLaneM, a.renderLaneM),
-            a.prePass4bLaneM + pairMaxLatStep
+            a.prePass4bLaneM + stepA,
+            aCalmPass4b ? Math.max(a.renderLaneM, a.prevRenderLaneM + calmCombinedStep) : Infinity
           );
           const minB = Math.max(
             Math.min(b.minLaneM, b.renderLaneM),
-            b.prePass4bLaneM - pairMaxLatStep
+            b.prePass4bLaneM - stepB,
+            bCalmPass4b ? Math.min(b.renderLaneM, b.prevRenderLaneM - calmCombinedStep) : -Infinity
           );
           const maxB = Math.min(
             Math.max(b.maxLaneM, b.renderLaneM),
-            b.prePass4bLaneM + pairMaxLatStep
+            b.prePass4bLaneM + stepB,
+            bCalmPass4b ? Math.max(b.renderLaneM, b.prevRenderLaneM + calmCombinedStep) : Infinity
           );
 
           const prevA = a.renderLaneM;
@@ -8540,8 +8647,30 @@ export class PackPositioning3D {
           const nextB = clamp(prevB + adjB, minB, maxB);
           const unB = adjB - (nextB - prevB);
 
-          b.renderLaneM = nextB;
-          a.renderLaneM = clamp(nextA - unB, minA, maxA);
+          const finalA = clamp(nextA - unB, minA, maxA);
+          const finalB = nextB;
+          const appliedA = finalA - prevA;
+          const appliedB = finalB - prevB;
+          a.renderLaneM = finalA;
+          b.renderLaneM = finalB;
+          if (aCalmPass4b && Math.abs(appliedA) > 1e-4) {
+            a.laneM = clamp(
+              a.laneM + appliedA * 0.35,
+              Math.min(a.minLaneM, a.laneM),
+              Math.max(a.maxLaneM, a.laneM)
+            );
+            if (appliedA * a.renderLaneVelMps < 0) a.renderLaneVelMps *= 0.45;
+            if (appliedA * a.laneVelMps < 0) a.laneVelMps *= 0.45;
+          }
+          if (bCalmPass4b && Math.abs(appliedB) > 1e-4) {
+            b.laneM = clamp(
+              b.laneM + appliedB * 0.35,
+              Math.min(b.minLaneM, b.laneM),
+              Math.max(b.maxLaneM, b.laneM)
+            );
+            if (appliedB * b.renderLaneVelMps < 0) b.renderLaneVelMps *= 0.45;
+            if (appliedB * b.laneVelMps < 0) b.laneVelMps *= 0.45;
+          }
           pass4bCorrections++;
           if (Math.abs(unA) > 1e-4 || Math.abs(unB) > 1e-4) {
             pass4bCapHits++;
@@ -8557,8 +8686,9 @@ export class PackPositioning3D {
     // converge separation smoothly across frames with a strict cumulative step cap from prePass4bLaneM
     // instead of uncapped 50/50 teleports that chain lateral ping-pong vibration across packed rows.
     const hardCoreFloorM = HARD_CORE_LAT_M - 0.02;
-    const hardCoreRelax = count >= 12 ? 0.60 : 0.85;
-    const maxHardCoreStep = Math.min(HARD_ANTI_OVERLAP_MAX_STEP_M, 2.2 * dt);
+    const hardCoreRelax = count >= 12 ? 0.55 : 0.80;
+    const maxHardCoreStep = Math.min(HARD_ANTI_OVERLAP_MAX_STEP_M, 1.05 * dt);
+    const maxHardCoreCalmStep = Math.min(HARD_ANTI_OVERLAP_MAX_STEP_M, 0.72 * dt);
     const hardCoreLaneSync = 0.50;
     for (let iter = 0; iter < 4; iter++) {
       let anyHardCoreFix = false;
@@ -8587,23 +8717,83 @@ export class PackPositioning3D {
               ? 1
               : -1;
           const pen = (HARD_CORE_LAT_M - absSep) * hardCoreRelax;
-          const dA = -dir * pen * 0.5;
-          const dB = dir * pen * 0.5;
+          const aOutsideExitDirHard =
+            !a.isPlayer &&
+            !isTenseInternalMoveUpAllowed(a.positioningUrgency)
+              ? a.targetLaneM < a.envMinM - 0.15 && a.targetLaneM < a.laneM - 0.08
+                ? -1
+                : a.targetLaneM > a.envMaxM + 0.15 && a.targetLaneM > a.laneM + 0.08
+                ? 1
+                : 0
+              : 0;
+          const bOutsideExitDirHard =
+            !b.isPlayer &&
+            !isTenseInternalMoveUpAllowed(b.positioningUrgency)
+              ? b.targetLaneM < b.envMinM - 0.15 && b.targetLaneM < b.laneM - 0.08
+                ? -1
+                : b.targetLaneM > b.envMaxM + 0.15 && b.targetLaneM > b.laneM + 0.08
+                ? 1
+                : 0
+              : 0;
+          const exitStayWHard = PELOTON_POSITIONING_CONFIG.speedElongation.outsideExitPass3Weight;
+          const hardWA =
+            aOutsideExitDirHard !== 0 &&
+            bOutsideExitDirHard === 0 &&
+            !b.isPlayer &&
+            !b.isMovingUp &&
+            !b.isSprinting &&
+            !b.isAttacking &&
+            !b.isChasing
+              ? 1.0 - exitStayWHard
+              : bOutsideExitDirHard !== 0 &&
+                aOutsideExitDirHard === 0 &&
+                !a.isPlayer &&
+                !a.isMovingUp &&
+                !a.isSprinting &&
+                !a.isAttacking &&
+                !a.isChasing
+              ? exitStayWHard
+              : 0.5;
+          const dA = -dir * pen * hardWA;
+          const dB = dir * pen * (1.0 - hardWA);
+          const aCalmHardCore =
+            a.cornerSeverity < 0.08 &&
+            (a.isDraftingOrCruising || a.isBotErgRacePack) &&
+            !a.isMovingUp &&
+            !a.isSprinting &&
+            !a.isAttacking &&
+            !a.isChasing &&
+            a.playerLaneSideDir === 0;
+          const bCalmHardCore =
+            b.cornerSeverity < 0.08 &&
+            (b.isDraftingOrCruising || b.isBotErgRacePack) &&
+            !b.isMovingUp &&
+            !b.isSprinting &&
+            !b.isAttacking &&
+            !b.isChasing &&
+            b.playerLaneSideDir === 0;
+          const hardStepA = aCalmHardCore ? maxHardCoreCalmStep : maxHardCoreStep;
+          const hardStepB = bCalmHardCore ? maxHardCoreCalmStep : maxHardCoreStep;
+          const calmHardCombinedStep = 0.76 * dt;
           const minA = Math.max(
             Math.min(a.minLaneM, a.renderLaneM),
-            a.prePass4bLaneM - maxHardCoreStep
+            a.prePass4bLaneM - hardStepA,
+            aCalmHardCore ? Math.min(a.renderLaneM, a.prevRenderLaneM - calmHardCombinedStep) : -Infinity
           );
           const maxA = Math.min(
             Math.max(a.maxLaneM, a.renderLaneM),
-            a.prePass4bLaneM + maxHardCoreStep
+            a.prePass4bLaneM + hardStepA,
+            aCalmHardCore ? Math.max(a.renderLaneM, a.prevRenderLaneM + calmHardCombinedStep) : Infinity
           );
           const minB = Math.max(
             Math.min(b.minLaneM, b.renderLaneM),
-            b.prePass4bLaneM - maxHardCoreStep
+            b.prePass4bLaneM - hardStepB,
+            bCalmHardCore ? Math.min(b.renderLaneM, b.prevRenderLaneM - calmHardCombinedStep) : -Infinity
           );
           const maxB = Math.min(
             Math.max(b.maxLaneM, b.renderLaneM),
-            b.prePass4bLaneM + maxHardCoreStep
+            b.prePass4bLaneM + hardStepB,
+            bCalmHardCore ? Math.max(b.renderLaneM, b.prevRenderLaneM + calmHardCombinedStep) : Infinity
           );
 
           const prevA = a.renderLaneM;

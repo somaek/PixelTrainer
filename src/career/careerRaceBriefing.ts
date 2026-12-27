@@ -13,6 +13,10 @@ import type {
 } from '../game/types.ts';
 import { isLeaderTeamRole } from '../game/roster.ts';
 import { getStageJobShortTag } from '../game/stageTactics.ts';
+import type {
+  DomestiqueReleasePlan,
+  RealisticLeaderGoal,
+} from './careerDsObjectives.ts';
 
 export interface CareerBriefingSquadMember {
   id: string;
@@ -35,6 +39,8 @@ export interface CareerDsRacePlanInput {
   playerJob: StageJob;
   squad: CareerBriefingSquadMember[];
   protectedSprinterId?: string;
+  leaderGoal?: RealisticLeaderGoal | null;
+  domestiqueReleasePlan?: DomestiqueReleasePlan | null;
 }
 
 export interface CareerDsRacePlan {
@@ -48,6 +54,10 @@ export interface CareerDsRacePlan {
   ordersNote: string;
   isReadOnlyOrders: boolean;
   isSoloEntry: boolean;
+  leaderGoalSummary?: string;
+  leaderGoalTargetRank?: number;
+  releaseCheckpointSummary?: string;
+  releaseDistanceKm?: number;
 }
 
 const ARCHETYPE_LABELS: Record<CourseArchetype, string> = {
@@ -363,6 +373,27 @@ export function buildCareerDsRacePlan(input: CareerDsRacePlanInput): CareerDsRac
       ? 'Orders are set by your DS — watch live radio calls during the race.'
       : 'Squad is locked to your Career roster; adjust teammate jobs below.';
 
+  const leaderGoalSummary =
+    input.leaderGoal && leaderL1
+      ? `${getLastName(leaderL1.name)}: ${input.leaderGoal.rationaleLabel}`
+      : input.leaderGoal
+        ? input.leaderGoal.rationaleLabel
+        : undefined;
+
+  const releaseCheckpointSummary =
+    isDomestique && input.domestiqueReleasePlan
+      ? `${input.domestiqueReleasePlan.landmarkLabel} (${input.domestiqueReleasePlan.distanceRemainingAtReleaseKm.toFixed(1)} km to go)`
+      : undefined;
+
+  const goalClause =
+    input.leaderGoal && leaderL1
+      ? ` Realistic stage target for ${getLastName(leaderL1.name)}: ${input.leaderGoal.rationaleLabel}.`
+      : '';
+  const releaseClause =
+    isDomestique && input.domestiqueReleasePlan
+      ? ` Your score locks at ${input.domestiqueReleasePlan.landmarkLabel} (${input.domestiqueReleasePlan.distanceRemainingAtReleaseKm.toFixed(1)} km to go); stay with the leader past that point for Overtime Bonus Flex XP & DS Trust.`
+      : '';
+
   return {
     roleLabel,
     jobShortLabel,
@@ -370,9 +401,16 @@ export function buildCareerDsRacePlan(input: CareerDsRacePlanInput): CareerDsRac
     archetypeLabel: ARCHETYPE_LABELS[archetype],
     distanceKm,
     ascentMeters,
-    paragraph: `${terrainSentence} ${orderSentence}`.trim(),
+    paragraph: `${terrainSentence} ${orderSentence}${goalClause}${releaseClause}`.trim(),
     ordersNote,
     isReadOnlyOrders,
     isSoloEntry,
+    leaderGoalSummary,
+    leaderGoalTargetRank: input.leaderGoal?.targetRank,
+    releaseCheckpointSummary,
+    releaseDistanceKm:
+      isDomestique && input.domestiqueReleasePlan
+        ? input.domestiqueReleasePlan.releaseDistanceKm
+        : undefined,
   };
 }

@@ -40,6 +40,12 @@ import {
   type CareerSeasonSummary,
   type ContractOffer,
 } from '../career/careerState.ts';
+import {
+  getCareerScheduleFallbackSummary,
+  resolveCareerScheduleHistoryRecord,
+} from '../career/careerScheduleResults.ts';
+import { formatDurationClock, formatOrdinalRank } from '../game/trainerRaceHistory.ts';
+import type { TrainerRaceRecord } from '../game/types.ts';
 import { resolveRiderSkinToneForRender } from '../game/riderSkinTones.ts';
 import {
   applyCareerTrackSwitch,
@@ -108,6 +114,8 @@ interface CareerHubModalProps {
   onResumeCareerStageRace?: () => void;
   onRestartCareerMidStage?: () => void;
   onAbandonCareerStageRace?: () => void;
+  trainerRaceHistory?: ReadonlyArray<TrainerRaceRecord>;
+  onOpenRaceHistoryRecord?: (recordId: string) => void;
   onReturnToTitle: () => void;
 }
 
@@ -137,6 +145,8 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   onResumeCareerStageRace,
   onRestartCareerMidStage,
   onAbandonCareerStageRace,
+  trainerRaceHistory = [],
+  onOpenRaceHistoryRecord,
   onReturnToTitle,
 }) => {
   const [activeTab, setActiveTab] = useState<HubTab>('rider');
@@ -152,6 +162,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const [confirmAbandonTour, setConfirmAbandonTour] = useState<boolean>(false);
   const [confirmDiscardMidRace, setConfirmDiscardMidRace] = useState<boolean>(false);
   const [confirmRestartMidStage, setConfirmRestartMidStage] = useState<boolean>(false);
+  const [fallbackSummaryItem, setFallbackSummaryItem] = useState<CareerScheduleItem | null>(null);
 
   const tourDiv = career ? toTourDivision(career.division) : 'mens';
   const baseRoster = useMemo(
@@ -406,9 +417,29 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
       };
     }
 
+    const skipWinner = simResult.top10[0];
+    const skipSummary = {
+      completedAt: Date.now(),
+      isFastSimmed: true,
+      isStageRace: item.stageCount >= 2,
+      stagesCompleted: item.stageCount,
+      ...(skipWinner ? { winnerName: skipWinner.name, winnerTeam: skipWinner.team } : {}),
+      topFinishers: simResult.top10.map((e, idx) => ({
+        rank: e.rank ?? idx + 1,
+        riderId: e.riderId,
+        name: e.name,
+        team: e.team,
+        isPlayer: e.riderId === career.playerRiderId,
+      })),
+    };
     const skippedSchedule = career.schedule.map((s) =>
       s.eventId === item.eventId
-        ? { ...s, playerDecision: 'skip' as const, status: 'fast-simmed' as const }
+        ? {
+            ...s,
+            playerDecision: 'skip' as const,
+            status: 'fast-simmed' as const,
+            completedSummary: skipSummary,
+          }
         : s
     );
     const siblingSettlement = settleCareerBlockSiblings({
@@ -1310,17 +1341,56 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                     : null;
                 const lobbyFeedback =
                   lobbyMessage?.eventId === item.eventId ? lobbyMessage : null;
+                const isPastEvent = item.status !== 'upcoming';
+                const matchedHistoryRecord = isPastEvent
+                  ? resolveCareerScheduleHistoryRecord({
+                      item,
+                      career,
+                      records: trainerRaceHistory,
+                      savedRoutes,
+                      savedCustomTours,
+                    })
+                  : null;
+                const openPastEventResults = () => {
+                  soundManager.playClick();
+                  if (matchedHistoryRecord && onOpenRaceHistoryRecord) {
+                    onOpenRaceHistoryRecord(matchedHistoryRecord.id);
+                  } else {
+                    setFallbackSummaryItem(item);
+                  }
+                };
 
                 return (
                   <div
                     key={item.eventId}
-                    className={`p-3 border-2 flex flex-col gap-2 ${
+                    data-testid={`career-schedule-item-${item.eventId}`}
+                    onClick={isPastEvent ? openPastEventResults : undefined}
+                    onKeyDown={
+                      isPastEvent
+                        ? (e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openPastEventResults();
+                            }
+                          }
+                        : undefined
+                    }
+                    role={isPastEvent ? 'button' : undefined}
+                    tabIndex={isPastEvent ? 0 : undefined}
+                    title={
+                      isPastEvent
+                        ? matchedHistoryRecord
+                          ? 'Click to view full race summary & results'
+                          : 'Click to view race summary'
+                        : undefined
+                    }
+                    className={`p-3 border-2 flex flex-col gap-2 transition-colors ${
                       isResumableEvent
                         ? 'bg-[#1B2A44] border-[#00E5FF]'
                         : isNext
                           ? 'bg-[#1E2940] border-[#FFD700]'
-                          : item.status !== 'upcoming'
-                            ? 'bg-[#121824]/70 border-[#2C3B59]/70 opacity-80'
+                          : isPastEvent
+                            ? 'bg-[#121824]/80 border-[#2C3B59]/80 hover:border-[#00E5FF]/80 hover:bg-[#162035] cursor-pointer focus:outline-none focus:border-[#00E5FF]'
                             : 'bg-[#1A2234] border-[#2C3B59]'
                     }`}
                   >
@@ -1390,9 +1460,32 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
 
                       <div className="flex flex-wrap items-center gap-2">
                         {item.status !== 'upcoming' ? (
-                          <span className="px-2 py-1 bg-[#121824] border border-emerald-400/60 text-emerald-300 text-[10px] font-bold flex items-center gap-1 uppercase">
-                            <CheckCircle2 className="w-3 h-3" /> {item.status}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {matchedHistoryRecord && (
+                              <span className="px-2 py-1 bg-[#121824] border border-[#00E5FF]/60 text-[#00E5FF] text-[10px] font-bold tabular-nums">
+                                {formatOrdinalRank(matchedHistoryRecord.playerRank)}
+                              </span>
+                            )}
+                            {!matchedHistoryRecord && item.completedSummary?.playerRank && (
+                              <span className="px-2 py-1 bg-[#121824] border border-[#00E5FF]/60 text-[#00E5FF] text-[10px] font-bold tabular-nums">
+                                {formatOrdinalRank(item.completedSummary.playerRank)}
+                              </span>
+                            )}
+                            <span className="px-2 py-1 bg-[#121824] border border-emerald-400/60 text-emerald-300 text-[10px] font-bold flex items-center gap-1 uppercase">
+                              <CheckCircle2 className="w-3 h-3" /> {item.status}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid={`career-schedule-results-btn-${item.eventId}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openPastEventResults();
+                              }}
+                              className="px-2.5 py-1 bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border border-[#00E5FF]/70 text-[#00E5FF] text-[10px] font-bold cursor-pointer uppercase whitespace-nowrap"
+                            >
+                              {matchedHistoryRecord ? 'VIEW RESULTS' : 'SUMMARY'}
+                            </button>
+                          </div>
                         ) : isSavedMidRaceEvent && !career.retired ? (
                           <button
                             type="button"
@@ -2009,6 +2102,167 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
           </div>
         </div>
       )}
+      {/* Fallback Race Summary modal for past races without a full TrainerRaceRecord */}
+      {fallbackSummaryItem && (() => {
+        const summary = getCareerScheduleFallbackSummary(fallbackSummaryItem);
+        const topFinishers = summary.topFinishers ?? [];
+        const hasDetailedFinishers = topFinishers.length > 0;
+        const formatFinishClock = (sec?: number) =>
+          typeof sec === 'number' && Number.isFinite(sec) && sec > 0
+            ? formatDurationClock(sec)
+            : '—';
+        return (
+          <div
+            data-testid="career-fallback-race-summary-modal"
+            className="fixed inset-0 z-[65] bg-[#070B14]/88 flex items-center justify-center p-4 font-mono"
+            onClick={() => setFallbackSummaryItem(null)}
+          >
+            <div
+              className="max-w-2xl w-full bg-[#121824] border-3 border-[#00E5FF] p-5 space-y-4 shadow-[6px_6px_0px_#070B14] max-h-[88vh] overflow-y-auto cp-scrollbar"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3 border-b border-[#2C3B59] pb-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold mb-1">
+                    <span className="px-1.5 py-0.5 bg-[#1A2234] border border-[#2C3B59] text-[#00E5FF] uppercase">
+                      {summary.isFastSimmed ? 'FAST-SIMMED' : 'COMPLETED'}
+                    </span>
+                    <span className="px-1.5 py-0.5 bg-[#1A2234] border border-[#2C3B59] text-slate-300">
+                      {fallbackSummaryItem.stageCount}{' '}
+                      {fallbackSummaryItem.stageCount === 1 ? 'DAY' : 'STAGES'}
+                    </span>
+                    {summary.completedAt > 0 && (
+                      <span className="text-slate-400">
+                        {new Date(summary.completedAt).toLocaleDateString(undefined, {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="font-pixel text-sm sm:text-base text-[#FFD700] truncate">
+                    {fallbackSummaryItem.eventName}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  data-testid="career-fallback-summary-close-btn"
+                  onClick={() => setFallbackSummaryItem(null)}
+                  className="p-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 hover:text-white cursor-pointer shrink-0"
+                  aria-label="Close race summary"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="p-2.5 bg-[#1A2234] border border-[#2C3B59]">
+                  <div className="text-[10px] text-slate-400 uppercase">Result</div>
+                  <div className="text-sm font-bold text-[#00E5FF] tabular-nums">
+                    {summary.playerRank
+                      ? `${formatOrdinalRank(summary.playerRank)}${summary.fieldSize ? ` / ${summary.fieldSize}` : ''}`
+                      : summary.isFastSimmed
+                        ? 'Skipped'
+                        : 'Recorded'}
+                  </div>
+                </div>
+                <div className="p-2.5 bg-[#1A2234] border border-[#2C3B59]">
+                  <div className="text-[10px] text-slate-400 uppercase">Winner</div>
+                  <div className="text-xs font-bold text-[#FFD700] truncate">
+                    {summary.winnerName || '—'}
+                  </div>
+                  {summary.winnerTeam && (
+                    <div className="text-[10px] text-slate-400 truncate">
+                      {summary.winnerTeam}
+                    </div>
+                  )}
+                </div>
+                <div className="p-2.5 bg-[#1A2234] border border-[#2C3B59]">
+                  <div className="text-[10px] text-slate-400 uppercase">
+                    {summary.dsGrade ? 'DS Grade' : 'Role'}
+                  </div>
+                  <div className="text-sm font-bold text-white uppercase tabular-nums">
+                    {summary.dsGrade
+                      ? `${summary.dsGrade}${typeof summary.compliancePct === 'number' ? ` · ${Math.round(summary.compliancePct)}%` : ''}`
+                      : fallbackSummaryItem.assignedRole}
+                  </div>
+                </div>
+                <div className="p-2.5 bg-[#1A2234] border border-[#2C3B59]">
+                  <div className="text-[10px] text-slate-400 uppercase">
+                    {typeof summary.playerFinishTimeSec === 'number' ? 'Time' : 'Status'}
+                  </div>
+                  <div className="text-sm font-bold text-emerald-300 tabular-nums">
+                    {typeof summary.playerFinishTimeSec === 'number'
+                      ? formatFinishClock(summary.playerFinishTimeSec)
+                      : typeof summary.xpEarned === 'number'
+                        ? `+${summary.xpEarned} XP`
+                        : fallbackSummaryItem.status.toUpperCase()}
+                  </div>
+                  {summary.playerDeltaText && summary.playerDeltaText !== '—' && (
+                    <div className="text-[10px] text-slate-400 tabular-nums">
+                      {summary.playerDeltaText}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {hasDetailedFinishers ? (
+                <div className="border border-[#2C3B59] bg-[#0B101C]">
+                  <div className="px-3 py-1.5 bg-[#1A2234] border-b border-[#2C3B59] text-[10px] font-bold uppercase text-slate-300 flex items-center gap-1.5">
+                    <Trophy className="w-3.5 h-3.5 text-[#FFD700]" />
+                    <span>{summary.isStageRace ? 'Top GC Standings' : 'Top Finishers'}</span>
+                  </div>
+                  <div className="divide-y divide-[#2C3B59]/50 text-xs">
+                    {topFinishers.map((fin) => (
+                      <div
+                        key={`${fin.rank}-${fin.riderId}`}
+                        className={`px-3 py-1.5 flex items-center justify-between gap-2 ${
+                          fin.isPlayer ? 'bg-[#00E5FF]/12 text-[#00E5FF] font-bold' : 'text-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-7 text-right tabular-nums text-slate-400 shrink-0">
+                            #{fin.rank}
+                          </span>
+                          <span className="truncate">
+                            {fin.nationality ? `${getCountryFlag(fin.nationality)} ` : ''}
+                            {fin.name}
+                          </span>
+                          <span className="text-[10px] text-slate-400 truncate hidden sm:inline">
+                            {fin.team}
+                          </span>
+                        </div>
+                        <span className="text-[11px] tabular-nums text-slate-300 shrink-0">
+                          {fin.deltaText && fin.deltaText !== '—'
+                            ? fin.deltaText
+                            : formatFinishClock(fin.finishTimeSec)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 bg-[#1A2234]/70 border border-[#2C3B59] text-xs text-slate-300">
+                  {summary.isFastSimmed
+                    ? 'This event was fast-simmed without a ridden trainer log. Detailed telemetry and podium results are saved for races you finish with a smart trainer.'
+                    : 'No detailed race history record was found for this event. Older saves or rides completed without a connected smart trainer do not store full telemetry summaries.'}
+                </div>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setFallbackSummaryItem(null)}
+                  className="px-4 py-1.5 bg-[#FFD700] text-[#121824] font-pixel text-[10px] font-bold border-2 border-[#FFF3A0] cursor-pointer"
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

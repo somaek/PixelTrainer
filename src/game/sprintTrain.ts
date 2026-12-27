@@ -586,7 +586,8 @@ export function resolveTeamSprintTrainLineup(
   teamName: string,
   eligibleTeamRiders: RiderState[],
   pelotonFrontDistM: number,
-  forceIncludePlayerDomestiques = false
+  forceIncludePlayerDomestiques = false,
+  forcedAnchor?: RiderState | null
 ): ResolvedTeamTrainLineup | null {
   const healthy = eligibleTeamRiders.filter(
     (r) =>
@@ -597,13 +598,21 @@ export function resolveTeamSprintTrainLineup(
   );
   if (healthy.length < 2) return null;
 
-  // Identify Protected Sprinter: explicit designation > highest sprint rating in the group
-  let sprinter = healthy.find((r) => r.isProtectedSprinter);
+  // Identify Protected Sprinter: explicit forced anchor > explicit designation > highest sprint rating in the group
+  // (never auto-anchoring on a human domestique when non-domestique teammates are present).
+  let sprinter: RiderState | undefined =
+    forcedAnchor && healthy.some((r) => r.id === forcedAnchor.id)
+      ? healthy.find((r) => r.id === forcedAnchor.id)
+      : healthy.find((r) => r.isProtectedSprinter && !(r.isPlayer && r.teamRole === 'domestique'));
   if (!sprinter) {
-    const nonLeadOutPool = healthy.filter(
+    const nonDomPlayerPool = healthy.filter(
+      (r) => !(r.isPlayer && r.teamRole === 'domestique')
+    );
+    const basePool = nonDomPlayerPool.length > 0 ? nonDomPlayerPool : healthy;
+    const nonLeadOutPool = basePool.filter(
       (r) => r.stageJob !== 'lead-out' && !(r.leadOutOrder && r.leadOutOrder > 0)
     );
-    const candidatePool = nonLeadOutPool.length > 0 ? nonLeadOutPool : healthy;
+    const candidatePool = nonLeadOutPool.length > 0 ? nonLeadOutPool : basePool;
     const sortedSprinters = [...candidatePool].sort(
       (a, b) => getRiderSprintRating(b) - getRiderSprintRating(a)
     );
@@ -838,7 +847,8 @@ export function resolveMountainTrainLineup(
 
   const minWPrimeRatio = TEAM_TACTICS_CONFIG.drillIt.peelOffWPrimeRatio;
   const aiMtnCfg = TEAM_TACTICS_CONFIG.rivalAiMountainTrain;
-  const enforceClimbPaceFloor = Boolean(options?.enforceClimbPaceFloor);
+  // Uniform 85% leader W/kg eligibility filter across all teams (player & AI) by default
+  const enforceClimbPaceFloor = options?.enforceClimbPaceFloor ?? true;
   const leaderWkg = getRiderWPerKg(anchorLeader);
 
   const helpers = eligibleTeamRiders.filter((r) => {
@@ -1723,22 +1733,62 @@ export function commandPlayerFormSprintTrain(
   const activeUserTeamRiders = allRiders.filter(
     (r) => r.team === player.team && !r.hasFinished
   );
+  const playerIsDomestique = player.teamRole === 'domestique';
+  const nonDomTeamLeaders = activeUserTeamRiders.filter(
+    (r) =>
+      r.id !== player.id &&
+      !r.isBonked &&
+      (r.teamRole === 'leader' || r.teamRole === 'secondary-leader' || r.teamRole === 'third-leader')
+  );
+  const primarySquadLeader =
+    nonDomTeamLeaders.find((r) => r.teamRole === 'leader') ||
+    nonDomTeamLeaders.find((r) => r.teamRole === 'secondary-leader') ||
+    nonDomTeamLeaders.find((r) => r.teamRole === 'third-leader');
 
   let targetAnchor: RiderState;
   if (isMountainMode) {
-    // Mountain Train ALWAYS anchors on the human player / GC leader (ignoring pre-race Protected Sprinter)
-    targetAnchor = player;
+    if (playerIsDomestique) {
+      // Domestique player NEVER anchors the Mountain Train: anchor on the squad's actual leader/best climber
+      const fallbackClimber = [...activeUserTeamRiders]
+        .filter((r) => r.id !== player.id && !r.isBonked)
+        .sort((a, b) => computeRiderClimbScore(b) - computeRiderClimbScore(a))[0];
+      targetAnchor = primarySquadLeader || fallbackClimber || player;
+    } else {
+      // Human team leader anchors their own Mountain Train
+      targetAnchor = !player.isBonked ? player : (primarySquadLeader || player);
+    }
   } else {
     const explicitProtected = activeUserTeamRiders.find(
-      (r) => r.isProtectedSprinter && !r.isBonked
+      (r) =>
+        r.isProtectedSprinter &&
+        !r.isBonked &&
+        !(playerIsDomestique && r.id === player.id)
     );
-    const fallbackAutoSprinter = [...activeUserTeamRiders]
-      .filter((r) => !r.isBonked)
-      .sort((a, b) => getRiderSprintRating(b) - getRiderSprintRating(a))[0];
-    targetAnchor =
-      explicitProtected ||
-      (!player.isBonked ? player : fallbackAutoSprinter) ||
-      player;
+    const sprintCandidatePool = activeUserTeamRiders.filter(
+      (r) => !r.isBonked && !(playerIsDomestique && r.id === player.id)
+    );
+    const fallbackAutoSprinter = [...sprintCandidatePool].sort(
+      (a, b) => getRiderSprintRating(b) - getRiderSprintRating(a)
+    )[0];
+    if (playerIsDomestique) {
+      // Domestique player NEVER anchors the Sprint Train: anchor on Protected Sprinter / team leader / best sprinter
+      targetAnchor =
+        explicitProtected ||
+        (primarySquadLeader &&
+        (primarySquadLeader.teamTarget === 'sprint' ||
+          primarySquadLeader.stageJob === 'earn-sprint-points' ||
+          primarySquadLeader.stageJob === 'protect-sprint')
+          ? primarySquadLeader
+          : undefined) ||
+        fallbackAutoSprinter ||
+        primarySquadLeader ||
+        player;
+    } else {
+      targetAnchor =
+        explicitProtected ||
+        fallbackAutoSprinter ||
+        player;
+    }
   }
 
   const anchorGroup = groups.find((g) => g.riderIds.includes(targetAnchor.id));
@@ -1761,15 +1811,27 @@ export function commandPlayerFormSprintTrain(
         : Math.abs(r.distance - targetAnchor.distance) <= 35)
   );
 
+  const forcedSprintAnchor = playerIsDomestique
+    ? targetAnchor
+    : activeUserTeamRiders.find((r) => r.isProtectedSprinter && !r.isBonked) ?? null;
+
   const lineup = isMountainMode
-    ? resolveMountainTrainLineup(player.team, eligibleTeammates, targetAnchor, pelotonFrontDistM)
-    : resolveTeamSprintTrainLineup(player.team, eligibleTeammates, pelotonFrontDistM, true);
+    ? resolveMountainTrainLineup(player.team, eligibleTeammates, targetAnchor, pelotonFrontDistM, {
+        enforceClimbPaceFloor: true,
+      })
+    : resolveTeamSprintTrainLineup(
+        player.team,
+        eligibleTeammates,
+        pelotonFrontDistM,
+        true,
+        forcedSprintAnchor
+      );
 
   if (!lineup) {
     return {
       ok: false,
       reason: isMountainMode
-        ? 'Need at least 1 fresh teammate in your current group to form a Mountain Train.'
+        ? "Need at least 1 fresh teammate with 85%+ of the leader's W/kg in the group to form a Mountain Train."
         : "Need at least 1 fresh teammate in the sprinter's current group to form a train.",
     };
   }
@@ -1825,6 +1887,7 @@ export function commandPlayerFormSprintTrain(
     teamSprintRating: lineup.teamSprintRating,
     triggeredAtMetersToGo: distToTargetM,
     isPlayerTeam: true,
+    isHumanLeaderControlled: !playerIsDomestique,
     phase: 'ALIGNING',
     fullGasActive: false,
     fullGasRiderId: null,
@@ -2690,10 +2753,16 @@ export function updateSprintTrains(
       : undefined;
     if (sprinterRider && sprinterActualGroup) {
       const sprinterGroupMemberSet = new Set(sprinterActualGroup.riderIds);
+      const isManualTrain = train.isHumanLeaderControlled ?? train.isPlayerTeam;
       train.riderIds = train.riderIds.filter((id) => {
         if (id === train.protectedSprinterId) return true;
-        if (sprinterGroupMemberSet.has(id)) return true;
         const member = ridersById.get(id);
+        // If a helper in an autonomous train falls >8m behind the leader, prune cleanly so they never stall the leader
+        if (!isManualTrain && member && sprinterRider.distance - member.distance > 8.0) {
+          clearRiderSprintTrainFields(member);
+          return false;
+        }
+        if (sprinterGroupMemberSet.has(id)) return true;
         // Keep only if still physically within 25m of the anchor across a transient boundary; otherwise prune cleanly
         if (member && Math.abs(member.distance - sprinterRider.distance) <= 25) {
           return true;
@@ -2774,7 +2843,8 @@ export function updateSprintTrains(
     // - Peel off slow / mismatched slot-0 pullers bottlenecking pace under rival pressure.
     // - Abandon the train with a re-form cooldown if the star climber falls >= 20m / 4.5s behind
     //   without closing so the leader breaks free to chase immediately.
-    if (isMountainTrain && !train.isPlayerTeam) {
+    const isManualHumanTrain = train.isHumanLeaderControlled ?? train.isPlayerTeam;
+    if (isMountainTrain && !isManualHumanTrain) {
       const mtnGrad = frontRider?.currentGradient ?? frontGroupAvgGrad;
       if (mtnGrad < aiMtnCfg.exitClimbGradient) {
         for (const id of train.riderIds) {
@@ -2867,7 +2937,7 @@ export function updateSprintTrains(
     // AI sprint train transition: ALIGNING -> PULLING when AI reaches its distance trigger,
     // OR early if a dangerous rival late attack (finish) / rival pulling train is pushing off the front.
     // Player trains stay in ALIGNING until player explicitly commands Full Gas / Drill It.
-    if (train.phase === 'ALIGNING' && !train.isPlayerTeam && !isMountainTrain) {
+    if (train.phase === 'ALIGNING' && !isManualHumanTrain && !isMountainTrain) {
       const aiPullTriggerDistM = isBannerTrain
         ? getSprintTrainBannerPullTriggerDistanceMeters(train.riderIds.length)
         : getSprintTrainPullTriggerDistanceMeters(train.riderIds.length);
@@ -3990,17 +4060,18 @@ export function evaluateSprintTrainAiDirective(
         };
       }
 
-      // Rival AI trains in ALIGNING respond to late flyers OR rival pulling trains by ramping slot 0 tempo
+      // AI & autonomous domestique trains in ALIGNING respond to late flyers OR rival pulling trains by ramping slot 0 tempo
+      const isManualHumanTrainSlot = train ? (train.isHumanLeaderControlled ?? train.isPlayerTeam) : false;
       const rivalLateAttackGapM = coordinator?.lateAttackGapM ?? 0;
       const rivalPullThreat = Boolean(
         train &&
-          !train.isPlayerTeam &&
+          !isManualHumanTrainSlot &&
           coordinator?.pullingTrainTeam &&
           coordinator.pullingTrainTeam !== train.teamName
       );
       const shouldRivalTrainChaseLateAttack = Boolean(
         train &&
-          !train.isPlayerTeam &&
+          !isManualHumanTrainSlot &&
           (rivalPullThreat || (rivalLateAttackGapM >= 10 && train.teamName !== coordinator?.lateAttackTeam))
       );
       if (shouldRivalTrainChaseLateAttack) {

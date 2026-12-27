@@ -1209,5 +1209,157 @@ test('Routine paceline sub-command rotations within Chase or Control do not rese
   assert.equal(state.orderGraceRemainingSeconds, DOMESTIQUE_ORDER_GRACE_SECONDS - 2);
 });
 
+test('Domestique release checkpoint locks compliance score permanently and awards Overtime Bonus Flex XP & DS Trust when staying with leader', () => {
+  let state = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'protect-leader',
+    referenceCpWatts: 360,
+    protectedLeaderId: 'leader-1',
+    protectedLeaderTargetRank: 15,
+    protectedLeaderGoalLabel: 'Top 15',
+    releaseDistanceKm: 80,
+    releaseLandmarkLabel: 'the base of Col du Galibier (80.0 km)',
+    releaseShortLabel: 'GALIBIER BASE',
+  });
+
+  // 1. Loyal escort before release point -> climbs to high score
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 310,
+      distanceRemainingKm: 45,
+      distanceCompletedKm: 75,
+      gapToProtectedLeaderMeters: 2.0,
+      aheadOfProtectedLeader: true,
+      inSameGroupAsProtectedLeader: true,
+      protectedLeaderInPlayerDraft: true,
+      protectedLeaderActive: true,
+      activeDsOrder: {
+        id: 'protect-escort',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: 300,
+        pctCp: 83,
+        urgency: 'normal',
+      },
+    },
+    180,
+    1.0
+  );
+  assert.equal(state.dutyReleased, false);
+  const preReleaseScore = state.domestiqueScore;
+  assert.ok(preReleaseScore > 80);
+
+  // 2. Cross release checkpoint at 80.2 km -> latches dutyReleased & lockedDomestiqueScore
+  state = stepDsExecutionTracker(
+    state,
+    {
+      powerWatts: 300,
+      distanceRemainingKm: 39.8,
+      distanceCompletedKm: 80.2,
+      gapToProtectedLeaderMeters: 2.5,
+      aheadOfProtectedLeader: true,
+      inSameGroupAsProtectedLeader: true,
+      protectedLeaderInPlayerDraft: true,
+      protectedLeaderActive: true,
+      activeDsOrder: {
+        id: 'protect-escort',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: 300,
+        pctCp: 83,
+        urgency: 'normal',
+      },
+    },
+    1.0
+  );
+  assert.equal(state.dutyReleased, true);
+  assert.equal(state.lockedDomestiqueScore, preReleaseScore);
+
+  // 3. Stay in leader's group executing DS orders for 130s -> earns Overtime Bonus Flex XP & +2 DS Trust while score stays locked
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 315,
+      distanceRemainingKm: 35,
+      distanceCompletedKm: 85,
+      gapToProtectedLeaderMeters: 2.2,
+      aheadOfProtectedLeader: true,
+      inSameGroupAsProtectedLeader: true,
+      protectedLeaderInPlayerDraft: true,
+      protectedLeaderActive: true,
+      activeDsOrder: {
+        id: 'protect-escort',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: 300,
+        pctCp: 83,
+        urgency: 'normal',
+      },
+    },
+    130,
+    1.0
+  );
+  assert.equal(state.domestiqueScore, preReleaseScore);
+  assert.equal(state.overtimeCurrentlyEarning, true);
+  assert.ok(state.overtimeBonusFlexXp > 20, `expected Overtime Flex XP > 20, got ${state.overtimeBonusFlexXp}`);
+  assert.equal(state.overtimeTrustBonus, 2);
+
+  // 4. Get dropped on final climb (400m behind in split group) -> ZERO score loss! Overtime pauses.
+  const xpBeforeDrop = state.overtimeBonusFlexXp;
+  state = advanceRaceTicks(
+    state,
+    {
+      powerWatts: 220,
+      distanceRemainingKm: 12,
+      distanceCompletedKm: 108,
+      gapToProtectedLeaderMeters: 400,
+      aheadOfProtectedLeader: false,
+      inSameGroupAsProtectedLeader: false,
+      protectedLeaderInPlayerDraft: false,
+      protectedLeaderActive: true,
+      activeDsOrder: {
+        id: 'protect-escort',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: 300,
+        pctCp: 83,
+        urgency: 'normal',
+      },
+    },
+    300,
+    5.0
+  );
+  assert.equal(state.domestiqueScore, preReleaseScore, 'Score must remain permanently locked after release even when dropped');
+  assert.equal(state.overtimeCurrentlyEarning, false);
+  assert.equal(state.overtimeBonusFlexXp, xpBeforeDrop);
+
+  // 5. Settlement: leader finishes 14th against realistic Top 15 goal -> leaderDelivered === true, Overtime XP & Trust credited!
+  const result = gradeRaceExecution(state, {
+    finishRank: 38,
+    fieldSize: 72,
+    competitionMultiplier: 1.5,
+    preRaceRatingRank: 44,
+    protectedLeaderFinishRank: 14,
+  });
+  assert.equal(result.dutyReleased, true);
+  assert.equal(result.protectedLeaderTargetRank, 15);
+  assert.equal(result.leaderDelivered, true, '14th should meet realistic Top 15 leader target');
+  assert.ok(result.overtimeBonusFlexXp > 0);
+  assert.equal(result.overtimeTrustBonus, 2);
+  assert.ok(
+    result.debriefNotes.some((n) => /overtime/i.test(n) || /locked/i.test(n)),
+    `expected release/overtime note in debrief, got: ${result.debriefNotes.join(' | ')}`
+  );
+
+  // 6. Serialization round-trip via sanitizer preserves release & overtime state
+  const roundTripped = sanitizeDsExecutionTrackerState(JSON.parse(JSON.stringify(state)));
+  assert.ok(roundTripped);
+  assert.equal(roundTripped.dutyReleased, true);
+  assert.equal(roundTripped.protectedLeaderTargetRank, 15);
+  assert.equal(roundTripped.releaseDistanceKm, 80);
+  assert.equal(roundTripped.overtimeTrustBonus, 2);
+});
+
 
 

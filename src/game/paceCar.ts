@@ -6,10 +6,23 @@
 import { CourseRoute, NeutralPaceCarState, RiderState } from './types.ts';
 import { stepPhysics, getCrrForRoadType } from './physics.ts';
 import { getGradientAtDistance, getSectorAtDistance } from './track.ts';
+import {
+  CORNER_COMFORT_DECEL_MPS2,
+  CORNER_LOOKAHEAD_MAX_M,
+  CORNER_LOOKAHEAD_MIN_M,
+  CORNER_STEP_FINE_M,
+  computeMaxCornerSpeedMps,
+  computeProgressiveBrakeDecelMps2,
+  resolveCornerGripMu,
+  resolveMaxBrakeDecelMps2,
+} from './corneringPhysics.ts';
+import type { RacingLineSample3D } from './render3d/courseSpline3d.ts';
 
 export const PACE_CAR_MASS_KG = 65;
-export const PACE_CAR_START_WATTS = 250;
-export const PACE_CAR_END_WATTS = 350;
+export const PACE_CAR_START_WATTS = 200;
+export const PACE_CAR_END_WATTS = 300;
+export const PACE_CAR_WARMUP_DIST_M = 600;
+export const PACE_CAR_WARMUP_START_FACTOR = 0.72;
 export const PACE_CAR_MAX_ZONE_METERS = 2500;
 export const PACE_CAR_COURSE_FRACTION = 0.05;
 export const PACE_CAR_CDA = 0.30;
@@ -17,6 +30,21 @@ export const PACE_CAR_BUMPER_GAP_METERS = 3.0;
 export const PACE_CAR_LEAD_START_OFFSET_METERS = 5.0;
 export const PACE_CAR_EXIT_DURATION_SEC = 3.0;
 export const PACE_CAR_EXIT_LANE_M = -2.52;
+
+export interface PaceCarCornerSpline {
+  sampleRacingLineData(distM: number, out: RacingLineSample3D): RacingLineSample3D;
+}
+
+export interface StepNeutralPaceCarOptions {
+  spline?: PaceCarCornerSpline | null;
+  isWetRoad?: boolean;
+}
+
+const tmpPaceCarLineSample: RacingLineSample3D = {
+  roadCurvature: 0,
+  idealCurvature: 0,
+  idealOffset: 0,
+};
 
 /**
  * Neutralized rollout ends at 5% of course distance, capped at 2.5 km (2500 m).
@@ -27,7 +55,10 @@ export function getNeutralZoneDistanceMeters(totalDistanceKm: number): number {
 }
 
 /**
- * Linear power ramp from 250W at 0m to 350W at the end of the neutralized zone (KM 0).
+ * Smooth ease-in warmup power ramp across the neutralized zone (KM 0):
+ * - Opens gently (~72% of 200W ≈ 144W) over the first ~600m (first 1–2 min) so riders
+ *   can warm up smoothly without sprinting off the start line.
+ * - Then builds quadratically from 200W toward 300W approaching KM 0.
  */
 export function calculatePaceCarPowerWatts(
   distanceMeters: number,
@@ -36,8 +67,17 @@ export function calculatePaceCarPowerWatts(
   if (!Number.isFinite(neutralEndMeters) || neutralEndMeters <= 0) {
     return PACE_CAR_END_WATTS;
   }
-  const progress = Math.max(0, Math.min(1, distanceMeters / neutralEndMeters));
-  return PACE_CAR_START_WATTS + (PACE_CAR_END_WATTS - PACE_CAR_START_WATTS) * progress;
+  const clampedDist = Math.max(0, distanceMeters);
+  const progress = Math.min(1, clampedDist / neutralEndMeters);
+  const eased = progress * progress;
+  const baseWatts = PACE_CAR_START_WATTS + (PACE_CAR_END_WATTS - PACE_CAR_START_WATTS) * eased;
+  const warmupDist = Math.min(PACE_CAR_WARMUP_DIST_M, neutralEndMeters * 0.35);
+  if (warmupDist <= 0 || clampedDist >= warmupDist) {
+    return baseWatts;
+  }
+  const warmupT = clampedDist / warmupDist;
+  const warmupFactor = PACE_CAR_WARMUP_START_FACTOR + (1 - PACE_CAR_WARMUP_START_FACTOR) * warmupT;
+  return baseWatts * warmupFactor;
 }
 
 /**
@@ -120,13 +160,57 @@ export function createInactiveNeutralPaceCar(): NeutralPaceCarState {
 }
 
 /**
- * Steps the 65kg pace car forward using live course grade & surface physics during
- * neutralized start, then accelerates and pulls onto the shoulder upon crossing KM 0.
+ * Computes progressive corner-braking deceleration (m/s²) for the center-lane pace car
+ * so it slows cleanly into bends alongside the peloton rather than pulling away at full power.
+ */
+function computePaceCarCornerBrakeDecelMps2(
+  distanceM: number,
+  speedMps: number,
+  route: CourseRoute | undefined,
+  options: StepNeutralPaceCarOptions | undefined
+): number {
+  const spline = options?.spline;
+  if (!spline || speedMps <= 1.0) return 0;
+  const isWetRoad = Boolean(options?.isWetRoad);
+  const curRoadType = getSectorAtDistance(distanceM, route).roadType;
+  const curMu = resolveCornerGripMu(curRoadType, isWetRoad, 1.0, 0.5);
+  const maxBrake = resolveMaxBrakeDecelMps2(curRoadType, isWetRoad);
+
+  const curLine = spline.sampleRacingLineData(distanceM, tmpPaceCarLineSample);
+  let vCornerLimit = computeMaxCornerSpeedMps(curLine.roadCurvature, curMu);
+
+  const lookaheadDist = Math.max(
+    CORNER_LOOKAHEAD_MIN_M,
+    Math.min(CORNER_LOOKAHEAD_MAX_M, (speedMps * speedMps) / 3.5)
+  );
+  for (let d = CORNER_STEP_FINE_M; d <= lookaheadDist + 0.01; d += CORNER_STEP_FINE_M) {
+    const effD = d > lookaheadDist ? lookaheadDist : d;
+    const sampleDist = distanceM + effD;
+    const stLine = spline.sampleRacingLineData(sampleDist, tmpPaceCarLineSample);
+    if (Math.abs(stLine.roadCurvature) <= 1e-4) continue;
+    const stRoadType = getSectorAtDistance(sampleDist, route).roadType;
+    const stMu = resolveCornerGripMu(stRoadType, isWetRoad, 1.0, 0.5);
+    const vMaxStation = computeMaxCornerSpeedMps(stLine.roadCurvature, stMu);
+    const vAllowable = Math.sqrt(
+      vMaxStation * vMaxStation + 2.0 * CORNER_COMFORT_DECEL_MPS2 * effD
+    );
+    if (vAllowable < vCornerLimit) {
+      vCornerLimit = vAllowable;
+    }
+  }
+
+  return computeProgressiveBrakeDecelMps2(speedMps - vCornerLimit, maxBrake);
+}
+
+/**
+ * Steps the 65kg pace car forward using live course grade, surface, and corner-braking physics
+ * during neutralized start, then accelerates and pulls onto the shoulder upon crossing KM 0.
  */
 export function stepNeutralPaceCar(
   paceCar: NeutralPaceCarState,
   dtSeconds: number,
-  route?: CourseRoute
+  route?: CourseRoute,
+  options?: StepNeutralPaceCarOptions
 ): { crossedKmZero: boolean } {
   if ((!paceCar.active && !paceCar.visible) || dtSeconds <= 0) {
     return { crossedKmZero: false };
@@ -140,10 +224,16 @@ export function stepNeutralPaceCar(
     const sector = getSectorAtDistance(paceCar.distance, route);
     const gradient = getGradientAtDistance(paceCar.distance, route);
     const roadCrr = getCrrForRoadType(sector.roadType);
+    const cornerBrakeDecelMps2 = computePaceCarCornerBrakeDecelMps2(
+      paceCar.distance,
+      paceCar.speed,
+      route,
+      options
+    );
 
     const phys = stepPhysics({
       speedMps: paceCar.speed,
-      powerWatts: paceCar.powerWatts,
+      powerWatts: cornerBrakeDecelMps2 > 0.05 ? 0 : paceCar.powerWatts,
       totalMassKg: paceCar.massKg,
       gradient,
       cdaBase: paceCar.cdaBase,
@@ -151,6 +241,7 @@ export function stepNeutralPaceCar(
       posture: 'hoods',
       dtSeconds,
       crr: roadCrr,
+      brakeDecelMps2: cornerBrakeDecelMps2,
     });
 
     paceCar.speed = phys.nextSpeedMps;

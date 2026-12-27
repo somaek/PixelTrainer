@@ -204,9 +204,9 @@ export const TEAM_TACTICS_CONFIG = {
     minHelperAvgWPrimeRatio: 0.45,
     /** Distance to finish (m) inside which an AI Mountain Train escalates to DRILL IT (PULLING) */
     aiDrillItDistM: 3500,
-    /** Minimum helper W/kg ratio relative to the AI leader to be included in an AI Mountain Train */
-    minHelperWkgRatioToLeader: 0.70,
-    /** Pure sprinters must reach at least this W/kg ratio relative to the AI leader to join an AI Mountain Train */
+    /** Uniform minimum helper W/kg ratio relative to the train leader to be included in any Mountain Train (85%) */
+    minHelperWkgRatioToLeader: 0.85,
+    /** Pure sprinters must also reach at least this W/kg ratio relative to the train leader to join a Mountain Train */
     sprinterMaxWkgRatioToLeader: 0.85,
     /** Forward distance window (m) to scan for dangerous climbing rivals ahead of an AI star climber */
     rivalThreatScanMaxGapM: 120,

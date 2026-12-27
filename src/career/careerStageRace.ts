@@ -533,6 +533,59 @@ export function settleCareerTourFinale(params: {
   const racedIds = completedStageRace.stageRaceSave.lockedRoster.flatMap((r) =>
     r.proId && r.proId !== r.id ? [r.id, r.proId] : [r.id]
   );
+  const formatGap = (sec: number): string => {
+    const safe = Math.max(0, Math.round(sec));
+    if (safe <= 0) return '—';
+    const hrs = Math.floor(safe / 3600);
+    const mins = Math.floor((safe % 3600) / 60);
+    const remSec = safe % 60;
+    if (hrs > 0) return `+${hrs}:${String(mins).padStart(2, '0')}:${String(remSec).padStart(2, '0')}`;
+    return `+${mins}:${String(remSec).padStart(2, '0')}`;
+  };
+  const leaderGcNetSec =
+    gcStandings.length > 0
+      ? gcStandings[0].stageTimeSumSec - gcStandings[0].bonusSeconds
+      : 0;
+  const playerGcEntry = playerGcIdx >= 0 ? gcStandings[playerGcIdx] : undefined;
+  const playerGcNetSec = playerGcEntry
+    ? playerGcEntry.stageTimeSumSec - playerGcEntry.bonusSeconds
+    : undefined;
+  const completedStageSummary = {
+    completedAt: Date.now(),
+    isFastSimmed: false,
+    isStageRace: true,
+    stagesCompleted: completedStageRace.totalStages,
+    fieldSize: gcStandings.length,
+    playerRank: playerGcRank,
+    ...(typeof playerGcNetSec === 'number'
+      ? {
+          playerFinishTimeSec: Math.max(0, playerGcNetSec),
+          playerDeltaText:
+            playerGcRank === 1 ? '—' : formatGap(playerGcNetSec - leaderGcNetSec),
+        }
+      : {}),
+    ...(gcStandings[0]
+      ? {
+          winnerName: gcStandings[0].riderName,
+          winnerTeam: gcStandings[0].team,
+        }
+      : {}),
+    topFinishers: gcStandings.slice(0, 10).map((s, idx) => {
+      const netSec = Math.max(0, s.stageTimeSumSec - s.bonusSeconds);
+      return {
+        rank: idx + 1,
+        riderId: s.riderId,
+        name: s.riderName,
+        team: s.team,
+        nationality: s.nationality,
+        jerseyColor: s.jerseyColor,
+        finishTimeSec: netSec,
+        deltaText: idx === 0 ? '—' : formatGap(netSec - leaderGcNetSec),
+        isPlayer: isPlayerEntry(s),
+      };
+    }),
+  };
+
   const siblingSettlement = settleCareerBlockSiblings({
     career: {
       schedule: career.schedule.map((s) =>
@@ -542,6 +595,7 @@ export function settleCareerTourFinale(params: {
               status: 'completed' as const,
               playerDecision: 'enter' as const,
               reconBuffActive: false,
+              completedSummary: completedStageSummary,
             }
           : s
       ),
