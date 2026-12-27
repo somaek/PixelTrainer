@@ -39,6 +39,7 @@ function createMemoryStorage(options?: { failOnSet?: boolean }): StorageLike {
 test('createEmptyCustomStageRace generates unique blank tours with incremental default names', () => {
   const first = createEmptyCustomStageRace([]);
   assert.equal(first.name, 'Custom Stage Race');
+  assert.equal(first.uciCategory, 'exhibition');
   assert.equal(first.stages.length, 0);
   assert.equal(first.isCustom, true);
   assert.ok(first.id.startsWith('custom-tour-'));

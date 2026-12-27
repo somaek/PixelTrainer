@@ -67,6 +67,9 @@ const NEAR_DEFAULT = 0.9;
 const NEAR_FIRST_PERSON = 0.45;
 const FAR_DEFAULT = 220000;
 
+export const CAMERA_ZOOM_MIN = 0.4;
+export const CAMERA_ZOOM_MAX = 2.5;
+
 // Mode framing constants (100% calibrated to previous 140% Chase cam framing)
 const CHASE_DIST_M = 5.29;                    // 7.4 / 1.4
 const CHASE_DESCENT_PULLIN_M = 0.14;          // 0.2 / 1.4
@@ -374,7 +377,11 @@ export class CameraRig3D {
   }
 
   public update(camera: THREE.PerspectiveCamera, params: CameraRig3DUpdateParams): void {
-    const zoom = clamp(Number.isFinite(params.zoom) ? params.zoom : 1.0, 0.65, 1.6);
+    const zoom = clamp(
+      Number.isFinite(params.zoom) ? params.zoom : 1.0,
+      CAMERA_ZOOM_MIN,
+      CAMERA_ZOOM_MAX
+    );
     const roadElev = params.roadSurfaceElevM;
     const targetDistM = Number.isFinite(params.targetDistM) ? params.targetDistM : 0;
     const riderLaneM = Number.isFinite(params.riderLaneM) ? params.riderLaneM : 0;
@@ -765,11 +772,15 @@ export class CameraRig3D {
         this.smoothedHeading.z * chaseDist +
         headingRightZ * this.smoothedOutsideOffsetM
     );
+    const chaseTerrainClearance =
+      zoom > 1.0
+        ? Math.max(safeRoadClearance, Math.min(LOW_CAM_TERRAIN_CLEARANCE_M, LOW_CAM_TERRAIN_CLEARANCE_M / zoom))
+        : LOW_CAM_TERRAIN_CLEARANCE_M;
     this.clampTerrainClearance(
       this.smoothedCamPos,
       params.terrain,
       params.terrainReady,
-      LOW_CAM_TERRAIN_CLEARANCE_M
+      chaseTerrainClearance
     );
     if (snap) {
       this.smoothedCamHeightY = Math.max(this.smoothedCamHeightY, this.smoothedCamPos.y);
@@ -870,7 +881,11 @@ export class CameraRig3D {
       : Math.abs(this.smoothedFov - lensTargetFov) <= FOV_UPDATE_EPSILON
         ? lensTargetFov
         : this.smoothedFov;
-    this.applyCameraLens(camera, desiredFov, NEAR_DEFAULT, FAR_DEFAULT, resetDynamic);
+    const chaseNear =
+      zoom > 1.25
+        ? clamp(NEAR_DEFAULT / zoom, NEAR_FIRST_PERSON, NEAR_DEFAULT)
+        : NEAR_DEFAULT;
+    this.applyCameraLens(camera, desiredFov, chaseNear, FAR_DEFAULT, resetDynamic);
 
     // Order of operations: align upright & apply gradient pitch/lookAt first, then roll around forward axis
     camera.up.copy(WORLD_UP);
@@ -1089,7 +1104,7 @@ export class CameraRig3D {
     resetDynamic: boolean
   ): void {
     const spline = params.spline;
-    const baseSideDist = clamp(SIDE_BASE_LATERAL_M / Math.sqrt(zoom), 12.0, 20.0);
+    const baseSideDist = clamp(SIDE_BASE_LATERAL_M / Math.sqrt(zoom), SIDE_MIN_LATERAL_M, 28.0);
 
     if (snap) {
       this.smoothedDistM = targetDistM;

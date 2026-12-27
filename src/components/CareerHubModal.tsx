@@ -86,6 +86,7 @@ import type { IntervalsStatus } from '../game/intervalsClient.ts';
 import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.ts';
 import { CareerIntervalsWorkoutsPanel } from './CareerIntervalsWorkoutsPanel.tsx';
 import { soundManager } from '../game/audio.ts';
+import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
 
 export interface CareerTrainingLaunchRequest {
   type: TrainingSessionType;
@@ -116,6 +117,9 @@ interface CareerHubModalProps {
   onAbandonCareerStageRace?: () => void;
   trainerRaceHistory?: ReadonlyArray<TrainerRaceRecord>;
   onOpenRaceHistoryRecord?: (recordId: string) => void;
+  z2CourseOverride?: { eventId: string; route: CourseRoute } | null;
+  onOpenZ2CoursePicker?: (currentRoute: CourseRoute | null, targetEventId: string) => void;
+  onResetZ2CourseOverride?: () => void;
   onReturnToTitle: () => void;
 }
 
@@ -147,6 +151,9 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   onAbandonCareerStageRace,
   trainerRaceHistory = [],
   onOpenRaceHistoryRecord,
+  z2CourseOverride = null,
+  onOpenZ2CoursePicker,
+  onResetZ2CourseOverride,
   onReturnToTitle,
 }) => {
   const [activeTab, setActiveTab] = useState<HubTab>('rider');
@@ -1721,56 +1728,132 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {/* Z2 Base */}
-                <div className="p-4 bg-[#1A2234] border-2 border-emerald-400/70 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="font-pixel text-xs text-emerald-300 mb-1">
-                      TEAM Z2 BASE / COFFEE RIDE
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Steady 55–75% CP endurance ride. Recovers fatigue when disciplined, awards CP XP + Team Chemistry Trust.
-                    </p>
-                    <label
-                      className="mt-2.5 flex items-start gap-2 p-2 bg-[#121824] border border-emerald-400/40 cursor-pointer"
-                      title="Free-flowing race pack — no locked lanes; bots modulate speed to your 5s power to keep you in Z2"
-                    >
-                      <input
-                        type="checkbox"
-                        data-testid="career-z2-bot-erg-toggle"
-                        checked={botErgEnabled}
-                        onChange={(e) => {
+                {(() => {
+                  const defaultZ2Route = nextUpcomingEvent
+                    ? (() => {
+                        if (nextUpcomingEvent.routeId) {
+                          const byId =
+                            savedRoutes.find((r) => r.id === nextUpcomingEvent.routeId) ??
+                            SHIPPED_COURSE_ROUTES.find((r) => r.id === nextUpcomingEvent.routeId);
+                          if (byId) return byId;
+                        }
+                        const cal = findMatchingSeasonEvent(nextUpcomingEvent);
+                        if (cal?.route) return cal.route;
+                        if (cal?.tour?.stages?.[0]?.route) return cal.tour.stages[0].route;
+                        if (nextUpcomingEvent.tourId) {
+                          const tourById =
+                            savedCustomTours.find((t) => t.id === nextUpcomingEvent.tourId) ??
+                            SHIPPED_STAGE_RACE_PRESETS.find((p) => p.preset.id === nextUpcomingEvent.tourId)?.preset;
+                          if (tourById?.stages?.[0]?.route) return tourById.stages[0].route;
+                        }
+                        return null;
+                      })()
+                    : null;
+                  const isZ2Overridden = Boolean(
+                    z2CourseOverride &&
+                      nextUpcomingEvent &&
+                      z2CourseOverride.eventId === nextUpcomingEvent.eventId
+                  );
+                  const activeZ2Route = isZ2Overridden ? z2CourseOverride!.route : defaultZ2Route;
+                  return (
+                    <div className="p-4 bg-[#1A2234] border-2 border-emerald-400/70 flex flex-col justify-between gap-3">
+                      <div>
+                        <div className="font-pixel text-xs text-emerald-300 mb-1">
+                          TEAM Z2 BASE / COFFEE RIDE
+                        </div>
+                        <p className="text-xs text-slate-300">
+                          Steady 55–75% CP endurance ride. Recovers fatigue when disciplined, awards CP XP + Team Chemistry Trust.
+                        </p>
+                        <div
+                          data-testid="career-z2-course-row"
+                          className="mt-2.5 flex items-center justify-between gap-2 p-2 bg-[#121824] border border-emerald-400/40"
+                        >
+                          <div className="min-w-0 text-[11px] leading-tight">
+                            <span className="text-slate-400 block text-[10px] uppercase font-mono">
+                              Course · {isZ2Overridden ? 'Custom' : 'Next Race'}
+                            </span>
+                            <span className="font-bold text-slate-100 truncate block">
+                              {activeZ2Route?.name ?? nextUpcomingEvent?.eventName ?? 'No upcoming event'}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {isZ2Overridden && onResetZ2CourseOverride && (
+                              <button
+                                type="button"
+                                data-testid="career-z2-reset-course-btn"
+                                onClick={() => {
+                                  soundManager.playClick();
+                                  onResetZ2CourseOverride();
+                                }}
+                                className="px-1.5 py-1 text-[10px] font-mono font-bold bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-300 cursor-pointer whitespace-nowrap"
+                                title="Reset back to next scheduled race course"
+                              >
+                                Reset
+                              </button>
+                            )}
+                            {onOpenZ2CoursePicker && (
+                              <button
+                                type="button"
+                                data-testid="career-z2-change-course-btn"
+                                disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
+                                onClick={() => {
+                                  soundManager.playClick();
+                                  if (nextUpcomingEvent) {
+                                    onOpenZ2CoursePicker(activeZ2Route, nextUpcomingEvent.eventId);
+                                  }
+                                }}
+                                className="px-2 py-1 text-[10px] font-mono font-bold bg-[#243049] hover:bg-[#2F3E5E] border border-[#3A4D73] text-[#00E5FF] cursor-pointer whitespace-nowrap disabled:opacity-50"
+                              >
+                                Change Course
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <label
+                          className="mt-2 flex items-start gap-2 p-2 bg-[#121824] border border-emerald-400/40 cursor-pointer"
+                          title="Free-flowing race pack — no locked lanes; bots modulate speed to your 5s power to keep you in Z2"
+                        >
+                          <input
+                            type="checkbox"
+                            data-testid="career-z2-bot-erg-toggle"
+                            checked={botErgEnabled}
+                            onChange={(e) => {
+                              soundManager.playClick();
+                              setBotErgEnabled(e.target.checked);
+                            }}
+                            className="mt-0.5 accent-emerald-400"
+                          />
+                          <span className="text-[11px] leading-tight">
+                            <span className="font-bold text-emerald-200 block">
+                              Bot ERG Pacing
+                            </span>
+                            <span className="text-slate-400 text-[10px]">
+                              Free-flowing race pack — no locked lanes; bots modulate speed to your 5s power to keep you in Z2.
+                            </span>
+                          </span>
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
+                        onClick={() => {
                           soundManager.playClick();
-                          setBotErgEnabled(e.target.checked);
+                          onLaunchCareerTraining({
+                            type: 'z2_group',
+                            durationMinutes: trainingDurationMin,
+                            rodeWithTeamLeader: rideWithLeader,
+                            targetEventId: nextUpcomingEvent?.eventId ?? '',
+                            reconRoute: activeZ2Route ?? undefined,
+                            botErgEnabled,
+                          });
                         }}
-                        className="mt-0.5 accent-emerald-400"
-                      />
-                      <span className="text-[11px] leading-tight">
-                        <span className="font-bold text-emerald-200 block">
-                          Bot ERG Pacing
-                        </span>
-                        <span className="text-slate-400 text-[10px]">
-                          Free-flowing race pack — no locked lanes; bots modulate speed to your 5s power to keep you in Z2.
-                        </span>
-                      </span>
-                    </label>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
-                    onClick={() => {
-                      soundManager.playClick();
-                      onLaunchCareerTraining({
-                        type: 'z2_group',
-                        durationMinutes: trainingDurationMin,
-                        rodeWithTeamLeader: rideWithLeader,
-                        targetEventId: nextUpcomingEvent?.eventId ?? '',
-                        botErgEnabled,
-                      });
-                    }}
-                    className="w-full py-2 bg-emerald-400 hover:bg-emerald-300 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    LAUNCH Z2 RIDE ({trainingDurationMin}m) →
-                  </button>
-                </div>
+                        className="w-full py-2 bg-emerald-400 hover:bg-emerald-300 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        LAUNCH Z2 RIDE ({trainingDurationMin}m) →
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {/* Chaingang */}
                 <div className="p-4 bg-[#1A2234] border-2 border-[#00E5FF]/70 flex flex-col justify-between gap-3">

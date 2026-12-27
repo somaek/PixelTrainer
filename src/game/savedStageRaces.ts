@@ -39,7 +39,7 @@ export function createEmptyCustomStageRace(
     id: `custom-tour-${Date.now()}-${Math.floor(Math.random() * 10000)}`,
     name: candidateName,
     description: 'Custom multi-stage tour built from scratch in the Stage Race Editor.',
-    uciCategory: 'proseries',
+    uciCategory: 'exhibition',
     stages: [],
     isCustom: true,
     updatedAt: Date.now(),

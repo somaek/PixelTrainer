@@ -9,6 +9,8 @@ import * as THREE from 'three';
 import { CourseSpline3D, createRoadFrame3D } from './courseSpline3d.ts';
 import {
   CAMERA_MODES_3D,
+  CAMERA_ZOOM_MAX,
+  CAMERA_ZOOM_MIN,
   CameraRig3D,
   computeBoostedHorizonFactor,
   computeSpeedFactor01,
@@ -785,6 +787,85 @@ test('CameraRig3D exposes chase tuning defaults, updates, and reset', () => {
   assert.equal(rig.getChaseTuning().camAzimuthBiasBase, 0.15);
   assert.equal(rig.getChaseTuning().camAzimuthBiasMax, 0.36);
   assert.equal(rig.getChaseTuning().camOutsideOrbitMaxM, 0.40);
+});
+
+test('Widened zoom range (40%-250%) produces distinct monotonic chase and side-view framing', () => {
+  const flatRoute = makeConstantGradeCourse(0);
+  const spline = new CourseSpline3D(flatRoute);
+  const frame = createRoadFrame3D();
+  spline.sampleRoadFrame(1000, 0, frame);
+  const roadLevelTerrain = {
+    sampleTerrainHeight: () => frame.position.y,
+  } as unknown as Terrain3D;
+
+  assert.equal(CAMERA_ZOOM_MIN, 0.4);
+  assert.equal(CAMERA_ZOOM_MAX, 2.5);
+
+  const zoomSteps = [0.4, 0.6, 0.8, 1.0, 1.2, 1.6, 2.0, 2.5];
+  const chaseResults: { zoom: number; dist: number; height: number; near: number }[] = [];
+
+  for (const zoom of zoomSteps) {
+    const rig = new CameraRig3D();
+    const camera = new THREE.PerspectiveCamera(56, 16 / 9, 0.9, 16000);
+    rig.update(camera, {
+      ...makeParams(spline, 1000, roadLevelTerrain),
+      zoom,
+    });
+    const dist = Math.hypot(
+      camera.position.x - frame.position.x,
+      camera.position.z - frame.position.z
+    );
+    const height = camera.position.y - frame.position.y;
+    chaseResults.push({ zoom, dist, height, near: camera.near });
+  }
+
+  for (let i = 1; i < chaseResults.length; i++) {
+    const prev = chaseResults[i - 1];
+    const curr = chaseResults[i];
+    assert.ok(
+      curr.dist < prev.dist - 0.35,
+      `Chase distance must decrease from zoom ${prev.zoom} (${prev.dist.toFixed(2)}m) to ${curr.zoom} (${curr.dist.toFixed(2)}m)`
+    );
+    assert.ok(
+      curr.height < prev.height - 0.15,
+      `Chase height must decrease from zoom ${prev.zoom} (${prev.height.toFixed(2)}m) to ${curr.zoom} (${curr.height.toFixed(2)}m)`
+    );
+  }
+
+  const defaultResult = chaseResults.find((r) => r.zoom === 1.0)!;
+  const maxZoomResult = chaseResults.find((r) => r.zoom === 2.5)!;
+  assert.ok(Math.abs(defaultResult.near - 0.9) < 1e-4, '100% zoom preserves 0.9m near clip');
+  assert.ok(
+    maxZoomResult.near <= 0.5 && maxZoomResult.near >= 0.45 - 1e-4,
+    `250% zoom pulls near clip in to prevent rear-wheel clipping (got ${maxZoomResult.near.toFixed(3)})`
+  );
+  assert.ok(
+    maxZoomResult.height >= 0.65 && maxZoomResult.height < 1.4,
+    `250% zoom lowers cleanly below the old 2.0m terrain floor (got ${maxZoomResult.height.toFixed(2)}m)`
+  );
+
+  // Side-view lateral offset should also scale distinctly across 40%..250%
+  const sideDists: number[] = [];
+  for (const zoom of [0.4, 0.6, 1.0, 1.6, 2.5]) {
+    const rig = new CameraRig3D();
+    rig.setMode('side-view');
+    const camera = new THREE.PerspectiveCamera(38, 16 / 9, 0.9, 16000);
+    rig.update(camera, {
+      ...makeParams(spline, 1000, null),
+      zoom,
+    });
+    const sideFrame = createRoadFrame3D();
+    spline.sampleRoadFrame(1002.5, 0, sideFrame);
+    sideDists.push(
+      Math.hypot(camera.position.x - sideFrame.position.x, camera.position.z - sideFrame.position.z)
+    );
+  }
+  for (let i = 1; i < sideDists.length; i++) {
+    assert.ok(
+      sideDists[i] < sideDists[i - 1] - 1.5,
+      `Side-view lateral distance must decrease monotonically (${sideDists.map((d) => d.toFixed(2)).join(' > ')})`
+    );
+  }
 });
 
 

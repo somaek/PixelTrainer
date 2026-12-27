@@ -264,7 +264,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
   const [profileClickMode, setProfileClickMode] = useState<'segment' | 'feed'>('segment');
   const [finishPointsType, setFinishPointsType] = useState<FinishPointsType | undefined>(undefined);
   const [finishKomCategory, setFinishKomCategory] = useState<KomCategory | undefined>(undefined);
-  const [uciCategory, setUciCategory] = useState<UciRaceCategory>('proseries');
+  const [uciCategory, setUciCategory] = useState<UciRaceCategory>('exhibition');
 
   // GPX Location, Summit Finish & Auto-Naming State
   const [locationMeta, setLocationMeta] = useState<RouteLocationMetadata | null>(null);
@@ -335,11 +335,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setFinishPointsType(hydrated.finishPointsType);
       setFinishKomCategory(hydrated.finishKomCategory);
       setUciCategory(
-        resolveUciRaceCategory({
-          uciCategory: hydrated.uciCategory,
-          id: hydrated.id,
-          name: hydrated.name,
-        })
+        isSaved
+          ? resolveUciRaceCategory({
+              uciCategory: hydrated.uciCategory,
+              id: hydrated.id,
+              name: hydrated.name,
+            })
+          : 'exhibition'
       );
       setGpxParsed(null);
       setSelectedSectorIndex(0);
@@ -360,7 +362,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(undefined);
       setFinishKomCategory(undefined);
-      setUciCategory('proseries');
+      setUciCategory('exhibition');
       setEditingSavedId(null);
       setGpxParsed(null);
       setSelectedSectorIndex(0);
@@ -503,7 +505,7 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
       setProfileClickMode('segment');
       setFinishPointsType(undefined);
       setFinishKomCategory(undefined);
-      setUciCategory(resolveUciRaceCategory({ name: built.name }));
+      setUciCategory('exhibition');
       setSelectedSectorIndex(0);
       setEditingSavedId(null);
       setSourceOrigin(origin);
@@ -822,11 +824,13 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
     setFinishPointsType(hydrated.finishPointsType);
     setFinishKomCategory(hydrated.finishKomCategory);
     setUciCategory(
-      resolveUciRaceCategory({
-        uciCategory: hydrated.uciCategory,
-        id: hydrated.id,
-        name: hydrated.name,
-      })
+      isSaved
+        ? resolveUciRaceCategory({
+            uciCategory: hydrated.uciCategory,
+            id: hydrated.id,
+            name: hydrated.name,
+          })
+        : 'exhibition'
     );
     setGpxParsed(null);
     setSelectedSectorIndex(0);
@@ -1689,39 +1693,46 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                   </div>
 
                   {/* UCI Race Category Selector */}
-                  <div className="pt-2 border-t border-[#2C3B59]/80 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
-                      UCI Race Category
-                    </span>
-                    <div
-                      role="group"
-                      aria-label="UCI Race Category"
-                      className="inline-flex flex-wrap items-center gap-1"
-                    >
-                      {UCI_RACE_CATEGORY_OPTIONS.map((cat) => {
-                        const meta = getUciCategoryMeta(cat, { isStageRace: false });
-                        const isActive = uciCategory === cat;
-                        return (
-                          <button
-                            key={cat}
-                            type="button"
-                            data-testid={`route-editor-uci-${cat}`}
-                            aria-pressed={isActive}
-                            onClick={() => {
-                              setUciCategory(cat);
-                              setSaveNotice(null);
-                            }}
-                            className={`px-2.5 py-1 text-[11px] font-mono font-bold border cursor-pointer whitespace-nowrap transition-colors ${
-                              isActive
-                                ? `${meta.badgeClass} ring-1 ring-current`
-                                : 'bg-[#121824] text-slate-400 border-[#2C3B59] hover:text-slate-100 hover:border-[#49618C]'
-                            }`}
-                          >
-                            {meta.label} · {meta.uciCode}
-                          </button>
-                        );
-                      })}
+                  <div className="pt-2 border-t border-[#2C3B59]/80 flex flex-col gap-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        UCI Race Category
+                      </span>
+                      <div
+                        role="group"
+                        aria-label="UCI Race Category"
+                        className="inline-flex flex-wrap items-center gap-1"
+                      >
+                        {UCI_RACE_CATEGORY_OPTIONS.map((cat) => {
+                          const meta = getUciCategoryMeta(cat, { isStageRace: false });
+                          const isActive = uciCategory === cat;
+                          return (
+                            <button
+                              key={cat}
+                              type="button"
+                              data-testid={`route-editor-uci-${cat}`}
+                              aria-pressed={isActive}
+                              onClick={() => {
+                                setUciCategory(cat);
+                                setSaveNotice(null);
+                              }}
+                              className={`px-2.5 py-1 text-[11px] font-mono font-bold border cursor-pointer whitespace-nowrap transition-colors ${
+                                isActive
+                                  ? `${meta.badgeClass} ring-1 ring-current`
+                                  : 'bg-[#121824] text-slate-400 border-[#2C3B59] hover:text-slate-100 hover:border-[#49618C]'
+                              }`}
+                            >
+                              {meta.label} · {meta.uciCode}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
+                    {uciCategory === 'exhibition' && (
+                      <div className="text-[10px] font-mono text-slate-400">
+                        Default: Exhibition — excluded from Season &amp; Career calendars until you pick WorldTour, ProSeries, or Class 1.
+                      </div>
+                    )}
                   </div>
 
                   {/* Start / Finish Geography, Summit Finish Highlight & Race Classification */}

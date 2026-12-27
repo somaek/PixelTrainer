@@ -1831,6 +1831,14 @@ export default function App() {
   const [savedRoutes, setSavedRoutes] = useState<CourseRoute[]>(() => loadSavedRoutes());
   const [isRouteEditorOpen, setIsRouteEditorOpen] = useState<boolean>(false);
   const [routeToEditInBuilder, setRouteToEditInBuilder] = useState<CourseRoute | null>(null);
+  const [careerZ2CourseOverride, setCareerZ2CourseOverride] = useState<{
+    eventId: string;
+    route: CourseRoute;
+  } | null>(null);
+  const [careerZ2CoursePickerTarget, setCareerZ2CoursePickerTarget] = useState<{
+    eventId: string;
+    route: CourseRoute;
+  } | null>(null);
 
   // Stage Race (Tour) State & Persistence — 3 Shared Save Slots across Men's & Women's Tours
   const [savedTourSlots, setSavedTourSlots] = useState<StageRaceSaveSlots>(() =>
@@ -14302,6 +14310,14 @@ export default function App() {
             setRaceHistoryInitialRecordId(recordId);
             setIsRaceHistoryOpen(true);
           }}
+          z2CourseOverride={careerZ2CourseOverride}
+          onOpenZ2CoursePicker={(currentRoute, targetEventId) => {
+            setCareerZ2CoursePickerTarget({
+              eventId: targetEventId,
+              route: currentRoute || activeRoute,
+            });
+          }}
+          onResetZ2CourseOverride={() => setCareerZ2CourseOverride(null)}
           onReturnToTitle={() => exitCareerContext({ keepActiveSlot: false })}
         />
       )}
@@ -15407,6 +15423,35 @@ export default function App() {
         onDeleteSavedRoute={handleDeleteSavedRoute}
         onBack={() => setIsTrainingCourseOverrideOpen(false)}
         onNext={() => setIsTrainingCourseOverrideOpen(false)}
+      />
+
+      {/* Career Mode Z2 Coffee Ride Course Swap Modal (opened from Career Hub "Change Course") */}
+      <RouteSelectStepModal
+        isOpen={Boolean(careerZ2CoursePickerTarget) && !isRouteEditorOpen}
+        isWizard={false}
+        wizardBadgeLabel="★ CAREER Z2 COFFEE RIDE · CHANGE COURSE ★"
+        selectedRoute={careerZ2CoursePickerTarget?.route ?? activeRoute}
+        savedRoutes={savedRoutes}
+        onSelectRoute={(newRoute) => {
+          if (careerZ2CoursePickerTarget) {
+            setCareerZ2CourseOverride({
+              eventId: careerZ2CoursePickerTarget.eventId,
+              route: compactRouteForStorage(newRoute),
+            });
+          }
+          setCareerZ2CoursePickerTarget(null);
+        }}
+        onOpenRouteBuilder={() => {
+          setRouteToEditInBuilder(null);
+          setIsRouteEditorOpen(true);
+        }}
+        onEditRoute={(route) => {
+          setRouteToEditInBuilder(route);
+          setIsRouteEditorOpen(true);
+        }}
+        onDeleteSavedRoute={handleDeleteSavedRoute}
+        onBack={() => setCareerZ2CoursePickerTarget(null)}
+        onNext={() => setCareerZ2CoursePickerTarget(null)}
       />
 
       {/* Standalone Pro Riders Directory Modal */}
