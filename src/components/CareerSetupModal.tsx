@@ -4,7 +4,7 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { Award, Search, Shield, UserCheck, UserPlus, X, Zap } from 'lucide-react';
+import { Award, Database, Search, Shield, UserCheck, UserPlus, X, Zap } from 'lucide-react';
 import {
   computeCareerRiderRating,
   getEffectiveCda,
@@ -15,16 +15,17 @@ import {
 } from '../career/careerProgression.ts';
 import {
   classifyTeamTiers,
+  createCareerFromCustomRiderProfile,
   createExistingProCareer,
   createNewCareer,
   getExistingProPreviewList,
   materializeWorldRoster,
   RIDER_SKIN_TONE_PRESETS,
-  type CareerOriginMode,
   type CareerOriginTier,
   type CareerSaveState,
   type TeamTier,
 } from '../career/careerState.ts';
+import type { CustomRiderProfile } from '../career/customRiderVault.ts';
 import { buildCareerSeasonSchedule } from '../career/careerCalendarAndFastSim.ts';
 import type { CareerSlotIndex } from '../career/careerStorage.ts';
 import {
@@ -47,10 +48,13 @@ interface CareerSetupModalProps {
   initialDivision: Division;
   savedRoutes?: ReadonlyArray<CourseRoute>;
   savedCustomTours?: ReadonlyArray<StageRaceDefinition>;
+  savedCustomRiders?: ReadonlyArray<CustomRiderProfile>;
+  onOpenRiderVault?: () => void;
   onConfirmNewCareer: (slotIndex: CareerSlotIndex, state: CareerSaveState) => void;
   onClose: () => void;
 }
 
+type SetupMode = 'custom' | 'existing-pro' | 'saved-custom';
 type ArchetypeFilter = 'all' | 'u23' | 'domestique' | 'veteran';
 
 const PHENOTYPES: ProRiderDefinition['phenotype'][] = [
@@ -115,10 +119,12 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
   initialDivision,
   savedRoutes = [],
   savedCustomTours = [],
+  savedCustomRiders = [],
+  onOpenRiderVault,
   onConfirmNewCareer,
   onClose,
 }) => {
-  const [setupMode, setSetupMode] = useState<CareerOriginMode>('custom');
+  const [setupMode, setSetupMode] = useState<SetupMode>('custom');
   const [division, setDivision] = useState<Division>(initialDivision);
   const [playerName, setPlayerName] = useState<string>('');
   const [nationality, setNationality] = useState<string>('USA');
@@ -128,6 +134,12 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
   const [weightKg, setWeightKg] = useState<number>(initialDivision === 'women' ? 58 : 68);
   const [skinTone, setSkinTone] = useState<string>(RIDER_SKIN_TONE_PRESETS[2].hex);
   const [selectedTeam, setSelectedTeam] = useState<string>('');
+
+  // Saved Custom Rider browser state
+  const [savedSearch, setSavedSearch] = useState<string>('');
+  const [savedDivisionFilter, setSavedDivisionFilter] = useState<'all' | Division>('all');
+  const [selectedSavedRiderId, setSelectedSavedRiderId] = useState<string>('');
+  const [savedRiderTeam, setSavedRiderTeam] = useState<string>('');
 
   // Existing Pro browser state
   const [proSearch, setProSearch] = useState<string>('');
@@ -242,11 +254,77 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
     }
   }, [setupMode, effectiveSelectedProPreview, slotIndex, division, baseRoster]);
 
+  const filteredSavedRiders = useMemo(() => {
+    const q = savedSearch.trim().toLowerCase();
+    return savedCustomRiders.filter((r) => {
+      if (savedDivisionFilter !== 'all' && r.division !== savedDivisionFilter) return false;
+      if (q) {
+        const hay = `${r.name} ${r.nationality} ${r.lastTeam} ${r.phenotype}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [savedCustomRiders, savedSearch, savedDivisionFilter]);
+
+  const effectiveSelectedSavedRider = useMemo(() => {
+    if (selectedSavedRiderId) {
+      const exact = savedCustomRiders.find((r) => r.id === selectedSavedRiderId);
+      if (exact) return exact;
+    }
+    return filteredSavedRiders[0] ?? savedCustomRiders[0] ?? null;
+  }, [selectedSavedRiderId, savedCustomRiders, filteredSavedRiders]);
+
+  const savedRiderDivision = effectiveSelectedSavedRider?.division ?? division;
+  const savedRiderBaseRoster = useMemo(
+    () => getDefaultRosterForDivision(toTourDivision(savedRiderDivision)),
+    [savedRiderDivision]
+  );
+  const savedRiderTierMap = useMemo(
+    () => classifyTeamTiers(savedRiderBaseRoster),
+    [savedRiderBaseRoster]
+  );
+  const allSavedRiderTeams = useMemo(() => {
+    return Object.entries(savedRiderTierMap).sort((a, b) => {
+      if (a[1].tier !== b[1].tier) return a[1].tier - b[1].tier;
+      return b[1].avgRating - a[1].avgRating;
+    });
+  }, [savedRiderTierMap]);
+
+  const effectiveSavedRiderTeam = useMemo(() => {
+    if (savedRiderTeam && allSavedRiderTeams.some(([t]) => t === savedRiderTeam)) {
+      return savedRiderTeam;
+    }
+    return undefined;
+  }, [savedRiderTeam, allSavedRiderTeams]);
+
+  const savedRiderPreviewCareer = useMemo(() => {
+    if (setupMode !== 'saved-custom' || !effectiveSelectedSavedRider) return null;
+    return createCareerFromCustomRiderProfile({
+      slotId: `career-slot-${slotIndex}`,
+      profile: effectiveSelectedSavedRider,
+      baseRoster: savedRiderBaseRoster,
+      startingTeam: effectiveSavedRiderTeam,
+      startYear: 2026,
+    });
+  }, [
+    setupMode,
+    effectiveSelectedSavedRider,
+    slotIndex,
+    savedRiderBaseRoster,
+    effectiveSavedRiderTeam,
+  ]);
+
   const previewCareer =
     setupMode === 'existing-pro' && existingProPreviewCareer
       ? existingProPreviewCareer
-      : customPreviewCareer;
+      : setupMode === 'saved-custom' && savedRiderPreviewCareer
+        ? savedRiderPreviewCareer
+        : customPreviewCareer;
 
+  const activePreviewDivision =
+    setupMode === 'saved-custom' && effectiveSelectedSavedRider
+      ? effectiveSelectedSavedRider.division
+      : division;
   const previewDerived = useMemo(
     () => computeCareerRiderRating(previewCareer.playerStats),
     [previewCareer]
@@ -254,7 +332,10 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
   const previewEffectiveCda = getEffectiveCda(previewCareer.playerStats);
   const minHealthyKg = getMinHealthyWeightKg(previewCareer.playerStats);
   const previewAeroCost = getStatUpgradeCost(previewCareer.playerStats, 'personalCda');
-  const previewPalette = getTeamPalette(previewCareer.currentTeam, toTourDivision(division));
+  const previewPalette = getTeamPalette(
+    previewCareer.currentTeam,
+    toTourDivision(activePreviewDivision)
+  );
 
   if (!isOpen) return null;
 
@@ -270,31 +351,50 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
 
   const handleConfirm = () => {
     soundManager.playClick();
-    const tourDiv = toTourDivision(division);
+    if (setupMode === 'saved-custom' && !effectiveSelectedSavedRider) return;
+    const effectiveDiv: Division =
+      setupMode === 'saved-custom' && effectiveSelectedSavedRider
+        ? effectiveSelectedSavedRider.division
+        : division;
+    const effectiveBaseRoster =
+      setupMode === 'saved-custom' ? savedRiderBaseRoster : baseRoster;
+    const tourDiv = toTourDivision(effectiveDiv);
     const created =
-      setupMode === 'existing-pro' && effectiveSelectedProPreview
-        ? createExistingProCareer({
+      setupMode === 'saved-custom' && effectiveSelectedSavedRider
+        ? createCareerFromCustomRiderProfile({
             slotId: `career-slot-${slotIndex}`,
-            division,
-            riderId: effectiveSelectedProPreview.id,
-            baseRoster,
+            profile: effectiveSelectedSavedRider,
+            baseRoster: effectiveBaseRoster,
+            startingTeam: effectiveSavedRiderTeam,
             startYear: 2026,
           })
-        : createNewCareer({
-            slotId: `career-slot-${slotIndex}`,
-            division,
-            playerName: playerName.trim() || 'New Pro',
-            nationality,
-            phenotype,
-            originTier,
-            heightCm,
-            weightKg,
-            skinTone,
-            baseRoster,
-            startingTeam: effectiveSelectedTeam,
-            startYear: 2026,
-          });
-    const liveRoster = materializeWorldRoster(baseRoster, created.worldRosterOverlay, created);
+        : setupMode === 'existing-pro' && effectiveSelectedProPreview
+          ? createExistingProCareer({
+              slotId: `career-slot-${slotIndex}`,
+              division,
+              riderId: effectiveSelectedProPreview.id,
+              baseRoster,
+              startYear: 2026,
+            })
+          : createNewCareer({
+              slotId: `career-slot-${slotIndex}`,
+              division,
+              playerName: playerName.trim() || 'New Pro',
+              nationality,
+              phenotype,
+              originTier,
+              heightCm,
+              weightKg,
+              skinTone,
+              baseRoster,
+              startingTeam: effectiveSelectedTeam,
+              startYear: 2026,
+            });
+    const liveRoster = materializeWorldRoster(
+      effectiveBaseRoster,
+      created.worldRosterOverlay,
+      created
+    );
     const calendar = buildDefaultSeasonCalendar(
       tourDiv,
       Array.from(savedRoutes),
@@ -333,10 +433,20 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
         <div className="px-4 py-3 bg-[#1A2234] border-b-2 border-[#2C3B59] flex items-center justify-between gap-3">
           <div>
             <div className="font-pixel text-[10px] text-[#00E5FF] uppercase tracking-wider">
-              ★ CAREER SLOT {slotIndex + 1} · {setupMode === 'existing-pro' ? 'EXISTING PRO TAKEOVER' : 'NEW PRO CONTRACT'} ★
+              ★ CAREER SLOT {slotIndex + 1} ·{' '}
+              {setupMode === 'existing-pro'
+                ? 'EXISTING PRO TAKEOVER'
+                : setupMode === 'saved-custom'
+                  ? 'SAVED CUSTOM RIDER'
+                  : 'NEW PRO CONTRACT'}{' '}
+              ★
             </div>
             <h2 className="font-pixel text-base sm:text-lg text-[#FFD700]">
-              {setupMode === 'existing-pro' ? 'TAKE OVER EXISTING PRO' : 'CREATE YOUR RIDER'}
+              {setupMode === 'existing-pro'
+                ? 'TAKE OVER EXISTING PRO'
+                : setupMode === 'saved-custom'
+                  ? 'LOAD SAVED CUSTOM RIDER'
+                  : 'CREATE YOUR RIDER'}
             </h2>
           </div>
           <button
@@ -353,7 +463,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
         </div>
 
         {/* Mode Segmented Toggle */}
-        <div className="px-4 py-2 bg-[#0F1521] border-b-2 border-[#2C3B59] flex items-center gap-2 font-mono">
+        <div className="px-4 py-2 bg-[#0F1521] border-b-2 border-[#2C3B59] grid grid-cols-1 sm:grid-cols-3 gap-2 font-mono">
           <button
             type="button"
             data-testid="career-setup-tab-custom"
@@ -361,14 +471,14 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
               soundManager.playClick();
               setSetupMode('custom');
             }}
-            className={`flex-1 py-2 px-3 border-2 font-pixel text-[11px] flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            className={`py-2 px-3 border-2 font-pixel text-[10px] sm:text-[11px] flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
               setupMode === 'custom'
                 ? 'bg-[#FFD700] text-[#121824] border-[#FFF3A0]'
                 : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#FFD700]/60'
             }`}
           >
-            <UserPlus className="w-3.5 h-3.5" />
-            CREATE CUSTOM RIDER
+            <UserPlus className="w-3.5 h-3.5 shrink-0" />
+            CREATE NEW RIDER
           </button>
           <button
             type="button"
@@ -377,14 +487,30 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
               soundManager.playClick();
               setSetupMode('existing-pro');
             }}
-            className={`flex-1 py-2 px-3 border-2 font-pixel text-[11px] flex items-center justify-center gap-2 cursor-pointer transition-colors ${
+            className={`py-2 px-3 border-2 font-pixel text-[10px] sm:text-[11px] flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
               setupMode === 'existing-pro'
                 ? 'bg-[#00E5FF] text-[#121824] border-[#7DF9FF]'
                 : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]/60'
             }`}
           >
-            <UserCheck className="w-3.5 h-3.5" />
-            TAKE OVER EXISTING PRO
+            <UserCheck className="w-3.5 h-3.5 shrink-0" />
+            EXISTING PRO
+          </button>
+          <button
+            type="button"
+            data-testid="career-setup-tab-saved-custom"
+            onClick={() => {
+              soundManager.playClick();
+              setSetupMode('saved-custom');
+            }}
+            className={`py-2 px-3 border-2 font-pixel text-[10px] sm:text-[11px] flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+              setupMode === 'saved-custom'
+                ? 'bg-[#A855F7] text-white border-[#D8B4FE]'
+                : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#A855F7]/60'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5 shrink-0" />
+            SAVED RIDERS ({savedCustomRiders.length})
           </button>
         </div>
 
@@ -392,33 +518,216 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
         <div className="p-4 sm:p-5 overflow-y-auto cp-scrollbar grid grid-cols-1 lg:grid-cols-5 gap-4 font-mono">
           {/* Left Form / Browser (3 cols) */}
           <div className="lg:col-span-3 space-y-3.5">
-            {/* Division */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => handleSwitchDivision('men')}
-                className={`flex-1 py-2 border-2 font-pixel text-xs cursor-pointer transition-colors ${
-                  division === 'men'
-                    ? 'bg-[#00E5FF] text-[#121824] border-[#00E5FF]'
-                    : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]/60'
-                }`}
-              >
-                MEN&apos;S WORLDTOUR
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSwitchDivision('women')}
-                className={`flex-1 py-2 border-2 font-pixel text-xs cursor-pointer transition-colors ${
-                  division === 'women'
-                    ? 'bg-[#FF6EC7] text-[#121824] border-[#FF6EC7]'
-                    : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#FF6EC7]/60'
-                }`}
-              >
-                WOMEN&apos;S WORLDTOUR
-              </button>
-            </div>
+            {/* Division (shown for Create New and Existing Pro; Saved Riders uses each rider's division + filter) */}
+            {setupMode !== 'saved-custom' && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSwitchDivision('men')}
+                  className={`flex-1 py-2 border-2 font-pixel text-xs cursor-pointer transition-colors ${
+                    division === 'men'
+                      ? 'bg-[#00E5FF] text-[#121824] border-[#00E5FF]'
+                      : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#00E5FF]/60'
+                  }`}
+                >
+                  MEN&apos;S WORLDTOUR
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSwitchDivision('women')}
+                  className={`flex-1 py-2 border-2 font-pixel text-xs cursor-pointer transition-colors ${
+                    division === 'women'
+                      ? 'bg-[#FF6EC7] text-[#121824] border-[#FF6EC7]'
+                      : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:border-[#FF6EC7]/60'
+                  }`}
+                >
+                  WOMEN&apos;S WORLDTOUR
+                </button>
+              </div>
+            )}
 
-            {setupMode === 'existing-pro' ? (
+            {setupMode === 'saved-custom' ? (
+              <div className="space-y-3" data-testid="saved-custom-rider-browser">
+                {/* Search + Filter + Manage */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={savedSearch}
+                      onChange={(e) => setSavedSearch(e.target.value)}
+                      placeholder="Search saved custom riders..."
+                      className="w-full pl-9 pr-3 py-2 bg-[#1A2234] border-2 border-[#2C3B59] focus:border-[#A855F7] text-white text-xs outline-none"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 bg-[#1A2234] p-0.5 border border-[#2C3B59] shrink-0">
+                    {([
+                      ['all', 'All'],
+                      ['men', "Men's"],
+                      ['women', "Women's"],
+                    ] as const).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setSavedDivisionFilter(val);
+                        }}
+                        className={`px-2.5 py-1.5 text-[11px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          savedDivisionFilter === val
+                            ? 'bg-[#A855F7] text-white'
+                            : 'text-slate-300 hover:text-white'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {onOpenRiderVault && (
+                    <button
+                      type="button"
+                      data-testid="career-setup-manage-vault-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        onOpenRiderVault();
+                      }}
+                      className="px-3 py-2 bg-[#1A2234] hover:bg-[#222D44] border border-[#A855F7]/70 text-[#D8B4FE] text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Manage / Import
+                    </button>
+                  )}
+                </div>
+
+                {/* Rider List or Empty State */}
+                {savedCustomRiders.length === 0 ? (
+                  <div className="p-8 border-2 border-dashed border-[#2C3B59] bg-[#0F1521] text-center space-y-3">
+                    <p className="text-sm font-bold text-slate-200">
+                      No saved custom riders yet
+                    </p>
+                    <p className="text-xs text-slate-400 max-w-md mx-auto leading-relaxed">
+                      Create a custom rider in any career slot and they are automatically backed up
+                      here every time you upgrade—even if you later delete that career save.
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setSetupMode('custom');
+                        }}
+                        className="px-3.5 py-2 bg-[#FFD700] text-[#121824] font-pixel text-[10px] cursor-pointer"
+                      >
+                        Create New Rider
+                      </button>
+                      {onOpenRiderVault && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundManager.playClick();
+                            onOpenRiderVault();
+                          }}
+                          className="px-3.5 py-2 bg-[#1A2234] border border-[#00E5FF]/60 text-[#00E5FF] font-pixel text-[10px] cursor-pointer"
+                        >
+                          Import Backup JSON
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div className="max-h-[270px] overflow-y-auto cp-scrollbar border-2 border-[#2C3B59] bg-[#0F1521] divide-y divide-[#1E293B]">
+                      {filteredSavedRiders.length === 0 ? (
+                        <div className="p-6 text-center text-xs text-slate-400">
+                          No saved riders match your filter.
+                        </div>
+                      ) : (
+                        filteredSavedRiders.map((rider) => {
+                          const selected = effectiveSelectedSavedRider?.id === rider.id;
+                          return (
+                            <button
+                              key={rider.id}
+                              type="button"
+                              data-testid={`saved-rider-option-${rider.id}`}
+                              onClick={() => {
+                                soundManager.playClick();
+                                setSelectedSavedRiderId(rider.id);
+                                setSavedRiderTeam('');
+                              }}
+                              className={`w-full px-3 py-2.5 text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                                selected
+                                  ? 'bg-[#A855F7]/20 text-white'
+                                  : 'hover:bg-[#1A2234] text-slate-200'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className="w-3.5 h-3.5 rounded-full border border-white/50 shrink-0"
+                                  style={{ backgroundColor: rider.skinTone || '#d6a47e' }}
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-white truncate">
+                                    {getCountryFlag(rider.nationality)} {rider.name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400 truncate">
+                                    <span>{rider.division === 'women' ? "Women's" : "Men's"}</span>
+                                    <span aria-hidden="true"> · </span>
+                                    <span>Age {rider.age}</span>
+                                    <span aria-hidden="true"> · </span>
+                                    <span>{rider.phenotype}</span>
+                                    <span aria-hidden="true"> · </span>
+                                    <span>
+                                      {rider.lastTeam} ({rider.lastSeasonYear})
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="text-right shrink-0 tabular-nums">
+                                <div className="font-pixel text-[11px] text-[#FFD700]">
+                                  {rider.rating.toFixed(1)}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {rider.playerStats.criticalPower}W CP
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {/* Choose a fresh starting team from the rider's full division */}
+                    {effectiveSelectedSavedRider && (
+                      <label className="block pt-1">
+                        <span className="text-[11px] text-slate-400 uppercase font-bold block mb-1">
+                          Starting Team (fresh 2026 calendar &amp; contract)
+                        </span>
+                        <select
+                          value={effectiveSavedRiderTeam ?? ''}
+                          onChange={(e) => setSavedRiderTeam(e.target.value)}
+                          className="w-full px-3 py-2 bg-[#1A2234] border-2 border-[#2C3B59] focus:border-[#A855F7] text-white text-sm outline-none"
+                        >
+                          <option value="">
+                            Auto-assign tier-matched team ({previewCareer.currentTeam})
+                          </option>
+                          {allSavedRiderTeams.map(([team, info]) => (
+                            <option key={team} value={team}>
+                              [Tier {info.tier}] {team} (Avg {info.avgRating} · Aero -
+                              {info.aeroBonus.toFixed(3)} m²)
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      Bio, appearance, stats, and upgrades carry over. Contracts, XP bank, fatigue,
+                      race history, and calendar start fresh. Upgrades in this career will keep this
+                      same saved rider profile up to date in place.
+                    </p>
+                  </>
+                )}
+              </div>
+            ) : setupMode === 'existing-pro' ? (
               <div className="space-y-3" data-testid="existing-pro-browser">
                 {/* Search */}
                 <div className="relative">
@@ -893,15 +1202,15 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400 flex items-center gap-1">
                     <Award className="w-3.5 h-3.5 text-[#FFD700]" />
-                    {setupMode === 'existing-pro' ? 'Weight / Height' : 'Healthy Weight Floor'}
+                    {setupMode === 'custom' ? 'Healthy Weight Floor' : 'Weight / Height'}
                   </span>
                   <span className="text-slate-200 font-bold tabular-nums">
-                    {setupMode === 'existing-pro'
-                      ? `${previewCareer.playerStats.weightKg.toFixed(1)} kg · ${previewCareer.playerStats.heightCm} cm`
-                      : `${minHealthyKg} kg`}
+                    {setupMode === 'custom'
+                      ? `${minHealthyKg} kg`
+                      : `${previewCareer.playerStats.weightKg.toFixed(1)} kg · ${previewCareer.playerStats.heightCm} cm`}
                   </span>
                 </div>
-                {setupMode === 'existing-pro' && (
+                {setupMode !== 'custom' && (
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400">Starting Reputation</span>
                     <span className="text-[#D8B4FE] font-bold tabular-nums">
@@ -915,10 +1224,14 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
             <button
               type="button"
               data-testid="career-setup-confirm-btn"
-              disabled={setupMode === 'existing-pro' && !effectiveSelectedProPreview}
+              disabled={
+                (setupMode === 'existing-pro' && !effectiveSelectedProPreview) ||
+                (setupMode === 'saved-custom' && !effectiveSelectedSavedRider)
+              }
               onClick={handleConfirm}
               className={`mt-4 w-full py-3 font-pixel text-xs font-bold border-2 shadow-[3px_3px_0px_#070B14] flex items-center justify-center gap-2 transition-colors ${
-                setupMode === 'existing-pro' && !effectiveSelectedProPreview
+                (setupMode === 'existing-pro' && !effectiveSelectedProPreview) ||
+                (setupMode === 'saved-custom' && !effectiveSelectedSavedRider)
                   ? 'bg-[#1A2234] text-slate-500 border-[#2C3B59] cursor-not-allowed'
                   : 'bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] border-[#FFF3A0] cursor-pointer'
               }`}
@@ -926,7 +1239,9 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
               <Zap className="w-4 h-4" />
               {setupMode === 'existing-pro' && effectiveSelectedProPreview
                 ? `TAKE OVER ${effectiveSelectedProPreview.name.split(' ')[0].toUpperCase()} & START 2026`
-                : 'SIGN CONTRACT & START 2026'}
+                : setupMode === 'saved-custom' && effectiveSelectedSavedRider
+                  ? `START 2026 WITH ${effectiveSelectedSavedRider.name.split(' ')[0].toUpperCase()}`
+                  : 'SIGN CONTRACT & START 2026'}
             </button>
           </div>
         </div>

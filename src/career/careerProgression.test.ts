@@ -412,8 +412,38 @@ test('block diminishing returns apply on sessions 3-4 (0.5x XP, -5 recovery cap,
 
   assert.equal(chaingang.fatigueDelta, 6);
   assert.equal(intervals.fatigueDelta, 8);
-  assert.equal(easyRecon.fatigueDelta, -4);
-  assert.equal(hardRecon.fatigueDelta, 2);
+  assert.equal(easyRecon.fatigueDelta, 0);
+  assert.equal(hardRecon.fatigueDelta, 0);
+
+  // Recon XP scales past the standard 81m (1.8x) cap up to 180m (4.0x) with zero fatigue
+  const recon81 = calculateTrainingReward({
+    ...baseMetrics,
+    type: 'recon',
+    activeMinutes: 81,
+    sessionsAlreadyInBlock: 0,
+  });
+  const recon90 = calculateTrainingReward({
+    ...baseMetrics,
+    type: 'recon',
+    activeMinutes: 90,
+    sessionsAlreadyInBlock: 0,
+  });
+  const recon180 = calculateTrainingReward({
+    ...baseMetrics,
+    type: 'recon',
+    activeMinutes: 180,
+    sessionsAlreadyInBlock: 0,
+  });
+  const recon240 = calculateTrainingReward({
+    ...baseMetrics,
+    type: 'recon',
+    activeMinutes: 240,
+    sessionsAlreadyInBlock: 0,
+  });
+  assert.ok(recon90.totalXp > recon81.totalXp, 'Expected 90m Recon XP > 81m Recon XP');
+  assert.ok(recon180.totalXp > recon90.totalXp, 'Expected 180m Recon XP > 90m Recon XP');
+  assert.equal(recon240.totalXp, recon180.totalXp, 'Expected Recon XP duration factor capped at 180m (4.0x)');
+  assert.equal(recon180.fatigueDelta, 0);
 });
 
 test('calculateRaceReward scales with DS grade, competition multiplier, clamped resultBonus, and 40/60 split', () => {

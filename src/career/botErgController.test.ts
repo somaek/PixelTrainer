@@ -624,17 +624,22 @@ test('training control modes: allowed modes, E-key cycling, and manual ERG clamp
 
   assert.deepEqual(getAllowedTrainingControlModes('chaingang'), ['terrain', 'erg']);
   assert.deepEqual(getAllowedTrainingControlModes('z2_group'), ['terrain', 'erg', 'bot_erg']);
-  assert.deepEqual(getAllowedTrainingControlModes('recon'), ['terrain', 'erg', 'bot_erg']);
+  assert.deepEqual(getAllowedTrainingControlModes('recon'), ['bot_erg']);
   assert.deepEqual(getAllowedTrainingControlModes('intervals_threshold'), ['terrain', 'erg', 'bot_erg']);
 
   // Chaingang cycles terrain <-> erg only
   assert.equal(cycleTrainingControlMode('terrain', 'chaingang'), 'erg');
   assert.equal(cycleTrainingControlMode('erg', 'chaingang'), 'terrain');
 
-  // Z2 / Recon / Workout cycle terrain -> erg -> bot_erg -> terrain
-  assert.equal(cycleTrainingControlMode('terrain', 'recon'), 'erg');
+  // Recon is strictly locked to bot_erg
+  assert.equal(cycleTrainingControlMode('terrain', 'recon'), 'bot_erg');
   assert.equal(cycleTrainingControlMode('erg', 'recon'), 'bot_erg');
-  assert.equal(cycleTrainingControlMode('bot_erg', 'recon'), 'terrain');
+  assert.equal(cycleTrainingControlMode('bot_erg', 'recon'), 'bot_erg');
+
+  // Z2 / Workout cycle terrain -> erg -> bot_erg -> terrain
+  assert.equal(cycleTrainingControlMode('terrain', 'z2_group'), 'erg');
+  assert.equal(cycleTrainingControlMode('erg', 'z2_group'), 'bot_erg');
+  assert.equal(cycleTrainingControlMode('bot_erg', 'z2_group'), 'terrain');
 
   // Manual ERG defaults and bounds
   assert.equal(MANUAL_ERG_DEFAULT_WATTS, 150);

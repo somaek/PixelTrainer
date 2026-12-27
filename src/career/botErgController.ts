@@ -101,6 +101,7 @@ export function supportsBotErgForTrainingType(type: TrainingSessionType): boolea
 export function getAllowedTrainingControlModes(
   type: TrainingSessionType
 ): TrainingControlMode[] {
+  if (type === 'recon') return ['bot_erg'];
   return supportsBotErgForTrainingType(type) ? ['terrain', 'erg', 'bot_erg'] : ['terrain', 'erg'];
 }
 

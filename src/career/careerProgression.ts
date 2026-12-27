@@ -266,7 +266,10 @@ export function calculateTrainingReward(m: TrainingRideMetrics): TrainingRewardR
     };
   }
 
-  const durationFactor = clamp(m.activeMinutes / 45, 0.11, 1.8);
+  const durationFactor =
+    m.type === 'recon'
+      ? clamp(m.activeMinutes / 45, 0.11, 4.0)
+      : clamp(m.activeMinutes / 45, 0.11, 1.8);
   const disciplineMult = clamp(0.7 + ((m.inZoneRatio - 0.5) / 0.4) * 0.7, 0.7, 1.4);
   const dimReturn = m.sessionsAlreadyInBlock < 2 ? 1.0 : m.sessionsAlreadyInBlock < 4 ? 0.5 : 0.2;
 
@@ -296,7 +299,7 @@ export function calculateTrainingReward(m: TrainingRideMetrics): TrainingRewardR
   } else if (m.type === 'chaingang') {
     fatigueDelta = Math.round(6 * durationFactor);
   } else if (m.type === 'recon') {
-    fatigueDelta = m.inZoneRatio >= 0.8 ? -4 : 2;
+    fatigueDelta = 0;
   } else {
     fatigueDelta = Math.round(8 * durationFactor);
   }

@@ -10,6 +10,7 @@ import {
   Calendar,
   CheckCircle2,
   Crown,
+  Database,
   Dumbbell,
   Play,
   Shield,
@@ -120,6 +121,8 @@ interface CareerHubModalProps {
   z2CourseOverride?: { eventId: string; route: CourseRoute } | null;
   onOpenZ2CoursePicker?: (currentRoute: CourseRoute | null, targetEventId: string) => void;
   onResetZ2CourseOverride?: () => void;
+  onOpenRiderVault?: () => void;
+  riderVaultCount?: number;
   onReturnToTitle: () => void;
 }
 
@@ -154,10 +157,13 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   z2CourseOverride = null,
   onOpenZ2CoursePicker,
   onResetZ2CourseOverride,
+  onOpenRiderVault,
+  riderVaultCount,
   onReturnToTitle,
 }) => {
   const [activeTab, setActiveTab] = useState<HubTab>('rider');
   const [skipPreviewId, setSkipPreviewId] = useState<string | null>(null);
+  const [vaultSyncNote, setVaultSyncNote] = useState<string | null>(null);
   const [lobbyMessage, setLobbyMessage] = useState<{ eventId: string; text: string; approved: boolean } | null>(null);
   const [trainingDurationMin, setTrainingDurationMin] = useState<number>(45);
   const [rideWithLeader, setRideWithLeader] = useState<boolean>(true);
@@ -319,6 +325,9 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
       },
       updatedAt: Date.now(),
     });
+    if (career.careerOriginMode !== 'existing-pro') {
+      setVaultSyncNote('Backup updated in Rider Vault');
+    }
   };
 
   const handleBulkUp = () => {
@@ -331,6 +340,9 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
       xpBank: res.xpBank,
       updatedAt: Date.now(),
     });
+    if (career.careerOriginMode !== 'existing-pro') {
+      setVaultSyncNote('Backup updated in Rider Vault');
+    }
   };
 
   const findMatchingSeasonEvent = (item: CareerScheduleItem): SeasonCalendarEvent | undefined => {
@@ -709,13 +721,27 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
             <div className="px-2.5 py-1 bg-[#121824] border border-[#00E5FF]/60 text-xs font-bold text-[#00E5FF] tabular-nums">
               {career.xpBank} FLEX XP
             </div>
+            {onOpenRiderVault && (
+              <button
+                type="button"
+                data-testid="career-hub-rider-vault-btn"
+                onClick={() => {
+                  soundManager.playClick();
+                  onOpenRiderVault();
+                }}
+                className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#A855F7]/70 text-[#D8B4FE] hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Database className="w-3.5 h-3.5" />
+                VAULT{typeof riderVaultCount === 'number' ? ` (${riderVaultCount})` : ''}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
                 soundManager.playClick();
                 onReturnToTitle();
               }}
-              className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#2C3B59] text-slate-200 hover:text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+              className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#2C3B59] text-slate-200 hover:text-white text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
             >
               <X className="w-3.5 h-3.5" /> TITLE
             </button>
@@ -1218,7 +1244,12 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
               {/* Upgrade Lab (2 cols) */}
               <div className="lg:col-span-2 bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2C3B59]">
-                  <div className="font-pixel text-xs text-[#FFD700]">STAT UPGRADE LAB</div>
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <div className="font-pixel text-xs text-[#FFD700]">STAT UPGRADE LAB</div>
+                    {vaultSyncNote && career.careerOriginMode !== 'existing-pro' && (
+                      <span className="text-[11px] text-emerald-300">{vaultSyncNote}</span>
+                    )}
+                  </div>
                   <div className="text-xs text-[#00E5FF] font-bold">
                     Flex Bank: {career.xpBank} XP
                   </div>
@@ -1942,12 +1973,19 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 {/* Course Recon */}
                 <div className="p-4 bg-[#1A2234] border-2 border-[#FFD700]/75 flex flex-col justify-between gap-3">
                   <div>
-                    <div className="font-pixel text-xs text-[#FFD700] mb-1">
-                      COURSE RECON RIDE
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <div className="font-pixel text-xs text-[#FFD700]">
+                        COURSE RECON RIDE
+                      </div>
                     </div>
-                    <p className="text-xs text-slate-300">
-                      Preview <b>{nextUpcomingEvent?.eventName ?? 'Next Event'}</b>. Hold 60–80% CP for ≥15m to earn a{' '}
-                      <b className="text-[#FFD700]">-0.002 m² CdA Recon Buff</b> for the race.
+                    <div className="inline-block px-1.5 py-0.5 mb-2 bg-[#121824] border border-emerald-400/60 text-[10px] font-bold text-emerald-200">
+                      Bot ERG Only · Full Course · Race Squad
+                    </div>
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      Preview <b>{nextUpcomingEvent?.eventName ?? 'Next Event'}</b> with your race squad.
+                      5m ramp 50%→70% CP, then repeating 3m @ 88% / 3m @ 70% until you finish the course.
+                      Bank a <b className="text-[#FFD700]">-0.002 m² CdA Buff</b> at 15m (≥75% in-zone).
+                      Longer rides earn more XP with zero fatigue.
                     </p>
                   </div>
                   <button
@@ -1958,15 +1996,17 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       const cal = nextUpcomingEvent ? findMatchingSeasonEvent(nextUpcomingEvent) : undefined;
                       onLaunchCareerTraining({
                         type: 'recon',
-                        durationMinutes: trainingDurationMin,
+                        durationMinutes: 0,
                         rodeWithTeamLeader: rideWithLeader,
                         targetEventId: nextUpcomingEvent?.eventId ?? '',
                         reconRoute: cal?.route ?? cal?.tour?.stages?.[0]?.route ?? undefined,
+                        grantReconBuff: true,
+                        botErgEnabled: true,
                       });
                     }}
                     className="w-full py-2 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
                   >
-                    LAUNCH RECON ({trainingDurationMin}m) →
+                    LAUNCH RECON →
                   </button>
                 </div>
               </div>

@@ -376,6 +376,15 @@ import {
   CareerHubModal,
   type CareerTrainingLaunchRequest,
 } from './components/CareerHubModal.tsx';
+import { CustomRiderVaultModal } from './components/CustomRiderVaultModal.tsx';
+import {
+  backfillCustomRiderVaultFromCareerSlots,
+  deleteCustomRiderProfile,
+  importCustomRiderProfiles,
+  loadCustomRiderProfiles,
+  renameCustomRiderProfile,
+  type CustomRiderProfile,
+} from './career/customRiderVault.ts';
 import { CareerTrainingHud } from './components/CareerTrainingHud.tsx';
 import { CareerDsHud, type CareerDsHudSnapshot } from './components/CareerDsHud.tsx';
 import type {
@@ -462,6 +471,11 @@ import {
   type BotErgState,
   type TrainingControlMode,
 } from './career/botErgController.ts';
+import {
+  resolveReconRaceSquadRiderIds,
+  sampleReconSweetSpotAtTime,
+  type ReconStepSample,
+} from './career/reconWorkout.ts';
 import {
   MAX_INTENSITY_BIAS_PCT,
   MIN_INTENSITY_BIAS_PCT,
@@ -1895,8 +1909,13 @@ export default function App() {
   // Career Mode State & Persistence (3 Save Slots)
   const [careerSlots, setCareerSlots] = useState<CareerSaveSlots>(() => loadCareerSlots());
   const careerSlotsRef = useRef<CareerSaveSlots>(careerSlots);
+  const [customRiderProfiles, setCustomRiderProfiles] = useState<CustomRiderProfile[]>(() =>
+    backfillCustomRiderVaultFromCareerSlots(loadCareerSlots())
+  );
+  const [isRiderVaultOpen, setIsRiderVaultOpen] = useState<boolean>(false);
   useEffect(() => {
     careerSlotsRef.current = careerSlots;
+    setCustomRiderProfiles(loadCustomRiderProfiles());
   }, [careerSlots]);
   const [activeCareerSlotIndex, setActiveCareerSlotIndex] = useState<CareerSlotIndex | null>(null);
   const activeCareerSlotIndexRef = useRef<CareerSlotIndex | null>(null);
@@ -1964,6 +1983,9 @@ export default function App() {
     useState<EscortFormationMode | null>(null);
   const [careerBotErgHudSnapshot, setCareerBotErgHudSnapshot] =
     useState<BotErgHudSnapshot | null>(null);
+  const careerReconStepRef = useRef<ReconStepSample | null>(null);
+  const [careerReconStepHud, setCareerReconStepHud] =
+    useState<ReconStepSample | null>(null);
   const resumeCareerMidRaceRef = useRef<(() => void) | null>(null);
   const resumeCareerStageRaceRef = useRef<(() => void) | null>(null);
   const requestRideLaunchRef = useRef<((launch: PendingRideLaunch) => void) | null>(null);
@@ -2032,6 +2054,7 @@ export default function App() {
       const nextCareerSlots = loadCareerSlots();
       careerSlotsRef.current = nextCareerSlots;
       setCareerSlots(nextCareerSlots);
+      setCustomRiderProfiles(backfillCustomRiderVaultFromCareerSlots(nextCareerSlots));
       setSavedSingleRides(loadSavedSingleRides());
       setTrainerRaceHistory(loadTrainerRaceHistory());
       invalidateSavedRoutesCache();
@@ -4157,6 +4180,8 @@ export default function App() {
     setCareerEscortHudMode(null);
     careerBotErgStateRef.current = null;
     setCareerBotErgHudSnapshot(null);
+    careerReconStepRef.current = null;
+    setCareerReconStepHud(null);
     clearEphemeralRosterOverrides();
     activeCareerSessionRef.current = null;
     careerTrainingTrackerRef.current = null;
@@ -4201,6 +4226,17 @@ export default function App() {
     (nextMode: TrainingControlMode, options?: { showToast?: boolean }) => {
       const sess = activeCareerSessionRef.current;
       if (!sess || sess.kind !== 'training') return;
+      if (sess.type === 'recon' && nextMode !== 'bot_erg') {
+        if (options?.showToast) {
+          setHudToast('Recon runs locked in automatic Bot ERG mode');
+          if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
+          hudToastTimerRef.current = window.setTimeout(() => {
+            setHudToast(null);
+            hudToastTimerRef.current = null;
+          }, 1800);
+        }
+        return;
+      }
       const allowed = getAllowedTrainingControlModes(sess.type);
       if (!allowed.includes(nextMode)) return;
 
@@ -4375,6 +4411,15 @@ export default function App() {
   const handleCycleTrainingControlMode = useCallback(() => {
     const sess = activeCareerSessionRef.current;
     if (!sess || sess.kind !== 'training') return;
+    if (sess.type === 'recon') {
+      setHudToast('Recon runs locked in automatic Bot ERG mode');
+      if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
+      hudToastTimerRef.current = window.setTimeout(() => {
+        setHudToast(null);
+        hudToastTimerRef.current = null;
+      }, 1800);
+      return;
+    }
     const nextMode = cycleTrainingControlMode(trainingControlModeRef.current, sess.type);
     handleSetTrainingControlMode(nextMode, { showToast: true });
   }, [handleSetTrainingControlMode]);
@@ -4394,6 +4439,15 @@ export default function App() {
   const handleAdjustBotErgTargetWatts = useCallback((deltaWatts: number) => {
     const sess = activeCareerSessionRef.current;
     if (!sess || sess.kind !== 'training') return;
+    if (sess.type === 'recon') {
+      setHudToast('Recon targets adjust automatically in Bot ERG mode');
+      if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
+      hudToastTimerRef.current = window.setTimeout(() => {
+        setHudToast(null);
+        hudToastTimerRef.current = null;
+      }, 1600);
+      return;
+    }
 
     if (
       sess.structuredWorkout &&
@@ -6542,8 +6596,35 @@ export default function App() {
     const nextSlots = saveCareerSlot(slotIdx, nextCareer);
     careerSlotsRef.current = nextSlots;
     setCareerSlots(nextSlots);
+    setCustomRiderProfiles(loadCustomRiderProfiles());
     void flushAppStorageWrites();
   }, []);
+
+  const handleRenameCustomRiderProfile = useCallback((profileId: string, nextName: string) => {
+    const updated = renameCustomRiderProfile(profileId, nextName);
+    setCustomRiderProfiles(updated);
+    void flushAppStorageWrites();
+  }, []);
+
+  const handleDeleteCustomRiderProfile = useCallback((profileId: string) => {
+    const updated = deleteCustomRiderProfile(profileId);
+    setCustomRiderProfiles(updated);
+    void flushAppStorageWrites();
+  }, []);
+
+  const handleImportCustomRiderProfiles = useCallback(
+    (incoming: ReadonlyArray<CustomRiderProfile>) => {
+      const result = importCustomRiderProfiles(incoming);
+      setCustomRiderProfiles(result.profiles);
+      void flushAppStorageWrites();
+      return {
+        importedCount: result.importedCount,
+        updatedCount: result.updatedCount,
+        skippedCount: result.skippedCount,
+      };
+    },
+    []
+  );
 
   const handleExitCareerTrainingWithoutSaving = useCallback(() => {
     flushFitBackupToStorage();
@@ -6638,12 +6719,78 @@ export default function App() {
       const teammates = liveRoster
         .filter((r) => r.team === career.currentTeam && r.id !== career.playerRiderId)
         .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
-      const pickedMates = req.rodeWithTeamLeader
-        ? teammates.slice(0, 5)
-        : teammates.slice(1, 6);
-      const riderIds = [career.playerRiderId, ...pickedMates.map((r) => r.id)];
-
       const routeToUse = req.reconRoute || activeRoute;
+      let riderIds: string[];
+      if (req.type === 'recon') {
+        const targetItem =
+          career.schedule.find((s) => s.eventId === req.targetEventId) ??
+          career.schedule.find((s) => s.status === 'upcoming');
+        const savedLockedRoster =
+          targetItem && career.activeCareerMidRace?.eventId === targetItem.eventId
+            ? career.activeCareerMidRace.raceSnapshot.lockedRoster
+            : targetItem && career.activeCareerStageRace?.eventId === targetItem.eventId
+              ? career.activeCareerStageRace.stageRaceSave.lockedRoster
+              : null;
+        const cal = buildDefaultSeasonCalendar(tourDiv, savedRoutes, savedCustomTours);
+        const matchingCal = targetItem
+          ? cal.find(
+              (e) =>
+                e.title === targetItem.eventName ||
+                e.tour?.name === targetItem.eventName
+            )
+          : undefined;
+        const worldSquadIds =
+          targetItem?.kind === 'worlds'
+            ? buildDefaultWorldChampionshipsTeamSelection(
+                career.playerRiderId,
+                tourDiv,
+                60
+              ).riderIds
+            : null;
+        const isStageRaceEvent = Boolean(targetItem && targetItem.stageCount > 1);
+        const rankedTourTeammateIds =
+          isStageRaceEvent && matchingCal?.tour
+            ? [...teammates]
+                .sort(
+                  (a, b) =>
+                    computeSeasonCourseFitRating(b, matchingCal.tour!, tourDiv) -
+                      computeSeasonCourseFitRating(a, matchingCal.tour!, tourDiv) ||
+                    (b.rating ?? 0) - (a.rating ?? 0)
+                )
+                .map((r) => r.id)
+            : teammates.map((r) => r.id);
+        const routeArch = classifyCourseArchetype(routeToUse).archetype;
+        const rankedDayTeammateIds = [...teammates]
+          .sort(
+            (a, b) =>
+              computeStageLeadershipScore(b, routeArch, tourDiv) -
+                computeStageLeadershipScore(a, routeArch, tourDiv) ||
+              (b.rating ?? 0) - (a.rating ?? 0)
+          )
+          .map((r) => r.id);
+        const tourSquadSize = Math.max(
+          1,
+          Math.min(getDefaultTeamSizeForDivision(tourDiv), 1 + teammates.length)
+        );
+        riderIds = resolveReconRaceSquadRiderIds({
+          playerRiderId: career.playerRiderId,
+          playerTeam: career.currentTeam,
+          eventKind: targetItem?.kind ?? 'season',
+          isStageRace: isStageRaceEvent,
+          savedLockedRoster,
+          worldSquadRiderIds: worldSquadIds,
+          rankedTourTeammateIds,
+          tourSquadSize,
+          rankedDayTeammateIds,
+          dayMaxTeammates: 3,
+        });
+      } else {
+        const pickedMates = req.rodeWithTeamLeader
+          ? teammates.slice(0, 5)
+          : teammates.slice(1, 6);
+        riderIds = [career.playerRiderId, ...pickedMates.map((r) => r.id)];
+      }
+
       const groupSel: GroupRideSelection = {
         division: tourDiv,
         teamName: career.currentTeam,
@@ -6666,16 +6813,16 @@ export default function App() {
         division: tourDiv,
         groupRideSelection: groupSel,
         trainingType: req.type,
-        durationMinutes: req.durationMinutes,
+        durationMinutes: req.type === 'recon' ? 0 : req.durationMinutes,
         rodeWithTeamLeader: req.rodeWithTeamLeader,
         targetEventId: req.targetEventId,
-        structuredWorkout: req.structuredWorkout,
-        grantReconBuff: req.grantReconBuff,
-        botErgEnabled: req.botErgEnabled,
+        structuredWorkout: req.type === 'recon' ? undefined : req.structuredWorkout,
+        grantReconBuff: req.type === 'recon' ? true : req.grantReconBuff,
+        botErgEnabled: req.type === 'recon' ? true : req.botErgEnabled,
         returnTo: 'career-hub',
       });
     },
-    [activeRoute, difficulty]
+    [activeRoute, difficulty, savedRoutes, savedCustomTours]
   );
 
   const handleLaunchCareerRace = useCallback(
@@ -7651,40 +7798,51 @@ export default function App() {
           userPowerProfile: userPowerProfileRef.current,
           riderCriticalPower: params.riderCriticalPower,
         });
-        const resolvedStructuredWorkout =
-          params.structuredWorkout ??
-          buildFallbackIntervalWorkout(params.trainingType, params.durationMinutes) ??
-          undefined;
+        const isLockedRecon = params.trainingType === 'recon';
+        const resolvedStructuredWorkout = isLockedRecon
+          ? undefined
+          : params.structuredWorkout ??
+            buildFallbackIntervalWorkout(params.trainingType, params.durationMinutes) ??
+            undefined;
+        const initReconStep = isLockedRecon ? sampleReconSweetSpotAtTime(0, refCp) : null;
         const initWorkoutSample = resolvedStructuredWorkout
           ? sampleStructuredWorkoutAtTime(resolvedStructuredWorkout, 0, refCp, 100)
           : null;
         const band = getTrainingZoneBand(params.trainingType);
-        const targetMinW = initWorkoutSample
-          ? Math.round(refCp * initWorkoutSample.bandMinPctCp)
-          : Math.round(refCp * band.minPctCp);
-        const targetMaxW = initWorkoutSample
-          ? Math.round(refCp * initWorkoutSample.bandMaxPctCp)
-          : Math.round(refCp * band.maxPctCp);
+        const targetMinW = initReconStep
+          ? initReconStep.minWatts
+          : initWorkoutSample
+            ? Math.round(refCp * initWorkoutSample.bandMinPctCp)
+            : Math.round(refCp * band.minPctCp);
+        const targetMaxW = initReconStep
+          ? initReconStep.maxWatts
+          : initWorkoutSample
+            ? Math.round(refCp * initWorkoutSample.bandMaxPctCp)
+            : Math.round(refCp * band.maxPctCp);
 
-        const useCompanionEscort = isCareerStructuredWorkoutSession(
-          params.trainingType,
-          resolvedStructuredWorkout
-        );
-        const canEnableErg = Boolean(
-          resolvedStructuredWorkout &&
-            isTrainerConnected &&
-            bleStateRef.current.supportsSimControl
-        );
-        const useBotErg =
-          params.trainingType === 'z2_group' &&
-          !resolvedStructuredWorkout &&
-          !canEnableErg &&
-          (params.botErgEnabled ?? true);
+        const useCompanionEscort = isLockedRecon
+          ? false
+          : isCareerStructuredWorkoutSession(params.trainingType, resolvedStructuredWorkout);
+        const canEnableErg = isLockedRecon
+          ? false
+          : Boolean(
+              resolvedStructuredWorkout &&
+                isTrainerConnected &&
+                bleStateRef.current.supportsSimControl
+            );
+        const useBotErg = isLockedRecon
+          ? true
+          : params.trainingType === 'z2_group' &&
+            !resolvedStructuredWorkout &&
+            !canEnableErg &&
+            (params.botErgEnabled ?? true);
         const botErgEnabledDefault = useBotErg;
 
-        const targetDurationSec = resolvedStructuredWorkout
-          ? resolvedStructuredWorkout.totalDurationSec
-          : Math.max(300, Math.round(params.durationMinutes * 60));
+        const targetDurationSec = isLockedRecon
+          ? undefined
+          : resolvedStructuredWorkout
+            ? resolvedStructuredWorkout.totalDurationSec
+            : Math.max(300, Math.round(params.durationMinutes * 60));
         careerTrainingTrackerRef.current = createTrainingTrackerState({
           type: params.trainingType,
           referenceCpWatts: refCp,
@@ -7692,6 +7850,8 @@ export default function App() {
           goalMode: useCompanionEscort ? 'workout' : useBotErg ? 'bot_erg' : 'paceline',
         });
         careerDsTrackerRef.current = null;
+        careerReconStepRef.current = initReconStep;
+        setCareerReconStepHud(initReconStep);
         if (useCompanionEscort) {
           careerEscortStateRef.current = createWorkoutEscortState();
           careerEscortModeRef.current = 'camp-escort';
@@ -7705,10 +7865,12 @@ export default function App() {
           const initBotState = createBotErgState({
             referenceCpWatts: refCp,
             enabled: botErgEnabledDefault,
-            targetWatts: getDefaultBotErgTargetWatts({
-              type: params.trainingType,
-              referenceCpWatts: refCp,
-            }),
+            targetWatts: initReconStep
+              ? clampBotErgTargetWatts(initReconStep.targetWatts)
+              : getDefaultBotErgTargetWatts({
+                  type: params.trainingType,
+                  referenceCpWatts: refCp,
+                }),
           });
           careerBotErgStateRef.current = initBotState;
           setCareerBotErgHudSnapshot(getBotErgHudSnapshot(initBotState));
@@ -10338,15 +10500,40 @@ export default function App() {
                   simTargetWattsRef.current = desiredVirtualErgW;
                 }
               }
-              const dynamicTargetBand = resolveDynamicTrainingTarget({
-                type: activeCareerSess.type,
-                referenceCpWatts: activeCareerSess.referenceCpWatts,
-                controlMode: trainingControlModeRef.current,
-                manualErgWatts: manualErgWattsRef.current,
-                botErgTargetWatts: careerBotErgStateRef.current?.targetWatts ?? null,
-                botErgWorkoutOffsetWatts: 0,
-                workoutSample: wSample,
-              });
+              let liveReconStep: ReconStepSample | null = null;
+              if (activeCareerSess.type === 'recon' && careerTrainingTrackerRef.current) {
+                liveReconStep = sampleReconSweetSpotAtTime(
+                  careerTrainingTrackerRef.current.elapsedSeconds,
+                  activeCareerSess.referenceCpWatts
+                );
+                careerReconStepRef.current = liveReconStep;
+                if (careerBotErgStateRef.current) {
+                  const desiredReconW = clampBotErgTargetWatts(liveReconStep.targetWatts);
+                  if (careerBotErgStateRef.current.targetWatts !== desiredReconW) {
+                    careerBotErgStateRef.current = setBotErgTargetWatts(
+                      careerBotErgStateRef.current,
+                      desiredReconW
+                    );
+                  }
+                }
+              }
+              const dynamicTargetBand = liveReconStep
+                ? {
+                    targetWatts: liveReconStep.targetWatts,
+                    minWatts: liveReconStep.minWatts,
+                    maxWatts: liveReconStep.maxWatts,
+                    minPctCp: liveReconStep.minPctCp,
+                    maxPctCp: liveReconStep.maxPctCp,
+                  }
+                : resolveDynamicTrainingTarget({
+                    type: activeCareerSess.type,
+                    referenceCpWatts: activeCareerSess.referenceCpWatts,
+                    controlMode: trainingControlModeRef.current,
+                    manualErgWatts: manualErgWattsRef.current,
+                    botErgTargetWatts: careerBotErgStateRef.current?.targetWatts ?? null,
+                    botErgWorkoutOffsetWatts: 0,
+                    workoutSample: wSample,
+                  });
               const { powerWatts: liveRefWatts, targetPullWatts: liveTargetPullWatts } =
                 resolveTrainingSampleWatts({
                   smartTrainerMode: isTrainerConnectedNow,
@@ -10371,12 +10558,14 @@ export default function App() {
                   gapToGroupMeters: pGap,
                   gradePct: activeSector?.avgGradient ?? 0,
                   targetPullWatts: liveTargetPullWatts,
-                  ...(wSample
-                    ? {
-                        isWarmup: wSample.isWarmupOrCooldown,
-                        stepId: wSample.activeStep?.id,
-                      }
-                    : {}),
+                  ...(liveReconStep
+                    ? { stepId: liveReconStep.stepId }
+                    : wSample
+                      ? {
+                          isWarmup: wSample.isWarmupOrCooldown,
+                          stepId: wSample.activeStep?.id,
+                        }
+                      : {}),
                   ...(dynamicTargetBand
                     ? {
                         activeIntervalTarget: {
@@ -12170,11 +12359,15 @@ export default function App() {
                   )
                 );
               }
+              if (activeCareerSessionRef.current.type === 'recon') {
+                setCareerReconStepHud(careerReconStepRef.current);
+              }
               const isBotErgHudActiveNow = Boolean(
                 activeCareerSessionRef.current.useBotErgRacePack &&
                   careerBotErgStateRef.current &&
                   (trainingControlModeRef.current === 'bot_erg' ||
-                    activeCareerSessionRef.current.type === 'z2_group')
+                    activeCareerSessionRef.current.type === 'z2_group' ||
+                    activeCareerSessionRef.current.type === 'recon')
               );
               setCareerBotErgHudSnapshot(
                 isBotErgHudActiveNow && careerBotErgStateRef.current
@@ -13753,15 +13946,29 @@ export default function App() {
                             botErgWorkoutOffsetWatts,
                             workoutSample: careerWorkoutHudSample,
                           });
+                          const isReconHud = activeCareerSession.type === 'recon' && Boolean(careerReconStepHud);
                           return (
                           <CareerTrainingHud
                             snapshot={careerTrainingHudSnapshot}
                             sessionType={activeCareerSession.type}
-                            targetWattsMin={liveTargetBand ? liveTargetBand.minWatts : activeCareerSession.targetMinW}
-                            targetWattsMax={liveTargetBand ? liveTargetBand.maxWatts : activeCareerSession.targetMaxW}
+                            targetWattsMin={
+                              isReconHud && careerReconStepHud
+                                ? careerReconStepHud.minWatts
+                                : liveTargetBand
+                                  ? liveTargetBand.minWatts
+                                  : activeCareerSession.targetMinW
+                            }
+                            targetWattsMax={
+                              isReconHud && careerReconStepHud
+                                ? careerReconStepHud.maxWatts
+                                : liveTargetBand
+                                  ? liveTargetBand.maxWatts
+                                  : activeCareerSession.targetMaxW
+                            }
                             targetDurationMin={activeCareerSession.targetDurationMin}
                             workout={activeCareerSession.structuredWorkout ?? null}
                             workoutSample={careerWorkoutHudSample}
+                            reconStep={careerReconStepHud}
                             referenceCpWatts={activeCareerSession.referenceCpWatts}
                             trainerConnected={bleState.trainerStatus === 'connected'}
                             supportsFtmsControl={bleState.supportsSimControl}
@@ -14282,6 +14489,8 @@ export default function App() {
         initialDivision={tourDivision === 'womens' ? 'women' : 'men'}
         savedRoutes={savedRoutes}
         savedCustomTours={savedCustomTours}
+        savedCustomRiders={customRiderProfiles}
+        onOpenRiderVault={() => setIsRiderVaultOpen(true)}
         onConfirmNewCareer={handleConfirmNewCareer}
         onClose={() => setIsCareerSetupOpen(false)}
       />
@@ -14320,9 +14529,25 @@ export default function App() {
             });
           }}
           onResetZ2CourseOverride={() => setCareerZ2CourseOverride(null)}
+          onOpenRiderVault={() => setIsRiderVaultOpen(true)}
+          riderVaultCount={customRiderProfiles.length}
           onReturnToTitle={() => exitCareerContext({ keepActiveSlot: false })}
         />
       )}
+
+      <CustomRiderVaultModal
+        isOpen={isRiderVaultOpen}
+        profiles={customRiderProfiles}
+        activeProfileId={
+          activeCareerSlotIndex !== null
+            ? careerSlots[activeCareerSlotIndex]?.customRiderProfileId ?? null
+            : null
+        }
+        onRenameProfile={handleRenameCustomRiderProfile}
+        onDeleteProfile={handleDeleteCustomRiderProfile}
+        onImportProfiles={handleImportCustomRiderProfiles}
+        onClose={() => setIsRiderVaultOpen(false)}
+      />
 
       {/* Season Mode: Pre-Event 5-Rider Squad Selection & Competition Multiplier Preview */}
       {isSeasonSquadSelectOpen &&

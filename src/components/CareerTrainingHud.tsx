@@ -9,7 +9,12 @@ import {
   MIN_BANKABLE_TRAINING_MINUTES,
   type TrainingSessionType,
 } from '../career/careerProgression.ts';
-import type { TrainingHudSnapshot } from '../career/trainingDisciplineTracker.ts';
+import {
+  RECON_BUFF_MIN_IN_ZONE_RATIO,
+  RECON_BUFF_MIN_MINUTES,
+  type TrainingHudSnapshot,
+} from '../career/trainingDisciplineTracker.ts';
+import type { ReconStepSample } from '../career/reconWorkout.ts';
 import type {
   ParsedStructuredWorkout,
   StructuredWorkoutSample,
@@ -32,6 +37,7 @@ interface CareerTrainingHudProps {
   targetDurationMin: number;
   workout?: ParsedStructuredWorkout | null;
   workoutSample?: StructuredWorkoutSample | null;
+  reconStep?: ReconStepSample | null;
   referenceCpWatts?: number;
   trainerConnected?: boolean;
   supportsFtmsControl?: boolean;
@@ -113,6 +119,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
   targetDurationMin,
   workout,
   workoutSample,
+  reconStep = null,
   referenceCpWatts,
   trainerConnected = false,
   supportsFtmsControl = false,
@@ -196,8 +203,17 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
         )
       : null;
 
+  const isLockedRecon = sessionType === 'recon';
+  const reconBuffMinSec = RECON_BUFF_MIN_MINUTES * 60;
+  const reconBuffProgress = Math.min(1, Math.max(0, snapshot.activeSeconds / reconBuffMinSec));
+  const reconBuffBanked =
+    snapshot.activeSeconds >= reconBuffMinSec &&
+    snapshot.inZoneRatio >= RECON_BUFF_MIN_IN_ZONE_RATIO;
   const botErgMeta = botErgSnapshot ? BOT_ERG_STATUS_META[botErgSnapshot.status] : null;
-  const botErgTargetWatts = botErgSnapshot?.targetWatts ?? Math.round((targetWattsMin + targetWattsMax) / 2);
+  const botErgTargetWatts =
+    isLockedRecon && reconStep
+      ? reconStep.targetWatts
+      : (botErgSnapshot?.targetWatts ?? Math.round((targetWattsMin + targetWattsMax) / 2));
   const totalTargetSec =
     workout && workout.totalDurationSec > 0
       ? workout.totalDurationSec
@@ -235,41 +251,49 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
 
       {/* Unified Mutually Exclusive Mode Switcher (Terrain | ERG | Bot ERG) + [E] shortcut */}
       <div className="mb-1.5 space-y-1">
-        <div className="flex items-center gap-1" data-testid="training-mode-switcher">
-          <div className="flex-1 flex items-center bg-[#090E18] border border-[#2C3B59] p-0.5 gap-0.5">
-            {allowedModes.map((mode) => {
-              const isActive = activeControlMode === mode;
-              const activeCls =
-                mode === 'erg'
-                  ? 'bg-[#00E5FF] text-[#0D1320] border-[#7DF9FF]'
-                  : mode === 'bot_erg'
-                    ? 'bg-emerald-400 text-[#0D1320] border-emerald-200'
-                    : 'bg-slate-200 text-[#0D1320] border-white';
-              return (
-                <button
-                  key={mode}
-                  type="button"
-                  data-testid={`training-mode-${mode.replace('_', '-')}`}
-                  aria-pressed={isActive}
-                  onClick={() => onSelectControlMode?.(mode)}
-                  className={`flex-1 px-1.5 py-0.5 border text-[10px] font-bold leading-none whitespace-nowrap cursor-pointer transition-colors ${
-                    isActive
-                      ? activeCls
-                      : 'bg-transparent border-transparent text-slate-300 hover:bg-[#1A2234] hover:text-white'
-                  }`}
-                >
-                  {CONTROL_MODE_LABELS[mode]}
-                </button>
-              );
-            })}
+        {isLockedRecon ? (
+          <div className="flex items-center justify-between gap-1.5" data-testid="recon-bot-erg-locked-badge">
+            <span className="flex-1 px-2 py-0.5 bg-emerald-400/20 border border-emerald-400 text-[10px] font-bold text-emerald-200 tracking-wide text-center">
+              BOT ERG LOCKED · AUTO TARGET
+            </span>
           </div>
-          <span
-            title="Press E to cycle Terrain / ERG / Bot ERG"
-            className="px-1 py-0.5 bg-[#141C2B] border border-[#2C3B59] text-[9px] font-bold text-slate-400 shrink-0 select-none"
-          >
-            E
-          </span>
-        </div>
+        ) : (
+          <div className="flex items-center gap-1" data-testid="training-mode-switcher">
+            <div className="flex-1 flex items-center bg-[#090E18] border border-[#2C3B59] p-0.5 gap-0.5">
+              {allowedModes.map((mode) => {
+                const isActive = activeControlMode === mode;
+                const activeCls =
+                  mode === 'erg'
+                    ? 'bg-[#00E5FF] text-[#0D1320] border-[#7DF9FF]'
+                    : mode === 'bot_erg'
+                      ? 'bg-emerald-400 text-[#0D1320] border-emerald-200'
+                      : 'bg-slate-200 text-[#0D1320] border-white';
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-testid={`training-mode-${mode.replace('_', '-')}`}
+                    aria-pressed={isActive}
+                    onClick={() => onSelectControlMode?.(mode)}
+                    className={`flex-1 px-1.5 py-0.5 border text-[10px] font-bold leading-none whitespace-nowrap cursor-pointer transition-colors ${
+                      isActive
+                        ? activeCls
+                        : 'bg-transparent border-transparent text-slate-300 hover:bg-[#1A2234] hover:text-white'
+                    }`}
+                  >
+                    {CONTROL_MODE_LABELS[mode]}
+                  </button>
+                );
+              })}
+            </div>
+            <span
+              title="Press E to cycle Terrain / ERG / Bot ERG"
+              className="px-1 py-0.5 bg-[#141C2B] border border-[#2C3B59] text-[9px] font-bold text-slate-400 shrink-0 select-none"
+            >
+              E
+            </span>
+          </div>
+        )}
 
         {/* Contextual ERG Controls (manual 150W ±5W when no active workout, or workout ±5% bias) */}
         {activeControlMode === 'erg' && (
@@ -348,7 +372,7 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
         )}
 
         {/* Contextual Bot ERG Controls (active target watts + ±5W adjustment + live pack status) */}
-        {activeControlMode === 'bot_erg' && (
+        {(activeControlMode === 'bot_erg' || isLockedRecon) && (
           <div className="space-y-1">
             <div
               data-testid="training-bot-erg-controls"
@@ -375,31 +399,40 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
                   className="text-emerald-200 whitespace-nowrap"
                 >
                   {botErgTargetWatts}W
-                  {isWorkoutActive && botErgWorkoutOffsetWatts !== 0 && (
+                  {isLockedRecon && reconStep && (
+                    <span className="text-[9px] text-emerald-300/90 ml-1">
+                      ({Math.round(reconStep.targetPctCp * 100)}% CP)
+                    </span>
+                  )}
+                  {!isLockedRecon && isWorkoutActive && botErgWorkoutOffsetWatts !== 0 && (
                     <span className="text-[9px] text-emerald-400 ml-0.5">
                       ({botErgWorkoutOffsetWatts > 0 ? '+' : ''}
                       {botErgWorkoutOffsetWatts})
                     </span>
                   )}
                 </span>
-                <button
-                  type="button"
-                  data-testid="bot-erg-watts-down"
-                  title="Decrease Bot ERG target by 5W ( , )"
-                  onClick={() => onAdjustBotErgTargetWatts?.(-BOT_ERG_TARGET_STEP_WATTS)}
-                  className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
-                >
-                  −{BOT_ERG_TARGET_STEP_WATTS}
-                </button>
-                <button
-                  type="button"
-                  data-testid="bot-erg-watts-up"
-                  title="Increase Bot ERG target by 5W ( . )"
-                  onClick={() => onAdjustBotErgTargetWatts?.(BOT_ERG_TARGET_STEP_WATTS)}
-                  className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
-                >
-                  +{BOT_ERG_TARGET_STEP_WATTS}
-                </button>
+                {!isLockedRecon && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="bot-erg-watts-down"
+                      title="Decrease Bot ERG target by 5W ( , )"
+                      onClick={() => onAdjustBotErgTargetWatts?.(-BOT_ERG_TARGET_STEP_WATTS)}
+                      className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
+                    >
+                      −{BOT_ERG_TARGET_STEP_WATTS}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="bot-erg-watts-up"
+                      title="Increase Bot ERG target by 5W ( . )"
+                      onClick={() => onAdjustBotErgTargetWatts?.(BOT_ERG_TARGET_STEP_WATTS)}
+                      className="px-1.5 py-0.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer whitespace-nowrap"
+                    >
+                      +{BOT_ERG_TARGET_STEP_WATTS}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
             {botErgSnapshot?.status === 'off_front_surge' && botErgSnapshot.cueText && (
@@ -413,6 +446,74 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
           </div>
         )}
       </div>
+
+      {/* Recon Sweet Spot Schedule + CdA Buff Strip */}
+      {isLockedRecon && reconStep && (
+        <div
+          data-testid="recon-sweet-spot-strip"
+          className="mb-1.5 px-1.5 py-1 bg-[#090E18]/90 border border-[#FFD700]/50 space-y-1 text-[10px] tabular-nums"
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <span
+              className={`font-bold tracking-wide truncate ${
+                reconStep.phaseId === 'sweet_spot'
+                  ? 'text-sky-300'
+                  : reconStep.phaseId === 'warmup_ramp'
+                    ? 'text-emerald-300'
+                    : 'text-[#FFD700]'
+              }`}
+            >
+              {reconStep.label}
+              {reconStep.cycleNumber > 0 ? ` #${reconStep.cycleNumber}` : ''}
+            </span>
+            <span className="text-white font-bold shrink-0">
+              {formatCountdown(reconStep.phaseRemainingSec)} left
+            </span>
+          </div>
+          <div className="w-full h-1 bg-[#1A2234] border border-[#2C3B59] overflow-hidden">
+            <div
+              className={`h-full transition-all duration-200 ${
+                reconStep.phaseId === 'sweet_spot'
+                  ? 'bg-sky-400'
+                  : reconStep.phaseId === 'warmup_ramp'
+                    ? 'bg-emerald-400'
+                    : 'bg-[#FFD700]'
+              }`}
+              style={{
+                width: `${Math.max(
+                  0,
+                  Math.min(100, (reconStep.phaseElapsedSec / Math.max(1, reconStep.phaseDurationSec)) * 100)
+                )}%`,
+              }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-1.5 text-[9px] text-slate-300">
+            <span>
+              Next: {reconStep.nextLabel} {Math.round(reconStep.nextPctCp * 100)}%
+            </span>
+            {reconBuffBanked ? (
+              <span
+                data-testid="recon-cda-banked-badge"
+                className="px-1 py-0.5 bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700] font-bold whitespace-nowrap"
+              >
+                CdA BANKED (−0.002 m²)
+              </span>
+            ) : (
+              <span className="text-slate-300 whitespace-nowrap">
+                CdA {formatCountdown(Math.max(0, reconBuffMinSec - snapshot.activeSeconds))}
+              </span>
+            )}
+          </div>
+          {!reconBuffBanked && (
+            <div className="w-full h-1 bg-[#1A2234] border border-[#2C3B59] overflow-hidden">
+              <div
+                className="h-full bg-[#FFD700]/80 transition-all duration-200"
+                style={{ width: `${Math.round(reconBuffProgress * 100)}%` }}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Structured Workout Timeline */}
       {hasWorkout && workout && workoutSample && (
@@ -505,7 +606,9 @@ export const CareerTrainingHud: React.FC<CareerTrainingHudProps> = ({
           data-testid="career-training-elapsed-clock"
           className="text-slate-200 font-bold tabular-nums"
         >
-          {formatElapsedClock(snapshot.activeSeconds)} / {formatElapsedClock(totalTargetSec)}
+          {isLockedRecon
+            ? `${formatElapsedClock(snapshot.activeSeconds)} · COURSE`
+            : `${formatElapsedClock(snapshot.activeSeconds)} / ${formatElapsedClock(totalTargetSec)}`}
         </span>
       </div>
 

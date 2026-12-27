@@ -313,6 +313,7 @@ export interface CareerSaveState {
   retired: boolean;
   updatedAt?: number;
   lastOffSeasonNews?: CareerOffSeasonNewsSummary | null;
+  customRiderProfileId?: string;
 }
 
 export interface CreateNewCareerInput {
@@ -328,6 +329,27 @@ export interface CreateNewCareerInput {
   startingTeam?: string;
   startYear?: number;
   skinTone?: string;
+  customRiderProfileId?: string;
+}
+
+export interface CustomRiderCareerSource {
+  id: string;
+  name: string;
+  nationality: string;
+  division: Division;
+  phenotype: ProRiderDefinition['phenotype'];
+  age: number;
+  skinTone?: string;
+  originTier: CareerOriginTier;
+  playerStats: RiderProgressionStats;
+}
+
+export interface CreateCareerFromCustomRiderInput {
+  slotId: string;
+  profile: CustomRiderCareerSource;
+  baseRoster: ProRiderDefinition[];
+  startingTeam?: string;
+  startYear?: number;
 }
 
 export interface ExistingProTeamStanding {
@@ -691,6 +713,9 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
 
   const sanitizedSlot = input.slotId.replace(/[^a-zA-Z0-9_-]/g, '_');
   const playerRiderId = `career-player-${sanitizedSlot}`;
+  const customRiderProfileId =
+    input.customRiderProfileId?.trim() ||
+    `custom-rider-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
   return {
     version: 1,
@@ -698,6 +723,7 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
     division: input.division,
     seasonYear,
     playerRiderId,
+    customRiderProfileId,
     playerName: input.playerName.trim() || 'Career Rider',
     nationality: input.nationality.toUpperCase().trim() || 'USA',
     phenotype: input.phenotype,
@@ -737,6 +763,148 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
     careerHistory: [],
     pendingContractOffers: null,
     hallOfFameEligible: originCfg.startingAge >= 33,
+    retired: false,
+    updatedAt: Date.now(),
+    lastOffSeasonNews: null,
+  };
+}
+
+/**
+ * Starts a fresh Career Mode save from a backed-up CustomRiderProfile.
+ * Preserves bio, appearance, permanent profile ID, stats, and upgrades while resetting
+ * team contract, XP bank, fatigue, schedule, jerseys, history, and world overlay.
+ */
+export function createCareerFromCustomRiderProfile(
+  input: CreateCareerFromCustomRiderInput
+): CareerSaveState {
+  const { profile, baseRoster } = input;
+  const division = profile.division;
+  const seasonYear = input.startYear ?? 2026;
+  const originCfg = getOriginConfig(profile.originTier, division);
+  const phenoProfile = resolvePhenotypeProfile(profile.phenotype, division);
+  const tierMap = classifyTeamTiers(baseRoster);
+
+  const roughRating = computeCareerRiderRating(profile.playerStats).rating;
+  const preferredTier: TeamTier =
+    roughRating >= 80 ? 1 : roughRating >= 73 ? 2 : originCfg.defaultTeamTier;
+
+  let currentTeam: string;
+  let teamInfo: TeamTierInfo;
+
+  if (input.startingTeam && tierMap[input.startingTeam]) {
+    currentTeam = input.startingTeam;
+    teamInfo = tierMap[input.startingTeam];
+  } else if (input.startingTeam) {
+    currentTeam = input.startingTeam;
+    teamInfo = {
+      tier: preferredTier,
+      avgRating: roughRating,
+      aeroBonus: TEAM_TIER_AERO_BONUS[preferredTier],
+    };
+  } else {
+    const picked = pickDefaultTeamForTier(tierMap, preferredTier);
+    currentTeam = picked.team;
+    teamInfo = picked.info;
+  }
+
+  const playerStats: RiderProgressionStats = {
+    division,
+    criticalPower: profile.playerStats.criticalPower,
+    wPrimeJoules: profile.playerStats.wPrimeJoules,
+    maxSprintPower: profile.playerStats.maxSprintPower,
+    weightKg: profile.playerStats.weightKg,
+    startingWeightKg: profile.playerStats.startingWeightKg,
+    heightCm: profile.playerStats.heightCm,
+    personalCda: profile.playerStats.personalCda,
+    teamAeroBonus: teamInfo.aeroBonus,
+  };
+
+  const derived = computeCareerRiderRating(playerStats);
+  const sanitizedSlot = input.slotId.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const playerRiderId = `career-player-${sanitizedSlot}`;
+  const tourDiv = toTourDivision(division);
+
+  // Compute Day-1 DS Trust from the imported rider's standing inside the newly chosen squad
+  const teamRiders = baseRoster
+    .filter((r) => r.team === currentTeam)
+    .map((r) => ({
+      id: r.id,
+      rating: calculateRiderRating(r, tourDiv).rating,
+      cp: r.criticalPower,
+    }));
+  const allMembers = [
+    ...teamRiders,
+    { id: playerRiderId, rating: derived.rating, cp: playerStats.criticalPower },
+  ].sort((a, b) => {
+    if (b.rating !== a.rating) return b.rating - a.rating;
+    if (b.cp !== a.cp) return b.cp - a.cp;
+    return a.id.localeCompare(b.id);
+  });
+  const rankIdx = allMembers.findIndex((m) => m.id === playerRiderId);
+  const teamRank = rankIdx >= 0 ? rankIdx + 1 : allMembers.length;
+  const leaderRating = allMembers[0]?.rating ?? derived.rating;
+  const runnerUpRating = allMembers[1]?.rating ?? leaderRating;
+  const startingDsTrust = Math.max(
+    originCfg.startingDsTrust,
+    computeStartingDsTrustFromRank(
+      teamRank,
+      allMembers.length,
+      derived.rating,
+      leaderRating,
+      runnerUpRating
+    )
+  );
+  const startingReputation = Math.max(
+    originCfg.startingReputation,
+    computeInitialReputationFromRating(derived.rating)
+  );
+
+  return {
+    version: 1,
+    slotId: input.slotId,
+    division,
+    seasonYear,
+    playerRiderId,
+    customRiderProfileId: profile.id,
+    playerName: profile.name.trim() || 'Career Rider',
+    nationality: profile.nationality.toUpperCase().trim() || 'USA',
+    phenotype: profile.phenotype,
+    age: profile.age,
+    skinTone: sanitizeCareerSkinTone(profile.skinTone) ?? RIDER_SKIN_TONE_PRESETS[2].hex,
+    careerOriginMode: 'custom',
+    originTier: profile.originTier,
+    currentTeam,
+    currentTeamTier: teamInfo.tier,
+    contractYearsRemaining: 1,
+    dsTrust: startingDsTrust,
+    reputation: startingReputation,
+    xpBank: 0,
+    specificXpPools: {
+      criticalPower: 0,
+      wPrimeJoules: 0,
+      maxSprintPower: 0,
+      personalCda: 0,
+      weightKg: 0,
+    },
+    trainingFocus: phenoProfile.defaultTrainingFocus,
+    playerStats,
+    playerFatigue: 0,
+    activeJerseys: [],
+    worldRosterOverlay: {
+      seasonYear,
+      deltas: seedUniformRosterAgesIfNeeded(
+        baseRoster,
+        seasonYear * 131 + (division === 'women' ? 7919 : 3571)
+      ),
+      regens: [],
+    },
+    activeSeasonState: null,
+    activeCareerMidRace: null,
+    activeCareerStageRace: null,
+    schedule: [],
+    careerHistory: [],
+    pendingContractOffers: null,
+    hallOfFameEligible: profile.age >= 33,
     retired: false,
     updatedAt: Date.now(),
     lastOffSeasonNews: null,

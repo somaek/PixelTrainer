@@ -93,6 +93,18 @@ import {
   normalizeCareerSaveState,
   type CareerSaveSlots,
 } from '../career/careerStorage.ts';
+import {
+  CUSTOM_RIDER_VAULT_STORAGE_KEY,
+  CUSTOM_RIDER_VAULT_TOMBSTONES_STORAGE_KEY,
+  isValidCustomRiderProfile,
+  loadCustomRiderProfiles,
+  loadDeletedCustomRiderIds,
+  mergeCustomRiderProfilesAndTombstones,
+  normalizeCustomRiderProfile,
+  saveCustomRiderProfiles,
+  saveDeletedCustomRiderIds,
+  type CustomRiderProfile,
+} from '../career/customRiderVault.ts';
 
 export const SCOPES = ['https://www.googleapis.com/auth/drive.appdata'];
 
@@ -134,6 +146,8 @@ export interface CloudSaveBundle {
   stageRaceSlots?: StageRaceSaveSlots;
   seasonSlots?: SeasonSaveSlots;
   careerSlots?: CareerSaveSlots;
+  customRiderProfiles?: CustomRiderProfile[];
+  deletedCustomRiderProfileIds?: Record<string, number>;
   savedSingleRides: SavedSingleRideData[];
   trainerRaceHistory: TrainerRaceRecord[];
   customRoutes: CourseRoute[];
@@ -149,6 +163,7 @@ export interface CloudSaveSummary {
   activeStageRacesCount: number;
   activeSeasonsCount?: number;
   activeCareersCount?: number;
+  customRiderProfilesCount?: number;
   savedSingleRidesCount: number;
   raceHistoryCount: number;
   customRoutesCount: number;
@@ -320,6 +335,42 @@ export function extractCareerSlotsFromBundle(
   return result;
 }
 
+export function extractCustomRiderProfilesFromBundle(
+  bundle: Pick<CloudSaveBundle, 'customRiderProfiles'> | null | undefined
+): CustomRiderProfile[] {
+  if (!bundle || !Array.isArray(bundle.customRiderProfiles)) return [];
+  const byId = new Map<string, CustomRiderProfile>();
+  for (const item of bundle.customRiderProfiles) {
+    if (!isValidCustomRiderProfile(item)) continue;
+    const normalized = normalizeCustomRiderProfile(item);
+    const prev = byId.get(normalized.id);
+    if (!prev || normalized.updatedAt > prev.updatedAt) {
+      byId.set(normalized.id, normalized);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export function extractDeletedCustomRiderIdsFromBundle(
+  bundle: Pick<CloudSaveBundle, 'deletedCustomRiderProfileIds'> | null | undefined
+): Record<string, number> {
+  if (
+    !bundle ||
+    !bundle.deletedCustomRiderProfileIds ||
+    typeof bundle.deletedCustomRiderProfileIds !== 'object' ||
+    Array.isArray(bundle.deletedCustomRiderProfileIds)
+  ) {
+    return {};
+  }
+  const result: Record<string, number> = {};
+  for (const [id, ts] of Object.entries(bundle.deletedCustomRiderProfileIds)) {
+    if (id.trim().length > 0 && typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+      result[id] = ts;
+    }
+  }
+  return result;
+}
+
 /**
  * Computes a deterministic fingerprint hash of the meaningful save content
  * (ignoring outer envelope timestamps) so we can reliably detect whether
@@ -332,6 +383,10 @@ export function computeCloudBundleRevisionHash(
   const seasonSlots = extractSeasonSlotsFromBundle(bundle);
   const careerSlots = extractCareerSlotsFromBundle(bundle);
   const hasAnyCareer = careerSlots.some((c) => c !== null);
+  const customRiderProfiles = extractCustomRiderProfilesFromBundle(bundle);
+  const deletedCustomRiderIds = extractDeletedCustomRiderIdsFromBundle(bundle);
+  const hasCustomRiderData =
+    customRiderProfiles.length > 0 || Object.keys(deletedCustomRiderIds).length > 0;
   const hashPayload: Record<string, unknown> = {
     stageRaceSlots: slots.map((slot) =>
       slot
@@ -419,6 +474,26 @@ export function computeCloudBundleRevisionHash(
         : null
     );
   }
+  if (hasCustomRiderData) {
+    hashPayload.customRiderProfiles = customRiderProfiles.map((p) => ({
+      id: p.id,
+      name: p.name,
+      div: p.division,
+      age: p.age,
+      cp: p.playerStats.criticalPower,
+      wp: p.playerStats.wPrimeJoules,
+      spr: p.playerStats.maxSprintPower,
+      wt: p.playerStats.weightKg,
+      cda: p.playerStats.personalCda,
+      updatedAt: p.updatedAt,
+    }));
+    const deletedEntries = Object.entries(deletedCustomRiderIds).sort(([a], [b]) =>
+      a.localeCompare(b)
+    );
+    if (deletedEntries.length > 0) {
+      hashPayload.deletedCustomRiderProfileIds = deletedEntries;
+    }
+  }
   const canonical = JSON.stringify(hashPayload);
 
   // FNV-1a 32-bit hash formatted as hex
@@ -456,6 +531,8 @@ export function summarizeCloudSaveBundle(
   const activeSeasonsCount = countActiveSeasonSlots(seasonSlots);
   const careerSlots = extractCareerSlotsFromBundle(bundle);
   const activeCareersCount = countActiveCareerSlots(careerSlots);
+  const customRiderProfiles = extractCustomRiderProfilesFromBundle(bundle);
+  const customRiderProfilesCount = customRiderProfiles.length;
 
   const savedSingleRidesCount = Array.isArray(bundle.savedSingleRides)
     ? bundle.savedSingleRides.length
@@ -487,6 +564,7 @@ export function summarizeCloudSaveBundle(
     activeStageRacesCount === 0 &&
     activeSeasonsCount === 0 &&
     activeCareersCount === 0 &&
+    customRiderProfilesCount === 0 &&
     savedSingleRidesCount === 0 &&
     raceHistoryCount === 0 &&
     customRoutesCount === 0 &&
@@ -501,6 +579,7 @@ export function summarizeCloudSaveBundle(
     activeStageRacesCount,
     activeSeasonsCount,
     activeCareersCount,
+    customRiderProfilesCount,
     savedSingleRidesCount,
     raceHistoryCount,
     customRoutesCount,
@@ -644,6 +723,15 @@ export function collectLocalCloudSaveBundle(
     if (t.updatedAt) timestamps.push(t.updatedAt);
   }
 
+  const customRiderProfiles = loadCustomRiderProfiles(storage);
+  const deletedCustomRiderProfileIds = loadDeletedCustomRiderIds(storage);
+  for (const p of customRiderProfiles) {
+    if (p.updatedAt) timestamps.push(p.updatedAt);
+  }
+  for (const ts of Object.values(deletedCustomRiderProfileIds)) {
+    if (ts) timestamps.push(ts);
+  }
+
   const latestTimestamp =
     timestamps.length > 0 ? Math.max(...timestamps) : Date.now();
 
@@ -657,6 +745,10 @@ export function collectLocalCloudSaveBundle(
     stageRaceSlots,
     seasonSlots,
     careerSlots,
+    customRiderProfiles,
+    ...(Object.keys(deletedCustomRiderProfileIds).length > 0
+      ? { deletedCustomRiderProfileIds }
+      : {}),
     savedSingleRides,
     trainerRaceHistory,
     customRoutes,
@@ -706,6 +798,22 @@ export function applyCloudSaveBundleToLocalStorage(
       storage.setItem(CAREER_SLOTS_STORAGE_KEY, JSON.stringify(careersToApply));
     } else if (!storage.getItem(CAREER_SLOTS_STORAGE_KEY)) {
       storage.setItem(CAREER_SLOTS_STORAGE_KEY, JSON.stringify(careersToApply));
+    }
+  } catch {}
+
+  // 1d. Standalone Custom Rider Vault (backward-compatible with legacy bundles)
+  try {
+    if (bundle.customRiderProfiles !== undefined) {
+      const profilesToApply = extractCustomRiderProfilesFromBundle(bundle);
+      saveCustomRiderProfiles(profilesToApply, storage);
+    } else if (!storage.getItem(CUSTOM_RIDER_VAULT_STORAGE_KEY)) {
+      saveCustomRiderProfiles([], storage);
+    }
+    if (bundle.deletedCustomRiderProfileIds !== undefined) {
+      const deletedToApply = extractDeletedCustomRiderIdsFromBundle(bundle);
+      saveDeletedCustomRiderIds(deletedToApply, storage);
+    } else if (!storage.getItem(CUSTOM_RIDER_VAULT_TOMBSTONES_STORAGE_KEY)) {
+      saveDeletedCustomRiderIds({}, storage);
     }
   } catch {}
 
@@ -1003,6 +1111,14 @@ export function mergeCloudSaveBundles(
     }
   }
 
+  // 9. Standalone Custom Rider Vault (conflict-safe per-ID merge with deletion tombstones)
+  const mergedCustomRiders = mergeCustomRiderProfilesAndTombstones(
+    extractCustomRiderProfilesFromBundle(local),
+    extractCustomRiderProfilesFromBundle(remote),
+    extractDeletedCustomRiderIdsFromBundle(local),
+    extractDeletedCustomRiderIdsFromBundle(remote)
+  );
+
   const now = Date.now();
   const baseMerged: Omit<
     CloudSaveBundle,
@@ -1014,6 +1130,10 @@ export function mergeCloudSaveBundles(
     stageRaceSlots: mergedStageRaceSlots,
     seasonSlots: mergedSeasonSlots,
     careerSlots: mergedCareerSlots,
+    customRiderProfiles: mergedCustomRiders.profiles,
+    ...(Object.keys(mergedCustomRiders.deletedIds).length > 0
+      ? { deletedCustomRiderProfileIds: mergedCustomRiders.deletedIds }
+      : {}),
     savedSingleRides: mergedSingleRides,
     trainerRaceHistory: mergedHistory,
     customRoutes: mergedRoutes,

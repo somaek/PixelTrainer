@@ -13,6 +13,10 @@ import {
 import { sanitizeDsExecutionTrackerState } from './dsExecutionGrader.ts';
 import { appHeavyStorage, type StorageLike } from '../game/appStorage.ts';
 import { resolveUciRaceCategory } from '../game/uciCategories.ts';
+import {
+  resolveCustomRiderProfileId,
+  upsertCustomRiderProfileFromCareer,
+} from './customRiderVault.ts';
 
 export const CAREER_SLOT_COUNT = 3;
 export const CAREER_SLOTS_STORAGE_KEY = 'velopixel_career_slots_v1';
@@ -176,12 +180,19 @@ export function saveCareerSlot(
             ? (existingIdx as CareerSlotIndex)
             : resolveCareerSlotIndex(slotIdOrIndex);
         })();
+  const isCustom = state.careerOriginMode !== 'existing-pro';
   const stamped: CareerSaveState = {
     ...state,
+    ...(isCustom
+      ? { customRiderProfileId: resolveCustomRiderProfileId(state) }
+      : {}),
     updatedAt: Date.now(),
   };
   slots[idx] = stamped;
   saveCareerSlots(slots, storageArg);
+  if (isCustom) {
+    upsertCustomRiderProfileFromCareer(stamped, storageArg);
+  }
   return slots;
 }
 
