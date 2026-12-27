@@ -7901,6 +7901,8 @@ export default function App() {
         case 'career-training': {
           const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
           if (stale) return;
+          activeTourSaveRef.current = null;
+          setActiveTourSave(null);
 
           initializeLiveTrainingSession({
             standalone: false,
@@ -15763,6 +15765,14 @@ export default function App() {
           onSaveAndExitRide={
             !activeTourSave && !isGroupRideRider(playerState)
               ? handleSaveAndExitSingleRide
+              : undefined
+          }
+          onExitCareerTraining={
+            activeCareerSessionRef.current?.kind === 'training'
+              ? () => {
+                  resetCooldownSession();
+                  handleExitCareerTrainingWithoutSaving();
+                }
               : undefined
           }
           fitSummary={fitSummary}

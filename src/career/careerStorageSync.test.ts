@@ -592,4 +592,151 @@ test('legacy Career saves without uciCategory, blockIndex, or parallelEvents hyd
   assert.equal(extracted[0]?.schedule[1].uciCategory, 'proseries');
 });
 
+test('Training reward updates preserve saved mid-race snapshot verbatim and legacy saves stay compatible', () => {
+  const storage = createMemoryStorage();
+  const career = createNewCareer({
+    slotId: 'career-slot-0',
+    division: 'men',
+    playerName: 'Sam Trainee',
+    nationality: 'USA',
+    phenotype: 'All-Rounder',
+    originTier: 'continental_neopro',
+    heightCm: 180,
+    weightKg: 70,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+
+  const cal = buildDefaultSeasonCalendar('mens');
+  const classicEvent = cal.find((e) => e.route) ?? cal[0];
+  const route = classicEvent.route!;
+  const riders = createPeloton(PRO_ROSTER[0].id, 'mens');
+  const player = riders.find((r) => r.isPlayer) ?? riders[0];
+  const frozenLockedRoster = buildLockedRosterFromRiders(riders);
+  const raceSnapshot: SavedSingleRideData = {
+    version: 1,
+    id: 'career-mid-0-test',
+    kind: 'single-race',
+    division: 'mens',
+    makeup: 'team',
+    difficulty: 'normal',
+    playerRiderId: player.id,
+    playerName: player.name,
+    teamName: player.team,
+    route,
+    lockedRoster: frozenLockedRoster,
+    snapshot: buildMidStageSnapshot({
+      stageNumber: 1,
+      elapsedSeconds: 180,
+      winnerFinishTime: null,
+      lastKomAnnounced: false,
+      lastFinishAnnounced: false,
+      allFinishedAnnounced: false,
+      activeSectorId: route.sectors[0]?.id ?? 's1',
+      tacticalStatusText: '',
+      final600Slowed: false,
+      feedStationsMeters: [],
+      announcedFeedStations: new Set<number>(),
+      playerTeamOrder: 'sit-in',
+      finishers: [],
+      bannerCrossings: [],
+      commentary: [],
+      riders,
+      yellCooldownSec: 0,
+      usedTrainerInStage: false,
+    }),
+    updatedAt: 1000,
+  };
+
+  const targetEvent = {
+    eventId: 'season-0',
+    eventName: classicEvent.title ?? 'Test Classic',
+    kind: 'season' as const,
+    tier: 2 as const,
+    stageCount: 1,
+    mandatoryByDs: true,
+    nominated: true,
+    inviteEligible: true,
+    playerDecision: 'enter' as const,
+    status: 'upcoming' as const,
+    assignedRole: 'domestique' as const,
+    trainingSessionsUsedInBlock: 0,
+    reconBuffActive: false,
+  };
+  const savedMidRace: CareerActiveMidRaceState = {
+    eventId: targetEvent.eventId,
+    eventName: targetEvent.eventName,
+    assignedRole: targetEvent.assignedRole,
+    reconBuffActive: false,
+    competitionMultiplier: 1,
+    preRaceRatingRank: 4,
+    fieldSize: 8,
+    expectedRank: 4,
+    savedAt: 1000,
+    raceSnapshot,
+    dsTrackerState: createDsExecutionTracker({
+      role: targetEvent.assignedRole,
+      stageJob: 'protect-leader',
+      referenceCpWatts: 360,
+      referenceMaxSprintWatts: 1100,
+    }),
+  };
+
+  const withSavedRace: CareerSaveState = {
+    ...career,
+    xpBank: 100,
+    dsTrust: 50,
+    playerFatigue: 22,
+    schedule: [targetEvent],
+    activeCareerMidRace: savedMidRace,
+  };
+  saveCareerSlot(0, withSavedRace, storage);
+
+  // Simulate training completion payout spreading current Career state (exact App.tsx pattern)
+  const loadedBeforeTraining = loadCareerSlots(storage)[0]!;
+  const afterTraining: CareerSaveState = {
+    ...loadedBeforeTraining,
+    xpBank: loadedBeforeTraining.xpBank + 85,
+    dsTrust: loadedBeforeTraining.dsTrust + 5,
+    playerFatigue: loadedBeforeTraining.playerFatigue - 4,
+    schedule: loadedBeforeTraining.schedule.map((s) =>
+      s.eventId === targetEvent.eventId
+        ? {
+            ...s,
+            trainingSessionsUsedInBlock: s.trainingSessionsUsedInBlock + 1,
+            reconBuffActive: true,
+          }
+        : s
+    ),
+    updatedAt: 2000,
+  };
+  saveCareerSlot(0, afterTraining, storage);
+
+  const reloaded = loadCareerSlots(storage)[0]!;
+  assert.equal(reloaded.xpBank, 185);
+  assert.equal(reloaded.dsTrust, 55);
+  assert.equal(reloaded.playerFatigue, 18);
+  assert.equal(reloaded.schedule[0].trainingSessionsUsedInBlock, 1);
+  assert.equal(reloaded.schedule[0].reconBuffActive, true);
+  // Saved mid-race snapshot stays frozen and intact
+  assert.ok(reloaded.activeCareerMidRace);
+  assert.equal(reloaded.activeCareerMidRace!.eventId, targetEvent.eventId);
+  assert.equal(reloaded.activeCareerMidRace!.reconBuffActive, false);
+  assert.deepEqual(
+    reloaded.activeCareerMidRace!.raceSnapshot.lockedRoster,
+    JSON.parse(JSON.stringify(frozenLockedRoster))
+  );
+  assert.equal(reloaded.activeCareerMidRace!.raceSnapshot.snapshot.elapsedSeconds, 180);
+
+  // Legacy save missing activeCareerMidRace/activeCareerStageRace keys loads cleanly as null
+  const legacyRaw = { ...career } as Partial<CareerSaveState>;
+  delete legacyRaw.activeCareerMidRace;
+  delete legacyRaw.activeCareerStageRace;
+  storage.setItem(CAREER_SLOTS_STORAGE_KEY, JSON.stringify([legacyRaw, null, null]));
+  const legacyReloaded = loadCareerSlots(storage)[0]!;
+  assert.equal(legacyReloaded.activeCareerMidRace, null);
+  assert.equal(legacyReloaded.activeCareerStageRace, null);
+});
+
+
 

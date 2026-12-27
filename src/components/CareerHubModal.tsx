@@ -1678,10 +1678,15 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
           {activeTab === 'training' && (
             <div className="space-y-4">
               {hasInProgressLock && !career.retired && (
-                <div className="px-3 py-2 bg-[#1A2234] border border-amber-400/70 text-amber-200 text-xs font-bold">
+                <div
+                  data-testid="career-training-saved-race-notice"
+                  className="px-3 py-2 bg-[#1A2234] border border-amber-400/70 text-amber-200 text-xs font-bold"
+                >
                   {activeMidRace
-                    ? `Resume or discard your saved ${activeMidRace.eventName} race (${midRaceRemainingKm} km left) before launching a training ride.`
-                    : 'Complete or abandon your active stage race above before launching a training ride.'}
+                    ? `Saved ${activeMidRace.eventName} (${midRaceRemainingKm} km left) is paused and frozen — all training rides stay unlocked (training rides cannot be saved mid-ride; XP, Trust & fatigue apply immediately).`
+                    : isTourMidStage
+                      ? `Active stage race (${activeTour!.eventName} · Stage ${tourCurrentStageIdx + 1}, ${tourMidStageRemainingKm} km left) is paused and frozen — all training rides stay unlocked (training rides cannot be saved mid-ride; XP, Trust & fatigue apply immediately).`
+                      : `Active stage race (${activeTour!.eventName}) is paused between stages — all training rides stay unlocked (training rides cannot be saved mid-ride; XP, Trust & fatigue apply immediately).`}
                 </div>
               )}
 
@@ -1795,7 +1800,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                               <button
                                 type="button"
                                 data-testid="career-z2-change-course-btn"
-                                disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
+                                disabled={!nextUpcomingEvent || career.retired}
                                 onClick={() => {
                                   soundManager.playClick();
                                   if (nextUpcomingEvent) {
@@ -1835,7 +1840,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       </div>
                       <button
                         type="button"
-                        disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
+                        disabled={!nextUpcomingEvent || career.retired}
                         onClick={() => {
                           soundManager.playClick();
                           onLaunchCareerTraining({
@@ -1867,7 +1872,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
+                    disabled={!nextUpcomingEvent || career.retired}
                     onClick={() => {
                       soundManager.playClick();
                       onLaunchCareerTraining({
@@ -1918,7 +1923,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
+                    disabled={!nextUpcomingEvent || career.retired}
                     onClick={() => {
                       soundManager.playClick();
                       onLaunchCareerTraining({
@@ -1947,7 +1952,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   </div>
                   <button
                     type="button"
-                    disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
+                    disabled={!nextUpcomingEvent || career.retired}
                     onClick={() => {
                       soundManager.playClick();
                       const cal = nextUpcomingEvent ? findMatchingSeasonEvent(nextUpcomingEvent) : undefined;
@@ -1980,7 +1985,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                     : undefined
                 }
                 squadLeaderName={squadLeaderName}
-                disabled={!nextUpcomingEvent || career.retired || hasInProgressLock}
+                disabled={!nextUpcomingEvent || career.retired}
                 onLaunchStructuredWorkout={({ workout, rideAsRecon, rodeWithTeamLeader }) => {
                   const cal =
                     rideAsRecon && nextUpcomingEvent

@@ -71,6 +71,7 @@ interface PauseModalProps {
   onToggleMute?: () => void;
   onSaveAndExitTour?: () => void;
   onSaveAndExitRide?: () => void;
+  onExitCareerTraining?: () => void;
   fitSummary?: FitSummaryStats;
   onDownloadFit?: () => string | null;
   intervalsStatus?: IntervalsStatus;
@@ -130,6 +131,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   onToggleMute,
   onSaveAndExitTour,
   onSaveAndExitRide,
+  onExitCareerTraining,
   fitSummary,
   onDownloadFit,
   intervalsStatus,
@@ -660,7 +662,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
                 </span>
               </div>
             )}
-            {isStageRace && onSaveAndExitTour && (
+            {isStageRace && !isGroupRide && onSaveAndExitTour && (
               <button
                 type="button"
                 data-testid="pause-save-exit-tour-btn"
@@ -682,6 +684,24 @@ export const PauseModal: React.FC<PauseModalProps> = ({
               >
                 💾 SAVE &amp; EXIT RACE
               </button>
+            )}
+            {isGroupRide && onExitCareerTraining && (
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  data-testid="pause-exit-career-training-btn"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onExitCareerTraining();
+                  }}
+                  className="pixel-btn w-full bg-amber-500 hover:bg-amber-400 text-[#121824] py-2 font-bold cursor-pointer"
+                >
+                  ← CAREER HUB (NO SAVE)
+                </button>
+                <p className="text-[10px] font-mono text-slate-400 text-center">
+                  Training rides are not saved mid-ride. Any saved race stays intact.
+                </p>
+              </div>
             )}
             <div className="grid grid-cols-2 gap-2">
               <button
