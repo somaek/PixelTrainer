@@ -216,3 +216,76 @@ test('non-nationals solo club squad uses generic solo note without mentioning na
   assert.equal(plan.isSoloEntry, true);
   assert.doesNotMatch(plan.ordersNote, /national title/i);
 });
+
+test('domestique release label does not duplicate km to go and exposes expectedRank/fieldSize', () => {
+  const plan = buildCareerDsRacePlan({
+    route: makeRoute({ id: 'flat-dup', name: 'Flat Stage', totalDistanceKm: 43.8, totalAscentMeters: 180 }),
+    eventKind: 'season',
+    isStageRace: true,
+    stageNumber: 1,
+    totalStages: 5,
+    playerId: 'player-1',
+    playerRole: 'domestique',
+    playerJob: 'lead-out',
+    squad: [
+      { id: 'leader-1', name: 'Dylan Groenewegen', teamRole: 'leader', teamTarget: 'sprint', job: 'win-stage' },
+      { id: 'player-1', name: 'Rowdy Yates', teamRole: 'domestique', job: 'lead-out' },
+    ],
+    domestiqueReleasePlan: {
+      releaseDistanceKm: 41.8,
+      distanceRemainingAtReleaseKm: 2.0,
+      landmarkLabel: '2.0 km to go (Lead-Out)',
+      shortLabel: '2.0 km',
+      reasonText: 'Deliver the sprinter into the final 2 km.',
+      isMountainTrainEligible: false,
+      leaderWkgRatio: null,
+      fieldMetricPercentile: 0.9,
+      metricKind: 'sprint',
+    },
+    expectedRank: 50,
+    fieldSize: 72,
+  });
+  assert.equal(plan.releaseCheckpointSummary, '2.0 km to go (Lead-Out)');
+  assert.equal(plan.expectedRank, 50);
+  assert.equal(plan.fieldSize, 72);
+  assert.doesNotMatch(plan.paragraph, /\(2\.0 km to go\)/);
+});
+
+test('leader briefing preserves compound surnames and names leaderGoalRiderName accurately', () => {
+  const plan = buildCareerDsRacePlan({
+    route: makeRoute({
+      id: 'lombardia-test',
+      name: 'Lombardia 2',
+      totalDistanceKm: 64.6,
+      totalAscentMeters: 874,
+      sectors: [
+        { id: 'c1', name: 'Final Climb', description: 'Climb', startKm: 60.6, endKm: 64.6, avgGradient: 0.051, maxGradient: 0.08, roadType: 'tarmac', category: 'cat3' },
+      ],
+    }),
+    eventKind: 'season',
+    isStageRace: false,
+    playerId: 'pro-arnaud-de-lie',
+    playerRole: 'leader',
+    playerJob: 'win-stage',
+    squad: [
+      { id: 'pro-arnaud-de-lie', name: 'Arnaud De Lie', teamRole: 'leader', teamTarget: 'gc', job: 'win-stage' },
+      { id: 'pro-lennert-van-eetvelt', name: 'Lennert Van Eetvelt', teamRole: 'secondary-leader', teamTarget: 'gc', job: 'win-stage' },
+    ],
+    leaderGoal: {
+      targetRank: 10,
+      leaderMetricRank: 8,
+      fieldSize: 72,
+      metricKind: 'compound',
+      metricLabel: 'Compound Score',
+      rationaleLabel: 'Top 10 (#8 in Compound Score)',
+      archetype: 'punchy-classic',
+    },
+    leaderGoalRiderName: 'Arnaud De Lie',
+    expectedRank: 12,
+    fieldSize: 72,
+  });
+  assert.equal(plan.leaderGoalSummary, 'De Lie: Top 10 (#8 in Compound Score)');
+  assert.match(plan.paragraph, /Co-leader Van Eetvelt/);
+  assert.match(plan.paragraph, /target for De Lie: Top 10 \(#8 in Compound Score\)/);
+});
+

@@ -691,13 +691,13 @@ export interface ProtectedLeaderWheelGlueResult {
   targetPower: number;
   posture: AeroPosture;
   wheelGapM: number;
+  isPiloted?: boolean;
 }
 
 /**
  * Computes longitudinal wheel-glue catch-up power when an AI team leader is riding
  * behind their protecting domestique (human Career/Team domestique or AI protector)
- * so the leader fights to stay glued on the domestique's wheel during move-up surges
- * and lane shifts instead of drifting off the back.
+ * or actively locked onto a human domestique via `[5] Pilot`.
  */
 export function computeProtectedLeaderWheelGlueDecision(
   rider: RiderState,
@@ -715,6 +715,85 @@ export function computeProtectedLeaderWheelGlueDecision(
   }
 
   const glueCfg = PELOTON_POSITIONING_CONFIG.protectedLeaderGlue;
+  const pilotCfg = PELOTON_POSITIONING_CONFIG.domestiquePilot;
+
+  // Priority 0: Explicit [5] Pilot Lock behind human domestique
+  if (rider.pilotedByRiderId) {
+    let pilot: RiderState | null = null;
+    for (let i = 0; i < allRiders.length; i++) {
+      const m = allRiders[i];
+      if (m.id === rider.pilotedByRiderId) {
+        const dAhead = m.distance - rider.distance;
+        if (
+          m.team === rider.team &&
+          !m.hasFinished &&
+          !m.isBonked &&
+          dAhead >= -0.5 &&
+          dAhead <= pilotCfg.releaseMaxLongM + 0.5
+        ) {
+          pilot = m;
+        }
+        break;
+      }
+    }
+
+    if (pilot) {
+      const centerGapM = pilot.distance - rider.distance;
+      const wheelGapM = Math.max(0, centerGapM - BIKE_LENGTH);
+      const pilotSpeed = Math.max(0, pilot.speed || 0);
+      const riderSpeed = Math.max(0, rider.speed || 0);
+      const catchupBoostMps =
+        centerGapM < BIKE_LENGTH + 0.08
+          ? -Math.min(0.45, Math.max(0, (BIKE_LENGTH + 0.08 - centerGapM) * 0.6))
+          : Math.max(
+              0,
+              Math.min(
+                pilotCfg.aiCatchupMaxBoostMps,
+                Math.max(0, wheelGapM - pilotCfg.aiCatchupMinWheelGapM) * pilotCfg.aiCatchupGapGain
+              )
+            );
+      const targetSpeedMps = Math.max(1.4, pilotSpeed + catchupBoostMps);
+      const totalMassKg = Math.max(45, (rider.weightKg || 70) + (rider.bikeWeightKg || 7.2));
+      const reqWatts = calculateRequiredPowerForSpeed({
+        currentSpeedMps: Math.max(1.4, riderSpeed),
+        targetSpeedMps,
+        totalMassKg,
+        gradient: rider.currentGradient ?? 0,
+        cdaBase: rider.cdaBase,
+        draftReduction: rider.draftBenefit,
+        posture: 'drops',
+        crr: rider.currentCrr,
+        accelTimeConstantSec: 0.75,
+      });
+
+      const wPrimeRatio = rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 0.5;
+      const glycogenLow =
+        typeof rider.glycogenPercent === 'number' &&
+        Number.isFinite(rider.glycogenPercent) &&
+        rider.glycogenPercent <= pilotCfg.bonkSafeGlycogenFloorPct;
+      const maxCpMult =
+        glycogenLow || wPrimeRatio < pilotCfg.bonkSafeWPrimeFloor
+          ? 0.96
+          : wPrimeRatio < 0.15
+          ? pilotCfg.aiCatchupMaxCpRatioLow
+          : wPrimeRatio < 0.35
+          ? pilotCfg.aiCatchupMaxCpRatioMid
+          : pilotCfg.aiCatchupMaxCpRatioHealthy;
+      const maxAllowedWatts = Math.min(
+        rider.maxSprintPower || rider.criticalPower * 2.5,
+        Math.round(rider.criticalPower * maxCpMult)
+      );
+      const targetPower = Math.max(0, Math.min(maxAllowedWatts, Math.round(reqWatts)));
+      return {
+        protectorId: pilot.id,
+        targetPower,
+        posture: targetPower > rider.criticalPower * 1.05 ? 'drops' : 'hoods',
+        wheelGapM,
+        isPiloted: true,
+      };
+    }
+  }
+
   const desiredProtectJob =
     rider.teamRole === 'leader'
       ? 'protect-leader'
@@ -824,6 +903,7 @@ export function computeProtectedLeaderWheelGlueDecision(
     targetPower,
     posture: targetPower > rider.criticalPower * 1.05 ? 'drops' : 'hoods',
     wheelGapM,
+    isPiloted: false,
   };
 }
 
@@ -3604,13 +3684,15 @@ function evaluateBaseAiRiderDecision(
       (rider.isPullOrderRecovering || wPrimeRatio < 0.35)
   );
 
-  if (isPostDisbandLowWRecovery) {
+  const isPilotedLeader = Boolean(rider.pilotedByRiderId && !rider.isBonked);
+  if (isPostDisbandLowWRecovery && !isPilotedLeader) {
     decision.role = 'draft';
     const evalDraft = calculateTacticalWattage(rider, 'draft', allRiders, groups);
     decision.targetPower = evalDraft.calculatedWatts;
     decision.posture = 'hoods';
   } else if (
     isRecoveringTransition ||
+    isPilotedLeader ||
     (isActiveTeamOrderedDom && !rider.isPullOrderRecovering) ||
     isActiveTrainRider ||
     useDeepBreakawayThresholds ||
@@ -3647,11 +3729,12 @@ function evaluateBaseAiRiderDecision(
   );
   const isDesperate = isInsideFinal1500m || isLateSoloFinishPush || isSacrificialFullGasPuller;
   const isCommittedAfterDecision = Boolean(rider.playerOrderedBreakaway && !rider.isBonked);
-  const bonkAvoidThreshold =
-    useDeepBreakawayThresholds ||
-    isCommittedAfterDecision ||
-    (isPelotonChaseTractor && decision.role === 'pull') ||
-    (isDesignatedCoalitionChaseDom && decision.role === 'pull')
+  const bonkAvoidThreshold = isPilotedLeader
+    ? PELOTON_POSITIONING_CONFIG.domestiquePilot.bonkSafeWPrimeFloor
+    : useDeepBreakawayThresholds ||
+      isCommittedAfterDecision ||
+      (isPelotonChaseTractor && decision.role === 'pull') ||
+      (isDesignatedCoalitionChaseDom && decision.role === 'pull')
       ? 0.10
       : 0.18;
 
@@ -7299,6 +7382,21 @@ function computeAiDecision(
   }
 
   const myGroupIdx = myGroupIdxGlobal;
+
+  // Explicit Domestique [5] Pilot Lock: Leader stays glued to the piloting human domestique's wheel
+  // and matches their surges deep into W' (respecting bonk limits) instead of drifting into passive cruising.
+  if (rider.pilotedByRiderId && !rider.isBonked) {
+    const pilotGlue = computeProtectedLeaderWheelGlueDecision(rider, allRiders);
+    if (pilotGlue && pilotGlue.isPiloted) {
+      rider.followTargetId = pilotGlue.protectorId;
+      rider.isMovingUp = false;
+      return {
+        targetPower: pilotGlue.targetPower,
+        posture: pilotGlue.posture,
+        role: 'draft',
+      };
+    }
+  }
 
   // Player explicit Breakaway Cooperation Choice ('pull' vs 'sit-in') in AI Auto Mode (2-6 rider groups):
   if (

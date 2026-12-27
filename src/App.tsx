@@ -579,6 +579,13 @@ import {
   stepAutonomousDomestiqueDsOrder,
 } from './game/domestiqueOrders.ts';
 import {
+  DomestiquePilotRuntimeState,
+  buildDomestiquePilotHudStatus,
+  createInitialDomestiquePilotState,
+  toggleDomestiquePilot,
+  updateDomestiquePilotState,
+} from './game/domestiquePilot.ts';
+import {
   MANUAL_WATTS_KEYBOARD_NUDGE,
   PLAYER_MOVING_UP_CP_RATIO,
   SimPowerControlMode,
@@ -1161,6 +1168,9 @@ export default function App() {
   );
   const autonomousDsStateRef = useRef<AutonomousDsControllerState>(
     createInitialAutonomousDsState('sit-in')
+  );
+  const domestiquePilotStateRef = useRef<DomestiquePilotRuntimeState>(
+    createInitialDomestiquePilotState()
   );
   const [groupRidePullDurationSec, setGroupRidePullDurationSec] = useState<number>(
     GROUP_RIDE_PULL_DURATION_SEC
@@ -3166,6 +3176,7 @@ export default function App() {
         hasExplicitPlayerTeamOrderRef.current = false;
         resetTeamTacticsContextState(teamTacticsContextRef.current);
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
+        domestiquePilotStateRef.current = createInitialDomestiquePilotState();
       } else if (makeup === 'world-championships') {
         const clampedWorldSize = clampWorldChampionshipsPelotonSize(
           customSel?.worldChampPelotonSize ?? size,
@@ -3198,6 +3209,7 @@ export default function App() {
         hasExplicitPlayerTeamOrderRef.current = false;
         resetTeamTacticsContextState(teamTacticsContextRef.current);
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
+        domestiquePilotStateRef.current = createInitialDomestiquePilotState();
       } else if (makeup === 'group-ride') {
         const resolvedGroupSel =
           groupSel ||
@@ -3222,6 +3234,7 @@ export default function App() {
         hasExplicitPlayerTeamOrderRef.current = false;
         resetTeamTacticsContextState(teamTacticsContextRef.current);
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
+        domestiquePilotStateRef.current = createInitialDomestiquePilotState();
       } else {
         resetTeamTacticsContextState(teamTacticsContextRef.current);
         initial = createConfiguredPeloton({
@@ -3684,6 +3697,7 @@ export default function App() {
         resetTeamTacticsContextState(teamTacticsContextRef.current);
         syncTeamTacticsClimbContextImmediate(teamTacticsContextRef.current, player, route);
         autonomousDsStateRef.current = createInitialAutonomousDsState(migratedSnapOrder);
+        domestiquePilotStateRef.current = createInitialDomestiquePilotState();
 
         const restoredPaceCar = createNeutralPaceCar(restoredRiders, route.totalDistanceKm);
         const resumeTourAnnouncement: RaceCommentary = {
@@ -3943,6 +3957,7 @@ export default function App() {
       hasExplicitPlayerTeamOrderRef.current = false;
       resetTeamTacticsContextState(teamTacticsContextRef.current);
       autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
+      domestiquePilotStateRef.current = createInitialDomestiquePilotState();
 
       const player = initialRiders.find((r) => r.isPlayer) || initialRiders[0];
       const stageTimingState = createRaceTimingState();
@@ -6949,22 +6964,35 @@ export default function App() {
         const natJobs: Record<string, StageJob> = {
           [career.playerRiderId]: 'win-stage',
         };
+        const natCode = (playerPro?.nationality || '').toUpperCase();
+        const natField = natCode
+          ? liveRoster
+              .filter((r) => (r.nationality || '').toUpperCase() === natCode)
+              .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0))
+          : rankedRoster;
+        const natFieldSize = Math.max(1, Math.min(36, natField.length));
+        const natRatingIdx = natField.findIndex((r) => r.id === career.playerRiderId);
+        const natPreRaceRank = natRatingIdx >= 0 ? Math.min(natFieldSize, natRatingIdx + 1) : clampedPreRaceRank;
+        const natExpectedRank = computeExpectedRank({
+          preRaceRatingRank: natPreRaceRank,
+          fieldSize: natFieldSize,
+        });
         setBriefingContext({
           mode: 'career-single-day',
           slotIndex: slotIdx,
           scheduleItem: item,
           playerRiderId: career.playerRiderId,
           route: routeToUse,
-          pelotonSize: Math.min(36, liveRoster.length),
+          pelotonSize: natFieldSize,
           makeup: 'national-championships',
           difficulty,
           division: tourDiv,
           teamSelection: natSel,
           initialJobs: natJobs,
           competitionMultiplier,
-          preRaceRatingRank: clampedPreRaceRank,
-          fieldSize,
-          expectedRank,
+          preRaceRatingRank: natPreRaceRank,
+          fieldSize: natFieldSize,
+          expectedRank: natExpectedRank,
           protectedLeaderId: undefined,
           referenceCpWatts: effectiveCareer.playerStats.criticalPower,
           referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
@@ -7016,6 +7044,15 @@ export default function App() {
             : worldPlan.secondaryLeaderId && worldPlan.secondaryLeaderId !== career.playerRiderId
               ? worldPlan.secondaryLeaderId
               : orderedWorldIds.find((id) => id !== career.playerRiderId);
+        const worldPeloton = createWorldChampionshipsPeloton(wSel, 60, tourDiv);
+        const worldSorted = [...worldPeloton].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+        const worldFieldSize = worldSorted.length > 0 ? worldSorted.length : fieldSize;
+        const worldPlayerIdx = worldSorted.findIndex((r) => r.isPlayer || r.id === career.playerRiderId);
+        const worldPreRaceRank = worldPlayerIdx >= 0 ? worldPlayerIdx + 1 : Math.min(worldFieldSize, clampedPreRaceRank);
+        const worldExpectedRank = computeExpectedRank({
+          preRaceRatingRank: worldPreRaceRank,
+          fieldSize: worldFieldSize,
+        });
         setBriefingContext({
           mode: 'career-single-day',
           slotIndex: slotIdx,
@@ -7029,9 +7066,9 @@ export default function App() {
           teamSelection: wSel,
           initialJobs: worldJobs,
           competitionMultiplier,
-          preRaceRatingRank: clampedPreRaceRank,
-          fieldSize,
-          expectedRank,
+          preRaceRatingRank: worldPreRaceRank,
+          fieldSize: worldFieldSize,
+          expectedRank: worldExpectedRank,
           protectedLeaderId: worldProtectedLeaderId,
           referenceCpWatts: effectiveCareer.playerStats.criticalPower,
           referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
@@ -7067,22 +7104,31 @@ export default function App() {
         } else {
           jobs[career.playerRiderId] = 'win-stage';
         }
+        const dayPeloton = createCustomTeamPeloton(tSel, tourDiv);
+        const daySorted = [...dayPeloton].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+        const dayFieldSize = daySorted.length > 0 ? daySorted.length : fieldSize;
+        const dayPlayerIdx = daySorted.findIndex((r) => r.isPlayer || r.id === career.playerRiderId);
+        const dayPreRaceRank = dayPlayerIdx >= 0 ? dayPlayerIdx + 1 : Math.min(dayFieldSize, clampedPreRaceRank);
+        const dayExpectedRank = computeExpectedRank({
+          preRaceRatingRank: dayPreRaceRank,
+          fieldSize: dayFieldSize,
+        });
         setBriefingContext({
           mode: 'career-single-day',
           slotIndex: slotIdx,
           scheduleItem: item,
           playerRiderId: career.playerRiderId,
           route: routeToUse,
-          pelotonSize: 72,
+          pelotonSize: dayFieldSize,
           makeup: 'team',
           difficulty,
           division: tourDiv,
           teamSelection: tSel,
           initialJobs: jobs,
           competitionMultiplier,
-          preRaceRatingRank: clampedPreRaceRank,
-          fieldSize,
-          expectedRank,
+          preRaceRatingRank: dayPreRaceRank,
+          fieldSize: dayFieldSize,
+          expectedRank: dayExpectedRank,
           protectedLeaderId: dayProtectedLeaderId,
           referenceCpWatts: effectiveCareer.playerStats.criticalPower,
           referenceMaxSprintWatts: effectiveCareer.playerStats.maxSprintPower,
@@ -7513,6 +7559,7 @@ export default function App() {
         syncTeamTacticsClimbContextImmediate(teamTacticsContextRef.current, player, ride.route);
       }
       autonomousDsStateRef.current = createInitialAutonomousDsState(migratedRideOrder);
+      domestiquePilotStateRef.current = createInitialDomestiquePilotState();
 
       const restoredPaceCar = isTraining
         ? createInactiveNeutralPaceCar()
@@ -8816,6 +8863,48 @@ export default function App() {
     }, durationMs);
   }, []);
 
+  const handleToggleDomestiquePilot = useCallback(() => {
+    const riders = simRef.current.riders;
+    const activePlayer = riders.find((r) => r.isPlayer);
+    const isGrp = isGroupRideField(riders);
+    const isCg = isChaingangField(riders);
+    const isSolo =
+      isSoloRaceMode(activeRideMakeupRef.current) || isSoloRaceMode(activePlayer?.raceMode);
+    const res = toggleDomestiquePilot({
+      state: domestiquePilotStateRef.current,
+      player: activePlayer,
+      allRiders: riders,
+      groups: simRef.current.groups,
+      isGroupRide: isGrp,
+      isChaingang: isCg,
+      isSoloRace: isSolo,
+    });
+    domestiquePilotStateRef.current = res.nextState;
+    if (res.toggled) {
+      soundManager.playClick();
+      if (res.radioNotice && activePlayer) {
+        pushSimCommentary(
+          {
+            id: `dom-pilot-${res.engaged ? 'on' : 'off'}-${Math.round(simRef.current.elapsedSeconds * 1000)}`,
+            timestampSec: simRef.current.elapsedSeconds,
+            distanceKm: Math.round((activePlayer.distance / 1000) * 10) / 10,
+            message: res.radioNotice.message,
+            importance: res.radioNotice.importance,
+          },
+          true
+        );
+      }
+      showHudActionToast(
+        res.engaged
+          ? `Pilot locked — ${res.hud.activeLeaderName || 'Leader'} on your wheel`
+          : 'Pilot released',
+        2200
+      );
+    } else if (res.hud.visible && !res.hud.canEngage && res.hud.disabledReason) {
+      showHudActionToast(res.hud.disabledReason, 2000);
+    }
+  }, [pushSimCommentary, showHudActionToast]);
+
   const handleFormSprintTrain = useCallback(() => {
     const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
     if (isSoloRaceMode(activeRideMakeupRef.current) || isSoloRaceMode(activePlayer?.raceMode)) {
@@ -9169,10 +9258,12 @@ export default function App() {
           }
         } else {
           const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
-          if (canIssueTeamOrders(activePlayer)) {
-            const isSoloShortcuts =
-              isSoloRaceMode(activeRideMakeupRef.current) ||
-              isSoloRaceMode(activePlayer?.raceMode);
+          const isSoloShortcuts =
+            isSoloRaceMode(activeRideMakeupRef.current) ||
+            isSoloRaceMode(activePlayer?.raceMode);
+          if (digit === '5' && activePlayer?.teamRole === 'domestique' && !isSoloShortcuts) {
+            handleToggleDomestiquePilot();
+          } else if (canIssueTeamOrders(activePlayer)) {
             if (digit === '5') {
               if (!isSoloShortcuts) handleFormSprintTrain();
             } else if (digit === '6') {
@@ -10060,6 +10151,37 @@ export default function App() {
             );
           }
           const simPlayerForPull = riders.find((r) => r.isPlayer);
+          if (simPlayerForPull) {
+            const pilotStep = updateDomestiquePilotState({
+              state: domestiquePilotStateRef.current,
+              player: simPlayerForPull,
+              allRiders: riders,
+              groups,
+              dtSeconds: simDt,
+              isGroupRide: isGroupRideNow,
+              isChaingang: isChaingangField(riders),
+              isSoloRace: isSoloRaceNow,
+            });
+            domestiquePilotStateRef.current = pilotStep.nextState;
+            if (pilotStep.releasedReason && pilotStep.radioNotice) {
+              pushSimCommentary(
+                {
+                  id: `dom-pilot-rel-${pilotStep.releasedReason}-${Math.round(simRef.current.elapsedSeconds * 1000)}`,
+                  timestampSec: simRef.current.elapsedSeconds,
+                  distanceKm: Math.round((simPlayerForPull.distance / 1000) * 10) / 10,
+                  message: pilotStep.radioNotice.message,
+                  importance: pilotStep.radioNotice.importance,
+                },
+                true
+              );
+              showHudActionToast(
+                pilotStep.releasedReason === 'leader-launched'
+                  ? 'Leader launched — Pilot released'
+                  : 'Pilot released',
+                2200
+              );
+            }
+          }
           if (simPlayerForPull && !simPlayerForPull.hasFinished) {
             const simDomestiqueDsOrder =
               simPlayerForPull.teamRole === 'domestique' && !isGroupRideNow
@@ -10482,6 +10604,11 @@ export default function App() {
                   ),
                   inSameGroupAsProtectedLeader,
                   protectedLeaderInPlayerDraft,
+                  isPilotingLeader: Boolean(
+                    domestiquePilotStateRef.current.active &&
+                      simPlayerForPull.pilotedLeaderId != null &&
+                      (!leaderRider || simPlayerForPull.pilotedLeaderId === leaderRider.id)
+                  ),
                   protectedLeaderActive: Boolean(leaderRider && !leaderRider.hasFinished),
                   protectedLeaderCracked: leaderCracked,
                   protectedLeaderRank,
@@ -13710,6 +13837,18 @@ export default function App() {
                         )}
                         onFormSprintTrain={handleFormSprintTrain}
                         onFullGasSprintTrain={handleFullGasSprintTrain}
+                        domestiquePilotHud={buildDomestiquePilotHudStatus({
+                          state: domestiquePilotStateRef.current,
+                          player: activePlayerRider,
+                          allRiders: allRidersState,
+                          groups: groupsState,
+                          isGroupRide: isGroupRideField(allRidersState),
+                          isChaingang: isChaingangField(allRidersState),
+                          isSoloRace:
+                            isSoloRaceMode(activeRideMakeupRef.current) ||
+                            isSoloRaceMode(activePlayerRider?.raceMode),
+                        })}
+                        onToggleDomestiquePilot={handleToggleDomestiquePilot}
                         onTriggerLap={
                           bleState.trainerStatus === 'connected' ? handleTriggerManualLap : undefined
                         }
@@ -14704,6 +14843,16 @@ export default function App() {
           : isCareerStageBriefing && activeCareerSessionRef.current?.kind === 'race'
           ? activeCareerSessionRef.current.scheduleItem.kind
           : undefined;
+        const careerExpectedRank = isCareerSingleDayBriefing
+          ? briefingContext.expectedRank
+          : isCareerStageBriefing && activeCareerSessionRef.current?.kind === 'race'
+          ? activeCareerSessionRef.current.expectedRank
+          : undefined;
+        const careerFieldSize = isCareerSingleDayBriefing
+          ? briefingContext.fieldSize
+          : isCareerStageBriefing && activeCareerSessionRef.current?.kind === 'race'
+          ? activeCareerSessionRef.current.fieldSize
+          : undefined;
         const modalMode: 'stage-race' | 'single-team' | 'group-ride' | 'world-championships' =
           briefingContext.mode === 'career-single-day'
             ? briefingContext.makeup === 'world-championships'
@@ -14723,6 +14872,8 @@ export default function App() {
           )}
           careerEventName={careerEventName}
           careerEventKind={careerEventKind}
+          careerExpectedRank={careerExpectedRank}
+          careerFieldSize={careerFieldSize}
           tourDivision={
             briefingContext.mode === 'stage-race'
               ? inferTourDivision(briefingContext.saveData)

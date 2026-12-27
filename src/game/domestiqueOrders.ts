@@ -839,6 +839,7 @@ export function evaluatePlayerDomestiqueDsOrder(
 
   // 5. Stepped just ahead of leader's group (<= 35m) under Sit-In / Control / Chase
   if (
+    !player.pilotedLeaderId &&
     anchorLeader &&
     leaderGroupIdx !== -1 &&
     leaderGroupIdx > myGroupIdx &&
@@ -1259,6 +1260,24 @@ export function evaluatePlayerDomestiqueDsOrder(
 
     // Default Protector Job: Escort right alongside protected leader in-pack
     const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+    const pilotedLeader = player.pilotedLeaderId
+      ? allRiders.find((r) => r.id === player.pilotedLeaderId)
+      : undefined;
+    if (pilotedLeader) {
+      const pName = getLastName(pilotedLeader.name);
+      const pPrefix = getRoleShortPrefix(pilotedLeader.teamRole);
+      return makeOrder({
+        id: 'protect-escort',
+        directiveTitle: `PILOTING ${pPrefix} ${pName.toUpperCase()}`,
+        roleBadge: 'PILOT · LOCKED',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: draftEval.calculatedWatts,
+        urgency: 'action',
+        message: `${pPrefix} ${pName} is locked onto your wheel — steer into the open lane and pace them into position. Press [5] to release.`,
+      });
+    }
+
     const signedGap = targetLeader ? player.distance - targetLeader.distance : 0;
     let escortWatts = draftEval.calculatedWatts;
     let escortMessage = `Stay glued right alongside ${tPrefix} ${tName} in the draft and shield them from the wind.`;

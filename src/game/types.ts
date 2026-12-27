@@ -527,6 +527,8 @@ export interface RiderState {
   wheelLockSurgeTimer?: number; // Sustained surge accumulator (seconds) above acceleration-delta breakout threshold
   draftLeaderId?: string | null; // Active 3D draft-seeking leader ID synced back from PackPositioning3D
   protectTargetKey?: string | null; // Resolved protecting domestique ID ahead of an eligible leader (synced from PackPositioning3D)
+  pilotedLeaderId?: string | null; // Explicit [5] Pilot target leader ID currently locked onto human domestique's wheel
+  pilotedByRiderId?: string | null; // Explicit [5] Pilot domestique ID currently piloting this team leader
   careerProtectedLeaderId?: string | null; // Explicit Career Mode protected leader rider ID for human domestique steering
   activeDomestiqueDsOrderId?: string | null; // Live DomestiqueDsOrder id for human domestique leader-seeking eligibility
   careerFreeRoleUnlocked?: boolean; // True once Career Mode Earned Free Role is unlocked (suppresses escort steering)

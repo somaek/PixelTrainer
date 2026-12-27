@@ -107,6 +107,7 @@ export interface DsExecutionTickSample {
   aheadOfProtectedLeader?: boolean;
   inSameGroupAsProtectedLeader?: boolean;
   protectedLeaderInPlayerDraft?: boolean;
+  isPilotingLeader?: boolean;
   protectedLeaderActive?: boolean;
   protectedLeaderCracked?: boolean;
   protectedLeaderRank?: number;
@@ -954,6 +955,9 @@ function evaluateUnifiedDomestiqueCommand(params: {
     (orderId === null && isProtectStageJob(state.stageJob) && !sample.inTrain)
   ) {
     if (!sameGroup) return { ratePerMin: -4.0, reason: 'SPLIT GROUP' };
+    if (sample.isPilotingLeader && (gapToLeader === undefined || gapToLeader <= 12.0)) {
+      return { ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN, reason: `PILOTING ${leaderLabel}` };
+    }
     if (sample.isAttackingOrOffFront || sample.inBreakaway) {
       return { ratePerMin: -4.0, reason: 'OFF FRONT' };
     }
@@ -971,6 +975,9 @@ function evaluateUnifiedDomestiqueCommand(params: {
 
   // 7. Default Escort
   if (!sameGroup) return { ratePerMin: -4.0, reason: 'SPLIT GROUP' };
+  if (sample.isPilotingLeader && (gapToLeader === undefined || gapToLeader <= 12.0)) {
+    return { ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN, reason: `PILOTING ${leaderLabel}` };
+  }
   if (gapToLeader !== undefined && gapToLeader <= PROTECT_STEADY_MAX_GAP_METERS) {
     return { ratePerMin: 2.0, reason: 'NEAR LEADER' };
   }
@@ -1152,20 +1159,26 @@ export function stepDsExecutionTracker(
       orderGraceRemainingSeconds = 0;
       orderGracePenaltyBlocked = false;
 
-      const sameGroupForOvertime = sample.inSameGroupAsProtectedLeader === true;
+      const sameGroupForOvertime =
+        sample.inSameGroupAsProtectedLeader === true || sample.isPilotingLeader === true;
       if (sameGroupForOvertime) {
-        const evaluated = evaluateUnifiedDomestiqueCommand({
-          state,
-          sample,
-          pctCp,
-          draftEfficiency,
-          wPrimeFraction: lastWPrimeFraction,
-          gapToLeader,
-          emaWPrimeDeltaPerSec,
-          emaGapToLeaderDeltaMps: leaderGapEma.nextEma,
-          emaGapToMarkedRivalDeltaMps: rivalGapEma.nextEma,
-          emaGapToBreakDeltaMps: breakGapEma.nextEma,
-        });
+        const evaluated = sample.isPilotingLeader
+          ? {
+              ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN,
+              reason: `PILOTING ${state.protectedLeaderLabel || 'L1'}`,
+            }
+          : evaluateUnifiedDomestiqueCommand({
+              state,
+              sample,
+              pctCp,
+              draftEfficiency,
+              wPrimeFraction: lastWPrimeFraction,
+              gapToLeader,
+              emaWPrimeDeltaPerSec,
+              emaGapToLeaderDeltaMps: leaderGapEma.nextEma,
+              emaGapToMarkedRivalDeltaMps: rivalGapEma.nextEma,
+              emaGapToBreakDeltaMps: breakGapEma.nextEma,
+            });
         if (evaluated.ratePerMin > 0) {
           overtimeCurrentlyEarning = true;
           overtimeActiveSeconds += dtSeconds;
@@ -1418,6 +1431,15 @@ function computeFinishResultPoints(finishRank: number, fieldSize: number): numbe
   return pct <= 0.5 ? 10 : 0;
 }
 
+export function computeOverperformanceBonusPoints(
+  expectedRank: number,
+  finishRank: number
+): number {
+  const overperformance = Math.round(expectedRank) - Math.round(finishRank);
+  if (!Number.isFinite(overperformance) || overperformance <= 0) return 0;
+  return Math.min(80, Math.round(Math.pow(overperformance, 1.35) * 0.55));
+}
+
 function computeBaseReputationFromResult(
   finishRank: number,
   expectedRank: number,
@@ -1499,7 +1521,13 @@ export function gradeRaceExecution(
     const dsTrustDelta = clamp(Math.round(rawTrust), DS_TRUST_MIN_DELTA, DS_TRUST_MAX_DELTA);
 
     const baseResultBonus = computeFinishResultPoints(finishRank, safeField);
-    const overperfBonus = overperformance > 0 ? Math.min(40, overperformance * 2.5) : 0;
+    const overperfBonus =
+      overperformance > 0
+        ? Math.max(
+            Math.min(40, overperformance * 2.5),
+            computeOverperformanceBonusPoints(expectedRank, finishRank)
+          )
+        : 0;
     const resultBonus = clamp(
       Math.round(baseResultBonus + overperfBonus + Math.min(20, bannerPoints * 1.5)),
       0,
@@ -1612,10 +1640,17 @@ export function gradeRaceExecution(
       DS_TRUST_MAX_DELTA
     );
 
+    const overperfBonus =
+      overperformance > 0
+        ? Math.max(
+            overperformance * 1.5,
+            computeOverperformanceBonusPoints(expectedRank, finishRank)
+          )
+        : 0;
     const resultBonus = clamp(
       Math.round(
         computeFinishResultPoints(finishRank, safeField) +
-          Math.max(0, overperformance * 1.5) +
+          overperfBonus +
           Math.min(15, bannerPoints)
       ),
       0,
@@ -1786,13 +1821,22 @@ export function gradeRaceExecution(
     expectedRank,
     outcome.competitionMultiplier
   );
+  const overperformance = expectedRank - finishRank;
+  const overperfBonus = computeOverperformanceBonusPoints(expectedRank, finishRank);
+  if (overperfBonus > 0) {
+    debriefNotes.push(
+      `Outperformed expected #${expectedRank} by ${overperformance} ${overperformance === 1 ? 'spot' : 'spots'} (#${finishRank} finish, +${overperfBonus} bonus pts)`
+    );
+  }
   const finishPoints = computeFinishResultPoints(finishRank, safeField);
   const resultBonus = clamp(
     Math.round(
       Math.max(
         deliveryResultBonus * combinedCompliance + finishPoints * 0.65,
         finishPoints * 0.85
-      ) + Math.min(20, bannerPoints * 1.5)
+      ) +
+        overperfBonus +
+        Math.min(20, bannerPoints * 1.5)
     ),
     0,
     120

@@ -30,6 +30,8 @@ import {
   buildWorldChampionshipsTeamSelectionForCountry,
   calculateRiderRating,
   clampTeamRaceCount,
+  createCustomTeamPeloton,
+  createWorldChampionshipsPeloton,
   getProRiderSprintPower,
   resolveRiderWPrimeJoules,
   clampWorldChampionshipsPelotonSize,
@@ -107,6 +109,7 @@ import {
   resolveRealisticLeaderGoal,
   type ObjectiveRiderInput,
 } from '../career/careerDsObjectives.ts';
+import { computeExpectedRank } from '../career/dsExecutionGrader.ts';
 
 interface TeamBriefingModalProps {
   isOpen: boolean;
@@ -141,6 +144,8 @@ interface TeamBriefingModalProps {
   careerLockedSquad?: boolean;
   careerEventName?: string;
   careerEventKind?: 'season' | 'classic' | 'monument' | 'nationals' | 'worlds';
+  careerExpectedRank?: number;
+  careerFieldSize?: number;
 }
 
 interface BriefingSlotRider {
@@ -317,6 +322,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   careerLockedSquad = false,
   careerEventName,
   careerEventKind,
+  careerExpectedRank,
+  careerFieldSize,
 }) => {
   const isGroupRide = mode === 'group-ride';
   const isWorldChamp = mode === 'world-championships';
@@ -801,31 +808,98 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       playerMember?.job ||
       (careerAssignedRole === 'domestique' ? 'protect-leader' : 'win-stage');
 
-    const objectiveField: ObjectiveRiderInput[] =
-      mode === 'stage-race' && tourSaveData?.lockedRoster && tourSaveData.lockedRoster.length > 0
-        ? tourSaveData.lockedRoster.map((r) => ({
-            id: r.id,
-            criticalPower: r.criticalPower,
-            wPrimeMax: r.wPrimeMax,
-            weightKg: r.weightKg,
-            maxSprintPower: r.maxSprintPower,
-            phenotype: r.phenotype,
-            archetype: r.archetype,
-          }))
-        : divisionRoster.map((r) => ({
-            id: r.id,
-            criticalPower: r.criticalPower,
-            wPrimeMax: resolveRiderWPrimeJoules(r),
-            weightKg: r.weightKg,
-            maxSprintPower: getProRiderSprintPower(r),
-            phenotype: r.phenotype,
-          }));
-
     const playerSlot = squadSlots.find(
       (s) =>
         resolveCanonicalRiderId(s.proId || s.id) === careerBriefingPlayerId ||
         s.id === careerBriefingPlayerId
     );
+
+    const startlistObjectiveField: Array<ObjectiveRiderInput & { rating?: number }> = (() => {
+      if (mode === 'stage-race' && tourSaveData?.lockedRoster && tourSaveData.lockedRoster.length > 0) {
+        return tourSaveData.lockedRoster.map((r) => ({
+          id: r.id,
+          proId: resolveCanonicalRiderId(r.id),
+          criticalPower: r.criticalPower,
+          wPrimeMax: r.wPrimeMax,
+          weightKg: r.weightKg,
+          maxSprintPower: r.maxSprintPower,
+          phenotype: r.phenotype,
+          archetype: r.archetype,
+          rating: r.rating,
+        }));
+      }
+      if (isWorldChamp) {
+        const pel = createWorldChampionshipsPeloton(
+          {
+            ...teamSelection,
+            division: activeDivision,
+            countryCode: activeCountryCode,
+            worldChampPelotonSize: effectiveWorldChampPelotonSize,
+          },
+          effectiveWorldChampPelotonSize,
+          activeDivision
+        );
+        return pel.map((r) => ({
+          id: r.id,
+          proId: resolveCanonicalRiderId(r.id),
+          criticalPower: r.criticalPower,
+          wPrimeMax: r.wPrimeMax,
+          weightKg: r.weightKg,
+          maxSprintPower: r.maxSprintPower,
+          phenotype: r.phenotype,
+          archetype: r.archetype,
+          rating: r.rating,
+        }));
+      }
+      if (careerEventKind === 'nationals' && playerSlot?.nationality) {
+        const nat = playerSlot.nationality.toUpperCase();
+        const compatriots = divisionRoster.filter(
+          (r) => (r.nationality || '').toUpperCase() === nat
+        );
+        if (compatriots.length > 0) {
+          return compatriots.map((r) => ({
+            id: r.id,
+            proId: resolveCanonicalRiderId(r.id),
+            criticalPower: r.criticalPower,
+            wPrimeMax: resolveRiderWPrimeJoules(r),
+            weightKg: r.weightKg,
+            maxSprintPower: getProRiderSprintPower(r),
+            phenotype: r.phenotype,
+            rating: calculateRiderRating(r, activeDivision).rating,
+          }));
+        }
+      }
+      if (squadSlots.length >= 2) {
+        const pel = createCustomTeamPeloton(
+          { ...teamSelection, division: activeDivision },
+          activeDivision
+        );
+        return pel.map((r) => ({
+          id: r.id,
+          proId: resolveCanonicalRiderId(r.id),
+          criticalPower: r.criticalPower,
+          wPrimeMax: r.wPrimeMax,
+          weightKg: r.weightKg,
+          maxSprintPower: r.maxSprintPower,
+          phenotype: r.phenotype,
+          archetype: r.archetype,
+          rating: r.rating,
+        }));
+      }
+      return divisionRoster.map((r) => ({
+        id: r.id,
+        proId: resolveCanonicalRiderId(r.id),
+        criticalPower: r.criticalPower,
+        wPrimeMax: resolveRiderWPrimeJoules(r),
+        weightKg: r.weightKg,
+        maxSprintPower: getProRiderSprintPower(r),
+        phenotype: r.phenotype,
+        rating: calculateRiderRating(r, activeDivision).rating,
+      }));
+    })();
+
+    const objectiveField: ObjectiveRiderInput[] = startlistObjectiveField;
+
     const targetLeaderRole: StageRaceTeamRole =
       effectivePlayerJob === 'protect-secondary'
         ? 'secondary-leader'
@@ -833,14 +907,17 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
           ? 'third-leader'
           : 'leader';
     const primaryLeaderSlot =
-      squadSlots.find((s) => s.teamRole === targetLeaderRole && s.id !== playerSlot?.id) ??
-      squadSlots.find((s) => isLeaderTeamRole(s.teamRole) && s.id !== playerSlot?.id) ??
-      squadSlots.find((s) => isLeaderTeamRole(s.teamRole)) ??
-      playerSlot;
+      effectivePlayerRole !== 'domestique'
+        ? playerSlot ?? squadSlots.find((s) => isLeaderTeamRole(s.teamRole)) ?? squadSlots[0]
+        : squadSlots.find((s) => s.teamRole === targetLeaderRole && s.id !== playerSlot?.id) ??
+          squadSlots.find((s) => isLeaderTeamRole(s.teamRole) && s.id !== playerSlot?.id) ??
+          squadSlots.find((s) => isLeaderTeamRole(s.teamRole)) ??
+          playerSlot;
 
     const leaderObjectiveInput: ObjectiveRiderInput | undefined = primaryLeaderSlot
       ? {
           id: primaryLeaderSlot.proId || primaryLeaderSlot.id,
+          proId: resolveCanonicalRiderId(primaryLeaderSlot.proId || primaryLeaderSlot.id),
           criticalPower: primaryLeaderSlot.criticalPower,
           wPrimeMax: primaryLeaderSlot.wPrimeMax,
           weightKg: primaryLeaderSlot.weightKg,
@@ -873,6 +950,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
             route,
             domestique: {
               id: playerSlot.proId || playerSlot.id,
+              proId: resolveCanonicalRiderId(playerSlot.proId || playerSlot.id),
               criticalPower: playerSlot.criticalPower,
               wPrimeMax: playerSlot.wPrimeMax,
               weightKg: playerSlot.weightKg,
@@ -885,6 +963,27 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
             division: activeDivision,
           })
         : null;
+
+    let computedExpectedRank = careerExpectedRank;
+    let computedFieldSize = careerFieldSize;
+    if (startlistObjectiveField.length > 0 && playerSlot && careerEventKind !== 'nationals') {
+      const playerCanon = resolveCanonicalRiderId(playerSlot.proId || playerSlot.id);
+      const sortedByRating = [...startlistObjectiveField].sort(
+        (a, b) => (b.rating ?? 0) - (a.rating ?? 0)
+      );
+      const pIdx = sortedByRating.findIndex(
+        (r) =>
+          resolveCanonicalRiderId(r.proId || r.id) === playerCanon ||
+          r.id === playerSlot.id
+      );
+      if (pIdx >= 0) {
+        computedFieldSize = sortedByRating.length;
+        computedExpectedRank = computeExpectedRank({
+          preRaceRatingRank: pIdx + 1,
+          fieldSize: sortedByRating.length,
+        });
+      }
+    }
 
     return buildCareerDsRacePlan({
       route,
@@ -899,13 +998,18 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       squad: squadMembers,
       protectedSprinterId: effectiveProtectedSprinterId,
       leaderGoal,
+      leaderGoalRiderName: primaryLeaderSlot?.name,
       domestiqueReleasePlan,
+      expectedRank: computedExpectedRank,
+      fieldSize: computedFieldSize,
     });
   }, [
     careerLockedSquad,
     careerAssignedRole,
     careerEventName,
     careerEventKind,
+    careerExpectedRank,
+    careerFieldSize,
     careerBriefingPlayerId,
     squadSlots,
     jobsByRiderId,
@@ -913,6 +1017,10 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     route,
     tourName,
     mode,
+    isWorldChamp,
+    teamSelection,
+    activeCountryCode,
+    effectiveWorldChampPelotonSize,
     stageNumber,
     totalStages,
     effectiveProtectedSprinterId,
@@ -2048,7 +2156,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
               className={
                 twoColumnPickerLayout
                   ? 'flex-1 min-w-0 flex flex-col gap-2.5 lg:overflow-y-auto pr-1 cp-scrollbar'
-                  : 'lg:col-span-7 min-h-0 flex flex-col cp-scrollbar'
+                  : 'lg:col-span-7 min-h-0 flex flex-col lg:overflow-hidden cp-scrollbar'
               }
             >
               {twoColumnPickerLayout && stageBriefCard}
@@ -2299,8 +2407,26 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                       <p className="text-[13px] leading-relaxed text-slate-200">
                         {careerDsRacePlan.paragraph}
                       </p>
-                      {(careerDsRacePlan.leaderGoalSummary || careerDsRacePlan.releaseCheckpointSummary) && (
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] pt-0.5 border-t border-white/10">
+                      {(careerDsRacePlan.leaderGoalSummary ||
+                        careerDsRacePlan.releaseCheckpointSummary ||
+                        careerDsRacePlan.expectedRank !== undefined) && (
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[11px] pt-1 border-t border-white/10">
+                          {careerDsRacePlan.expectedRank !== undefined && (
+                            <span
+                              data-testid="briefing-ds-expected-rank"
+                              className="text-emerald-300 font-semibold tabular-nums"
+                              title="Finish ahead of your expected position to earn scaled bonus XP based on spots gained."
+                            >
+                              EXPECTED FINISH: #{careerDsRacePlan.expectedRank}
+                              {careerDsRacePlan.fieldSize
+                                ? ` / ${careerDsRacePlan.fieldSize}`
+                                : ''}
+                              <span className="text-slate-400 font-normal">
+                                {' '}
+                                (beat for bonus XP)
+                              </span>
+                            </span>
+                          )}
                           {careerDsRacePlan.leaderGoalSummary && (
                             <span
                               data-testid="briefing-ds-leader-goal"
@@ -2342,7 +2468,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         : `Select ${maxSquadSize} riders from your chosen team to assign stage jobs.`}
                     </div>
                   ) : (
-                    <div className="space-y-1.5 flex-1 min-h-0 overflow-y-auto pr-0.5 cp-scrollbar">
+                    <div className="space-y-1.5 flex-1 min-h-0 max-h-[55vh] lg:max-h-none overflow-y-auto pr-1 cp-scrollbar">
                       {squadSlots.map((slot, idx) => {
                         const activeLeaderCount = squadSlots.filter((s) =>
                           isLeaderTeamRole(s.teamRole)
@@ -2488,9 +2614,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                               </select>
                             </div>
 
-                            {/* Line 2: Compact Inline Stats + Standings Pill + 1-Line Job Description */}
-                            <div className="mt-1 flex items-center justify-between gap-2 text-[11px] leading-tight">
-                              <div className="flex items-center gap-1.5 text-slate-400 tabular-nums shrink-0">
+                            {/* Line 2: Compact Inline Stats + Standings Pill + Wrapped Job Instruction */}
+                            <div className="mt-1 flex flex-col gap-0.5 text-[11px] leading-snug">
+                              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-slate-400 tabular-nums">
                                 <span>{slot.phenotype}</span>
                                 <span
                                   className={
@@ -2528,12 +2654,11 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                   </span>
                                 )}
                               </div>
-                              <span
-                                className="text-slate-400 truncate min-w-0 text-right"
-                                title={getStageJobDescription(selectedJob)}
+                              <p
+                                className="text-slate-300/90 whitespace-normal break-words"
                               >
                                 {getStageJobDescription(selectedJob)}
-                              </span>
+                              </p>
                             </div>
 
                             {/* Collapsed-by-default Role & Target Controls (Stages 2–5 / Single-Team tweaks) */}

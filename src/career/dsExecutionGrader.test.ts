@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {
   DOMESTIQUE_ORDER_GRACE_SECONDS,
   computeExpectedRank,
+  computeOverperformanceBonusPoints,
   createDsExecutionTracker,
   gradeRaceExecution,
   sanitizeDsExecutionTrackerState,
@@ -1359,6 +1360,63 @@ test('Domestique release checkpoint locks compliance score permanently and award
   assert.equal(roundTripped.protectedLeaderTargetRank, 15);
   assert.equal(roundTripped.releaseDistanceKm, 80);
   assert.equal(roundTripped.overtimeTrustBonus, 2);
+});
+
+test('Domestique Overperformance XP scales with spots gained over expected finishing position', () => {
+  assert.equal(computeOverperformanceBonusPoints(50, 50), 0);
+  assert.equal(computeOverperformanceBonusPoints(50, 58), 0);
+  const smallBeat = computeOverperformanceBonusPoints(50, 45);
+  const bigBeat = computeOverperformanceBonusPoints(50, 20);
+  assert.ok(smallBeat > 0 && smallBeat <= 8, `expected very small +5 spot bonus, got ${smallBeat}`);
+  assert.ok(bigBeat >= 45, `expected strong +30 spot bonus, got ${bigBeat}`);
+  assert.ok(bigBeat > smallBeat * 5, `expected superlinear scaling (${smallBeat} vs ${bigBeat})`);
+
+  let baseState = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'lead-out',
+    referenceCpWatts: 380,
+  });
+  baseState = advanceRaceTicks(
+    baseState,
+    {
+      powerWatts: 310,
+      distanceRemainingKm: 12,
+      draftEfficiency: 0.72,
+      activeTeamOrder: 'sit-in',
+      gapToProtectedLeaderMeters: 3.0,
+      protectedLeaderActive: true,
+    },
+    300,
+    5.0
+  );
+
+  const atExpected = gradeRaceExecution(baseState, {
+    finishRank: 50,
+    fieldSize: 72,
+    competitionMultiplier: 1,
+    expectedRank: 50,
+  });
+  const slightlyBetter = gradeRaceExecution(baseState, {
+    finishRank: 45,
+    fieldSize: 72,
+    competitionMultiplier: 1,
+    expectedRank: 50,
+  });
+  const hugeBeat = gradeRaceExecution(baseState, {
+    finishRank: 20,
+    fieldSize: 72,
+    competitionMultiplier: 1,
+    expectedRank: 50,
+  });
+
+  const smallXpGain = slightlyBetter.raceReward.totalXp - atExpected.raceReward.totalXp;
+  const bigXpGain = hugeBeat.raceReward.totalXp - atExpected.raceReward.totalXp;
+  assert.ok(smallXpGain > 0 && smallXpGain <= 10, `expected small XP gain for +5 spots, got +${smallXpGain}`);
+  assert.ok(bigXpGain >= 55, `expected nice XP gain for +30 spots, got +${bigXpGain}`);
+  assert.ok(
+    hugeBeat.debriefNotes.some((n) => /outperformed expected #50 by 30 spots/i.test(n)),
+    `expected overperformance debrief note, got: ${hugeBeat.debriefNotes.join(' | ')}`
+  );
 });
 
 

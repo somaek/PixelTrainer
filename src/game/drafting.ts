@@ -2881,7 +2881,10 @@ export function apply3DSoftWheelLockAndBlocking(
         }
       }
 
+      const isPilotTarget =
+        self.pilotedByRiderId != null && other.id === self.pilotedByRiderId;
       const isProtectPreferred =
+        isPilotTarget ||
         (self.protectTargetKey != null && other.id === self.protectTargetKey) ||
         (self.protectTargetKey === undefined &&
           desiredProtectJob !== null &&
@@ -2894,15 +2897,25 @@ export function apply3DSoftWheelLockAndBlocking(
 
       const wheelGap = centerGap - BIKE_LENGTH;
       const isExistingLeader = prevLeaderId !== null && other.id === prevLeaderId;
-      const maxGap = isProtectPreferred
+      const latDiff = Math.abs(draft3DLaneScratch[otherIdx] - selfLane);
+
+      // While actively piloted by a human domestique, ignore passing rival wakes unless directly on our nose
+      if (self.pilotedByRiderId != null && !isPilotTarget && (wheelGap >= 0.35 || latDiff >= 0.45)) {
+        continue;
+      }
+
+      const maxGap = isPilotTarget
+        ? PELOTON_POSITIONING_CONFIG.domestiquePilot.releaseMaxLongM
+        : isProtectPreferred
         ? WHEEL_LOCK_3D_RETAIN_GAP_M + 1.5
         : isExistingLeader
         ? WHEEL_LOCK_3D_RETAIN_GAP_M
         : WHEEL_LOCK_3D_SOFT_TETHER_MAX_GAP_M;
       if (wheelGap > maxGap) continue;
 
-      const latDiff = Math.abs(draft3DLaneScratch[otherIdx] - selfLane);
-      const maxLat = isProtectPreferred
+      const maxLat = isPilotTarget
+        ? 1.65
+        : isProtectPreferred
         ? Math.max(WHEEL_LOCK_3D_LATERAL_RETAIN_M * 2.2, 1.25)
         : isExistingLeader
         ? WHEEL_LOCK_3D_LATERAL_RETAIN_M
@@ -2910,7 +2923,12 @@ export function apply3DSoftWheelLockAndBlocking(
       if (latDiff > maxLat) continue;
 
       const effectiveGap =
-        centerGap - (isProtectPreferred ? WHEEL_LOCK_3D_PROTECT_TIEBREAK_M * 2.2 : 0);
+        centerGap -
+        (isPilotTarget
+          ? WHEEL_LOCK_3D_PROTECT_TIEBREAK_M * 4.0
+          : isProtectPreferred
+          ? WHEEL_LOCK_3D_PROTECT_TIEBREAK_M * 2.2
+          : 0);
 
       if (isExistingLeader) {
         prevLeaderCand = other;
@@ -2979,7 +2997,9 @@ export function apply3DSoftWheelLockAndBlocking(
       self.isPlayer && self.tetheredTeammateId && bestLeader.id === self.tetheredTeammateId
     );
     const isProtectedLeaderOnDomestique = Boolean(
-      !self.isPlayer && self.protectTargetKey && bestLeader.id === self.protectTargetKey
+      !self.isPlayer &&
+        ((self.protectTargetKey && bestLeader.id === self.protectTargetKey) ||
+          (self.pilotedByRiderId && bestLeader.id === self.pilotedByRiderId))
     );
     const trainerFeatherHoldActive = Boolean(
       self.isPlayer && self.isTrainerControlled && options?.playerAutoBrakeFeathering

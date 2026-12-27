@@ -12,6 +12,7 @@ import type {
   StageRaceTeamRole,
 } from '../game/types.ts';
 import { isLeaderTeamRole } from '../game/roster.ts';
+import { getRiderLastName } from '../game/riderNames.ts';
 import { getStageJobShortTag } from '../game/stageTactics.ts';
 import type {
   DomestiqueReleasePlan,
@@ -40,7 +41,10 @@ export interface CareerDsRacePlanInput {
   squad: CareerBriefingSquadMember[];
   protectedSprinterId?: string;
   leaderGoal?: RealisticLeaderGoal | null;
+  leaderGoalRiderName?: string;
   domestiqueReleasePlan?: DomestiqueReleasePlan | null;
+  expectedRank?: number;
+  fieldSize?: number;
 }
 
 export interface CareerDsRacePlan {
@@ -58,6 +62,8 @@ export interface CareerDsRacePlan {
   leaderGoalTargetRank?: number;
   releaseCheckpointSummary?: string;
   releaseDistanceKm?: number;
+  expectedRank?: number;
+  fieldSize?: number;
 }
 
 const ARCHETYPE_LABELS: Record<CourseArchetype, string> = {
@@ -88,8 +94,7 @@ const JOB_PLAIN_LABELS: Record<StageJob, string> = {
 };
 
 function getLastName(fullName: string): string {
-  const parts = fullName.trim().split(/\s+/);
-  return parts[parts.length - 1] || fullName;
+  return getRiderLastName(fullName) || fullName;
 }
 
 function normalizeId(value?: string): string {
@@ -373,26 +378,34 @@ export function buildCareerDsRacePlan(input: CareerDsRacePlanInput): CareerDsRac
       ? 'Orders are set by your DS — watch live radio calls during the race.'
       : 'Squad is locked to your Career roster; adjust teammate jobs below.';
 
+  const goalRiderName = input.leaderGoalRiderName || leaderL1?.name;
   const leaderGoalSummary =
-    input.leaderGoal && leaderL1
-      ? `${getLastName(leaderL1.name)}: ${input.leaderGoal.rationaleLabel}`
+    input.leaderGoal && goalRiderName
+      ? `${getLastName(goalRiderName)}: ${input.leaderGoal.rationaleLabel}`
       : input.leaderGoal
         ? input.leaderGoal.rationaleLabel
         : undefined;
 
-  const releaseCheckpointSummary =
+  const formatReleaseLabel = (plan: DomestiqueReleasePlan): string => {
+    const label = plan.landmarkLabel.trim();
+    if (/km\s+to\s+go/i.test(label)) return label;
+    return `${label} (${plan.distanceRemainingAtReleaseKm.toFixed(1)} km to go)`;
+  };
+
+  const formattedReleaseLabel =
     isDomestique && input.domestiqueReleasePlan
-      ? `${input.domestiqueReleasePlan.landmarkLabel} (${input.domestiqueReleasePlan.distanceRemainingAtReleaseKm.toFixed(1)} km to go)`
+      ? formatReleaseLabel(input.domestiqueReleasePlan)
       : undefined;
 
+  const releaseCheckpointSummary = formattedReleaseLabel;
+
   const goalClause =
-    input.leaderGoal && leaderL1
-      ? ` Realistic stage target for ${getLastName(leaderL1.name)}: ${input.leaderGoal.rationaleLabel}.`
+    input.leaderGoal && goalRiderName
+      ? ` Realistic stage target for ${getLastName(goalRiderName)}: ${input.leaderGoal.rationaleLabel}.`
       : '';
-  const releaseClause =
-    isDomestique && input.domestiqueReleasePlan
-      ? ` Your score locks at ${input.domestiqueReleasePlan.landmarkLabel} (${input.domestiqueReleasePlan.distanceRemainingAtReleaseKm.toFixed(1)} km to go); stay with the leader past that point for Overtime Bonus Flex XP & DS Trust.`
-      : '';
+  const releaseClause = formattedReleaseLabel
+    ? ` Your score locks at ${formattedReleaseLabel}; stay with the leader past that point for Overtime Bonus Flex XP & DS Trust.`
+    : '';
 
   return {
     roleLabel,
@@ -411,6 +424,14 @@ export function buildCareerDsRacePlan(input: CareerDsRacePlanInput): CareerDsRac
     releaseDistanceKm:
       isDomestique && input.domestiqueReleasePlan
         ? input.domestiqueReleasePlan.releaseDistanceKm
+        : undefined,
+    expectedRank:
+      typeof input.expectedRank === 'number' && Number.isFinite(input.expectedRank)
+        ? Math.max(1, Math.round(input.expectedRank))
+        : undefined,
+    fieldSize:
+      typeof input.fieldSize === 'number' && Number.isFinite(input.fieldSize)
+        ? Math.max(1, Math.round(input.fieldSize))
         : undefined,
   };
 }

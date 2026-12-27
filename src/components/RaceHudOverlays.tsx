@@ -29,6 +29,7 @@ import {
 } from '../game/chaingang.ts';
 import { getEffectivePlayerLaneSide } from '../game/playerLaneSide.ts';
 import { PlayerSprintTrainHudStatus } from '../game/sprintTrain.ts';
+import { DomestiquePilotHudStatus } from '../game/domestiquePilot.ts';
 import { TeamTacticsHudSnapshot } from '../game/teamTactics.ts';
 import { getRiderLastName } from '../game/riderNames.ts';
 import { BreakawayCoopSessionState } from '../game/breakawayCoop.ts';
@@ -100,6 +101,8 @@ interface RaceHudOverlaysProps {
   teamTacticsHud?: TeamTacticsHudSnapshot | null;
   onFormSprintTrain?: () => void;
   onFullGasSprintTrain?: () => void;
+  domestiquePilotHud?: DomestiquePilotHudStatus | null;
+  onToggleDomestiquePilot?: () => void;
   bottomOffsetPx?: number;
   embedded?: boolean;
   chaingangState?: GroupChaingangState | null;
@@ -545,6 +548,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   teamTacticsHud = null,
   onFormSprintTrain,
   onFullGasSprintTrain,
+  domestiquePilotHud = null,
+  onToggleDomestiquePilot,
   bottomOffsetPx = 142,
   embedded = false,
   chaingangState = null,
@@ -680,6 +685,14 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       onFullGasSprintTrain
   );
 
+  const showDomestiquePilotControl = Boolean(
+    !isCareerAdaptiveTrainingHud &&
+      !isGroupRide &&
+      resolvedDomestiqueMode &&
+      domestiquePilotHud?.visible &&
+      onToggleDomestiquePilot
+  );
+
   const hasUtilityButtons =
     showBreakawayStanceButton ||
     showRotateOffButton ||
@@ -697,7 +710,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   return (
     <>
       {/* RIGHT-COLUMN COMMAND DOCK: ORDERS + ROAD SIDE + ACTIONS + STREAMLINED SIM/FUELING */}
-      {(showTeamOrders || showRoadSideControl || hasUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
+      {(showTeamOrders || showDomestiquePilotControl || showRoadSideControl || hasUtilityButtons || showAiSimCockpit || showFuelingRowOnly) && (
         <div
           data-testid="hud-trainer-commands"
           className={`pointer-events-auto ${
@@ -1136,12 +1149,88 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
             </div>
           )}
 
+          {/* Section 1A: Domestique [5] Pilot Lock Control */}
+          {showDomestiquePilotControl && domestiquePilotHud && onToggleDomestiquePilot && (
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-1.5 leading-none">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-[#FFD700]">
+                  Pilot
+                </span>
+                {domestiquePilotHud.active && domestiquePilotHud.wheelGapM !== null ? (
+                  <span
+                    data-testid="hud-domestique-pilot-status"
+                    className={`text-[10px] font-bold tabular-nums ${
+                      domestiquePilotHud.leaderStatus === 'locked'
+                        ? 'text-emerald-300'
+                        : domestiquePilotHud.leaderStatus === 'closing'
+                        ? 'text-amber-300'
+                        : 'text-rose-300'
+                    }`}
+                  >
+                    {domestiquePilotHud.wheelGapM.toFixed(1)}m ·{' '}
+                    {domestiquePilotHud.leaderStatus === 'locked'
+                      ? 'Locked'
+                      : domestiquePilotHud.leaderStatus === 'closing'
+                      ? 'Closing'
+                      : 'Stretched'}
+                  </span>
+                ) : domestiquePilotHud.canEngage && domestiquePilotHud.readyLeaderName ? (
+                  <span className="text-[9.5px] font-bold text-emerald-300 truncate">
+                    {domestiquePilotHud.readyLeaderName} in draft
+                  </span>
+                ) : (
+                  <span className="text-[9.5px] text-slate-500">Leader in draft</span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="hud-domestique-pilot"
+                aria-pressed={domestiquePilotHud.active}
+                disabled={!domestiquePilotHud.active && !domestiquePilotHud.canEngage}
+                onClick={onToggleDomestiquePilot}
+                title={
+                  domestiquePilotHud.active
+                    ? `Shortcut [5] Release ${domestiquePilotHud.activeLeaderName || 'Leader'} back to independent racing`
+                    : domestiquePilotHud.canEngage
+                    ? `Shortcut [5] Pilot ${domestiquePilotHud.readyLeaderName || 'Leader'}: Lock them tightly onto your wheel to tow them through the pack`
+                    : domestiquePilotHud.disabledReason || 'Put your leader in your draft pocket to enable Pilot'
+                }
+                className={`px-2 py-1 text-[11px] font-bold border rounded transition-colors flex items-center justify-between gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed ${
+                  domestiquePilotHud.active
+                    ? 'bg-gradient-to-b from-[#FFD700] to-[#FF8C00] border-[#FFE97F] text-[#121824]'
+                    : domestiquePilotHud.canEngage
+                    ? 'bg-slate-900/80 border-emerald-500/60 text-emerald-300 hover:bg-emerald-500/20'
+                    : 'bg-slate-900/50 border-white/10 text-slate-500'
+                }`}
+              >
+                <span className="truncate tabular-nums">
+                  {domestiquePilotHud.active
+                    ? `Piloting · ${domestiquePilotHud.activeLeaderName || 'Leader'}`
+                    : domestiquePilotHud.canEngage && domestiquePilotHud.readyLeaderName
+                    ? `Pilot · ${domestiquePilotHud.readyLeaderName}`
+                    : 'Pilot'}
+                </span>
+                <span
+                  className={`px-1 py-[1px] rounded border text-[9.5px] font-bold leading-none tabular-nums shrink-0 ${
+                    domestiquePilotHud.active
+                      ? 'bg-[#121824]/15 border-[#121824]/30 text-[#121824]'
+                      : 'bg-black/30 border-white/15 text-slate-400'
+                  }`}
+                >
+                  5
+                </span>
+              </button>
+            </div>
+          )}
+
           {/* Section 1B: Tactical Road Side Selector (Left / Center / Right + 45s countdown) */}
           {showRoadSideControl && onSetPlayerLaneSide && (
             <div
               data-testid="hud-road-side-control"
               className={`flex flex-col gap-1 ${
-                showTeamOrders || showSprintTrainControl ? 'border-t border-white/10 pt-1.5' : ''
+                showTeamOrders || showDomestiquePilotControl || showSprintTrainControl
+                  ? 'border-t border-white/10 pt-1.5'
+                  : ''
               }`}
             >
               <div className="flex items-center justify-between gap-1.5 leading-none text-[10.5px]">

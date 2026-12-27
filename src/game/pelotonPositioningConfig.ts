@@ -153,6 +153,62 @@ export const PELOTON_POSITIONING_CONFIG = {
     aiCatchupMaxCpRatio: 1.38,
   },
 
+  /** Pillar 3C: Explicit Domestique [5] Pilot Lock (Tight Two-Rider Escort Unit) */
+  domestiquePilot: {
+    /** Minimum center-to-center distance behind domestique to engage Pilot (m) */
+    engageLongMinM: 0.40,
+    /** Maximum center-to-center distance behind domestique to engage Pilot (m) */
+    engageLongMaxM: 7.0,
+    /** Maximum lateral offset behind domestique to engage Pilot (m) */
+    engageLatMaxM: 1.45,
+    /** Minimum draft benefit required alongside geometric proximity to treat leader as in draft pocket */
+    engageMinDraftBenefit: 0.08,
+    /** Wide break-off center-to-center distance beyond which Pilot auto-releases (m) */
+    releaseMaxLongM: 12.0,
+    /** Wide lateral retention tolerance while piloting (m) */
+    holdLatMaxM: 2.55,
+    /** Grace window (s) if domestique momentarily slips behind piloted leader before auto-releasing */
+    behindLeaderGraceSec: 1.5,
+    /** Very tight lateral mirroring blend toward piloting domestique's predicted lane (0..1) */
+    mirrorGain: 0.96,
+    /** Velocity lookahead (s) so piloted leader anticipates domestique steering immediately */
+    velLeadSec: 0.16,
+    /** Max single-frame target step (m) for piloted leader mirroring */
+    maxStepPerFrameM: 1.50,
+    /** Piloted leader lateral velocity cap (m/s) — tracks manual steering smoothly */
+    laneVelCapMps: 1.55,
+    /** Piloted leader lateral acceleration cap (m/s^2) */
+    maxLatAccelMps2: 2.60,
+    /** Piloted leader Pass 3 collision share vs standard rival */
+    pass3WeightVsRival: 0.05,
+    /** Piloted leader Pass 3 collision share vs priority rival */
+    pass3WeightVsPriorityRival: 0.14,
+    /** Minimal Hard Core separation share absorbed by piloted leader */
+    hardCoreMinWeight: 0.10,
+    /** Very strong AI wake-solver penalty blocking rivals from wedging into pilot–leader pocket */
+    noCutInPenalty: 0.95,
+    /** Pocket gap defended against rival cut-ins while piloting (m) */
+    noCutInMaxGapM: 7.0,
+    /** Pocket lateral corridor defended against rival cut-ins while piloting (m) */
+    noCutInMaxLatM: 1.30,
+    /** Tiny wheel gap (m) above which piloted leader adds longitudinal catch-up watts */
+    aiCatchupMinWheelGapM: 0.10,
+    /** Speed-matching proportional gain on wheel gap (1/s) */
+    aiCatchupGapGain: 0.85,
+    /** Maximum speed boost above pilot speed while closing gap (m/s) */
+    aiCatchupMaxBoostMps: 2.6,
+    /** Deep W' CP ceiling when leader W' >= 35% (respects bonk limits) */
+    aiCatchupMaxCpRatioHealthy: 1.52,
+    /** Moderate W' CP ceiling when leader W' is 15–35% */
+    aiCatchupMaxCpRatioMid: 1.30,
+    /** Conservation CP ceiling when leader W' < 15% (bonk safety floor) */
+    aiCatchupMaxCpRatioLow: 1.04,
+    /** Glycogen percentage floor (0..100) below which piloted leader tapers out of anaerobic digging to avoid bonking */
+    bonkSafeGlycogenFloorPct: 12,
+    /** Hard W' safety floor below which piloted leader stays at/below CP to avoid bonking */
+    bonkSafeWPrimeFloor: 0.08,
+  },
+
   /** Pillar 4: Effort Over Micro-Steering (Phase 2) */
   magneticSlot: {
     /** Forward scan distance for open lateral passing/tuck-in slots (m) */

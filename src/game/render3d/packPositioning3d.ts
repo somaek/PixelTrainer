@@ -334,6 +334,10 @@ export interface PackRiderSpatialState {
   prevProtectTargetKey: string | null;
   isProtectedLeaderGlued: boolean;
   hasTrailingProtectedLeader: boolean;
+  pilotedByRiderId: string | null;
+  pilotedLeaderId: string | null;
+  isPilotedLeader: boolean;
+  isPilotingLeader: boolean;
   isBonked: boolean;
   hasFinished: boolean;
   careerProtectedLeaderId: string | null;
@@ -1194,6 +1198,10 @@ export class PackPositioning3D {
       st.protectTargetKey = null;
       st.isProtectedLeaderGlued = false;
       st.hasTrailingProtectedLeader = false;
+      st.pilotedByRiderId = rider.pilotedByRiderId ?? null;
+      st.pilotedLeaderId = rider.pilotedLeaderId ?? null;
+      st.isPilotedLeader = false;
+      st.isPilotingLeader = false;
       st.isBonked = rider.isBonked === true;
       st.hasFinished = rider.hasFinished === true;
       st.careerProtectedLeaderId = rider.careerProtectedLeaderId ?? null;
@@ -2132,13 +2140,52 @@ export class PackPositioning3D {
       }
 
       // Resolve matching same-group protecting domestique for each eligible leader:
+      // 0) Explicit [5] Pilot Lock (human domestique piloting any eligible same-team leader)
       // 1) Nearest human Career/Team domestique in [0.4..6.5m] ahead (retained up to 8.5m once glued)
       // 2) Nearest healthy matching protector in [0.4..6.0m] ahead (retained up to 8.5m once glued)
       // 3) Fallback: furthest-ahead matching protector (> 0.35m ahead)
       const glueCfg = PELOTON_POSITIONING_CONFIG.protectedLeaderGlue;
+      const pilotCfg = PELOTON_POSITIONING_CONFIG.domestiquePilot;
       for (let r = start; r < end; r++) {
         const idx = this.sortedIndices[r];
         const st = this.activeStates[idx]!;
+        if (st.pilotedByRiderId !== null && !st.isPlayer && !st.hasFinished && !st.isBonked) {
+          let pilotIdx = -1;
+          for (let r2 = start; r2 < end; r2++) {
+            const cIdx = this.sortedIndices[r2];
+            const cSt = this.activeStates[cIdx]!;
+            if (cSt.riderKey === st.pilotedByRiderId) {
+              pilotIdx = cIdx;
+              break;
+            }
+          }
+          if (pilotIdx >= 0) {
+            const pilotSt = this.activeStates[pilotIdx]!;
+            const dAhead = pilotSt.smoothBaseDistM - st.smoothBaseDistM;
+            const dLat = Math.abs(pilotSt.laneM - st.laneM);
+            if (
+              !pilotSt.hasFinished &&
+              !pilotSt.isBonked &&
+              !st.isAttacking &&
+              !st.isSprinting &&
+              st.sprintTrainStatus === 'IDLE' &&
+              dAhead >= -0.5 &&
+              dAhead <= pilotCfg.releaseMaxLongM + 0.5 &&
+              dLat <= pilotCfg.holdLatMaxM
+            ) {
+              st.protectTargetIdx = pilotIdx;
+              st.protectTargetKey = pilotSt.riderKey;
+              st.isProtectedLeaderGlued = true;
+              st.isPilotedLeader = true;
+              pilotSt.isPilotingLeader = true;
+              if (dAhead >= 0.15 && dAhead <= pilotCfg.noCutInMaxGapM && dLat <= pilotCfg.noCutInMaxLatM) {
+                pilotSt.hasTrailingProtectedLeader = true;
+                this.hasProtectedLeaderPocket = true;
+              }
+              continue;
+            }
+          }
+        }
         if (!st.isProtectWheelEligible || st.leaderProtectJobCode === 0) continue;
         let bestHumanIdx = -1;
         let bestHumanDist = Infinity;
@@ -4166,30 +4213,34 @@ export class PackPositioning3D {
         }
       }
 
-      // Tier 2C (AI Protected Leader): Glue-Like Wheel-Mirroring Behind Protecting Domestique
+      // Tier 2C (AI Protected Leader / Explicit [5] Pilot Lock): Glue-Like Wheel-Mirroring Behind Domestique
       // Tracks rapid direction changes, left-channel move-ups, and corner lines with zero calm-deadband lag.
       if (st.isProtectedLeaderGlued && st.protectTargetIdx >= 0 && st.protectTargetIdx < count) {
         const protSt = this.activeStates[st.protectTargetIdx];
         if (
           protSt &&
           protSt.lastSeenFrame === this.frameCounter &&
-          !protSt.effectiveRotatingOff &&
+          (!protSt.effectiveRotatingOff || (st.isPilotedLeader && protSt.isPlayer)) &&
           !protSt.isBonked
         ) {
           const glueCfg = PELOTON_POSITIONING_CONFIG.protectedLeaderGlue;
-          const velLead = clamp(protSt.laneVelMps * glueCfg.velLeadSec, -0.35, 0.35);
+          const pilotCfg = PELOTON_POSITIONING_CONFIG.domestiquePilot;
+          const velLeadSec = st.isPilotedLeader ? pilotCfg.velLeadSec : glueCfg.velLeadSec;
+          const mirrorGain = st.isPilotedLeader ? pilotCfg.mirrorGain : glueCfg.mirrorGain;
+          const maxStepM = st.isPilotedLeader ? pilotCfg.maxStepPerFrameM : glueCfg.maxStepPerFrameM;
+          const velLead = clamp(protSt.laneVelMps * velLeadSec, -0.45, 0.45);
           const protPredLane = clamp(protSt.laneM + velLead, edgeSafeMin, edgeSafeMax);
           const mirroredLane =
-            protPredLane * glueCfg.mirrorGain + st.laneM * (1 - glueCfg.mirrorGain);
+            protPredLane * mirrorGain + st.laneM * (1 - mirrorGain);
           const clampedMirroredLane = clamp(
             mirroredLane,
-            st.laneM - glueCfg.maxStepPerFrameM,
-            st.laneM + glueCfg.maxStepPerFrameM
+            st.laneM - maxStepM,
+            st.laneM + maxStepM
           );
           st.draftLeaderId = protSt.riderKey;
           st.draftLeaderIdx = protSt.activeIdx;
           st.draftLeaderOffsetM = 0;
-          st.draftStickTimerSec = 0.6;
+          st.draftStickTimerSec = st.isPilotedLeader ? 1.0 : 0.6;
           st.passTargetId = null;
           st.passSide = 0;
           st.targetLaneM = clamp(clampedMirroredLane, minLane, maxLane);
@@ -5746,13 +5797,22 @@ export class PackPositioning3D {
                 if (
                   this.hasProtectedLeaderPocket &&
                   up.hasTrailingProtectedLeader &&
-                  up.teamKey !== st.teamKey &&
-                  this.localUpGap[u] <= glueCfg.noCutInMaxGapM
+                  up.teamKey !== st.teamKey
                 ) {
-                  const dLatGlue = Math.abs(up.laneM - candLane);
-                  if (dLatGlue < 0.82) {
-                    const pen = (1 - dLatGlue / 0.82) * glueCfg.noCutInPenalty;
-                    if (pen > trainIntrusionPenalty) trainIntrusionPenalty = pen;
+                  const pilotPocketCfg = PELOTON_POSITIONING_CONFIG.domestiquePilot;
+                  const pocketMaxGap = up.isPilotingLeader
+                    ? pilotPocketCfg.noCutInMaxGapM
+                    : glueCfg.noCutInMaxGapM;
+                  if (this.localUpGap[u] <= pocketMaxGap) {
+                    const pocketLatW = up.isPilotingLeader ? 0.96 : 0.82;
+                    const pocketPenScale = up.isPilotingLeader
+                      ? pilotPocketCfg.noCutInPenalty
+                      : glueCfg.noCutInPenalty;
+                    const dLatGlue = Math.abs(up.laneM - candLane);
+                    if (dLatGlue < pocketLatW) {
+                      const pen = (1 - dLatGlue / pocketLatW) * pocketPenScale;
+                      if (pen > trainIntrusionPenalty) trainIntrusionPenalty = pen;
+                    }
                   }
                 }
               }
@@ -7114,8 +7174,11 @@ export class PackPositioning3D {
       const calmBlend = isCalmNonPacelineBase
         ? Math.max(cornerCalmFactor, 0)
         : 0;
+      const pilotPass2Cfg = PELOTON_POSITIONING_CONFIG.domestiquePilot;
       const cornerLatBoost = st.cornerSeverity * clamp(st.speedMps * 0.11, 0, 1.55);
-      const baseMaxVel = isUrgent
+      const baseMaxVel = st.isPilotedLeader
+        ? Math.max(MAX_LANE_VEL_SPRINT_OR_EVADE_MPS, pilotPass2Cfg.laneVelCapMps)
+        : isUrgent
         ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS
         : isPlayerManualSteer
         ? wdCfg.playerSteerLaneVelMps
@@ -7160,7 +7223,9 @@ export class PackPositioning3D {
       const activeSteerGain = 2.25 + envReturnBoost * 0.65 + st.cornerSeverity * 0.78;
       const calmSteerGain = CALM_STEER_GAIN + envReturnBoost * 0.35;
       const steerGain =
-        isTrainOrSurfActive || st.isActivelyChasing
+        st.isPilotedLeader
+          ? 3.7
+          : isTrainOrSurfActive || st.isActivelyChasing
           ? 3.4
           : st.isProtectedLeaderGlued
           ? 3.3
@@ -7191,7 +7256,9 @@ export class PackPositioning3D {
         NORMAL_MAX_LAT_ACCEL_MPS2 +
         (wdCfg.calmMaxLatAccelMps2 - NORMAL_MAX_LAT_ACCEL_MPS2) * calmBlend;
       const rawMaxAccel =
-        isTrainOrSurfActive || st.isActivelyChasing || st.isProtectedLeaderGlued || isUrgent
+        st.isPilotedLeader
+          ? Math.max(MAX_LAT_ACCEL_MPS2, pilotPass2Cfg.maxLatAccelMps2)
+          : isTrainOrSurfActive || st.isActivelyChasing || st.isProtectedLeaderGlued || isUrgent
           ? MAX_LAT_ACCEL_MPS2
           : isPlayerManualSteer
           ? Math.min(wdCfg.playerSteerMaxLatAccelMps2, MAX_LAT_ACCEL_MPS2)
@@ -7345,9 +7412,13 @@ export class PackPositioning3D {
             b.isPushingThroughTraffic;
           const isActivePassPair =
             a.passTargetId === b.riderKey || b.passTargetId === a.riderKey;
+          const isPilotLeaderFollowPair =
+            (a.isPilotedLeader && b.riderKey !== a.pilotedByRiderId) ||
+            (b.isPilotedLeader && a.riderKey !== b.pilotedByRiderId);
           const isManualPlayerSteerPair =
             (a.isPlayer && a.playerLaneSideDir !== 0) ||
-            (b.isPlayer && b.playerLaneSideDir !== 0);
+            (b.isPlayer && b.playerLaneSideDir !== 0) ||
+            isPilotLeaderFollowPair;
           const baseSoftLat =
             a.isSprinting || b.isSprinting
               ? MIN_LAT_SPRINT_M
@@ -7782,11 +7853,25 @@ export class PackPositioning3D {
               wB = aPriority ? tetherCfg.pass3WeightVsPriorityRival : tetherCfg.pass3WeightVsRival;
               wA = 1.0 - wB;
             } else if (aGluedLeaderVsRival && !bPlayerHoldingLine) {
-              // Protected leader glued to their domestique's wheel holds lane tightly against swerving rivals
-              wA = bPriority ? glueCfg.pass3WeightVsPriorityRival : glueCfg.pass3WeightVsRival;
+              // Protected / piloted leader glued to their domestique's wheel holds lane tightly against swerving rivals
+              const pilotPass3Cfg = PELOTON_POSITIONING_CONFIG.domestiquePilot;
+              wA = a.isPilotedLeader
+                ? bPriority
+                  ? pilotPass3Cfg.pass3WeightVsPriorityRival
+                  : pilotPass3Cfg.pass3WeightVsRival
+                : bPriority
+                ? glueCfg.pass3WeightVsPriorityRival
+                : glueCfg.pass3WeightVsRival;
               wB = 1.0 - wA;
             } else if (bGluedLeaderVsRival && !aPlayerHoldingLine) {
-              wB = aPriority ? glueCfg.pass3WeightVsPriorityRival : glueCfg.pass3WeightVsRival;
+              const pilotPass3Cfg = PELOTON_POSITIONING_CONFIG.domestiquePilot;
+              wB = b.isPilotedLeader
+                ? aPriority
+                  ? pilotPass3Cfg.pass3WeightVsPriorityRival
+                  : pilotPass3Cfg.pass3WeightVsRival
+                : aPriority
+                ? glueCfg.pass3WeightVsPriorityRival
+                : glueCfg.pass3WeightVsRival;
               wA = 1.0 - wB;
             } else if (aPlayerEscape && !bFullSprintTrain) {
               // Surging / slipping / manually-steering human player parts passive pack-sitters & wheel-holders cleanly
@@ -9732,6 +9817,10 @@ export class PackPositioning3D {
         prevProtectTargetKey: null,
         isProtectedLeaderGlued: false,
         hasTrailingProtectedLeader: false,
+        pilotedByRiderId: null,
+        pilotedLeaderId: null,
+        isPilotedLeader: false,
+        isPilotingLeader: false,
         isBonked: false,
         hasFinished: false,
         careerProtectedLeaderId: null,
