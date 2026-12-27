@@ -1290,3 +1290,76 @@ test('Sharp 90-degree street corner: oscillation-free racing line, true apex pha
   renderer.dispose();
 });
 
+test('Steep +6.7% Sterrato climb at peak final-km tension keeps non-attacking climbers steady without lateral swerving', () => {
+  const straightClimb = buildBendCourse({
+    id: 'steep-sterrato-climb-steady',
+    radiusM: 5000, // effectively straight uphill gravel road
+    arcAngleRad: 0.002,
+    roadType: 'sterrato',
+    grade: 0.067,
+  });
+  const spline = new CourseSpline3D(straightClimb, {
+    stepMeters: 5.0,
+    leadInMeters: 0,
+    leadOutMeters: 0,
+  });
+  const pack = new PackPositioning3D();
+  const dt = 1 / 30;
+  const speedMps = 6.7; // ~24 km/h
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 19; i++) {
+    const row = Math.floor(i / 5);
+    const col = i % 5;
+    riders.push(
+      makeCornerTestRider({
+        id: `climb-${i}`,
+        bib: i + 1,
+        isPlayer: i === 12,
+        distance: 140 - row * 2.4,
+        speed: speedMps,
+        currentGradient: 0.067,
+        targetRole: i === 0 ? 'pull' : 'draft',
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        lane3dM: (col - 2) * 1.15,
+        racePhaseTension: 1.0,
+        positioningUrgency: 1.0,
+      })
+    );
+  }
+
+  let maxRenderLatSpeedMps = 0;
+  const prevSign = new Int8Array(riders.length);
+  const flipCount = new Int16Array(riders.length);
+
+  for (let f = 0; f < 150; f++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    pack.update(riders, spline, dt, 300, false, undefined, null, null, null, 0, straightClimb);
+    if (f < 15) continue;
+    for (let i = 1; i < riders.length; i++) {
+      const st = pack.getRiderSpatialState(riders[i].id);
+      if (!st) continue;
+      const v = Math.abs(st.renderLaneVelMps);
+      if (v > maxRenderLatSpeedMps) maxRenderLatSpeedMps = v;
+      const sign: -1 | 0 | 1 =
+        st.renderLaneVelMps > 0.08 ? 1 : st.renderLaneVelMps < -0.08 ? -1 : 0;
+      if (sign !== 0) {
+        if (prevSign[i] !== 0 && sign !== prevSign[i]) flipCount[i]++;
+        prevSign[i] = sign;
+      }
+    }
+  }
+
+  let maxFlips = 0;
+  for (let i = 1; i < riders.length; i++) {
+    if (flipCount[i] > maxFlips) maxFlips = flipCount[i];
+  }
+
+  assert.ok(
+    maxRenderLatSpeedMps <= 0.46,
+    `non-attacking steep climbers must keep gentle lateral speed (maxRenderLatSpeed=${maxRenderLatSpeedMps.toFixed(3)} m/s)`
+  );
+  assert.ok(
+    maxFlips <= 2,
+    `non-attacking steep climbers must not ping-pong left/right (maxFlips=${maxFlips})`
+  );
+});

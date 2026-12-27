@@ -200,6 +200,27 @@ function computeCurvedWheelTrackLane(
 }
 
 /**
+ * Smooth 0..1 blend for non-attacking climbers on sustained uphill grades (+3.0% -> +5.5%+).
+ * Keeps steep climbs calm and straight-line even at peak final-km / Sterrato tension/urgency,
+ * preventing lateral ping-pong swerving while leaving attacks, sprints, and hairpins responsive.
+ */
+function computeSteepClimbSteadyBlend(st: PackRiderSpatialState): number {
+  if (
+    st.isSprinting ||
+    st.isAttacking ||
+    st.isChasing ||
+    st.isNeutralized ||
+    st.playerLaneSideDir !== 0 ||
+    st.effectiveRotatingOff ||
+    st.sprintTrainStatus !== 'IDLE' ||
+    st.isActivelyChasing
+  ) {
+    return 0;
+  }
+  return smoothstep01((st.grade - 0.03) / 0.025);
+}
+
+/**
  * Race-aware wheel release for a rider directly ahead who switches to `isMovingUp`:
  * - Calm / non-tense moments (`positioningUrgency < 0.60`): cruising followers release
  *   non-protected, non-tethered riders so they stay tucked in and fill the vacated spot.
@@ -5868,12 +5889,20 @@ export class PackPositioning3D {
                 isCalmDomestique && !escortSeekActive
                   ? roleCfg.domestiqueWindSwitchMarginBonus
                   : 0;
+              const climbSteadyBlend =
+                !st.isMovingUp && !escortSeekActive && st.playerLaneSideDir === 0
+                  ? computeSteepClimbSteadyBlend(st)
+                  : 0;
+              const rawBaseSwitchMargin = isCalmBotErgWake
+                ? wdCfg.botErgMinScoreGain
+                : isStraightDisciplinePeloton
+                ? wdCfg.pelotonCalmMinScoreGain
+                : WHEEL_LOCK_MIN_SCORE_GAIN;
+              const climbMarginFloor =
+                rawBaseSwitchMargin +
+                (wdCfg.pelotonCalmMinScoreGain - rawBaseSwitchMargin) * climbSteadyBlend;
               const baseSwitchMargin =
-                (isCalmBotErgWake
-                  ? wdCfg.botErgMinScoreGain
-                  : isStraightDisciplinePeloton
-                  ? wdCfg.pelotonCalmMinScoreGain
-                  : WHEEL_LOCK_MIN_SCORE_GAIN) + roleSwitchBonus;
+                Math.max(rawBaseSwitchMargin, climbMarginFloor) + roleSwitchBonus;
               const requiredMargin = isAbandoningWheelForMidpoint
                 ? Math.max(baseSwitchMargin, calmCfg.midpointAbandonDirectWheelMargin)
                 : baseSwitchMargin;
@@ -5886,7 +5915,7 @@ export class PackPositioning3D {
                 isEscortCloser || bestScore >= curCandScore + requiredMargin;
               const cooldownReady = st.laneTargetCooldownSec <= 0 || hasCollisionOnCur;
               // Straight-Road Commit Hysteresis for WAKE_DRAFT_LOCK:
-              // Require either commit cooldown (0.9s) or >0.35m benefit deadband before flipping direction.
+              // Require either commit cooldown (0.9s, or up to 2.2s on steep climbs) or >0.35m benefit deadband before flipping direction.
               const proposedLaneDelta = this.candidateLanes[bestCandIdx] - st.targetLaneM;
               const proposedDir: -1 | 0 | 1 =
                 proposedLaneDelta > 0.04 ? 1 : proposedLaneDelta < -0.04 ? -1 : 0;
@@ -5926,9 +5955,12 @@ export class PackPositioning3D {
             st.playerLaneSideDir === 0
           ) {
             const committedDelta = chosenLaneBase - st.targetLaneM;
+            const climbCooldownBlend =
+              !st.isMovingUp && st.passTargetId === null ? computeSteepClimbSteadyBlend(st) : 0;
             if (!st.cornerLaneLocked && Math.abs(committedDelta) > 0.10) {
               st.straightTargetCommitDir = committedDelta > 0 ? 1 : -1;
-              st.straightTargetCommitCooldownSec = STRAIGHT_COMMIT_COOLDOWN_SEC;
+              st.straightTargetCommitCooldownSec =
+                STRAIGHT_COMMIT_COOLDOWN_SEC + 1.3 * climbCooldownBlend;
             }
             const isCalmSwitchBase =
               (isDraftingOrCruising || st.isBotErgRacePack) &&
@@ -5948,10 +5980,13 @@ export class PackPositioning3D {
               : st.isLeaderRole && curFrontalWake < roleCfg.leaderWindToleranceMinWake
               ? roleCfg.leaderWindSlotCooldownSec
               : CALM_LANE_TARGET_COOLDOWN_SEC;
-            st.laneTargetCooldownSec = isCalmSwitchBase
+            const baseCooldown = isCalmSwitchBase
               ? LANE_TARGET_COOLDOWN_SEC +
                 (targetCalmCooldown - LANE_TARGET_COOLDOWN_SEC) * cornerCalmFactor
               : LANE_TARGET_COOLDOWN_SEC;
+            const climbCooldownFloor =
+              (LANE_TARGET_COOLDOWN_SEC + 2.1 * climbCooldownBlend) * cornerCalmFactor;
+            st.laneTargetCooldownSec = Math.max(baseCooldown, climbCooldownFloor);
           }
           if (chosenLeaderKey) {
             if (chosenLeaderKey !== st.draftLeaderId) {
@@ -6741,6 +6776,7 @@ export class PackPositioning3D {
       const isClearingOutsideCorridor =
         isOutsideEnv &&
         envOvershoot > 0.35 &&
+        st.grade < 0.045 &&
         (st.racePhaseTension >= 0.72 || st.corridorHalfSpanM < 2.2);
       const isUrgent =
         st.isSprinting ||
@@ -6769,6 +6805,10 @@ export class PackPositioning3D {
         st.isInActiveSprintTrain || st.sprintTrainStatus === 'WHEEL_SURFING';
       const calmCfg = PELOTON_POSITIONING_CONFIG.calmStability;
       const cornerCalmFactor = getCornerCalmFactor(st.cornerSeverity);
+      const climbSteadyBlend =
+        !isUrgent && !isDeliberatePass && !isPlayerAutoWindSeek
+          ? computeSteepClimbSteadyBlend(st) * cornerCalmFactor
+          : 0;
       const isInTheWheels =
         st.draftLeaderId !== null ||
         st.isWheelLocked ||
@@ -6790,12 +6830,15 @@ export class PackPositioning3D {
         (st.archetype === 'easy-bunch' ||
           st.isNeutralized ||
           st.isBotErgRacePack ||
+          climbSteadyBlend > 0.25 ||
           (!st.isPulling && (isInTheWheels || st.racePhaseTension < 0.72)));
       const isCalmNonPacelineBase =
         isCalmCruisingBase &&
         !isClearingOutsideCorridor &&
         st.archetype !== 'paceline';
-      const calmBlend = isCalmNonPacelineBase ? cornerCalmFactor : 0;
+      const calmBlend = isCalmNonPacelineBase
+        ? Math.max(cornerCalmFactor, 0)
+        : 0;
       const cornerLatBoost = st.cornerSeverity * clamp(st.speedMps * 0.11, 0, 1.55);
       const baseMaxVel = isUrgent
         ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS
@@ -6831,7 +6874,11 @@ export class PackPositioning3D {
             (clamp(st.speedMps * 0.222, MIN_PATH_LAT_SPEED_MPS, 2.65) - speedScaledMaxVel) *
               cornerCarveBlend
           : speedScaledMaxVel;
-      const maxVel = Math.min(Math.max(baseMaxVel, baseMaxVel + cornerLatBoost), cornerPathVelCap);
+      const rawMaxVel = Math.min(Math.max(baseMaxVel, baseMaxVel + cornerLatBoost), cornerPathVelCap);
+      const maxVel =
+        climbSteadyBlend > 0
+          ? Math.min(rawMaxVel, rawMaxVel + (0.40 - rawMaxVel) * climbSteadyBlend)
+          : rawMaxVel;
       const envReturnBoost = isOutsideEnv ? clamp(envOvershoot / 0.85, 0, 1) : 0;
       const activeSteerGain = 2.25 + envReturnBoost * 0.65 + st.cornerSeverity * 0.78;
       const calmSteerGain = CALM_STEER_GAIN + envReturnBoost * 0.45;
@@ -6876,10 +6923,14 @@ export class PackPositioning3D {
       const cornerAccelFloor =
         NORMAL_MAX_LAT_ACCEL_MPS2 * (1 - cornerCalmFactor) +
         (MAX_LAT_ACCEL_MPS2 - NORMAL_MAX_LAT_ACCEL_MPS2) * cornerAccelIntensity;
-      const maxAccel = Math.min(
+      const blendedMaxAccel = Math.min(
         MAX_LAT_ACCEL_MPS2,
         Math.max(rawMaxAccel, cornerAccelFloor)
       );
+      const maxAccel =
+        climbSteadyBlend > 0
+          ? Math.min(blendedMaxAccel, blendedMaxAccel + (0.65 - blendedMaxAccel) * climbSteadyBlend)
+          : blendedMaxAccel;
 
       const boundMin = isNarrowingIn ? Math.min(minL, st.laneM) : minL;
       const boundMax = isNarrowingIn ? Math.max(maxL, st.laneM) : maxL;
@@ -7957,6 +8008,7 @@ export class PackPositioning3D {
       const hasRenderLag = Math.abs(st.laneM - st.renderLaneM) > 0.16;
       const isOutsideRenderEnv =
         st.isDraftingOrCruising &&
+        st.grade < 0.045 &&
         (st.racePhaseTension >= 0.72 || st.corridorHalfSpanM < 2.2) &&
         (st.renderLaneM < st.envMinM - 0.30 || st.renderLaneM > st.envMaxM + 0.30);
       const isTrainOrSurfRender =
@@ -7967,6 +8019,10 @@ export class PackPositioning3D {
         st.isHoldingDraftLine ||
         st.tetheredTeammateId !== null ||
         st.playerAutoWheelId !== null;
+      const climbRenderSteadyBlend =
+        !isFastLat && !isDeliberatePassRender && !isPlayerAutoSeekRender && !isTrainOrSurfRender
+          ? computeSteepClimbSteadyBlend(st) * getCornerCalmFactor(st.cornerSeverity)
+          : 0;
       const isCalmRenderBase =
         !isFastLat &&
         !isDeliberatePassRender &&
@@ -7990,6 +8046,7 @@ export class PackPositioning3D {
         (st.archetype === 'easy-bunch' ||
           st.isNeutralized ||
           st.isBotErgRacePack ||
+          climbRenderSteadyBlend > 0.25 ||
           (!st.isPulling && (isInTheWheelsRender || st.racePhaseTension < 0.72)));
       const renderCalmBlend = isCalmRenderBase ? getCornerCalmFactor(st.cornerSeverity) : 0;
       const cornerLatBoost = st.cornerSeverity * clamp(st.speedMps * 0.12, 0.20, 1.65);
@@ -8068,11 +8125,21 @@ export class PackPositioning3D {
           ? wdRenderCfg.playerAutoSeekLaneVelMps + 0.04
           : RENDER_LANE_MAX_VEL_MPS +
             (CALM_RENDER_LANE_MAX_VEL_MPS - RENDER_LANE_MAX_VEL_MPS) * renderCalmBlend;
-        const maxRenderLatVel = Math.min(
+        const rawRenderLatVel = Math.min(
           Math.max(baseRenderVel, baseRenderVel + cornerLatBoost),
           cornerRenderPathVelCap
         );
-        const maxRenderAccel = MAX_LAT_ACCEL_MPS2;
+        const maxRenderLatVel =
+          climbRenderSteadyBlend > 0
+            ? Math.min(rawRenderLatVel, rawRenderLatVel + (0.42 - rawRenderLatVel) * climbRenderSteadyBlend)
+            : rawRenderLatVel;
+        const maxRenderAccel =
+          climbRenderSteadyBlend > 0
+            ? Math.min(
+                MAX_LAT_ACCEL_MPS2,
+                MAX_LAT_ACCEL_MPS2 + (0.75 - MAX_LAT_ACCEL_MPS2) * climbRenderSteadyBlend
+              )
+            : MAX_LAT_ACCEL_MPS2;
         // Critically damped 2nd-order render-layer tracker with velocity feedforward so Pass 4 adds
         // zero steady-state phase lag on top of Pass 2 while strictly capping accel <= 2.2 m/s².
         const laneErr = st.laneM - st.renderLaneM;
