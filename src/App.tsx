@@ -884,10 +884,11 @@ function buildCareerDsHudSnapshot(ds: DsExecutionTrackerState): CareerDsHudSnaps
 function toObjectiveRiderInput(rider: RiderState): ObjectiveRiderInput {
   return {
     id: rider.id,
-    criticalPower: rider.criticalPower,
-    wPrimeMax: rider.wPrimeMax,
+    criticalPower: rider.baseCriticalPower ?? rider.criticalPower,
+    wPrimeMax: rider.baseWPrimeMax ?? rider.wPrimeMax,
     weightKg: rider.weightKg,
-    maxSprintPower: rider.maxSprintPower,
+    maxSprintPower: rider.baseMaxSprintPower ?? rider.maxSprintPower,
+    cdaBase: rider.cdaBase,
     phenotype: rider.phenotype,
     archetype: rider.archetype,
     isProtectedSprinter: rider.isProtectedSprinter,

@@ -104,6 +104,7 @@ import {
 import { soundManager } from '../game/audio.ts';
 import { BriefingCourseProfile } from './BriefingCourseProfile.tsx';
 import { buildCareerDsRacePlan } from '../career/careerRaceBriefing.ts';
+import { classifyCourseArchetype } from '../game/courseArchetype.ts';
 import {
   resolveDomestiqueReleasePoint,
   resolveRealisticLeaderGoal,
@@ -819,10 +820,11 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
         return tourSaveData.lockedRoster.map((r) => ({
           id: r.id,
           proId: resolveCanonicalRiderId(r.id),
-          criticalPower: r.criticalPower,
-          wPrimeMax: r.wPrimeMax,
+          criticalPower: r.baseCriticalPower ?? r.criticalPower,
+          wPrimeMax: r.baseWPrimeMax ?? r.wPrimeMax,
           weightKg: r.weightKg,
-          maxSprintPower: r.maxSprintPower,
+          maxSprintPower: r.baseMaxSprintPower ?? r.maxSprintPower,
+          cdaBase: r.cdaBase,
           phenotype: r.phenotype,
           archetype: r.archetype,
           rating: r.rating,
@@ -918,10 +920,10 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       ? {
           id: primaryLeaderSlot.proId || primaryLeaderSlot.id,
           proId: resolveCanonicalRiderId(primaryLeaderSlot.proId || primaryLeaderSlot.id),
-          criticalPower: primaryLeaderSlot.criticalPower,
-          wPrimeMax: primaryLeaderSlot.wPrimeMax,
+          criticalPower: primaryLeaderSlot.baseCriticalPower ?? primaryLeaderSlot.criticalPower,
+          wPrimeMax: primaryLeaderSlot.baseWPrimeMax ?? primaryLeaderSlot.wPrimeMax,
           weightKg: primaryLeaderSlot.weightKg,
-          maxSprintPower: primaryLeaderSlot.maxSprintPower,
+          maxSprintPower: primaryLeaderSlot.baseMaxSprintPower ?? primaryLeaderSlot.maxSprintPower,
           phenotype: primaryLeaderSlot.phenotype,
           isProtectedSprinter:
             resolveCanonicalRiderId(primaryLeaderSlot.proId || primaryLeaderSlot.id) ===
@@ -951,10 +953,10 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
             domestique: {
               id: playerSlot.proId || playerSlot.id,
               proId: resolveCanonicalRiderId(playerSlot.proId || playerSlot.id),
-              criticalPower: playerSlot.criticalPower,
-              wPrimeMax: playerSlot.wPrimeMax,
+              criticalPower: playerSlot.baseCriticalPower ?? playerSlot.criticalPower,
+              wPrimeMax: playerSlot.baseWPrimeMax ?? playerSlot.wPrimeMax,
               weightKg: playerSlot.weightKg,
-              maxSprintPower: playerSlot.maxSprintPower,
+              maxSprintPower: playerSlot.baseMaxSprintPower ?? playerSlot.maxSprintPower,
               phenotype: playerSlot.phenotype,
             },
             leader: leaderObjectiveInput,
@@ -1214,12 +1216,17 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       ? `Stage ${stageNumber || 1}`
       : `Stage ${stageNumber || 1}: ${stageDisplayTitle}`;
   const summitFinishText = formatSummitFinishHighlight(route);
+  const stageArchetype = classifyCourseArchetype(route).archetype;
   const finishClassificationLabel = summitFinishText
     ? `▲ ${summitFinishText}`
     : resolvedFinishPoints.finishPointsType === 'kom'
     ? `Summit Finish (${resolvedFinishPoints.finishKomCategory ? KOM_CATEGORY_LABELS[resolvedFinishPoints.finishKomCategory] : 'KOM'})`
     : resolvedFinishPoints.finishPointsType === 'sprint'
-    ? 'Sprint Finish'
+    ? stageArchetype === 'pure-sprint'
+      ? 'Sprint Finish'
+      : stageArchetype === 'reduced-sprint'
+      ? 'Reduced Sprint'
+      : 'Flat Line · Sprint Pts'
     : 'Flat / Unclassified Finish';
   const finishBadgeTone =
     summitFinishText || resolvedFinishPoints.finishPointsType === 'kom'
