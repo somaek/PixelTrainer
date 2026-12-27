@@ -128,11 +128,13 @@ export const SEASON_RECOVERY_OVERNIGHT_STAGE = SEASON_RECOVERY_STAGE_OVERNIGHT;
 export const SEASON_STAGE_OVERNIGHT_RECOVERY = SEASON_RECOVERY_STAGE_OVERNIGHT;
 export const SEASON_RECOVERY_REST_DAY = 15;            // -15 fatigue on Rest Day (after Stage 5 of 10-stage race)
 export const SEASON_REST_DAY_RECOVERY = SEASON_RECOVERY_REST_DAY;
-export const SEASON_RECOVERY_SKIP_CLASSIC = 20;        // -20 fatigue when skipping a Classic/Monument
+export const SEASON_RECOVERY_SKIP_CLASSIC = 50;        // -50 fatigue when skipping a Classic/Monument
 export const SEASON_SKIP_CLASSIC_RECOVERY = SEASON_RECOVERY_SKIP_CLASSIC;
-export const SEASON_RECOVERY_SKIP_5_STAGE_RACE = 45;   // -45 fatigue when skipping a 5-stage race
+export const SEASON_RECOVERY_SKIP_5_STAGE_RACE = 80;   // -80 fatigue when skipping a 5-stage race
 export const SEASON_RECOVERY_SKIP_5_STAGE = SEASON_RECOVERY_SKIP_5_STAGE_RACE;
 export const SEASON_SKIP_5_STAGE_RECOVERY = SEASON_RECOVERY_SKIP_5_STAGE_RACE;
+export const SEASON_RECOVERY_SKIP_GRAND_TOUR = 100;    // -100 fatigue (full reset) when skipping a 10-stage Grand Tour
+export const SEASON_SKIP_GRAND_TOUR_RECOVERY = SEASON_RECOVERY_SKIP_GRAND_TOUR;
 
 export const SEASON_LOOKAHEAD_EXPECTED_LOAD_CLASSIC = 15;
 export const SEASON_LOOKAHEAD_EXPECTED_LOAD_5_STAGE = 40;
@@ -2549,18 +2551,21 @@ export function evaluateNextDayFatigueMap(params: {
 
     if (clearNonParticipants) {
       if (!isStageRace) {
-        // Skipping a Classic: -20 fatigue, reset startingGlycogenPct to 1.0
+        // Skipping a Classic: -50 fatigue, reset startingGlycogenPct to 1.0
         nextFatigue = Math.max(
           0,
           Math.round((prevState.fatigue - SEASON_RECOVERY_SKIP_CLASSIC) * 100) / 100
         );
         nextStartingGlycogenPct = 1.0;
       } else if (isTenStageGrandTour) {
-        // Skipping the 10-Stage Race: Reset fatigue to 0 and startingGlycogenPct to 1.0
-        nextFatigue = 0;
+        // Skipping the 10-Stage Race: -100 fatigue (full reset to 0) and startingGlycogenPct to 1.0
+        nextFatigue = Math.max(
+          0,
+          Math.round((prevState.fatigue - SEASON_RECOVERY_SKIP_GRAND_TOUR) * 100) / 100
+        );
         nextStartingGlycogenPct = 1.0;
       } else {
-        // Skipping a 5-Stage Race: -45 fatigue, reset startingGlycogenPct to 1.0
+        // Skipping a 5-Stage Race: -80 fatigue, reset startingGlycogenPct to 1.0
         nextFatigue = Math.max(
           0,
           Math.round((prevState.fatigue - SEASON_RECOVERY_SKIP_5_STAGE_RACE) * 100) / 100

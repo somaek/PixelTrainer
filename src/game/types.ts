@@ -1356,10 +1356,15 @@ export interface BikeGearState {
   updatedAtMs: number;
 }
 
-export type BikeControlAction = {
-  type: 'steer';
-  direction: 'left' | 'right';
-};
+export type BikeControlAction =
+  | {
+      type: 'steer';
+      direction: 'left' | 'right';
+    }
+  | {
+      type: 'shift';
+      direction: 'up' | 'down';
+    };
 
 export interface BluetoothTelemetryState {
   supported: boolean;

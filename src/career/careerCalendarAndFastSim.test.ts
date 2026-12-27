@@ -158,6 +158,53 @@ test('evaluateScheduleAction enforces mandatory skip penalty, fatigue rest appro
   );
   assert.equal(lobbyApproved.approved, true);
   assert.ok(lobbyApproved.assignedRole);
+
+  // Verify skip fatigue recovery across all three event lengths (-50 Classic, -80 5-stage, -100 Grand Tour)
+  const classicItem = schedule.find((s) => s.kind === 'season' && s.stageCount === 1);
+  const fiveStageItem = schedule.find(
+    (s) => s.kind === 'season' && s.stageCount >= 3 && s.stageCount < 8
+  );
+  const grandTourItem = schedule.find((s) => s.kind === 'season' && s.stageCount >= 8);
+  assert.ok(classicItem && fiveStageItem && grandTourItem);
+
+  const classicSkip = evaluateScheduleAction(
+    { ...career, schedule, playerFatigue: 85 },
+    classicItem.eventId,
+    'skip'
+  );
+  assert.equal(classicSkip.allowed, true);
+  assert.equal(classicSkip.fatigueDelta, -50);
+
+  const fiveStageSkip = evaluateScheduleAction(
+    { ...career, schedule, playerFatigue: 85 },
+    fiveStageItem.eventId,
+    'skip'
+  );
+  assert.equal(fiveStageSkip.allowed, true);
+  assert.equal(fiveStageSkip.fatigueDelta, -80);
+
+  const grandTourSkip = evaluateScheduleAction(
+    { ...career, schedule, playerFatigue: 95 },
+    grandTourItem.eventId,
+    'skip'
+  );
+  assert.equal(grandTourSkip.allowed, true);
+  assert.equal(grandTourSkip.fatigueDelta, -100);
+
+  // Non-selected events also grant the full event-length recovery
+  const notSelectedFiveStage = schedule.map((s) =>
+    s.eventId === fiveStageItem.eventId
+      ? { ...s, nominated: false, mandatoryByDs: false, playerDecision: 'not-selected' as const }
+      : s
+  );
+  const nonSelectedSkip = evaluateScheduleAction(
+    { ...career, schedule: notSelectedFiveStage, playerFatigue: 85 },
+    fiveStageItem.eventId,
+    'skip'
+  );
+  assert.equal(nonSelectedSkip.allowed, true);
+  assert.equal(nonSelectedSkip.dsTrustDelta, 0);
+  assert.equal(nonSelectedSkip.fatigueDelta, -80);
 });
 
 test('fastSimEvent on Monument and 10-stage Grand Tour is deterministic, awards valid categories, applies fatigue, and runs < 50ms', () => {

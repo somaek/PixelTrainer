@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { CourseRoute, CourseSector, GpxTrackPoint, UrbanZone } from './types.ts';
+import type { CourseRoute, CourseSector, GpxTrackPoint, RiderState, UrbanZone } from './types.ts';
 
 export type CooldownPhase = 'none' | 'prompt' | 'active';
 export type CooldownOrigin = 'race' | 'training';
@@ -306,12 +306,15 @@ export function buildReversedCourseRoute(
 
   const baseName = route.name.replace(/\s*\(Reverse\)\s*$/i, '').trim();
   const isAlreadyReversed = /\(Reverse\)\s*$/i.test(route.name);
+  const baseId = route.id.replace(/(?:-(?:rev|fwd)-\d+)+$/i, '');
 
   return {
     ...route,
-    id: `${route.id}-rev-${Math.round(clampedTurnaroundM)}`,
+    id: isAlreadyReversed
+      ? `${baseId}-fwd-${Math.round(clampedTurnaroundM)}`
+      : `${baseId}-rev-${Math.round(clampedTurnaroundM)}`,
     name: isAlreadyReversed ? baseName : `${baseName} (Reverse)`,
-    description: `Cooldown return along ${baseName}.`,
+    description: `Course return along ${baseName}.`,
     totalDistanceKm: newTotalKm,
     totalAscentMeters: Math.round(totalAscentMeters),
     maxGradient: Number(maxGradient.toFixed(4)),
@@ -332,3 +335,99 @@ export function buildReversedCourseRoute(
     singleLapDistanceKm: newTotalKm,
   };
 }
+
+export interface UnfinishedWorkoutTurnaroundCheck {
+  cooldownPhase: CooldownPhase;
+  sessionKind?: 'training' | 'race' | null;
+  hasStructuredWorkout: boolean;
+  workoutSampleIsComplete?: boolean;
+  workoutCompletedTriggered: boolean;
+  trackerElapsedSec?: number;
+  workoutTotalDurationSec?: number;
+  trackerActiveSeconds?: number;
+  trackerTargetDurationSec?: number;
+}
+
+/**
+ * Returns true when the rider is in an active training workout that is still
+ * incomplete upon reaching the end of the course, so the game should auto-reverse
+ * onto the reversed route rather than finishing the ride prematurely.
+ */
+export function shouldAutoReverseUnfinishedWorkout(
+  input: UnfinishedWorkoutTurnaroundCheck
+): boolean {
+  if (input.cooldownPhase !== 'none') return false;
+  if (input.sessionKind !== 'training') return false;
+  if (input.hasStructuredWorkout) {
+    if (input.workoutCompletedTriggered) return false;
+    if (typeof input.workoutSampleIsComplete === 'boolean') {
+      return !input.workoutSampleIsComplete;
+    }
+    if (
+      typeof input.workoutTotalDurationSec === 'number' &&
+      Number.isFinite(input.workoutTotalDurationSec) &&
+      input.workoutTotalDurationSec > 0
+    ) {
+      return (input.trackerElapsedSec ?? 0) < input.workoutTotalDurationSec;
+    }
+    return true;
+  }
+  if (
+    typeof input.trackerTargetDurationSec === 'number' &&
+    Number.isFinite(input.trackerTargetDurationSec) &&
+    input.trackerTargetDurationSec > 0
+  ) {
+    return (input.trackerActiveSeconds ?? 0) < input.trackerTargetDurationSec;
+  }
+  return false;
+}
+
+/**
+ * Repositions player and escort/paceline teammates cleanly onto the start of the
+ * reversed course leg while preserving tight pack formation offsets and clearing
+ * any temporary finish flags. Returns the completed forward leg distance (meters).
+ */
+export function repositionRidersForWorkoutTurnaround(
+  riders: Pick<
+    RiderState,
+    'isPlayer' | 'distance' | 'hasFinished' | 'finishTime' | 'finishRank' | 'finishDeltaText'
+  >[],
+  prevPlayerDistM: number,
+  turnaroundDistM: number
+): number {
+  const safeTurnaroundM = Math.max(200, Number.isFinite(turnaroundDistM) ? turnaroundDistM : 200);
+  const safePrevPlayerM = Number.isFinite(prevPlayerDistM) ? prevPlayerDistM : safeTurnaroundM;
+  const playerOvershootM = Math.max(
+    0,
+    Math.min(safeTurnaroundM * 0.25, safePrevPlayerM - safeTurnaroundM)
+  );
+
+  for (const r of riders) {
+    r.hasFinished = false;
+    r.finishTime = undefined;
+    r.finishRank = undefined;
+    r.finishDeltaText = undefined;
+
+    if (r.isPlayer) {
+      r.distance = playerOvershootM;
+      continue;
+    }
+
+    const relOffset = r.distance - safePrevPlayerM;
+    if (Math.abs(relOffset) <= 40) {
+      const mirroredLocal =
+        relOffset >= 0
+          ? playerOvershootM + relOffset
+          : Math.max(0, playerOvershootM + relOffset * 0.25);
+      r.distance = Math.max(0, Math.min(safeTurnaroundM - 5, mirroredLocal));
+    } else {
+      r.distance = Math.max(
+        0,
+        Math.min(safeTurnaroundM - 5, Math.abs(safeTurnaroundM - r.distance))
+      );
+    }
+  }
+
+  return safeTurnaroundM;
+}
+

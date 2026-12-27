@@ -44,6 +44,8 @@ export const OBC_BTN_STEER_LEFT = 0x18; // Steer Left (digital)
 export const OBC_BTN_STEER_RIGHT = 0x19; // Steer Right (digital)
 
 export const OBC_SUPPORTED_BUTTON_IDS = [
+  OBC_BTN_SHIFT_UP,
+  OBC_BTN_SHIFT_DOWN,
   OBC_BTN_GEAR_SET,
   OBC_BTN_CHAINRING_SET,
   OBC_BTN_CASSETTE_SET,
@@ -132,6 +134,40 @@ export function applyOpenBikeControlGearUpdate(
     mode,
     updatedAtMs: nowMs,
   };
+}
+
+/**
+ * Infers a discrete gear shift direction ('up' = harder gear, 'down' = easier gear)
+ * from consecutive BikeGearState snapshots when an OpenBikeControl controller (such as
+ * a Stages SB200) reports updated gear indices rather than momentary shift button presses.
+ */
+export function resolveOpenBikeControlGearShiftDirection(
+  prevGear: BikeGearState | null | undefined,
+  nextGear: BikeGearState | null | undefined
+): 'up' | 'down' | null {
+  if (!prevGear || !nextGear || prevGear === nextGear) return null;
+  if (
+    prevGear.flatGear !== null &&
+    nextGear.flatGear !== null &&
+    nextGear.flatGear !== prevGear.flatGear
+  ) {
+    return nextGear.flatGear > prevGear.flatGear ? 'up' : 'down';
+  }
+  if (
+    prevGear.frontGear !== null &&
+    nextGear.frontGear !== null &&
+    nextGear.frontGear !== prevGear.frontGear
+  ) {
+    return nextGear.frontGear > prevGear.frontGear ? 'up' : 'down';
+  }
+  if (
+    prevGear.rearGear !== null &&
+    nextGear.rearGear !== null &&
+    nextGear.rearGear !== prevGear.rearGear
+  ) {
+    return nextGear.rearGear > prevGear.rearGear ? 'up' : 'down';
+  }
+  return null;
 }
 
 /**
@@ -649,10 +685,13 @@ export class BluetoothCyclingManager {
     if (entries.length === 0) return;
 
     const now = Date.now();
-    const nextGear = applyOpenBikeControlGearUpdate(this.state.bikeGear, entries, now);
+    const prevGear = this.state.bikeGear;
+    const nextGear = applyOpenBikeControlGearUpdate(prevGear, entries, now);
 
     let steerLeftTriggered = false;
     let steerRightTriggered = false;
+    let shiftUpTriggered = false;
+    let shiftDownTriggered = false;
 
     for (const { buttonId, state } of entries) {
       const prevState = this.obcButtonStates.get(buttonId) ?? 0;
@@ -663,14 +702,27 @@ export class BluetoothCyclingManager {
           steerLeftTriggered = true;
         } else if (buttonId === OBC_BTN_STEER_RIGHT || buttonId === OBC_BTN_NAV_RIGHT) {
           steerRightTriggered = true;
+        } else if (buttonId === OBC_BTN_SHIFT_UP) {
+          shiftUpTriggered = true;
+        } else if (buttonId === OBC_BTN_SHIFT_DOWN) {
+          shiftDownTriggered = true;
         }
+      }
+    }
+
+    if (!suppressActions && !shiftUpTriggered && !shiftDownTriggered) {
+      const inferredShift = resolveOpenBikeControlGearShiftDirection(prevGear, nextGear);
+      if (inferredShift === 'up') {
+        shiftUpTriggered = true;
+      } else if (inferredShift === 'down') {
+        shiftDownTriggered = true;
       }
     }
 
     const patch: Partial<BluetoothTelemetryState> = {
       lastControllerPacketMs: now,
     };
-    if (nextGear !== this.state.bikeGear) {
+    if (nextGear !== prevGear) {
       patch.bikeGear = nextGear;
     }
     this.emit(patch);
@@ -680,6 +732,12 @@ export class BluetoothCyclingManager {
     }
     if (steerRightTriggered) {
       this.emitControllerAction({ type: 'steer', direction: 'right' });
+    }
+    if (shiftUpTriggered) {
+      this.emitControllerAction({ type: 'shift', direction: 'up' });
+    }
+    if (shiftDownTriggered) {
+      this.emitControllerAction({ type: 'shift', direction: 'down' });
     }
   }
 

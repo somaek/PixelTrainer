@@ -7,7 +7,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { GroupChaingangState, RiderState } from '../game/types.ts';
 import { getRiderLastName } from '../game/riderNames.ts';
 import { getStageJobShortTag } from '../game/stageTactics.ts';
-import { DomestiqueDsOrder } from '../game/domestiqueOrders.ts';
 import { STAGE_RACE_JERSEY_META, getStageRaceJerseyTooltip } from '../game/stageRace.ts';
 
 import {
@@ -28,7 +27,6 @@ interface TeamControlSidebarProps {
   activeRiderId: string;
   fallbackRealWatts?: number;
   pullDurationSec?: number;
-  domestiqueDsOrder?: DomestiqueDsOrder | null;
   pullMeterState?: PlayerPullMeterState | null;
   chaingangState?: GroupChaingangState | null;
   careerAdaptiveMode?: 'bot-erg' | 'companion-escort' | null;
@@ -59,7 +57,6 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   activeRiderId,
   fallbackRealWatts = 0,
   pullDurationSec = GROUP_RIDE_PULL_DURATION_SEC,
-  domestiqueDsOrder = null,
   pullMeterState = null,
   chaingangState = null,
   careerAdaptiveMode = null,
@@ -70,11 +67,9 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
   onSelectControlRider,
 }) => {
   const [isHidden, setIsHidden] = useState(Boolean(smallScreenMode));
-  const [isDsRadioCollapsed, setIsDsRadioCollapsed] = useState(Boolean(smallScreenMode));
 
   useEffect(() => {
     setIsHidden(Boolean(smallScreenMode));
-    setIsDsRadioCollapsed(Boolean(smallScreenMode));
   }, [smallScreenMode]);
 
   const rankMap = useMemo(() => {
@@ -135,133 +130,6 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
     ? 'w-full'
     : 'w-[224px] sm:w-[234px] max-w-[calc(46vw-12px)]';
 
-  const renderDsOrderBanner = (order: DomestiqueDsOrder) => {
-    const borderClass =
-      order.urgency === 'urgent'
-        ? 'border-[#E52521]/80'
-        : order.urgency === 'action'
-        ? 'border-[#FFD700]/80'
-        : order.urgency === 'recover'
-        ? 'border-[#00E5FF]/80'
-        : 'border-emerald-400/80';
-
-    const titleClass =
-      order.urgency === 'urgent'
-        ? 'text-rose-300'
-        : order.urgency === 'action'
-        ? 'text-[#FFD700]'
-        : order.urgency === 'recover'
-        ? 'text-[#00E5FF]'
-        : 'text-emerald-300';
-
-    if (isDsRadioCollapsed) {
-      return (
-        <button
-          type="button"
-          data-testid="ds-domestique-order-hud"
-          data-order-id={order.id}
-          data-target-role={order.targetRole}
-          aria-expanded={false}
-          title="Expand DS Radio order"
-          onClick={() => setIsDsRadioCollapsed(false)}
-          className={`w-full bg-slate-950/84 hover:bg-slate-900/90 backdrop-blur-sm border ${borderClass} rounded-lg ${
-            smallScreenMode ? 'px-2.5 py-1.5' : 'px-2 py-1'
-          } text-slate-100 font-mono shadow-lg pointer-events-auto cursor-pointer flex flex-col gap-0.5 text-left transition-colors`}
-        >
-          <span
-            className={`w-full flex items-center justify-between gap-1.5 ${
-              smallScreenMode ? 'text-[12px]' : 'text-[10.5px]'
-            }`}
-          >
-            <span className="flex items-center gap-1 min-w-0">
-              <span className="text-slate-400 shrink-0" aria-hidden="true">▸</span>
-              <span className="font-bold uppercase text-[#FFD700] shrink-0">DS</span>
-            </span>
-            <span
-              className={`${
-                smallScreenMode ? 'text-[11.5px]' : 'text-[9.5px]'
-              } text-[#00E5FF] font-bold uppercase shrink-0`}
-            >
-              {order.jobBadge}
-            </span>
-          </span>
-          <span
-            data-testid="ds-domestique-directive-title"
-            className={`${
-              smallScreenMode ? 'text-[13px]' : 'text-[11px]'
-            } font-bold uppercase leading-snug whitespace-normal break-words pl-3.5 ${titleClass}`}
-          >
-            {order.directiveTitle}
-          </span>
-        </button>
-      );
-    }
-
-    return (
-      <div
-        data-testid="ds-domestique-order-hud"
-        data-order-id={order.id}
-        data-target-role={order.targetRole}
-        className={`w-full bg-slate-950/80 backdrop-blur-sm border ${borderClass} rounded-lg ${
-          smallScreenMode ? 'px-2.5 py-2' : 'px-2 py-1.5'
-        } text-slate-100 font-mono shadow-lg pointer-events-auto`}
-      >
-        <button
-          type="button"
-          data-testid="ds-domestique-order-toggle"
-          aria-expanded={true}
-          title="Collapse DS Radio order"
-          onClick={() => setIsDsRadioCollapsed(true)}
-          className={`w-full flex items-center justify-between gap-1.5 border-b border-white/10 pb-0.5 mb-1 ${
-            smallScreenMode ? 'text-[11.5px]' : 'text-[10px]'
-          } cursor-pointer text-left hover:opacity-90`}
-        >
-          <span className="font-bold uppercase tracking-wider text-[#FFD700] whitespace-nowrap flex items-center gap-1">
-            <span className="text-slate-400" aria-hidden="true">▾</span>
-            <span>DS Radio</span>
-          </span>
-          <span className="text-[#00E5FF] font-bold uppercase truncate">
-            {order.jobBadge}
-          </span>
-        </button>
-
-        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 leading-snug mb-0.5">
-          <span
-            data-testid="ds-domestique-role-badge"
-            className={`${
-              smallScreenMode ? 'text-[11.5px]' : 'text-[10px]'
-            } font-bold uppercase shrink-0 ${titleClass}`}
-          >
-            {order.roleBadge}
-          </span>
-          <span
-            className={`text-slate-500 ${smallScreenMode ? 'text-[11.5px]' : 'text-[10px]'}`}
-            aria-hidden="true"
-          >
-            ·
-          </span>
-          <span
-            data-testid="ds-domestique-directive-title"
-            className={`${
-              smallScreenMode ? 'text-[13px]' : 'text-[11px]'
-            } font-bold uppercase tracking-wide whitespace-normal break-words ${titleClass}`}
-          >
-            {order.directiveTitle}
-          </span>
-        </div>
-
-        <div
-          data-testid="ds-domestique-order-message"
-          className={`${
-            smallScreenMode ? 'text-[12px]' : 'text-[10.5px]'
-          } text-slate-200 leading-snug`}
-        >
-          &ldquo;{order.message}&rdquo;
-        </div>
-      </div>
-    );
-  };
-
   if (isHidden) {
     return (
       <div
@@ -272,9 +140,6 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
         }
         style={embedded ? undefined : { bottom: `${bottomOffsetPx}px` }}
       >
-        {domestiqueDsOrder && !isGroupRide && (
-          <div className={slimWidthClass}>{renderDsOrderBanner(domestiqueDsOrder)}</div>
-        )}
         <button
           type="button"
           data-testid="show-teammates-hud-btn"
@@ -309,7 +174,6 @@ export const TeamControlSidebar: React.FC<TeamControlSidebarProps> = ({
       }
       style={embedded ? undefined : { bottom: `${bottomOffsetPx}px` }}
     >
-      {domestiqueDsOrder && !isGroupRide && renderDsOrderBanner(domestiqueDsOrder)}
 
       <div
         data-testid="hud-teammates-grid"

@@ -85,6 +85,60 @@ export function applyWorkoutWattOffsetToSample(
   };
 }
 
+export type ControllerShiftErgAction =
+  | { kind: 'workout_bias_pct'; deltaPct: 1 | -1 }
+  | { kind: 'manual_erg_watts'; deltaWatts: number }
+  | { kind: 'cooldown_erg_watts'; deltaWatts: number };
+
+export interface ResolveControllerShiftErgInput {
+  direction: 'up' | 'down';
+  cooldownPhase: 'none' | 'prompt' | 'active';
+  cooldownMode: 'team-bus-erg' | 'reverse-course' | 'continue-forward' | null;
+  trainingControlMode: 'terrain' | 'erg' | 'bot_erg';
+  careerWorkoutErgEnabled: boolean;
+  hasStructuredWorkout: boolean;
+  workoutSampleIsComplete: boolean;
+  manualErgWatts: number;
+  cooldownErgWatts: number;
+}
+
+/**
+ * Resolves what a bike shifter gear up/down button should do in non-Bot ERG mode:
+ * - Structured workout in ERG mode: adjust intensity bias by ±1%
+ * - Free-ride / Cooldown ERG mode: adjust target watts by ±1% (minimum ±1 W)
+ * - Bot ERG, Terrain, or Race modes: returns null (no ERG change)
+ */
+export function resolveControllerShiftErgAction(
+  input: ResolveControllerShiftErgInput
+): ControllerShiftErgAction | null {
+  const sign = input.direction === 'up' ? 1 : -1;
+
+  if (input.trainingControlMode === 'bot_erg') {
+    return null;
+  }
+
+  if (input.cooldownPhase === 'active') {
+    if (input.cooldownMode !== 'team-bus-erg' && input.trainingControlMode !== 'erg') {
+      return null;
+    }
+    const baseW = Number.isFinite(input.cooldownErgWatts) ? input.cooldownErgWatts : 100;
+    const stepW = Math.max(1, Math.round(Math.abs(baseW) * 0.01));
+    return { kind: 'cooldown_erg_watts', deltaWatts: sign * stepW };
+  }
+
+  if (input.trainingControlMode !== 'erg' && !input.careerWorkoutErgEnabled) {
+    return null;
+  }
+
+  if (input.hasStructuredWorkout && !input.workoutSampleIsComplete) {
+    return { kind: 'workout_bias_pct', deltaPct: sign > 0 ? 1 : -1 };
+  }
+
+  const baseManualW = Number.isFinite(input.manualErgWatts) ? input.manualErgWatts : 150;
+  const stepW = Math.max(1, Math.round(Math.abs(baseManualW) * 0.01));
+  return { kind: 'manual_erg_watts', deltaWatts: sign * stepW };
+}
+
 export interface IntervalSeekInput {
   workout: ParsedStructuredWorkout;
   trackerElapsedSec: number;

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { FitSummaryStats } from './fitRecorder.ts';
 import { UserPowerProfile } from './types.ts';
 import {
   ProCurveTarget,
@@ -185,4 +186,49 @@ export function isPlayerActivelyBraking(params: {
     return true;
   }
   return false;
+}
+
+export interface HumanTrainerSessionStatsDisplay {
+  hasData: boolean;
+  avgPowerLabel: string;
+  normalizedPowerLabel: string;
+  tssLabel: string;
+}
+
+/**
+ * Formats live 1Hz smart-trainer telemetry (Average Power, Normalized Power, and TSS)
+ * for the human rider's top-left HUD card.
+ */
+export function formatHumanTrainerSessionStats(
+  summary: Pick<
+    FitSummaryStats,
+    'sampleCount' | 'avgPowerWatts' | 'normalizedPowerWatts' | 'trainingStressScore'
+  >
+): HumanTrainerSessionStatsDisplay {
+  const hasData = (summary?.sampleCount ?? 0) > 0;
+  if (!hasData) {
+    return {
+      hasData: false,
+      avgPowerLabel: '--',
+      normalizedPowerLabel: '--',
+      tssLabel: '--',
+    };
+  }
+
+  const avg = Math.max(0, Math.round(summary.avgPowerWatts || 0));
+  const np = Math.max(0, Math.round(summary.normalizedPowerWatts || 0));
+  const tssRaw = summary.trainingStressScore;
+  const tssLabel =
+    typeof tssRaw === 'number' && Number.isFinite(tssRaw)
+      ? tssRaw < 10
+        ? tssRaw.toFixed(1)
+        : Math.round(tssRaw).toString()
+      : '--';
+
+  return {
+    hasData: true,
+    avgPowerLabel: `${avg}W`,
+    normalizedPowerLabel: `${np}W`,
+    tssLabel,
+  };
 }

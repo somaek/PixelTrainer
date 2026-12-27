@@ -12,6 +12,7 @@ import {
   SOUND_MUTED_STORAGE_KEY,
   computePlayerHudPowerMetrics,
   formatHudWPrimeKj,
+  formatHumanTrainerSessionStats,
   isPlayerActivelyBraking,
   loadAutoBrakeFeatheringPref,
   loadShowFpsPref,
@@ -232,4 +233,58 @@ test('isPlayerActivelyBraking detects manual, corner, and auto-feather braking w
     isPlayerActivelyBraking({ isManualBraking: true, isStartCountdownHolding: true }),
     false
   );
+});
+
+test('formatHumanTrainerSessionStats formats empty, sub-10 TSS, and 10+ TSS trainer telemetry cleanly', () => {
+  const empty = formatHumanTrainerSessionStats({
+    sampleCount: 0,
+    avgPowerWatts: 0,
+    normalizedPowerWatts: 0,
+    trainingStressScore: 0,
+  });
+  assert.deepEqual(empty, {
+    hasData: false,
+    avgPowerLabel: '--',
+    normalizedPowerLabel: '--',
+    tssLabel: '--',
+  });
+
+  const early = formatHumanTrainerSessionStats({
+    sampleCount: 180,
+    avgPowerWatts: 214.6,
+    normalizedPowerWatts: 231.2,
+    trainingStressScore: 4.74,
+  });
+  assert.deepEqual(early, {
+    hasData: true,
+    avgPowerLabel: '215W',
+    normalizedPowerLabel: '231W',
+    tssLabel: '4.7',
+  });
+
+  const steady = formatHumanTrainerSessionStats({
+    sampleCount: 2400,
+    avgPowerWatts: 222,
+    normalizedPowerWatts: 238,
+    trainingStressScore: 42.3,
+  });
+  assert.deepEqual(steady, {
+    hasData: true,
+    avgPowerLabel: '222W',
+    normalizedPowerLabel: '238W',
+    tssLabel: '42',
+  });
+
+  const missingTss = formatHumanTrainerSessionStats({
+    sampleCount: 45,
+    avgPowerWatts: 190,
+    normalizedPowerWatts: 195,
+    trainingStressScore: undefined,
+  });
+  assert.deepEqual(missingTss, {
+    hasData: true,
+    avgPowerLabel: '190W',
+    normalizedPowerLabel: '195W',
+    tssLabel: '--',
+  });
 });

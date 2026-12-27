@@ -12,6 +12,8 @@ import {
   encodeOpenBikeControlAppInfo,
   OBC_MSG_BUTTON_STATE,
   OBC_MSG_APP_INFO,
+  OBC_BTN_SHIFT_UP,
+  OBC_BTN_SHIFT_DOWN,
   OBC_BTN_GEAR_SET,
   OBC_BTN_CHAINRING_SET,
   OBC_BTN_CASSETTE_SET,
@@ -19,6 +21,7 @@ import {
   OBC_BTN_NAV_RIGHT,
   OBC_BTN_STEER_LEFT,
   OBC_BTN_STEER_RIGHT,
+  resolveOpenBikeControlGearShiftDirection,
 } from './bluetooth.ts';
 import { CRR_COBBLES, CRR_STERRATO, CRR_TARMAC, calculateWindResistanceCoeff } from './physics.ts';
 
@@ -494,6 +497,67 @@ test('BluetoothCyclingManager dispatches rising-edge L/R steering actions and up
 
   unsub();
 });
+
+test('BluetoothCyclingManager dispatches shift up/down actions from digital shift buttons and gear deltas without double-firing', async () => {
+  const { BluetoothCyclingManager } = await import('./bluetooth.ts');
+  const listeners: Array<(e: Event) => void> = [];
+  const mockObcChar = {
+    startNotifications: async () => {},
+    addEventListener: (type: string, fn: (e: Event) => void) => {
+      if (type === 'characteristicvaluechanged') listeners.push(fn);
+    },
+  };
+
+  const mgr = new BluetoothCyclingManager();
+  mgr.attachTestObcCharacteristic(
+    mockObcChar as unknown as Parameters<typeof mgr.attachTestObcCharacteristic>[0],
+    'Stages SB200'
+  );
+
+  const actions: Array<{ type: string; direction: string }> = [];
+  const unsub = mgr.subscribeControllerActions((a) => actions.push(a));
+  const sendPacket = (bytes: number[]) => {
+    const arr = new Uint8Array(bytes);
+    listeners[0]({ target: { value: new DataView(arr.buffer) } } as unknown as Event);
+  };
+
+  // Seed initial gear 2-7 -> should NOT emit a spurious shift from null
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_CHAINRING_SET, 3, OBC_BTN_CASSETTE_SET, 8]);
+  assert.equal(actions.length, 0);
+
+  // SB200 cassette shift up (2-7 -> 2-8) and shift down (2-8 -> 2-7)
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_CASSETTE_SET, 9]);
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_CASSETTE_SET, 8]);
+  assert.deepEqual(actions, [
+    { type: 'shift', direction: 'up' },
+    { type: 'shift', direction: 'down' },
+  ]);
+
+  // Flat/Dream Drive gear updates (10 -> 11 -> 10)
+  actions.length = 0;
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_GEAR_SET, 11]); // seed flat=10
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_GEAR_SET, 12]); // 11 (up)
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_GEAR_SET, 11]); // 10 (down)
+  assert.deepEqual(actions, [
+    { type: 'shift', direction: 'up' },
+    { type: 'shift', direction: 'down' },
+  ]);
+
+  // Explicit OBC_BTN_SHIFT_UP / OBC_BTN_SHIFT_DOWN paired with a gear update in one packet fires only ONCE
+  actions.length = 0;
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_UP, 0x01, OBC_BTN_GEAR_SET, 12]);
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_UP, 0x01]); // held button does not repeat
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_UP, 0x00]); // release
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_DOWN, 0x01, OBC_BTN_GEAR_SET, 11]);
+  assert.deepEqual(actions, [
+    { type: 'shift', direction: 'up' },
+    { type: 'shift', direction: 'down' },
+  ]);
+
+  assert.equal(resolveOpenBikeControlGearShiftDirection(null, mgr.getState().bikeGear), null);
+  unsub();
+});
+
 
 
 

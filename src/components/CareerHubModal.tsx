@@ -71,6 +71,7 @@ import {
   createNewSeasonSaveData,
   getSortedSeasonRiderStandings,
   getSortedSeasonTeamStandings,
+  SEASON_RECOVERY_SKIP_CLASSIC,
 } from '../game/season.ts';
 import {
   getSortedGcStandings,
@@ -488,7 +489,10 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
       riderPtsLookup
     );
 
-    const nextFatigue = Math.max(0, Math.min(100, career.playerFatigue + (evalRes.fatigueDelta ?? -20)));
+    const nextFatigue = Math.max(
+      0,
+      Math.min(100, career.playerFatigue + (evalRes.fatigueDelta ?? -SEASON_RECOVERY_SKIP_CLASSIC))
+    );
     const nextTrust = Math.max(0, Math.min(100, career.dsTrust + (evalRes.dsTrustDelta ?? 0)));
 
     setSkipPreviewId(null);

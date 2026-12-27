@@ -303,7 +303,9 @@ import {
   createIdleCooldownState,
   cycleTeamBusCameraPreset,
   estimateStationaryRollerSpeedMps,
+  repositionRidersForWorkoutTurnaround,
   resolveDefaultTeamBusErgWatts,
+  shouldAutoReverseUnfinishedWorkout,
   type CooldownFinishSummary,
   type CooldownOrigin,
   type CooldownSessionState,
@@ -317,6 +319,7 @@ import { SettingsModal } from './components/SettingsModal.tsx';
 import {
   SMALL_SCREEN_PROFILE_HEIGHT_PX,
   computePlayerHudPowerMetrics,
+  formatHumanTrainerSessionStats,
   isPlayerActivelyBraking,
   loadAutoBrakeFeatheringPref,
   loadShowFpsPref,
@@ -488,6 +491,7 @@ import {
   buildFallbackIntervalWorkout,
   clampWorkoutTargetOffsetWatts,
   computeIntervalSeekOffsetSec,
+  resolveControllerShiftErgAction,
   WORKOUT_TARGET_STEP_WATTS,
 } from './career/workoutHudControls.ts';
 import { IntervalWorkoutBottomHud } from './components/IntervalWorkoutBottomHud.tsx';
@@ -2014,6 +2018,8 @@ export default function App() {
   const cooldownFitDistanceBaseRef = useRef<number>(0);
   const cooldownVirtualDistMRef = useRef<number>(0);
   const cooldownForwardStartDistMRef = useRef<number>(0);
+  const workoutTurnaroundDistBaseRef = useRef<number>(0);
+  const workoutTurnaroundCountRef = useRef<number>(0);
 
   const resetCooldownSession = useCallback(() => {
     threeRendererRef.current?.exitTeamBusCooldown();
@@ -2030,6 +2036,8 @@ export default function App() {
     cooldownFitDistanceBaseRef.current = 0;
     cooldownVirtualDistMRef.current = 0;
     cooldownForwardStartDistMRef.current = 0;
+    workoutTurnaroundDistBaseRef.current = 0;
+    workoutTurnaroundCountRef.current = 0;
   }, []);
 
   const handleSaveCustomTour = useCallback((customTour: StageRaceDefinition): string | undefined => {
@@ -4167,6 +4175,8 @@ export default function App() {
     setCareerWorkoutErgEnabled(false);
     careerWorkoutBiasPctRef.current = 100;
     setCareerWorkoutBiasPct(100);
+    workoutTurnaroundDistBaseRef.current = 0;
+    workoutTurnaroundCountRef.current = 0;
     workoutTargetOffsetWattsRef.current = 0;
     setWorkoutTargetOffsetWatts(0);
     workoutTimelineOffsetSecRef.current = 0;
@@ -6104,6 +6114,7 @@ export default function App() {
   }, [getActiveRoute]);
 
   const anchorFitForCooldownLap = useCallback((playerDistM: number) => {
+    const cumulativeDistM = workoutTurnaroundDistBaseRef.current + Math.max(0, playerDistM);
     if (fitRecorderRef.current.isActive()) {
       fitRecorderRef.current.triggerManualLap();
       const fitSess = fitRecorderRef.current.getSession();
@@ -6111,10 +6122,10 @@ export default function App() {
         fitSess && fitSess.records.length > 0
           ? fitSess.records[fitSess.records.length - 1]
           : null;
-      const lastRecordedDist = lastRec?.courseDistanceMeters ?? playerDistM;
-      cooldownFitDistanceBaseRef.current = Math.max(playerDistM, lastRecordedDist);
+      const lastRecordedDist = lastRec?.courseDistanceMeters ?? cumulativeDistM;
+      cooldownFitDistanceBaseRef.current = Math.max(cumulativeDistM, lastRecordedDist);
     } else {
-      cooldownFitDistanceBaseRef.current = Math.max(0, playerDistM);
+      cooldownFitDistanceBaseRef.current = Math.max(0, cumulativeDistM);
     }
     cooldownVirtualDistMRef.current = 0;
   }, []);
@@ -9807,15 +9818,72 @@ export default function App() {
     handleAdjustCooldownErgWatts,
   ]);
 
-  // OpenBikeControl (Stages SB200 & compatible controllers) left/right steering buttons -> lane stepping
+  // OpenBikeControl (Stages SB200 & compatible controllers):
+  // - L/R steering buttons -> lane stepping
+  // - Gear up/down shifters in ERG mode (excluding Bot ERG) -> ±1% target adjustment
   useEffect(() => {
     return bluetoothCyclingManager.subscribeControllerActions((action) => {
       if (gameState !== 'playing' || hasSecondaryRaceModalOpen || briefingContext) return;
       if (action.type === 'steer') {
         handleStepPlayerLaneSide(action.direction);
+        return;
+      }
+      if (action.type === 'shift') {
+        const sess = activeCareerSessionRef.current;
+        const ergResolution = resolveControllerShiftErgAction({
+          direction: action.direction,
+          cooldownPhase: cooldownStateRef.current.phase,
+          cooldownMode: cooldownStateRef.current.mode,
+          trainingControlMode: trainingControlModeRef.current,
+          careerWorkoutErgEnabled: careerWorkoutErgEnabledRef.current,
+          hasStructuredWorkout: Boolean(sess?.kind === 'training' && sess.structuredWorkout),
+          workoutSampleIsComplete: Boolean(careerWorkoutSampleRef.current?.isComplete),
+          manualErgWatts: manualErgWattsRef.current,
+          cooldownErgWatts:
+            cooldownStateRef.current.mode === 'team-bus-erg'
+              ? cooldownStateRef.current.ergTargetWatts
+              : manualErgWattsRef.current,
+        });
+        if (!ergResolution) return;
+        if (ergResolution.kind === 'workout_bias_pct') {
+          handleAdjustCareerWorkoutBias(ergResolution.deltaPct);
+          const nextPct = careerWorkoutBiasPctRef.current;
+          const nextW = careerWorkoutSampleRef.current?.targetWatts;
+          showHudActionToast(
+            typeof nextW === 'number' ? `Target · ${nextPct}% (${nextW} W)` : `Target · ${nextPct}%`,
+            1200
+          );
+        } else if (ergResolution.kind === 'cooldown_erg_watts') {
+          handleAdjustCooldownErgWatts(ergResolution.deltaWatts);
+          const nextW =
+            cooldownStateRef.current.mode === 'team-bus-erg'
+              ? cooldownStateRef.current.ergTargetWatts
+              : manualErgWattsRef.current;
+          const label =
+            cooldownStateRef.current.mode === 'team-bus-erg' ? 'Team Bus ERG' : 'ERG';
+          showHudActionToast(`${label} · ${nextW} W`, 1200);
+        } else if (ergResolution.kind === 'manual_erg_watts') {
+          handleAdjustManualErgWatts(ergResolution.deltaWatts);
+          const hasFtms =
+            bleStateRef.current.trainerStatus === 'connected' &&
+            bleStateRef.current.supportsSimControl;
+          showHudActionToast(
+            `${hasFtms ? 'ERG' : 'Virtual ERG'} · ${manualErgWattsRef.current} W`,
+            1200
+          );
+        }
       }
     });
-  }, [gameState, hasSecondaryRaceModalOpen, briefingContext, handleStepPlayerLaneSide]);
+  }, [
+    gameState,
+    hasSecondaryRaceModalOpen,
+    briefingContext,
+    handleStepPlayerLaneSide,
+    handleAdjustCareerWorkoutBias,
+    handleAdjustCooldownErgWatts,
+    handleAdjustManualErgWatts,
+    showHudActionToast,
+  ]);
 
   // Main 60 Hz Simulation & Canvas Animation Loop
   useEffect(() => {
@@ -9918,9 +9986,9 @@ export default function App() {
         const effectiveSimSpeed = isCountdownHolding ? 1 : stepPlan.effectiveSimSpeed;
         frameVisualDt = isCountdownHolding ? realFrameDt : stepPlan.clampedFrameDt;
         frameSimSpeed = effectiveSimSpeed;
-        const liveRoute = getActiveRoute();
-        const routeFinishMeters = liveRoute.totalDistanceKm * 1000;
-        const routeBanners = resolveRouteBanners(liveRoute);
+        let liveRoute = getActiveRoute();
+        let routeFinishMeters = liveRoute.totalDistanceKm * 1000;
+        let routeBanners = resolveRouteBanners(liveRoute);
         const currentDifficulty = simRef.current.difficulty || difficulty;
         const aiDrainMultiplier = getDifficultyAiDrainMultiplier(currentDifficulty);
         const simStartWallMs = performance.now();
@@ -11968,7 +12036,7 @@ export default function App() {
                     ? cooldownFitDistanceBaseRef.current + Math.max(0, rider.distance)
                     : cooldownFitDistanceBaseRef.current +
                       Math.max(0, rider.distance - cooldownForwardStartDistMRef.current)
-                  : rider.distance;
+                  : workoutTurnaroundDistBaseRef.current + rider.distance;
               const recorded = fitRecorderRef.current.stepAndMaybeRecord({
                 elapsedSimSeconds: simRef.current.elapsedSeconds,
                 distanceMeters: fitCourseDistMeters,
@@ -12086,8 +12154,41 @@ export default function App() {
           }
 
           // 5b. Sub-Frame Finish Line Crossing Evaluation & UCI Same-Time Classification
+          // (or seamless auto-reverse turnaround when riding an unfinished training workout)
+          const activeCareerForTurnaround = activeCareerSessionRef.current;
+          const canAutoReverseWorkout = Boolean(
+            isGroupRideNow &&
+              shouldAutoReverseUnfinishedWorkout({
+                cooldownPhase: cooldownStateRef.current.phase,
+                sessionKind: activeCareerForTurnaround?.kind ?? null,
+                hasStructuredWorkout: Boolean(
+                  activeCareerForTurnaround?.kind === 'training' &&
+                    activeCareerForTurnaround.structuredWorkout
+                ),
+                workoutSampleIsComplete: careerWorkoutSampleRef.current?.isComplete,
+                workoutCompletedTriggered: cooldownWorkoutCompletedTriggeredRef.current,
+                trackerElapsedSec: careerTrainingTrackerRef.current?.elapsedSeconds,
+                workoutTotalDurationSec:
+                  activeCareerForTurnaround?.kind === 'training'
+                    ? activeCareerForTurnaround.structuredWorkout?.totalDurationSec
+                    : undefined,
+                trackerActiveSeconds: careerTrainingTrackerRef.current?.activeSeconds,
+                trackerTargetDurationSec: careerTrainingTrackerRef.current?.targetDurationSec,
+              })
+          );
+
+          let shouldTriggerWorkoutTurnaround = false;
           const crossingCandidates: Array<{ rider: RiderState; exactFinishTime: number }> = [];
           for (const rider of riders) {
+            if (canAutoReverseWorkout) {
+              if (rider.isPlayer && rider.distance >= routeFinishMeters) {
+                shouldTriggerWorkoutTurnaround = true;
+              } else if (!rider.isPlayer && rider.distance > routeFinishMeters + 40) {
+                rider.distance = routeFinishMeters + 40;
+              }
+              continue;
+            }
+
             if (rider.distance >= routeFinishMeters && !rider.hasFinished) {
               const prevDist = prevDistances[rider.id] ?? rider.distance;
               const exactFinishTime = interpolateFinishTime(
@@ -12106,187 +12207,227 @@ export default function App() {
             }
           }
 
-          // Sort sub-frame crossings chronologically for accurate photo finishes
-          crossingCandidates.sort((a, b) => a.exactFinishTime - b.exactFinishTime);
-
-          const newlyFinishedInTick: RiderState[] = [];
-          for (const { rider, exactFinishTime } of crossingCandidates) {
-            rider.hasFinished = true;
-            rider.finishTime = exactFinishTime;
-            // Anti-cheese rule: discard any unabsorbed gel remaining in the gut at the finish line
-            rider.activeGelRemaining = 0;
-            rider.manualOrderTimer = 0;
-            rider.manualOrderArmed = false;
-            rider.targetPower = Math.min(rider.targetPower, 160);
-
-            if (isGroupRideNow) {
-              simRef.current.finishers.push({
-                rank: simRef.current.finishers.length + 1,
-                riderId: rider.id,
-                name: rider.name,
-                lastName: getRiderLastName(rider.name),
-                team: rider.team || 'WorldTour',
-                nationality: rider.nationality || 'FRA',
-                jerseyColor: rider.jerseyColor,
-                isPlayer: rider.isPlayer,
-                isUserTeam: rider.isUserTeam,
-                finishTimeSec: exactFinishTime,
-                officialGCTime: exactFinishTime,
-                gcFinishTimeSec: exactFinishTime,
-                deltaSeconds: 0,
-                deltaText: 'Finished',
-                phenotype: rider.phenotype,
-              });
-              newlyFinishedInTick.push(rider);
-            } else {
-              const rank = simRef.current.finishers.length + 1;
-              rider.finishRank = rank;
-
-              let deltaSec = 0;
-              let deltaText = 'Winner';
-              if (simRef.current.winnerFinishTime === null) {
-                simRef.current.winnerFinishTime = exactFinishTime;
-                simRef.current.lastFinishAnnounced = true;
-                soundManager.playVictoryFanfare();
-              } else {
-                deltaSec = Math.max(0, exactFinishTime - simRef.current.winnerFinishTime);
-                deltaText = `+${deltaSec.toFixed(1)}`;
-                soundManager.playFinishBell();
-              }
-
-              rider.finishDeltaText = deltaText;
-              simRef.current.finishers.push({
-                rank,
-                riderId: rider.id,
-                name: rider.name,
-                lastName: getRiderLastName(rider.name),
-                team: rider.team || 'WorldTour',
-                nationality: rider.nationality || 'FRA',
-                jerseyColor: rider.jerseyColor,
-                isPlayer: rider.isPlayer,
-                isUserTeam: rider.isUserTeam,
-                finishTimeSec: exactFinishTime,
-                deltaSeconds: deltaSec,
-                deltaText,
-                phenotype: rider.phenotype,
-              });
-              newlyFinishedInTick.push(rider);
-            }
-          }
-
-          if (newlyFinishedInTick.some((r) => r.isPlayer)) {
-            if (cooldownStateRef.current.phase === 'active') {
-              // Endless cooldown turnaround loop so long spin-downs never hit a dead end
-              const pRider = riders.find((r) => r.isPlayer);
-              if (pRider) {
-                cooldownFitDistanceBaseRef.current += Math.max(
-                  0,
-                  cooldownStateRef.current.mode === 'reverse-course'
-                    ? pRider.distance
-                    : pRider.distance - cooldownForwardStartDistMRef.current
-                );
-                cooldownForwardStartDistMRef.current = 0;
-                const turnedRoute = buildReversedCourseRoute(liveRoute, routeFinishMeters);
-                setActiveRoute(turnedRoute);
-                setActiveRouteState(turnedRoute);
-                threeRendererRef.current?.setCourse(turnedRoute, turnedRoute.theme);
-                pRider.distance = 0;
-                pRider.hasFinished = false;
-                pRider.finishTime = undefined;
-                simRef.current.finishers = [];
-                cooldownStateRef.current = {
-                  ...cooldownStateRef.current,
-                  mode: 'reverse-course',
-                  turnaroundCount: cooldownStateRef.current.turnaroundCount + 1,
-                };
-                setCooldownState({ ...cooldownStateRef.current });
-                showHudActionToast('Turnaround · Continuing Cooldown', 2200);
-              }
-            } else {
-              finishLineLookBackActiveRef.current = true;
-              threeRendererRef.current?.setLookBack(true);
-
-              if (!cooldownPromptShownRef.current && cooldownStateRef.current.phase === 'none') {
-                const pFinRider = newlyFinishedInTick.find((r) => r.isPlayer);
-                const pFinRecord = simRef.current.finishers.find((f) => f.isPlayer);
-                const isTrainingFinish =
-                  isGroupRideNow || activeCareerSessionRef.current?.kind === 'training';
-                openCooldownPrompt({
-                  origin: isTrainingFinish ? 'training' : 'race',
-                  routeName: liveRoute.name,
-                  stageDistanceKm: liveRoute.totalDistanceKm,
-                  finishRank: isTrainingFinish
-                    ? undefined
-                    : pFinRecord?.rank ?? pFinRider?.finishRank ?? 1,
-                  totalRiders: isTrainingFinish ? undefined : riders.length,
-                  finishTimeSec: pFinRider?.finishTime ?? simRef.current.elapsedSeconds,
-                  deltaText: isTrainingFinish
-                    ? undefined
-                    : pFinRecord?.deltaText ?? pFinRider?.finishDeltaText,
-                  workoutTitle:
-                    activeCareerSessionRef.current?.kind === 'training'
-                      ? activeCareerSessionRef.current.structuredWorkout?.name
-                      : undefined,
-                  remainingCourseMeters: 0,
-                  isGroupRide: isGroupRideNow,
-                });
-              }
-            }
-          }
-
-          if (!isGroupRideNow && newlyFinishedInTick.length > 0) {
-            const stageFinishMeta = resolveStageFinishPoints(liveRoute);
-            const isFlatSprint = isDesignatedFlatSprintStage(
-              liveRoute,
-              stageFinishMeta.finishPointsType
-            );
-            const uciFinishers = computeOfficialUciGCTimes(simRef.current.finishers, {
-              isFlatSprintStage: isFlatSprint,
-            });
-            simRef.current.finishers = uciFinishers;
-            if (uciFinishers.length > 0) {
-              simRef.current.winnerFinishTime = uciFinishers[0].finishTimeSec;
-            }
-            const uciMap = new Map(uciFinishers.map((f) => [f.riderId, f]));
-            for (const r of riders) {
-              const uciFin = uciMap.get(r.id);
-              if (uciFin) {
-                r.finishRank = uciFin.rank;
-                r.finishDeltaText = uciFin.deltaText;
-                r.officialGCTime = uciFin.officialGCTime ?? uciFin.gcFinishTimeSec;
-              }
-            }
-            updateRidersLiveTimeGaps(
-              simRef.current.timingState,
+          if (shouldTriggerWorkoutTurnaround) {
+            const pRider = riders.find((r) => r.isPlayer);
+            const prevPlayerDist = pRider ? pRider.distance : routeFinishMeters;
+            const turnedRoute = buildReversedCourseRoute(liveRoute, routeFinishMeters);
+            const completedLegM = repositionRidersForWorkoutTurnaround(
               riders,
-              simRef.current.winnerFinishTime
+              prevPlayerDist,
+              routeFinishMeters
             );
+            workoutTurnaroundDistBaseRef.current += completedLegM;
+            workoutTurnaroundCountRef.current += 1;
 
-            const currentTour = activeTourSaveRef.current;
-            const activeStageLabel = currentTour
-              ? `Stage ${currentTour.currentStageIndex + 1}`
-              : 'the Stage';
+            setActiveRoute(turnedRoute);
+            setActiveRouteState(turnedRoute);
+            threeRendererRef.current?.setCourse(turnedRoute, turnedRoute.theme);
+            liveRoute = turnedRoute;
+            routeFinishMeters = turnedRoute.totalDistanceKm * 1000;
+            routeBanners = resolveRouteBanners(turnedRoute);
 
-            for (const finRider of newlyFinishedInTick) {
-              const uciFin = uciMap.get(finRider.id);
-              const rank = uciFin?.rank || finRider.finishRank || 1;
-              const gapLabel = uciFin?.deltaText || finRider.finishDeltaText || 's.t.';
-              if (rank === 1) {
-                pushSimCommentary({
-                  id: `finish-win-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
-                  timestampSec: simRef.current.elapsedSeconds,
-                  distanceKm: routeFinishMeters / 1000,
-                  message: `🏆 STAGE WINNER! ${finRider.name} powers across the line to win ${activeStageLabel}!`,
-                  importance: 'finish',
+            simRef.current.finishers = [];
+            simRef.current.winnerFinishTime = null;
+            simRef.current.allFinishedAnnounced = false;
+            const nextTiming = createRaceTimingState();
+            seedRaceTimingFromRiders(nextTiming, riders, simRef.current.elapsedSeconds);
+            simRef.current.timingState = nextTiming;
+
+            const turnNum = workoutTurnaroundCountRef.current;
+            showHudActionToast(`Turnaround #${turnNum} · Reversing course for workout`, 2400);
+            pushSimCommentary({
+              id: `workout-turnaround-${turnNum}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+              timestampSec: simRef.current.elapsedSeconds,
+              distanceKm: 0,
+              message: `🔄 Course end reached — reversing onto ${turnedRoute.name} to continue your workout!`,
+              importance: 'normal',
+            });
+          } else {
+            // Sort sub-frame crossings chronologically for accurate photo finishes
+            crossingCandidates.sort((a, b) => a.exactFinishTime - b.exactFinishTime);
+
+            const newlyFinishedInTick: RiderState[] = [];
+            for (const { rider, exactFinishTime } of crossingCandidates) {
+              rider.hasFinished = true;
+              rider.finishTime = exactFinishTime;
+              // Anti-cheese rule: discard any unabsorbed gel remaining in the gut at the finish line
+              rider.activeGelRemaining = 0;
+              rider.manualOrderTimer = 0;
+              rider.manualOrderArmed = false;
+              rider.targetPower = Math.min(rider.targetPower, 160);
+
+              if (isGroupRideNow) {
+                simRef.current.finishers.push({
+                  rank: simRef.current.finishers.length + 1,
+                  riderId: rider.id,
+                  name: rider.name,
+                  lastName: getRiderLastName(rider.name),
+                  team: rider.team || 'WorldTour',
+                  nationality: rider.nationality || 'FRA',
+                  jerseyColor: rider.jerseyColor,
+                  isPlayer: rider.isPlayer,
+                  isUserTeam: rider.isUserTeam,
+                  finishTimeSec: exactFinishTime,
+                  officialGCTime: exactFinishTime,
+                  gcFinishTimeSec: exactFinishTime,
+                  deltaSeconds: 0,
+                  deltaText: 'Finished',
+                  phenotype: rider.phenotype,
                 });
+                newlyFinishedInTick.push(rider);
               } else {
-                pushSimCommentary({
-                  id: `finish-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
-                  timestampSec: simRef.current.elapsedSeconds,
-                  distanceKm: routeFinishMeters / 1000,
-                  message: `${rank === 2 ? '🥈' : rank === 3 ? '🥉' : '🏁'} #${rank} ${finRider.name} crosses the line (${gapLabel})`,
-                  importance: rank <= 3 ? 'finish' : 'normal',
+                const rank = simRef.current.finishers.length + 1;
+                rider.finishRank = rank;
+
+                let deltaSec = 0;
+                let deltaText = 'Winner';
+                if (simRef.current.winnerFinishTime === null) {
+                  simRef.current.winnerFinishTime = exactFinishTime;
+                  simRef.current.lastFinishAnnounced = true;
+                  soundManager.playVictoryFanfare();
+                } else {
+                  deltaSec = Math.max(0, exactFinishTime - simRef.current.winnerFinishTime);
+                  deltaText = `+${deltaSec.toFixed(1)}`;
+                  soundManager.playFinishBell();
+                }
+
+                rider.finishDeltaText = deltaText;
+                simRef.current.finishers.push({
+                  rank,
+                  riderId: rider.id,
+                  name: rider.name,
+                  lastName: getRiderLastName(rider.name),
+                  team: rider.team || 'WorldTour',
+                  nationality: rider.nationality || 'FRA',
+                  jerseyColor: rider.jerseyColor,
+                  isPlayer: rider.isPlayer,
+                  isUserTeam: rider.isUserTeam,
+                  finishTimeSec: exactFinishTime,
+                  deltaSeconds: deltaSec,
+                  deltaText,
+                  phenotype: rider.phenotype,
                 });
+                newlyFinishedInTick.push(rider);
+              }
+            }
+
+            if (newlyFinishedInTick.some((r) => r.isPlayer)) {
+              if (cooldownStateRef.current.phase === 'active') {
+                // Endless cooldown turnaround loop so long spin-downs never hit a dead end
+                const pRider = riders.find((r) => r.isPlayer);
+                if (pRider) {
+                  cooldownFitDistanceBaseRef.current += Math.max(
+                    0,
+                    cooldownStateRef.current.mode === 'reverse-course'
+                      ? pRider.distance
+                      : pRider.distance - cooldownForwardStartDistMRef.current
+                  );
+                  cooldownForwardStartDistMRef.current = 0;
+                  const turnedRoute = buildReversedCourseRoute(liveRoute, routeFinishMeters);
+                  setActiveRoute(turnedRoute);
+                  setActiveRouteState(turnedRoute);
+                  threeRendererRef.current?.setCourse(turnedRoute, turnedRoute.theme);
+                  liveRoute = turnedRoute;
+                  routeFinishMeters = turnedRoute.totalDistanceKm * 1000;
+                  routeBanners = resolveRouteBanners(turnedRoute);
+                  pRider.distance = 0;
+                  pRider.hasFinished = false;
+                  pRider.finishTime = undefined;
+                  simRef.current.finishers = [];
+                  cooldownStateRef.current = {
+                    ...cooldownStateRef.current,
+                    mode: 'reverse-course',
+                    turnaroundCount: cooldownStateRef.current.turnaroundCount + 1,
+                  };
+                  setCooldownState({ ...cooldownStateRef.current });
+                  showHudActionToast('Turnaround · Continuing Cooldown', 2200);
+                }
+              } else {
+                finishLineLookBackActiveRef.current = true;
+                threeRendererRef.current?.setLookBack(true);
+
+                if (!cooldownPromptShownRef.current && cooldownStateRef.current.phase === 'none') {
+                  const pFinRider = newlyFinishedInTick.find((r) => r.isPlayer);
+                  const pFinRecord = simRef.current.finishers.find((f) => f.isPlayer);
+                  const isTrainingFinish =
+                    isGroupRideNow || activeCareerSessionRef.current?.kind === 'training';
+                  openCooldownPrompt({
+                    origin: isTrainingFinish ? 'training' : 'race',
+                    routeName: liveRoute.name,
+                    stageDistanceKm: liveRoute.totalDistanceKm,
+                    finishRank: isTrainingFinish
+                      ? undefined
+                      : pFinRecord?.rank ?? pFinRider?.finishRank ?? 1,
+                    totalRiders: isTrainingFinish ? undefined : riders.length,
+                    finishTimeSec: pFinRider?.finishTime ?? simRef.current.elapsedSeconds,
+                    deltaText: isTrainingFinish
+                      ? undefined
+                      : pFinRecord?.deltaText ?? pFinRider?.finishDeltaText,
+                    workoutTitle:
+                      activeCareerSessionRef.current?.kind === 'training'
+                        ? activeCareerSessionRef.current.structuredWorkout?.name
+                        : undefined,
+                    remainingCourseMeters: 0,
+                    isGroupRide: isGroupRideNow,
+                  });
+                }
+              }
+            }
+
+            if (!isGroupRideNow && newlyFinishedInTick.length > 0) {
+              const stageFinishMeta = resolveStageFinishPoints(liveRoute);
+              const isFlatSprint = isDesignatedFlatSprintStage(
+                liveRoute,
+                stageFinishMeta.finishPointsType
+              );
+              const uciFinishers = computeOfficialUciGCTimes(simRef.current.finishers, {
+                isFlatSprintStage: isFlatSprint,
+              });
+              simRef.current.finishers = uciFinishers;
+              if (uciFinishers.length > 0) {
+                simRef.current.winnerFinishTime = uciFinishers[0].finishTimeSec;
+              }
+              const uciMap = new Map(uciFinishers.map((f) => [f.riderId, f]));
+              for (const r of riders) {
+                const uciFin = uciMap.get(r.id);
+                if (uciFin) {
+                  r.finishRank = uciFin.rank;
+                  r.finishDeltaText = uciFin.deltaText;
+                  r.officialGCTime = uciFin.officialGCTime ?? uciFin.gcFinishTimeSec;
+                }
+              }
+              updateRidersLiveTimeGaps(
+                simRef.current.timingState,
+                riders,
+                simRef.current.winnerFinishTime
+              );
+
+              const currentTour = activeTourSaveRef.current;
+              const activeStageLabel = currentTour
+                ? `Stage ${currentTour.currentStageIndex + 1}`
+                : 'the Stage';
+
+              for (const finRider of newlyFinishedInTick) {
+                const uciFin = uciMap.get(finRider.id);
+                const rank = uciFin?.rank || finRider.finishRank || 1;
+                const gapLabel = uciFin?.deltaText || finRider.finishDeltaText || 's.t.';
+                if (rank === 1) {
+                  pushSimCommentary({
+                    id: `finish-win-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                    timestampSec: simRef.current.elapsedSeconds,
+                    distanceKm: routeFinishMeters / 1000,
+                    message: `🏆 STAGE WINNER! ${finRider.name} powers across the line to win ${activeStageLabel}!`,
+                    importance: 'finish',
+                  });
+                } else {
+                  pushSimCommentary({
+                    id: `finish-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
+                    timestampSec: simRef.current.elapsedSeconds,
+                    distanceKm: routeFinishMeters / 1000,
+                    message: `${rank === 2 ? '🥈' : rank === 3 ? '🥉' : '🏁'} #${rank} ${finRider.name} crosses the line (${gapLabel})`,
+                    importance: rank <= 3 ? 'finish' : 'normal',
+                  });
+                }
               }
             }
           }
@@ -13083,6 +13224,82 @@ export default function App() {
                       )}
                     </div>
 
+                    {/* 1b. Human Trainer Telemetry Card (Avg Power, Normalized Power, TSS) */}
+                    {(() => {
+                      const trainerStats = formatHumanTrainerSessionStats(fitSummary);
+                      return (
+                        <div
+                          data-testid="hud-trainer-power-stats"
+                          title={
+                            trainerStats.hasData
+                              ? `Human Trainer Session (${fitSummary.sampleCount}s · CP ${userPowerProfile.userCpWatts}W): Avg ${trainerStats.avgPowerLabel} · NP ${trainerStats.normalizedPowerLabel} · TSS ${trainerStats.tssLabel}`
+                              : `Human Trainer Stats (CP ${userPowerProfile.userCpWatts}W) — pair a smart trainer to record Average Power, Normalized Power, and TSS`
+                          }
+                          className={`shrink-0 w-full bg-slate-950/78 border border-white/15 rounded font-mono text-slate-100 shadow-sm grid grid-cols-3 divide-x divide-white/10 tabular-nums select-none ${
+                            smallScreenHud ? 'px-1.5 py-1.5' : 'px-1.5 py-1'
+                          }`}
+                        >
+                          <div className="flex flex-col items-center justify-center px-1 min-w-0">
+                            <span
+                              className={`${
+                                smallScreenHud ? 'text-[10.5px]' : 'text-[9.5px]'
+                              } text-slate-400 leading-none whitespace-nowrap`}
+                            >
+                              Avg Pwr
+                            </span>
+                            <span
+                              data-testid="hud-trainer-avg-power"
+                              className={`${
+                                smallScreenHud ? 'text-[14px]' : 'text-[12.5px]'
+                              } font-bold leading-tight mt-0.5 ${
+                                trainerStats.hasData ? 'text-[#00E5FF]' : 'text-slate-500'
+                              }`}
+                            >
+                              {trainerStats.avgPowerLabel}
+                            </span>
+                          </div>
+                          <div className="flex flex-col items-center justify-center px-1 min-w-0">
+                            <span
+                              className={`${
+                                smallScreenHud ? 'text-[10.5px]' : 'text-[9.5px]'
+                              } text-slate-400 leading-none whitespace-nowrap`}
+                            >
+                              NP
+                            </span>
+                            <span
+                              data-testid="hud-trainer-normalized-power"
+                              className={`${
+                                smallScreenHud ? 'text-[14px]' : 'text-[12.5px]'
+                              } font-bold leading-tight mt-0.5 ${
+                                trainerStats.hasData ? 'text-[#FFD700]' : 'text-slate-500'
+                              }`}
+                            >
+                              {trainerStats.normalizedPowerLabel}
+                            </span>
+                          </div>
+                          <div className="flex flex-col items-center justify-center px-1 min-w-0">
+                            <span
+                              className={`${
+                                smallScreenHud ? 'text-[10.5px]' : 'text-[9.5px]'
+                              } text-slate-400 leading-none whitespace-nowrap`}
+                            >
+                              TSS
+                            </span>
+                            <span
+                              data-testid="hud-trainer-tss"
+                              className={`${
+                                smallScreenHud ? 'text-[14px]' : 'text-[12.5px]'
+                              } font-bold leading-tight mt-0.5 ${
+                                trainerStats.hasData ? 'text-emerald-300' : 'text-slate-500'
+                              }`}
+                            >
+                              {trainerStats.tssLabel}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })()}
+
                     {/* 2. Groups & Gaps (hidden during adaptive training & interval workouts) */}
                     {!isCareerAdaptiveTrainingHud && !isIntervalWorkoutHud && (
                       <HudGroupGapsPanel
@@ -13138,7 +13355,6 @@ export default function App() {
                             : 0
                         }
                         pullDurationSec={groupRidePullDurationSec}
-                        domestiqueDsOrder={domestiqueDsOrder}
                         pullMeterState={pullMeterState}
                         chaingangState={chaingangHudState}
                         careerAdaptiveMode={
@@ -13518,13 +13734,21 @@ export default function App() {
                         if (!showBikeGearBadge && !isPlayerBoxedIn && !isPlayerManualBraking) {
                           return null;
                         }
+                        const isNonBotErg =
+                          (cooldownState.phase === 'active' &&
+                            (cooldownState.mode === 'team-bus-erg' ||
+                              trainingControlMode === 'erg')) ||
+                          (cooldownState.phase !== 'active' && trainingControlMode === 'erg');
+                        const buttonHint = isNonBotErg
+                          ? 'Shifters ±1% ERG · L/R steer'
+                          : 'L/R buttons steer lanes';
                         const gearTitle = bleState.bikeGear
                           ? bleState.bikeGear.mode === 'chainring-cassette' &&
                             bleState.bikeGear.frontGear !== null &&
                             bleState.bikeGear.rearGear !== null
-                            ? `${bleState.controllerName ?? 'Smart Bike'} · Chainring ${bleState.bikeGear.frontGear}, Cassette ${bleState.bikeGear.rearGear} (L/R buttons steer lanes)`
-                            : `${bleState.controllerName ?? 'Smart Bike'} · Virtual Gear ${bikeGearLabel ?? '--'} (L/R buttons steer lanes)`
-                          : `${bleState.controllerName ?? 'OpenBikeControl'} connected · Shift to display live gear (L/R buttons steer lanes)`;
+                            ? `${bleState.controllerName ?? 'Smart Bike'} · Chainring ${bleState.bikeGear.frontGear}, Cassette ${bleState.bikeGear.rearGear} (${buttonHint})`
+                            : `${bleState.controllerName ?? 'Smart Bike'} · Virtual Gear ${bikeGearLabel ?? '--'} (${buttonHint})`
+                          : `${bleState.controllerName ?? 'OpenBikeControl'} connected · Shift to display live gear (${buttonHint})`;
                         return (
                           <div className="absolute left-full ml-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
                             {showBikeGearBadge && (
@@ -13993,9 +14217,17 @@ export default function App() {
                           );
                         })()}
 
-                      {activeCareerSession?.kind === 'race' && careerDsHudSnapshot && (
+                      {((activeCareerSession?.kind === 'race' && careerDsHudSnapshot) ||
+                        (!isGroupRideHud && cooldownState.phase !== 'active' && domestiqueDsOrder)) && (
                         <CareerDsHud
-                          snapshot={careerDsHudSnapshot}
+                          snapshot={
+                            activeCareerSession?.kind === 'race' ? careerDsHudSnapshot : null
+                          }
+                          dsOrder={
+                            !isGroupRideHud && cooldownState.phase !== 'active'
+                              ? domestiqueDsOrder
+                              : null
+                          }
                           smallScreenMode={smallScreenHud}
                         />
                       )}

@@ -35,6 +35,7 @@ import {
   SEASON_RECOVERY_REST_DAY,
   SEASON_RECOVERY_SKIP_5_STAGE,
   SEASON_RECOVERY_SKIP_CLASSIC,
+  SEASON_RECOVERY_SKIP_GRAND_TOUR,
   SEASON_TEAM_COUNT,
   selectSeasonAiTeamSquad,
   settleSeasonClassicResult,
@@ -255,7 +256,7 @@ test('computes physiology-based stageLoad, effective CP/W\'/Sprint penalties, ov
   assert.equal(restDay.nextFatigueMap['rider-skipped']?.fatigue, 15);
   assert.equal(restDay.nextFatigueMap['rider-skipped']?.startingGlycogenPct, 1.0);
 
-  // 5) Skipping a Classic (-20 fatigue, reset startingGlycogenPct = 1.0) & finishing a Classic resets startingGlycogenPct = 1.0
+  // 5) Skipping a Classic (-50 fatigue, reset startingGlycogenPct = 1.0) & finishing a Classic resets startingGlycogenPct = 1.0
   const classicEnd = evaluateNextDayFatigueMap({
     prevFatigueMap: {
       'rider-raced': {
@@ -268,6 +269,14 @@ test('computes physiology-based stageLoad, effective CP/W\'/Sprint penalties, ov
       },
       'rider-skipped': {
         riderId: 'rider-skipped',
+        fatigue: 65,
+        startingGlycogenPct: 0.85,
+        fatigued: true,
+        lastGlycogenPercent: 10,
+        updatedAtEventIndex: 1,
+      },
+      'rider-skipped-low': {
+        riderId: 'rider-skipped-low',
         fatigue: 35,
         startingGlycogenPct: 0.85,
         fatigued: true,
@@ -286,17 +295,27 @@ test('computes physiology-based stageLoad, effective CP/W\'/Sprint penalties, ov
     eventType: 'classic',
     clearNonParticipants: true,
   });
-  assert.equal(SEASON_RECOVERY_SKIP_CLASSIC, 20);
+  assert.equal(SEASON_RECOVERY_SKIP_CLASSIC, 50);
   assert.equal(classicEnd.nextFatigueMap['rider-raced']?.startingGlycogenPct, 1.0);
-  assert.equal(classicEnd.nextFatigueMap['rider-skipped']?.fatigue, 15); // 35 - 20
+  assert.equal(classicEnd.nextFatigueMap['rider-skipped']?.fatigue, 15); // 65 - 50
   assert.equal(classicEnd.nextFatigueMap['rider-skipped']?.startingGlycogenPct, 1.0);
+  assert.equal(classicEnd.nextFatigueMap['rider-skipped-low']?.fatigue, 0); // max(0, 35 - 50)
 
-  // 6) Skipping a 5-stage race (-45 fatigue) and skipping the 10-stage race (reset to 0 fatigue)
-  assert.equal(SEASON_RECOVERY_SKIP_5_STAGE, 45);
+  // 6) Skipping a 5-stage race (-80 fatigue) and skipping the 10-stage race (-100 fatigue / reset to 0)
+  assert.equal(SEASON_RECOVERY_SKIP_5_STAGE, 80);
+  assert.equal(SEASON_RECOVERY_SKIP_GRAND_TOUR, 100);
   const skip5Stage = evaluateNextDayFatigueMap({
     prevFatigueMap: {
       'rider-skipped': {
         riderId: 'rider-skipped',
+        fatigue: 95,
+        startingGlycogenPct: 0.85,
+        fatigued: true,
+        lastGlycogenPercent: 10,
+        updatedAtEventIndex: 0,
+      },
+      'rider-skipped-low': {
+        riderId: 'rider-skipped-low',
         fatigue: 70,
         startingGlycogenPct: 0.85,
         fatigued: true,
@@ -312,7 +331,8 @@ test('computes physiology-based stageLoad, effective CP/W\'/Sprint penalties, ov
     isFinalStage: true,
     clearNonParticipants: true,
   });
-  assert.equal(skip5Stage.nextFatigueMap['rider-skipped']?.fatigue, 25); // 70 - 45
+  assert.equal(skip5Stage.nextFatigueMap['rider-skipped']?.fatigue, 15); // 95 - 80
+  assert.equal(skip5Stage.nextFatigueMap['rider-skipped-low']?.fatigue, 0); // max(0, 70 - 80)
 
   const skip10Stage = evaluateNextDayFatigueMap({
     prevFatigueMap: {
@@ -629,32 +649,32 @@ test('categorizes calendar Race Tiers (Tier 1 vs Tier 2) and assigns AI Rider Ro
   assert.equal(smallProfiles['small-dom-1'].primaryRole, 'support');
 });
 
-test('enforces Lookahead Fatigue Gate on Tier 2 races (+15 Classic / +40 5-stage expectedLoad, -20 / -45 guaranteedRecovery, >20 gate) and <5 riders fallback', () => {
+test('enforces Lookahead Fatigue Gate on Tier 2 races (+15 Classic / +40 5-stage expectedLoad, -50 / -80 guaranteedRecovery, >20 gate) and <5 riders fallback', () => {
   const calendar = buildDefaultSeasonCalendar('mens', [], []);
   const classicsLeaderRole = { isTdfLeader: false, isClassicsLeader: true };
   const tdfLeaderRole = { isTdfLeader: true, isClassicsLeader: false };
 
   // Case A: At Event 1 (Classic 1, Tier 2), looking 2 events ahead to Event 3 (Monument 1, Tier 1)
-  // Event 2 (Classic 2) is in between -> guaranteedRecovery = 20, expectedLoad = 15
-  // projectedArrivalFatigue = max(0, currentFatigue + 15 - 20) = max(0, currentFatigue - 5)
+  // Event 2 (Classic 2) is in between -> guaranteedRecovery = 50, expectedLoad = 15
+  // projectedArrivalFatigue = max(0, currentFatigue + 15 - 50) = max(0, currentFatigue - 35)
   const gateEvent1Fresh = evaluateSeasonLookaheadFatigueGate({
     roleProfile: classicsLeaderRole,
-    currentFatigue: 22,
+    currentFatigue: 54,
     currentEventIndex: 1,
     calendar,
   });
   assert.equal(gateEvent1Fresh.expectedLoad, 15);
-  assert.equal(gateEvent1Fresh.guaranteedRecovery, 20);
-  assert.equal(gateEvent1Fresh.projectedArrivalFatigue, 17); // 22 + 15 - 20 = 17 <= 20
+  assert.equal(gateEvent1Fresh.guaranteedRecovery, 50);
+  assert.equal(gateEvent1Fresh.projectedArrivalFatigue, 19); // 54 + 15 - 50 = 19 <= 20
   assert.equal(gateEvent1Fresh.isRested, false);
 
   const gateEvent1Tired = evaluateSeasonLookaheadFatigueGate({
     roleProfile: classicsLeaderRole,
-    currentFatigue: 28,
+    currentFatigue: 56,
     currentEventIndex: 1,
     calendar,
   });
-  assert.equal(gateEvent1Tired.projectedArrivalFatigue, 23); // 28 + 15 - 20 = 23 > 20
+  assert.equal(gateEvent1Tired.projectedArrivalFatigue, 21); // 56 + 15 - 50 = 21 > 20
   assert.equal(gateEvent1Tired.isRested, true);
 
   // Case B: At Event 2 (Classic 2, Tier 2), looking 1 event ahead to Event 3 (Monument 1, Tier 1)
@@ -678,7 +698,7 @@ test('enforces Lookahead Fatigue Gate on Tier 2 races (+15 Classic / +40 5-stage
   });
   assert.equal(gateTier1.isRested, false);
 
-  // Case D: 5-Stage Race expectedLoad (+40) and intermediate 5-stage race guaranteedRecovery (-45)
+  // Case D: 5-Stage Race expectedLoad (+40) and intermediate 5-stage race guaranteedRecovery (-80)
   // Custom calendar where Event 0 is a 5-stage race (Tier 2), Event 1 is a 5-stage race (Tier 2), Event 2 is Grand Tour (Tier 1)
   const customCal = [
     { ...calendar[0], eventIndex: 0, slotType: 'stage-race' as const, tier: 'tier-2' as const },
@@ -687,14 +707,23 @@ test('enforces Lookahead Fatigue Gate on Tier 2 races (+15 Classic / +40 5-stage
   ];
   const gate5StageWithSkip = evaluateSeasonLookaheadFatigueGate({
     roleProfile: tdfLeaderRole,
-    currentFatigue: 20,
+    currentFatigue: 55,
     currentEventIndex: 0,
     calendar: customCal,
   });
   assert.equal(gate5StageWithSkip.expectedLoad, 40);
-  assert.equal(gate5StageWithSkip.guaranteedRecovery, 45);
-  assert.equal(gate5StageWithSkip.projectedArrivalFatigue, 15); // 20 + 40 - 45 = 15 <= 20
+  assert.equal(gate5StageWithSkip.guaranteedRecovery, 80);
+  assert.equal(gate5StageWithSkip.projectedArrivalFatigue, 15); // 55 + 40 - 80 = 15 <= 20
   assert.equal(gate5StageWithSkip.isRested, false);
+
+  const gate5StageWithSkipTired = evaluateSeasonLookaheadFatigueGate({
+    roleProfile: tdfLeaderRole,
+    currentFatigue: 62,
+    currentEventIndex: 0,
+    calendar: customCal,
+  });
+  assert.equal(gate5StageWithSkipTired.projectedArrivalFatigue, 22); // 62 + 40 - 80 = 22 > 20
+  assert.equal(gate5StageWithSkipTired.isRested, true);
 
   const gate5StageAdjacent = evaluateSeasonLookaheadFatigueGate({
     roleProfile: tdfLeaderRole,
@@ -929,7 +958,7 @@ test('removes player-mirroring in Season Mode so AI team rosters are independent
     'AI teams in Season Mode must select their 68 riders independently without mirroring player squad ratings'
   );
 
-  // Verify full AI fatigue tracking: AI riders who raced receive stageLoad, and rested AI riders receive -20 skip recovery
+  // Verify full AI fatigue tracking: AI riders who raced receive stageLoad, and rested AI riders receive -50 skip recovery
   const aiRiderWhoRaced = pelotonWithUserStars.find((r) => !r.isUserTeam)!;
   const aiRiderWhoRested = roster.find(
     (r) =>
@@ -952,7 +981,7 @@ test('removes player-mirroring in Season Mode so AI team rosters are independent
       },
       [aiRiderWhoRested.id]: {
         riderId: aiRiderWhoRested.id,
-        fatigue: 30,
+        fatigue: 70,
         startingGlycogenPct: 0.88,
         fatigued: true,
         lastGlycogenPercent: 15,
@@ -972,7 +1001,7 @@ test('removes player-mirroring in Season Mode so AI team rosters are independent
     assert.ok(activeAiInPeloton.criticalPower < (activeAiInPeloton.baseCriticalPower ?? 999));
   }
 
-  // Post-race: settle Classic result and verify AI racer gained stageLoad and rested AI rider recovered -20 fatigue
+  // Post-race: settle Classic result and verify AI racer gained stageLoad and rested AI rider recovered -50 fatigue
   aiRiderWhoRaced.glycogenPercent = 20;
   aiRiderWhoRaced.totalWPrimeBurned = 25000;
   const finishers: RaceFinisher[] = pelotonWithUserStars.map((r, idx) => ({
@@ -1004,8 +1033,8 @@ test('removes player-mirroring in Season Mode so AI team rosters are independent
   );
   assert.equal(
     postRestedAiState.fatigue,
-    10,
-    'Expected rested AI rider to recover -20 fatigue (30 -> 10) for skipping a Classic'
+    20,
+    'Expected rested AI rider to recover -50 fatigue (70 -> 20) for skipping a Classic'
   );
   assert.equal(postRestedAiState.startingGlycogenPct, 1.0);
 });

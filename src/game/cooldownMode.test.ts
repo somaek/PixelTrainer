@@ -12,7 +12,9 @@ import {
   cycleTeamBusCameraPreset,
   estimateStationaryRollerSpeedMps,
   formatCooldownTimer,
+  repositionRidersForWorkoutTurnaround,
   resolveDefaultTeamBusErgWatts,
+  shouldAutoReverseUnfinishedWorkout,
 } from './cooldownMode.ts';
 import type { CourseRoute } from './types.ts';
 
@@ -176,4 +178,127 @@ describe('cooldownMode helpers', () => {
     assert.equal(rev.sectors[1].endKm, 5.5);
     assert.equal(rev.sectors[1].avgGradient, -0.02);
   });
+
+  it('alternates route IDs and names cleanly across consecutive workout turnarounds', () => {
+    const orig = createSampleRoute();
+    const rev1 = buildReversedCourseRoute(orig, 10000);
+    const rev2 = buildReversedCourseRoute(rev1, 10000);
+
+    assert.equal(rev1.id, 'test-mountain-stage-rev-10000');
+    assert.equal(rev1.name, 'Col du Galibier (Reverse)');
+    assert.equal(rev2.id, 'test-mountain-stage-fwd-10000');
+    assert.equal(rev2.name, 'Col du Galibier');
+    assert.notEqual(rev1.id, rev2.id);
+    assert.equal(rev2.sectors[0].avgGradient, 0.02);
+  });
+
+  it('decides course-end auto-reverse only when an active training workout is still unfinished', () => {
+    // Unfinished structured workout -> reverse
+    assert.equal(
+      shouldAutoReverseUnfinishedWorkout({
+        cooldownPhase: 'none',
+        sessionKind: 'training',
+        hasStructuredWorkout: true,
+        workoutSampleIsComplete: false,
+        workoutCompletedTriggered: false,
+      }),
+      true
+    );
+
+    // Completed structured workout -> do not reverse
+    assert.equal(
+      shouldAutoReverseUnfinishedWorkout({
+        cooldownPhase: 'none',
+        sessionKind: 'training',
+        hasStructuredWorkout: true,
+        workoutSampleIsComplete: true,
+        workoutCompletedTriggered: true,
+      }),
+      false
+    );
+
+    // Timed non-structured training (Z2 / Chaingang) unfinished vs finished
+    assert.equal(
+      shouldAutoReverseUnfinishedWorkout({
+        cooldownPhase: 'none',
+        sessionKind: 'training',
+        hasStructuredWorkout: false,
+        workoutCompletedTriggered: false,
+        trackerActiveSeconds: 1200,
+        trackerTargetDurationSec: 2700,
+      }),
+      true
+    );
+    assert.equal(
+      shouldAutoReverseUnfinishedWorkout({
+        cooldownPhase: 'none',
+        sessionKind: 'training',
+        hasStructuredWorkout: false,
+        workoutCompletedTriggered: false,
+        trackerActiveSeconds: 2700,
+        trackerTargetDurationSec: 2700,
+      }),
+      false
+    );
+
+    // Races, recon (no targetDurationSec), or active cooldown -> do not auto-reverse here
+    assert.equal(
+      shouldAutoReverseUnfinishedWorkout({
+        cooldownPhase: 'none',
+        sessionKind: 'race',
+        hasStructuredWorkout: false,
+        workoutCompletedTriggered: false,
+      }),
+      false
+    );
+    assert.equal(
+      shouldAutoReverseUnfinishedWorkout({
+        cooldownPhase: 'active',
+        sessionKind: 'training',
+        hasStructuredWorkout: true,
+        workoutSampleIsComplete: false,
+        workoutCompletedTriggered: false,
+      }),
+      false
+    );
+  });
+
+  it('repositions player and escort teammates cleanly on workout turnaround without leaving finished flags', () => {
+    const riders = [
+      {
+        isPlayer: true,
+        distance: 10002,
+        hasFinished: true,
+        finishTime: 900,
+        finishRank: 1,
+        finishDeltaText: 'Finished',
+      },
+      {
+        isPlayer: false,
+        distance: 10004,
+        hasFinished: true,
+        finishTime: 899,
+        finishRank: 2,
+        finishDeltaText: 'Finished',
+      },
+      {
+        isPlayer: false,
+        distance: 9998,
+        hasFinished: false,
+        finishTime: undefined,
+        finishRank: undefined,
+        finishDeltaText: undefined,
+      },
+    ];
+
+    const addedM = repositionRidersForWorkoutTurnaround(riders, 10002, 10000);
+    assert.equal(addedM, 10000);
+    assert.equal(riders[0].distance, 2);
+    assert.equal(riders[0].hasFinished, false);
+    assert.equal(riders[0].finishTime, undefined);
+    assert.equal(riders[1].distance, 4);
+    assert.equal(riders[1].hasFinished, false);
+    assert.equal(riders[2].distance, 1);
+  });
 });
+

@@ -36,6 +36,7 @@ import {
   SEASON_RECOVERY_REST_DAY,
   SEASON_RECOVERY_SKIP_5_STAGE_RACE,
   SEASON_RECOVERY_SKIP_CLASSIC,
+  SEASON_RECOVERY_SKIP_GRAND_TOUR,
   SEASON_RECOVERY_STAGE_OVERNIGHT,
   SEASON_TEAM_COUNT,
   selectSeasonAiTeamSquad,
@@ -65,7 +66,7 @@ import type {
 
 export const CAREER_NATIONALS_EVENT_ID = 'career-nationals';
 export const CAREER_WORLDS_EVENT_ID = 'career-worlds';
-export const SEASON_RECOVERY_SKIP_GRAND_TOUR = 35;
+export { SEASON_RECOVERY_SKIP_GRAND_TOUR };
 
 export interface CareerParallelBlockBlueprintEntry {
   blockIndex: number; // 1..9

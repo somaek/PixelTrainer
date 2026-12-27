@@ -15,6 +15,7 @@ import {
   clampWorkoutTargetOffsetWatts,
   computeIntervalSeekOffsetSec,
   isIntervalSessionType,
+  resolveControllerShiftErgAction,
 } from './workoutHudControls.ts';
 
 test('isIntervalSessionType identifies only interval workout types', () => {
@@ -168,3 +169,114 @@ test('buildFallbackIntervalWorkout synthesizes monotonic structured workouts onl
   assert.equal(buildFallbackIntervalWorkout('chaingang', 45), null);
   assert.equal(buildFallbackIntervalWorkout('recon', 45), null);
 });
+
+test('resolveControllerShiftErgAction adjusts target by ±1% in ERG mode and ignores Bot ERG / Terrain mode', () => {
+  // Structured workout in FTMS ERG mode -> ±1% intensity bias
+  assert.deepEqual(
+    resolveControllerShiftErgAction({
+      direction: 'up',
+      cooldownPhase: 'none',
+      cooldownMode: null,
+      trainingControlMode: 'erg',
+      careerWorkoutErgEnabled: true,
+      hasStructuredWorkout: true,
+      workoutSampleIsComplete: false,
+      manualErgWatts: 200,
+      cooldownErgWatts: 120,
+    }),
+    { kind: 'workout_bias_pct', deltaPct: 1 }
+  );
+  assert.deepEqual(
+    resolveControllerShiftErgAction({
+      direction: 'down',
+      cooldownPhase: 'none',
+      cooldownMode: null,
+      trainingControlMode: 'erg',
+      careerWorkoutErgEnabled: true,
+      hasStructuredWorkout: true,
+      workoutSampleIsComplete: false,
+      manualErgWatts: 200,
+      cooldownErgWatts: 120,
+    }),
+    { kind: 'workout_bias_pct', deltaPct: -1 }
+  );
+
+  // Bot ERG must NEVER adjust target via bike gear shifters
+  assert.equal(
+    resolveControllerShiftErgAction({
+      direction: 'up',
+      cooldownPhase: 'none',
+      cooldownMode: null,
+      trainingControlMode: 'bot_erg',
+      careerWorkoutErgEnabled: false,
+      hasStructuredWorkout: true,
+      workoutSampleIsComplete: false,
+      manualErgWatts: 200,
+      cooldownErgWatts: 120,
+    }),
+    null
+  );
+
+  // Terrain mode must ignore shifters for ERG
+  assert.equal(
+    resolveControllerShiftErgAction({
+      direction: 'down',
+      cooldownPhase: 'none',
+      cooldownMode: null,
+      trainingControlMode: 'terrain',
+      careerWorkoutErgEnabled: false,
+      hasStructuredWorkout: true,
+      workoutSampleIsComplete: false,
+      manualErgWatts: 200,
+      cooldownErgWatts: 120,
+    }),
+    null
+  );
+
+  // Free-ride ERG without structured workout -> ±1% of current manual ERG watts
+  assert.deepEqual(
+    resolveControllerShiftErgAction({
+      direction: 'up',
+      cooldownPhase: 'none',
+      cooldownMode: null,
+      trainingControlMode: 'erg',
+      careerWorkoutErgEnabled: true,
+      hasStructuredWorkout: false,
+      workoutSampleIsComplete: false,
+      manualErgWatts: 250,
+      cooldownErgWatts: 120,
+    }),
+    { kind: 'manual_erg_watts', deltaWatts: 3 }
+  );
+
+  // Cooldown Team Bus ERG -> ±1% of cooldown ERG watts; reverse-course Terrain/Bot ERG -> null
+  assert.deepEqual(
+    resolveControllerShiftErgAction({
+      direction: 'down',
+      cooldownPhase: 'active',
+      cooldownMode: 'team-bus-erg',
+      trainingControlMode: 'terrain',
+      careerWorkoutErgEnabled: false,
+      hasStructuredWorkout: false,
+      workoutSampleIsComplete: true,
+      manualErgWatts: 200,
+      cooldownErgWatts: 140,
+    }),
+    { kind: 'cooldown_erg_watts', deltaWatts: -1 }
+  );
+  assert.equal(
+    resolveControllerShiftErgAction({
+      direction: 'up',
+      cooldownPhase: 'active',
+      cooldownMode: 'reverse-course',
+      trainingControlMode: 'bot_erg',
+      careerWorkoutErgEnabled: false,
+      hasStructuredWorkout: false,
+      workoutSampleIsComplete: true,
+      manualErgWatts: 200,
+      cooldownErgWatts: 140,
+    }),
+    null
+  );
+});
+
