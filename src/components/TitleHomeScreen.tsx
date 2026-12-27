@@ -10,21 +10,26 @@ import {
   Bike,
   Bluetooth,
   BookOpen,
+  Check,
   Cloud,
+  CloudOff,
   Database,
   Flag,
   Globe,
   Map as MapIcon,
   Play,
+  RefreshCw,
   Settings,
   Shield,
   Trophy,
+  X,
 } from 'lucide-react';
 import {
   CloudSyncStatusState,
   GoogleAccountProfile,
   GoogleSignInButton,
 } from './CloudSyncModal.tsx';
+import { formatCloudStatusBadgeDisplay } from '../game/cloudAutoBackup.ts';
 import {
   BluetoothTelemetryState,
   CourseRoute,
@@ -84,6 +89,11 @@ interface TitleHomeScreenProps {
   trainerHistoryWins: number;
   cloudUser?: GoogleAccountProfile | null;
   cloudSyncStatus?: CloudSyncStatusState;
+  autoBackupEnabled?: boolean;
+  lastCloudSyncedAt?: number | null;
+  hasPendingLocalChanges?: boolean;
+  showReconnectPrompt?: boolean;
+  onDismissReconnectPrompt?: () => void;
   onGoogleSignIn?: () => void;
   onOpenCloudSync?: () => void;
   graphicsPreset?: GraphicsPresetTier;
@@ -123,12 +133,47 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
   trainerHistoryWins,
   cloudUser = null,
   cloudSyncStatus = 'signed-out',
+  autoBackupEnabled = true,
+  lastCloudSyncedAt = null,
+  hasPendingLocalChanges = false,
+  showReconnectPrompt = false,
+  onDismissReconnectPrompt,
   onGoogleSignIn,
   onOpenCloudSync,
   graphicsPreset = 'high',
   onChangeGraphicsPreset,
 }) => {
   const [confirmDeleteCareerIdx, setConfirmDeleteCareerIdx] = React.useState<number | null>(null);
+  const [clockNowMs, setClockNowMs] = React.useState<number>(() => Date.now());
+  React.useEffect(() => {
+    if (!cloudUser || !autoBackupEnabled) return;
+    setClockNowMs(Date.now());
+    const id = window.setInterval(() => {
+      setClockNowMs(Date.now());
+    }, 30000);
+    return () => window.clearInterval(id);
+  }, [cloudUser, autoBackupEnabled, lastCloudSyncedAt]);
+
+  const cloudBadge = React.useMemo(
+    () =>
+      formatCloudStatusBadgeDisplay({
+        syncStatus: cloudSyncStatus,
+        autoBackupEnabled,
+        lastSyncedAt: lastCloudSyncedAt,
+        hasPendingLocalChanges,
+        userDisplayName: cloudUser?.displayName,
+        nowMs: clockNowMs,
+      }),
+    [
+      cloudSyncStatus,
+      autoBackupEnabled,
+      lastCloudSyncedAt,
+      hasPendingLocalChanges,
+      cloudUser?.displayName,
+      clockNowMs,
+    ]
+  );
+
   const ratingInfo = calculateRiderRating(selectedPlayerRider, tourDivision);
   const proSprintWatts = getProRiderSprintPower(selectedPlayerRider);
   const palette = getTeamPalette(selectedPlayerRider.team, tourDivision);
@@ -203,41 +248,58 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
                       compact
                       testId="title-google-sign-in-btn"
                     />
-                  ) : cloudUser && onOpenCloudSync ? (
+                  ) : cloudUser && (onOpenCloudSync || onGoogleSignIn) ? (
                     <button
                       type="button"
                       data-testid="title-open-cloud-sync-btn"
-                      title="Manage Google Drive Cloud Save & Cross-Device Sync"
+                      title={cloudBadge.title}
                       onClick={() => {
                         soundManager.playClick();
-                        onOpenCloudSync();
+                        if (cloudSyncStatus === 'needs-token' && onGoogleSignIn) {
+                          onGoogleSignIn();
+                        } else {
+                          onOpenCloudSync?.();
+                        }
                       }}
-                      className={`px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 shadow-[2px_2px_0px_#070B14] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
-                        cloudSyncStatus === 'conflict'
+                      className={`px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border-2 shadow-[2px_2px_0px_#070B14] font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700] tabular-nums ${
+                        cloudBadge.tone === 'needs-token' || cloudBadge.tone === 'conflict'
                           ? 'border-[#FFD700] text-[#FFD700]'
-                          : cloudSyncStatus === 'synced'
-                          ? 'border-emerald-400/75'
-                          : 'border-[#2C3B59] hover:border-[#00E5FF]'
+                          : cloudBadge.tone === 'error'
+                          ? 'border-rose-400/80 text-rose-200'
+                          : cloudBadge.tone === 'syncing'
+                          ? 'border-[#00E5FF]/80 text-cyan-200'
+                          : cloudBadge.tone === 'paused'
+                          ? 'border-[#2C3B59] text-slate-400 hover:text-slate-200'
+                          : 'border-emerald-400/75 text-slate-200 hover:text-white'
                       }`}
                     >
-                      <Cloud
-                        className={`w-3.5 h-3.5 shrink-0 ${
-                          cloudSyncStatus === 'conflict'
-                            ? 'text-[#FFD700]'
-                            : cloudSyncStatus === 'synced'
-                            ? 'text-emerald-300'
-                            : 'text-[#00E5FF]'
-                        }`}
-                        aria-hidden="true"
-                      />
-                      <span className="max-w-[130px] truncate">
-                        {cloudSyncStatus === 'syncing' || cloudSyncStatus === 'checking'
-                          ? 'Syncing…'
-                          : cloudSyncStatus === 'conflict'
-                          ? 'Sync Conflict'
-                          : cloudSyncStatus === 'needs-token'
-                          ? 'Reconnect Drive'
-                          : cloudUser.displayName?.split(' ')[0] || 'Drive Sync'}
+                      {cloudBadge.tone === 'syncing' ? (
+                        <RefreshCw
+                          className="w-3.5 h-3.5 shrink-0 text-[#00E5FF] animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : cloudBadge.tone === 'paused' ? (
+                        <CloudOff
+                          className="w-3.5 h-3.5 shrink-0 text-slate-400"
+                          aria-hidden="true"
+                        />
+                      ) : cloudBadge.tone === 'synced' ? (
+                        <Check
+                          className="w-3.5 h-3.5 shrink-0 text-emerald-300"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Cloud
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            cloudBadge.tone === 'error'
+                              ? 'text-rose-300'
+                              : 'text-[#FFD700]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="max-w-[165px] truncate">
+                        {cloudBadge.label}
                       </span>
                     </button>
                   ) : null}
@@ -293,6 +355,62 @@ export const TitleHomeScreen: React.FC<TitleHomeScreenProps> = ({
               )}
             </div>
           </div>
+
+          {showReconnectPrompt && cloudUser && (
+            <div
+              data-testid="title-drive-reconnect-banner"
+              className="mb-2.5 bg-[#161E2E] border-2 border-[#FFD700]/75 px-3 py-2 flex flex-wrap items-center justify-between gap-2.5 font-mono text-xs"
+            >
+              <div className="flex items-center gap-2 text-slate-200 min-w-0">
+                <Cloud className="w-4 h-4 text-[#FFD700] shrink-0" aria-hidden="true" />
+                <span className="truncate sm:whitespace-normal">
+                  {hasPendingLocalChanges
+                    ? 'You have newer local saves waiting. Reconnect Google Drive to back them up automatically.'
+                    : 'Your Google Drive backup session expired. Reconnect once to resume automatic backups.'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {onGoogleSignIn && (
+                  <button
+                    type="button"
+                    data-testid="title-drive-reconnect-btn"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onGoogleSignIn();
+                    }}
+                    className="px-3 py-1 bg-[#FFD700] hover:bg-[#FFE44D] text-[#121824] border border-[#FFE97F] font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    Reconnect Drive
+                  </button>
+                )}
+                {onOpenCloudSync && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onOpenCloudSync();
+                    }}
+                    className="px-2.5 py-1 bg-[#1A2234] hover:bg-[#222D44] text-slate-200 border border-[#2C3B59] cursor-pointer whitespace-nowrap"
+                  >
+                    Details
+                  </button>
+                )}
+                {onDismissReconnectPrompt && (
+                  <button
+                    type="button"
+                    aria-label="Dismiss reconnect notice"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onDismissReconnectPrompt();
+                    }}
+                    className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Centerpiece Pixel-Art Logo Showcase */}
           <div className="text-center mb-2.5 pt-0.5 relative">

@@ -133,6 +133,7 @@ export interface AppStorageController {
   getMigratedLegacyCount(): number;
   getLastWriteError(): string | null;
   subscribeWriteErrors(listener: (error: string | null) => void): () => void;
+  subscribeWriteActivity(listener: (key: string) => void): () => void;
   inspectUsage(options?: {
     getFitVaultBytes?: () => Promise<number>;
     estimateBrowserStorage?: () => Promise<{ usage?: number; quota?: number } | null>;
@@ -297,6 +298,13 @@ export function createAppStorageController(options?: {
   const memoryCache = new Map<string, string>();
   const pendingOps = new Map<string, KvBatchOp>();
   const errorListeners = new Set<(error: string | null) => void>();
+  const writeActivityListeners = new Set<(key: string) => void>();
+  const REBUILDABLE_CACHE_KEY_SET = new Set<string>(REBUILDABLE_CACHE_KEYS);
+  const IGNORED_SYNC_ACTIVITY_KEYS = new Set<string>([
+    'velopixel_cloud_sync_meta_v1',
+    'velopixel_cloud_auto_backup_v1',
+    'velopixel_fit_backup_v1',
+  ]);
 
   let engine: AppStorageEngine = 'fallback';
   let initialized = false;
@@ -304,6 +312,29 @@ export function createAppStorageController(options?: {
   let flushPromise: Promise<void> | null = null;
   let migratedLegacyCount = 0;
   let lastWriteError: string | null = null;
+
+  const isSyncRelevantKey = (key: string): boolean => {
+    if (
+      REBUILDABLE_CACHE_KEY_SET.has(key) ||
+      IGNORED_SYNC_ACTIVITY_KEYS.has(key) ||
+      key.startsWith('cp_climate_v1_') ||
+      key.startsWith('velopixel_3d_dem_cache_')
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const notifyWriteActivity = (key: string) => {
+    if (!isSyncRelevantKey(key) || writeActivityListeners.size === 0) return;
+    for (const listener of writeActivityListeners) {
+      try {
+        listener(key);
+      } catch {
+        // Ignore subscriber error
+      }
+    }
+  };
 
   const setWriteError = (msg: string | null) => {
     if (lastWriteError === msg) return;
@@ -384,6 +415,7 @@ export function createAppStorageController(options?: {
           updatedAt: Date.now(),
         });
         void scheduleFlush();
+        notifyWriteActivity(key);
         return;
       }
 
@@ -391,6 +423,7 @@ export function createAppStorageController(options?: {
       if (ls) {
         ls.setItem(key, value);
       }
+      notifyWriteActivity(key);
     },
 
     removeItem(key: string): void {
@@ -401,6 +434,7 @@ export function createAppStorageController(options?: {
           key,
         });
         void scheduleFlush();
+        notifyWriteActivity(key);
         return;
       }
 
@@ -416,6 +450,7 @@ export function createAppStorageController(options?: {
           // Ignore removal failure
         }
       }
+      notifyWriteActivity(key);
     },
   };
 
@@ -442,6 +477,7 @@ export function createAppStorageController(options?: {
       if (ls) {
         ls.setItem(key, value);
       }
+      notifyWriteActivity(key);
     },
 
     removeItem(key: string): void {
@@ -461,6 +497,7 @@ export function createAppStorageController(options?: {
           // Ignore removal failure
         }
       }
+      notifyWriteActivity(key);
     },
   };
 
@@ -811,6 +848,12 @@ export function createAppStorageController(options?: {
         errorListeners.delete(listener);
       };
     },
+    subscribeWriteActivity(listener: (key: string) => void): () => void {
+      writeActivityListeners.add(listener);
+      return () => {
+        writeActivityListeners.delete(listener);
+      };
+    },
     inspectUsage,
     clearRebuildableCaches,
   };
@@ -827,6 +870,10 @@ export function initAppStorage(): Promise<InitAppStorageResult> {
 
 export function flushAppStorageWrites(): Promise<void> {
   return defaultAppStorage.flushWrites();
+}
+
+export function subscribeAppStorageWrites(listener: (key: string) => void): () => void {
+  return defaultAppStorage.subscribeWriteActivity(listener);
 }
 
 export function inspectLocalStorageUsage(): Promise<LocalStorageUsageReport> {

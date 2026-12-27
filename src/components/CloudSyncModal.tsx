@@ -119,6 +119,8 @@ export interface CloudSyncModalProps {
   remoteBundle: CloudSaveBundle | null;
   remoteFileId: string | null;
   lastSyncedAt: number | null;
+  autoBackupEnabled?: boolean;
+  onToggleAutoBackup?: (enabled: boolean) => void;
   isBusy: boolean;
   onSignIn: () => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -160,6 +162,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   remoteBundle,
   remoteFileId,
   lastSyncedAt,
+  autoBackupEnabled = true,
+  onToggleAutoBackup,
   isBusy,
   onSignIn,
   onSignOut,
@@ -322,97 +326,146 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
           </div>
 
           {/* Account Bar */}
-          <div className="bg-[#161E2E] border-2 border-[#2C3B59] p-4 flex flex-wrap items-center justify-between gap-3">
-            {!user ? (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between w-full gap-3">
-                <div>
-                  <div className="text-sm font-semibold text-white">
-                    Not Signed In
-                  </div>
-                  <div className="text-xs text-slate-400 mt-0.5">
-                    {syncStatus === 'offline-file'
-                      ? 'Offline desktop build uses local storage. Open the web version to sync with Google Drive, or use JSON export backups.'
-                      : 'Sign in with your Google account to back up and resume saves across devices.'}
-                  </div>
-                </div>
-                {syncStatus !== 'offline-file' && (
-                  <GoogleSignInButton
-                    onClick={onSignIn}
-                    disabled={isBusy}
-                    testId="modal-google-sign-in-btn"
-                  />
-                )}
-              </div>
-            ) : (
-              <>
-                <div className="flex items-center gap-3 min-w-0">
-                  {user.photoURL ? (
-                    <img
-                      src={user.photoURL}
-                      alt={user.displayName || 'Google User'}
-                      referrerPolicy="no-referrer"
-                      className="w-9 h-9 border border-[#2C3B59] object-cover shrink-0 bg-[#1A2234]"
-                    />
-                  ) : (
-                    <div className="w-9 h-9 bg-[#1F2B42] border border-[#00E5FF] text-[#00E5FF] font-semibold flex items-center justify-center shrink-0">
-                      {(user.displayName || user.email || 'G')[0].toUpperCase()}
+          <div className="bg-[#161E2E] border-2 border-[#2C3B59] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              {!user ? (
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between w-full gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-white">
+                      Not Signed In
                     </div>
-                  )}
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-white truncate">
-                      {user.displayName || user.email || 'Google Account'}
-                    </div>
-                    <div className="text-xs text-slate-400 truncate">
-                      {user.email}
-                      {lastSyncedAt
-                        ? ` · Last synced ${formatTimestamp(lastSyncedAt)}`
-                        : ''}
+                    <div className="text-xs text-slate-400 mt-0.5">
+                      {syncStatus === 'offline-file'
+                        ? 'Offline desktop build uses local storage. Open the web version to sync with Google Drive, or use JSON export backups.'
+                        : 'Sign in with your Google account to back up and resume saves across devices automatically.'}
                     </div>
                   </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {syncStatus === 'needs-token' ? (
+                  {syncStatus !== 'offline-file' && (
                     <GoogleSignInButton
                       onClick={onSignIn}
                       disabled={isBusy}
-                      compact
-                      label="Reconnect Google Drive"
-                      testId="modal-reconnect-drive-btn"
+                      testId="modal-google-sign-in-btn"
                     />
-                  ) : (
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-3 min-w-0">
+                    {user.photoURL ? (
+                      <img
+                        src={user.photoURL}
+                        alt={user.displayName || 'Google User'}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 border border-[#2C3B59] object-cover shrink-0 bg-[#1A2234]"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 bg-[#1F2B42] border border-[#00E5FF] text-[#00E5FF] font-semibold flex items-center justify-center shrink-0">
+                        {(user.displayName || user.email || 'G')[0].toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-white truncate">
+                        {user.displayName || user.email || 'Google Account'}
+                      </div>
+                      <div className="text-xs text-slate-400 truncate tabular-nums">
+                        {user.email}
+                        {lastSyncedAt
+                          ? ` · Last backed up ${formatTimestamp(lastSyncedAt)}`
+                          : ''}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {syncStatus === 'needs-token' ? (
+                      <GoogleSignInButton
+                        onClick={onSignIn}
+                        disabled={isBusy}
+                        compact
+                        label="Reconnect Google Drive"
+                        testId="modal-reconnect-drive-btn"
+                      />
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => {
+                          soundManager.playClick();
+                          onRefreshFromDrive();
+                        }}
+                        className="px-3 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border border-[#2C3B59] hover:border-[#00E5FF] text-xs text-slate-200 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 text-[#00E5FF] ${
+                            isBusy ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>Check Drive</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       disabled={isBusy}
                       onClick={() => {
                         soundManager.playClick();
-                        onRefreshFromDrive();
+                        onSignOut();
                       }}
-                      className="px-3 py-1.5 bg-[#1A2234] hover:bg-[#222D44] border border-[#2C3B59] hover:border-[#00E5FF] text-xs text-slate-200 hover:text-white flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      className="px-3 py-1.5 bg-[#1A2234] hover:bg-[#2B1D28] border border-[#2C3B59] hover:border-rose-400 text-xs text-slate-300 hover:text-rose-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
                     >
-                      <RefreshCw
-                        className={`w-3.5 h-3.5 text-[#00E5FF] ${
-                          isBusy ? 'animate-spin' : ''
-                        }`}
-                      />
-                      <span>Check Drive</span>
+                      <LogOut className="w-3.5 h-3.5" />
+                      <span>Sign Out</span>
                     </button>
-                  )}
+                  </div>
+                </>
+              )}
+            </div>
 
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => {
-                      soundManager.playClick();
-                      onSignOut();
-                    }}
-                    className="px-3 py-1.5 bg-[#1A2234] hover:bg-[#2B1D28] border border-[#2C3B59] hover:border-rose-400 text-xs text-slate-300 hover:text-rose-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    <span>Sign Out</span>
-                  </button>
+            {user && onToggleAutoBackup && (
+              <div className="pt-3 border-t border-[#2C3B59]/70 flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-white">
+                    Automatic Drive Backups
+                  </div>
+                  <div className="text-[11px] text-slate-400 mt-0.5">
+                    {autoBackupEnabled
+                      ? 'Automatically backs up saves after changes and merges updates across devices.'
+                      : 'Paused on this browser. Manual Upload, Load, and Merge actions remain active.'}
+                  </div>
                 </div>
-              </>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoBackupEnabled}
+                  data-testid="cloud-auto-backup-toggle"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onToggleAutoBackup(!autoBackupEnabled);
+                  }}
+                  className={`px-3 py-1.5 border-2 font-mono text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
+                    autoBackupEnabled
+                      ? 'bg-emerald-950/50 border-emerald-400/80 text-emerald-200 hover:bg-emerald-950/70'
+                      : 'bg-[#121824] border-[#2C3B59] text-slate-400 hover:border-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={`w-7 h-4 border p-0.5 flex items-center transition-colors ${
+                      autoBackupEnabled
+                        ? 'bg-emerald-500/30 border-emerald-400 justify-end'
+                        : 'bg-[#0B101A] border-slate-500 justify-start'
+                    }`}
+                  >
+                    <span
+                      className={`w-2.5 h-2.5 block ${
+                        autoBackupEnabled ? 'bg-emerald-300' : 'bg-slate-400'
+                      }`}
+                    />
+                  </span>
+                  <span>{autoBackupEnabled ? 'ON' : 'PAUSED'}</span>
+                </button>
+              </div>
             )}
           </div>
 

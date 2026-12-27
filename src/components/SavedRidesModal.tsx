@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { Cloud } from 'lucide-react';
+import { Check, Cloud, CloudOff, RefreshCw } from 'lucide-react';
 import {
   SeasonSaveSlots,
   SeasonSlotIndex,
@@ -31,6 +31,7 @@ import {
   GoogleAccountProfile,
   GoogleSignInButton,
 } from './CloudSyncModal.tsx';
+import { formatCloudStatusBadgeDisplay } from '../game/cloudAutoBackup.ts';
 import { RecentFitBackupsList } from './RecentFitBackupsList.tsx';
 import type { FitBackupSummaryRecord } from '../game/fitBackupVault.ts';
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
@@ -59,6 +60,8 @@ interface SavedRidesModalProps {
   onClose: () => void;
   cloudUser?: GoogleAccountProfile | null;
   cloudSyncStatus?: CloudSyncStatusState;
+  autoBackupEnabled?: boolean;
+  lastCloudSyncedAt?: number | null;
   onGoogleSignIn?: () => void;
   onOpenCloudSync?: () => void;
   fitBackups?: FitBackupSummaryRecord[];
@@ -94,6 +97,8 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
   onClose,
   cloudUser = null,
   cloudSyncStatus = 'signed-out',
+  autoBackupEnabled = true,
+  lastCloudSyncedAt = null,
   onGoogleSignIn,
   onOpenCloudSync,
   fitBackups = [],
@@ -150,24 +155,51 @@ export const SavedRidesModal: React.FC<SavedRidesModalProps> = ({
                       compact
                       testId="saved-rides-google-sign-in-btn"
                     />
-                  ) : cloudUser && onOpenCloudSync ? (
-                    <button
-                      type="button"
-                      data-testid="saved-rides-cloud-sync-btn"
-                      onClick={() => {
-                        soundManager.playClick();
-                        onOpenCloudSync();
-                      }}
-                      className="pixel-btn text-xs py-1.5 px-3 bg-[#1A2234] hover:bg-[#222D44] text-[#00E5FF] border-[#2C3B59] font-bold cursor-pointer flex items-center gap-1.5 whitespace-nowrap"
-                    >
-                      <Cloud className="w-3.5 h-3.5" />
-                      <span>
-                        {cloudSyncStatus === 'conflict'
-                          ? 'RESOLVE DRIVE SYNC'
-                          : 'GOOGLE DRIVE SYNC'}
-                      </span>
-                    </button>
-                  ) : null}
+                  ) : cloudUser && (onOpenCloudSync || onGoogleSignIn) ? (() => {
+                    const badge = formatCloudStatusBadgeDisplay({
+                      syncStatus: cloudSyncStatus,
+                      autoBackupEnabled,
+                      lastSyncedAt: lastCloudSyncedAt,
+                      userDisplayName: cloudUser.displayName,
+                    });
+                    return (
+                      <button
+                        type="button"
+                        data-testid="saved-rides-cloud-sync-btn"
+                        title={badge.title}
+                        onClick={() => {
+                          soundManager.playClick();
+                          if (cloudSyncStatus === 'needs-token' && onGoogleSignIn) {
+                            onGoogleSignIn();
+                          } else {
+                            onOpenCloudSync?.();
+                          }
+                        }}
+                        className={`pixel-btn text-xs py-1.5 px-3 bg-[#1A2234] hover:bg-[#222D44] font-bold cursor-pointer flex items-center gap-1.5 whitespace-nowrap tabular-nums ${
+                          badge.tone === 'needs-token' || badge.tone === 'conflict'
+                            ? 'text-[#FFD700] border-[#FFD700]'
+                            : badge.tone === 'error'
+                            ? 'text-rose-200 border-rose-400/80'
+                            : badge.tone === 'paused'
+                            ? 'text-slate-400 border-[#2C3B59]'
+                            : badge.tone === 'syncing'
+                            ? 'text-[#00E5FF] border-[#00E5FF]/80'
+                            : 'text-emerald-200 border-emerald-400/75'
+                        }`}
+                      >
+                        {badge.tone === 'syncing' ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        ) : badge.tone === 'paused' ? (
+                          <CloudOff className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : badge.tone === 'synced' ? (
+                          <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                        ) : (
+                          <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                        )}
+                        <span>{badge.label}</span>
+                      </button>
+                    );
+                  })() : null}
                 </>
               )}
 
