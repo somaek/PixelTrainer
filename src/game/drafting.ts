@@ -2281,14 +2281,19 @@ export function applyBlockedPowerGovernor(
         : blockedCfg.surgeSlipSustainSec;
       const isSlipCooldownActive =
         !isSprinting && !isAttacking && slipMeta.cooldownSec > 0;
-      // Only allow internal AI surge-and-slip seam barging during tense key moments
-      // (or attacks/sprints/chases); calm/non-tense AI movers route around the outside wind lane.
+      // Keep AI movers committed to the open outside corridor through tense pre-climb / late-race
+      // approaches; only allow internal AI surge-and-slip seam barging inside the final sprint
+      // launch (<= 1.6 km remaining) or during attacks/sprints/chases.
+      const aiInternalMovePermitted =
+        self.distanceRemainingM !== undefined && Number.isFinite(self.distanceRemainingM)
+          ? self.distanceRemainingM <= 1600 && isTenseInternalMoveUpAllowed(self.positioningUrgency ?? 0)
+          : isTenseInternalMoveUpAllowed(self.positioningUrgency ?? 0);
       const aiInternalSlipBlocked =
         !self.isPlayer &&
         !isAttacking &&
         !isSprinting &&
         !isActivelyChasing &&
-        !isTenseInternalMoveUpAllowed(self.positioningUrgency ?? 0);
+        !aiInternalMovePermitted;
       const canBuildSurgeIntent =
         !isHumanAutoPassiveDraft &&
         !aiInternalSlipBlocked &&
@@ -2455,35 +2460,39 @@ export function applyBlockedPowerGovernor(
             }
           }
 
-          // Pick the side closer to the rider's current lane3dM; only pick the far side
-          // if the nearer side is blocked all the way to the road edge.
-          const nearerSide: -1 | 1 = selfLane >= 0 ? 1 : -1;
-          const farSide: -1 | 1 = nearerSide < 0 ? 1 : -1;
-          const nearerBlockedToEdge = isActiveDutySideBlockedToEdge(
+          // Because the peloton anchors toward the right edge, prefer the dedicated open left
+          // passing rail (-1) unless left is blocked all the way to the road edge while right is clear.
+          const preferOpenLeftRail =
+            self.distanceRemainingM === undefined ||
+            !Number.isFinite(self.distanceRemainingM) ||
+            self.distanceRemainingM > 1600;
+          const primarySide: -1 | 1 = preferOpenLeftRail ? -1 : selfLane >= 0 ? 1 : -1;
+          const fallbackSide: -1 | 1 = primarySide < 0 ? 1 : -1;
+          const primaryBlockedToEdge = isActiveDutySideBlockedToEdge(
             riders,
             rank,
             n,
             selfDist,
             selfLane,
-            nearerSide,
+            primarySide,
             roadHalfW,
             ACTIVE_DUTY_EDGE_PASS_GAP_M
           );
-          const farBlockedToEdge = nearerBlockedToEdge
+          const fallbackBlockedToEdge = primaryBlockedToEdge
             ? isActiveDutySideBlockedToEdge(
                 riders,
                 rank,
                 n,
                 selfDist,
                 selfLane,
-                farSide,
+                fallbackSide,
                 roadHalfW,
                 ACTIVE_DUTY_EDGE_PASS_GAP_M
               )
             : false;
 
           const chosenSide: -1 | 1 =
-            nearerBlockedToEdge && !farBlockedToEdge ? farSide : nearerSide;
+            primaryBlockedToEdge && !fallbackBlockedToEdge ? fallbackSide : primarySide;
           const chosenOccupied =
             chosenSide < 0 ? leftActiveFilterOccupied : rightActiveFilterOccupied;
           const staggerIdx = chosenOccupied ? 1 : 0;
@@ -2600,6 +2609,7 @@ export function applyBlockedPowerGovernor(
           !seamBlockerIsOwnTrainAhead &&
           excessDesiredWatts >= 8) ||
         (isActivePushIntent && !seamBlockerIsOwnTrainAhead && excessDesiredWatts >= 12) ||
+        (self.isPlayer && manualSideActive) ||
         (self.surgeSlipTimerSec ?? 0) > 0 ||
         excessDesiredWatts >= 28;
       if (canPushThroughSeam) {
@@ -2613,7 +2623,7 @@ export function applyBlockedPowerGovernor(
         const isFormingTrain = self.sprintTrainStatus === 'FORMING_TRAIN';
         const baseTax = isFormingTrain ? 8 : isActiveTrainFrontOrFiltering ? 15 : 22;
         const rawTax = baseTax * tightness + liveExcessWatts * (isFormingTrain ? 0.12 : 0.18) * tightness;
-        const maxTaxCap = isFormingTrain ? 30 : 60;
+        const maxTaxCap = self.isPlayer && manualSideActive ? 12 : isFormingTrain ? 30 : 60;
         const maxTax = Math.min(maxTaxCap, liveExcessWatts * (isFormingTrain ? 0.24 : 0.36));
         const surgeSlipDiscount = (self.surgeSlipTimerSec ?? 0) > 0 ? 0.5 : 1.0;
         self.trafficPushTaxWatts = Math.round(

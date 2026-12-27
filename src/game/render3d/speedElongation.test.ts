@@ -190,13 +190,14 @@ test('Speed Elongation 1: High-speed mid-race peloton (52 km/h) strings into a n
   );
 });
 
-test('Speed Elongation 2: Final 10km high-speed sprint approach (54 km/h) opens peloton wide across road while keeping wind penalty honest', () => {
+test('Speed Elongation 2: Flat sprint finale keeps open move-up lane past 5km and fans out wide inside final 2-3km while keeping wind penalty honest', () => {
   const course = makeFlat40kmCourse();
   const spline = new CourseSpline3D(course);
   const dt = 1 / 30;
   const speed54 = 54 / 3.6; // 15.0 m/s
 
-  // Compare identical 54 km/h peloton mid-race (dist=5km) vs final 10km sprint approach (dist=34.5km -> 5.5km remaining)
+  // Compare identical 54 km/h peloton mid-race (dist=5km), 5.5km out (still anchored),
+  // and inside final 2km sprint finale (dist=38.2km -> 1.8km remaining)
   const measureEnvelope = (startDistM: number) => {
     const solver = new PackPositioning3D();
     const pack = buildPeloton(startDistM, speed54, 24, 4);
@@ -221,15 +222,20 @@ test('Speed Elongation 2: Final 10km high-speed sprint approach (54 km/h) opens 
   };
 
   const midRace54 = measureEnvelope(5000);
-  const final10km54 = measureEnvelope(34500);
+  const at5500m54 = measureEnvelope(34500);
+  const final2km54 = measureEnvelope(38200);
 
   assert.ok(
-    final10km54.maxHalfEnv >= 2.0,
-    `Final 10km at 54 km/h should open envelope wide (>= 2.0m half-width, got ${final10km54.maxHalfEnv.toFixed(2)}m)`
+    at5500m54.maxHalfEnv < 1.6,
+    `At 5.5km remaining, peloton should remain anchored with an open move-up lane (got ${at5500m54.maxHalfEnv.toFixed(2)}m)`
   );
   assert.ok(
-    final10km54.meanEnvSpanM > midRace54.meanEnvSpanM * 2.5,
-    `Final 10km sprint approach should fan out far wider than mid-race ribbon (final=${final10km54.meanEnvSpanM.toFixed(2)}m vs mid=${midRace54.meanEnvSpanM.toFixed(2)}m)`
+    final2km54.maxHalfEnv >= 2.0,
+    `Final 2km at 54 km/h should open envelope wide (>= 2.0m half-width, got ${final2km54.maxHalfEnv.toFixed(2)}m)`
+  );
+  assert.ok(
+    final2km54.meanEnvSpanM > midRace54.meanEnvSpanM * 2.5,
+    `Final 2km sprint finale should fan out far wider than mid-race ribbon (final=${final2km54.meanEnvSpanM.toFixed(2)}m vs mid=${midRace54.meanEnvSpanM.toFixed(2)}m)`
   );
 
   // Off-axis rider fighting in the wind outside the sprint ribbon pays an honest aero penalty
@@ -1149,19 +1155,144 @@ test('Speed Elongation 10: Race-aware wheel follow releases moving-up riders dur
     `Calm AI cruiser should stay tucked in inward instead of drifting left after departing rider (follower=${calmAi.followerLane.toFixed(2)}m, departing=${calmAi.departingLane.toFixed(2)}m)`
   );
 
-  // Tense (200m before sprint banner -> urgency >= 0.60): both hold onto the moving-up wheel!
+  // Tense (200m before sprint banner -> urgency >= 0.60): passive cruisers & Center Auto player
+  // still release departing moving-up wheels instead of getting dragged laterally off their line.
   const tensePlayer = runScenario(true, true);
   assert.ok(tensePlayer.urgency >= 0.60, `Expected tense urgency >= 0.60 (got ${tensePlayer.urgency.toFixed(2)})`);
-  assert.equal(
+  assert.notEqual(
     tensePlayer.autoWheelId,
     tensePlayer.departingId,
-    'Tense Auto player should hold onto the moving-up wheel ahead'
+    'Tense Auto player should hold calm wheel instead of being dragged sideways by departing mover'
   );
 
   const tenseAi = runScenario(false, true);
-  assert.equal(
+  assert.notEqual(
     tenseAi.draftLeaderId,
     tenseAi.departingId,
-    'Tense AI cruiser should hold onto the moving-up wheel ahead'
+    'Tense AI cruiser should release departing mover to hold calm straight line'
   );
 });
+
+test('Speed Elongation 11: Pre-climb 2.3km approach keeps calm anti-crush pack with open left lane and smooth dual-mode player wheel-lock/steer-out', () => {
+  const approachCourse: CourseRoute = {
+    id: 'approach-calm-test',
+    name: 'Approach Calm Test',
+    description: 'Flat approach into steep climb at 1.3km',
+    totalDistanceKm: 40,
+    totalAscentMeters: 125,
+    maxGradient: 0.19,
+    sectors: [
+      {
+        id: 'approach',
+        name: 'Approach Valley',
+        description: 'Flat wide approach',
+        startKm: 0,
+        endKm: 38.7,
+        avgGradient: 0,
+        maxGradient: 0,
+        terrainStyle: 'steady',
+        roadType: 'tarmac',
+      },
+      {
+        id: 'mur',
+        name: 'Mur',
+        description: 'Steep finishing climb',
+        startKm: 38.7,
+        endKm: 40.0,
+        avgGradient: 0.096,
+        maxGradient: 0.19,
+        terrainStyle: 'steady',
+        roadType: 'tarmac',
+      },
+    ],
+    banners: [],
+  };
+  const spline = new CourseSpline3D(approachCourse);
+  const solver = new PackPositioning3D();
+  const dt = 1 / 30;
+  const speed = 12.6;
+
+  const pack: RiderState[] = [];
+  for (let i = 0; i < 40; i++) {
+    const row = Math.floor(i / 5);
+    const col = i % 5;
+    const isPlayer = i === 17;
+    pack.push(
+      makeRider({
+        id: isPlayer ? 'player' : `r-${i}`,
+        bib: i + 1,
+        team: `Team ${i % 8}`,
+        isPlayer,
+        distance: 37700 - row * 2.35 - (col % 2) * 0.45,
+        speed,
+        power: i < 2 ? 360 : 240,
+        targetPower: i < 2 ? 360 : 240,
+        targetRole: i < 2 ? 'pull' : 'draft',
+        pacelinePhase: i < 2 ? 'pulling' : 'following',
+        lane3dM: 0.35 + col * 0.62,
+      })
+    );
+  }
+  const player = pack[17];
+
+  // Warmup + 2s Center wheel-lock check
+  for (let f = 0; f < 45; f++) {
+    for (const r of pack) {
+      r.distance += speed * dt;
+      r.distanceRemainingM = 40000 - r.distance;
+    }
+    solver.update(pack, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0, approachCourse);
+  }
+
+  let minCenterLane = player.lane3dM ?? 0;
+  let maxCenterLane = player.lane3dM ?? 0;
+  let envWidthSum = 0;
+  let openLeftSum = 0;
+  for (let f = 0; f < 60; f++) {
+    for (const r of pack) {
+      r.distance += speed * dt;
+      r.distanceRemainingM = 40000 - r.distance;
+    }
+    solver.update(pack, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0, approachCourse);
+    const l = player.lane3dM ?? 0;
+    if (l < minCenterLane) minCenterLane = l;
+    if (l > maxCenterLane) maxCenterLane = l;
+    const st = solver.getRiderSpatialState(player.id)!;
+    envWidthSum += st.envMaxM - st.envMinM;
+    openLeftSum += st.envMinM - st.minLaneM;
+  }
+
+  const avgEnvWidth = envWidthSum / 60;
+  const avgOpenLeft = openLeftSum / 60;
+  assert.ok(
+    avgEnvWidth >= 2.5,
+    `Pre-climb 2.3km wide-road pack must not crush into narrow box (envWidth=${avgEnvWidth.toFixed(2)}m)`
+  );
+  assert.ok(
+    avgOpenLeft >= 1.8,
+    `Pre-climb 2.3km approach must preserve open left move-up corridor (openLeft=${avgOpenLeft.toFixed(2)}m)`
+  );
+  assert.ok(
+    maxCenterLane - minCenterLane <= 0.35,
+    `Center wheel-lock should hold calmly with minimal drift (span=${(maxCenterLane - minCenterLane).toFixed(2)}m)`
+  );
+
+  // Manual Left steering with realistic move-up effort glides effortlessly leftward toward the open corridor
+  const laneBeforeSteer = player.lane3dM ?? 0;
+  setPlayerLaneSideExplicit(player, 'left');
+  for (let f = 0; f < 120; f++) {
+    for (const r of pack) {
+      const s = r.isPlayer ? speed + 0.65 : speed;
+      r.speed = s;
+      r.distance += s * dt;
+      r.distanceRemainingM = 40000 - r.distance;
+    }
+    solver.update(pack, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0, approachCourse);
+  }
+  const laneAfterSteer = player.lane3dM ?? 0;
+  assert.ok(
+    laneAfterSteer < laneBeforeSteer - 0.85,
+    `Manual Left steering should glide effortlessly leftward (start=${laneBeforeSteer.toFixed(2)}m -> end=${laneAfterSteer.toFixed(2)}m)`
+  );
+});
+

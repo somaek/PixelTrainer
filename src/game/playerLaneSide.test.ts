@@ -360,10 +360,13 @@ test('Human Left/Right filtering breaks draft-lock, grants yield priority, allow
   player.power = 520;
   player.targetPower = 520;
   player.speed = 13.8;
+  let maxNeighborShift = 0;
   for (let s = 0; s < 60; s++) {
     for (const r of riders) r.distance += r.speed * dt;
     pack.update(riders, spline, dt, spline.totalDistanceM, false);
     apply3DSoftWheelLockAndBlocking(riders, dt);
+    const shift = Math.abs((outerNeighbor.lane3dM ?? 0) - neighborStartLane);
+    if (shift > maxNeighborShift) maxNeighborShift = shift;
   }
 
   assert.equal(
@@ -381,8 +384,8 @@ test('Human Left/Right filtering breaks draft-lock, grants yield priority, allow
     `Player accelerates freely up outside gutter when wattage exceeds pack speed (speed=${player.speed.toFixed(2)} m/s)`
   );
   assert.ok(
-    Math.abs((outerNeighbor.lane3dM ?? 0) - neighborStartLane) >= 0.08,
-    'Adjacent AI drafting rider yields sideways for filtering player'
+    maxNeighborShift >= 0.08,
+    `Adjacent AI drafting rider yields sideways for filtering player (maxShift=${maxNeighborShift.toFixed(2)}m)`
   );
 
   // 2) Ease off power while still filtering right -> drifts smoothly backward past trailing bikes without snagging

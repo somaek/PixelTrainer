@@ -191,12 +191,18 @@ export const PELOTON_POSITIONING_CONFIG = {
   phaseScaling: {
     /** Lookahead distance for climbs, cobbles, sterrato, and sprint/KOM choke points (m) */
     chokeLookaheadM: 1200,
+    /** Close approach lookahead (m) before compressing a wide road into a narrow choke envelope */
+    approachChokeLookaheadM: 350,
     /** Earlier lookahead distance for leader/domestique tactical positioning urgency before key terrain/banners (m) */
     positioningLookaheadM: 2000,
+    /** Final distance to finish where leader/domestique positioning urgency ramps up (m) */
+    positioningFinalKmDistanceM: 10000,
     /** Final distance to finish where core race tension ramps to peak tightness (m) */
     finalKmDistanceM: 5000,
-    /** Final distance to finish where flat/rolling pelotons fan out across full road width (m) */
-    sprintFanOutFinalKmDistanceM: 10000,
+    /** Final distance to finish where flat/rolling pelotons begin fanning out across full road width (m) */
+    sprintFanOutFinalKmDistanceM: 3000,
+    /** Distance to finish where flat/rolling peloton sprint fan-out reaches full road width (m) */
+    sprintFanOutFullKmDistanceM: 1500,
     /** Distance before an intermediate sprint banner where flat/rolling pelotons fan out across road width (m) */
     intermediateSprintFanOutLookaheadM: 1500,
     /** Pack speed threshold above which intensity strings the bunch out (m/s) */
@@ -290,7 +296,7 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** Minimum longitudinal center-to-center spacing for peloton / Z2 longitudinal bumper relief (m) */
     pelotonLongBumperMinDistM: 1.56,
     /** Soft-buffer lateral push multiplier for calm cruising / Z2 riders (Hard Core stays full) */
-    calmSoftBufferPushScale: 0.26,
+    calmSoftBufferPushScale: 0.18,
     /** Player Auto wheel-lock: min center-to-center distance ahead to acquire/hold (m) */
     playerAutoAcquireLongMinM: 1.15,
     /** Player Auto wheel-lock: max center-to-center distance ahead to acquire (m) */
@@ -300,19 +306,23 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** Player Auto wheel-lock: max lateral offset to acquire wheel ahead (m) */
     playerAutoAcquireLatMaxM: 0.72,
     /** Player Auto wheel-lock: max lateral offset to retain locked wheel (m) */
-    playerAutoHoldLatMaxM: 1.35,
+    playerAutoHoldLatMaxM: 1.55,
     /** Player Auto wind-escape seek: max longitudinal distance to find a nearby draft wheel when in open wind (m) */
     playerAutoSeekLongMaxM: 10.5,
     /** Player Auto wind-escape seek: max lateral distance to slide into a nearby draft wheel when in open wind (m) */
     playerAutoSeekLatMaxM: 3.0,
     /** Player Auto wind-escape seek: smooth lateral slide velocity when moving out of open wind into draft (m/s) */
-    playerAutoSeekLaneVelMps: 0.88,
+    playerAutoSeekLaneVelMps: 0.98,
     /** Player Auto wind-escape seek: smooth lateral acceleration when sliding into draft (m/s^2) */
-    playerAutoSeekAccelMps2: 1.9,
+    playerAutoSeekAccelMps2: 1.80,
     /** Player Auto wheel-lock: lateral deadband suppressing upstream micro-wiggle (m) */
-    playerAutoDeadbandM: 0.14,
+    playerAutoDeadbandM: 0.10,
     /** Player Auto wheel-lock: calm lateral mirroring blend gain (0..1) */
-    playerAutoMirrorGain: 0.72,
+    playerAutoMirrorGain: 0.70,
+    /** Player manual Left/Right steering: smooth damped lateral velocity cap (m/s) */
+    playerSteerLaneVelMps: 1.28,
+    /** Player manual Left/Right steering: smooth damped lateral acceleration cap (m/s^2) */
+    playerSteerMaxLatAccelMps2: 2.05,
     /** Minimum frontal wake on current straight line below which calm peloton slides into nearby draft */
     pelotonStraightHoldMinWake: 0.22,
   },
@@ -432,9 +442,9 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** Hard-Core minimum separation share absorbed by an established rider ahead vs a rear non-train AI mover */
     establishedAheadHardCoreMinWeight: 0.08,
     /** Pass 3 soft separation share absorbed by the human player holding line vs non-sprint-train AI */
-    playerLineHoldWeightVsAi: 0.04,
+    playerLineHoldWeightVsAi: 0.03,
     /** Hard-Core minimum separation share absorbed by the human player holding line vs non-sprint-train AI */
-    playerLineHoldHardCoreMinWeight: 0.06,
+    playerLineHoldHardCoreMinWeight: 0.05,
     /** Moderated Pass 3 separation share absorbed by the human player vs a cohesive full sprint train */
     playerYieldWeightVsSprintTrain: 0.58,
     /** Moderated Hard-Core minimum share absorbed by a cohesive sprint train when brushing the human player */
@@ -704,11 +714,11 @@ export function computePositioningUrgency(input: PositioningUrgencyInput): numbe
   let finaleUrgency = 0;
   if (Number.isFinite(input.courseLengthM) && input.courseLengthM > 0) {
     const remainingM = Math.max(0, input.courseLengthM - input.distanceM);
-    if (remainingM < cfg.sprintFanOutFinalKmDistanceM) {
+    if (remainingM < cfg.positioningFinalKmDistanceM) {
       // Smooth ramp from 0 at 10 km out to 1.0 by 3 km to go
       finaleUrgency = clamp01(
-        (cfg.sprintFanOutFinalKmDistanceM - remainingM) /
-          Math.max(1, cfg.sprintFanOutFinalKmDistanceM - 3000)
+        (cfg.positioningFinalKmDistanceM - remainingM) /
+          Math.max(1, cfg.positioningFinalKmDistanceM - 3000)
       );
     }
   }
@@ -881,4 +891,21 @@ export function isTenseInternalMoveUpAllowed(positioningUrgency: number = 0): bo
     positioningUrgency >= cfg.tenseSurgeSlipUrgencyThreshold
   );
 }
+
+/**
+ * True only when an AI rider is genuinely inside a final-sprint launch (flat/rolling
+ * fan-out inside the final 1.5 km, active sprint train, or full sprint/attack/chase)
+ * where threading internal seams is necessary. Everywhere else—including tense 2–3 km
+ * pre-climb approaches—AI movers commit cleanly to the open outside corridor.
+ */
+export function isFinalSprintInternalMoveAllowed(
+  remainingM: number = Infinity,
+  flatSprintBlend: number = 0,
+  isSprintingOrTrain: boolean = false
+): boolean {
+  if (isSprintingOrTrain) return true;
+  if (!Number.isFinite(remainingM) || !Number.isFinite(flatSprintBlend)) return false;
+  return flatSprintBlend >= 0.70 && remainingM <= 1600;
+}
+
 
