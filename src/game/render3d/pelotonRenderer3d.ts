@@ -659,9 +659,8 @@ export function resolveCorneringDetailScales(
   return CORNERING_DETAIL_LEVEL_0;
 }
 
-// Road surface layering & wheel grounding clearance (zero tarmac or highlight ring clipping)
+// Road surface layering & wheel grounding clearance (zero tarmac clipping)
 export const SHADOW_SURFACE_OFFSET_M = 0.008;
-export const PLAYER_RING_SURFACE_OFFSET_M = 0.014;
 export const TIRE_CONTACT_SHADOW_NORMAL_OFFSET_M = 0.02;
 export const TIRE_CONTACT_SHADOW_WIDTH_M = 0.44;
 export const TIRE_CONTACT_SHADOW_LENGTH_M = 1.78;
@@ -1680,12 +1679,11 @@ export class PelotonRenderer3D {
   private readonly lambertMaterials: THREE.MeshLambertMaterial[] = [];
   private readonly textures: THREE.Texture[] = [];
 
-  // Consolidated InstancedMeshes (15 total InstancedMeshes + 1 player highlight ring)
+  // Consolidated InstancedMeshes (15 total InstancedMeshes)
   private readonly shadowMesh: THREE.InstancedMesh;
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly tireContactShadowMesh: THREE.InstancedMesh;
   private prevTireShadowCount = 0;
-  private readonly playerRingMesh: THREE.Mesh;
   private readonly bikeFrameMesh: THREE.InstancedMesh;
   private readonly bikeAccentColors: Float32Array;
   private readonly bikeAccentAttr: THREE.InstancedBufferAttribute;
@@ -1947,29 +1945,7 @@ export class PelotonRenderer3D {
     this.tireContactShadowMesh.receiveShadow = false;
     this.tireContactShadowMesh.renderOrder = 2;
 
-    // 2. Player Highlight Ring (1 single pulsing mesh)
-    const ringGeom = new THREE.RingGeometry(0.56, 0.78, 20);
-    this.geometries.push(ringGeom);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xfbbf24,
-      side: THREE.DoubleSide,
-      transparent: true,
-      opacity: 0.88,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-      fog: true,
-    });
-    this.materials.push(ringMat);
-    this.playerRingMesh = new THREE.Mesh(ringGeom, ringMat);
-    this.playerRingMesh.name = 'player-highlight-ring';
-    this.playerRingMesh.visible = false;
-    this.playerRingMesh.frustumCulled = false;
-    this.playerRingMesh.renderOrder = 3;
-    this.root.add(this.playerRingMesh);
-
-    // 3. Consolidated Aero Road Bike (Carbon Frame + Team Paint Accents + Bidon, 1x per rider)
+    // 2. Consolidated Aero Road Bike (Carbon Frame + Team Paint Accents + Bidon, 1x per rider)
     this.bikeAccentColors = new Float32Array(maxRiders * 3);
     this.bikeAccentAttr = new THREE.InstancedBufferAttribute(this.bikeAccentColors, 3);
     this.bikeAccentAttr.setUsage(THREE.StaticDrawUsage);
@@ -2309,8 +2285,6 @@ export class PelotonRenderer3D {
     const skipDistantWheelSpin = presetCfg.skipDistantWheelSpin;
     const ikUpdateStride = presetCfg.riderIkUpdateStride;
     const distantIkStride = presetCfg.riderDistantIkStride;
-
-    let ringShown = false;
 
     for (let i = 0; i < count; i++) {
       const rider = riders[i];
@@ -3122,21 +3096,6 @@ export class PelotonRenderer3D {
         this.tmpWorldMat.compose(this.tmpPosA, this.tmpQuatB, this.tmpScale);
         const tireShadowSlot = tireShadowCount++;
         this.tireContactShadowMesh.setMatrixAt(tireShadowSlot, this.tmpWorldMat);
-
-        if (isFocusRider && !ringShown && !hideThisRider) {
-          this.playerRingMesh.visible = true;
-          this.playerRingMesh.position.set(
-            groundMidX + this.tmpUpAxis.x * PLAYER_RING_SURFACE_OFFSET_M,
-            groundMidY + this.tmpUpAxis.y * PLAYER_RING_SURFACE_OFFSET_M,
-            groundMidZ + this.tmpUpAxis.z * PLAYER_RING_SURFACE_OFFSET_M
-          );
-          this.playerRingMesh.quaternion.copy(this.tmpQuat);
-          const pulse = 1.0 + 0.065 * Math.sin(this.pulseClockSec * 4.5);
-          this.playerRingMesh.scale.set(pulse, pulse, 1);
-          (this.playerRingMesh.material as THREE.MeshBasicMaterial).opacity =
-            0.76 + 0.16 * Math.sin(this.pulseClockSec * 4.5);
-          ringShown = true;
-        }
       }
 
       if (Math.abs(state.currentLean) > 0.0005) {
@@ -3975,10 +3934,6 @@ export class PelotonRenderer3D {
 
     this.dustEmittersView.count = dustEmitterCount;
 
-    if (!ringShown) {
-      this.playerRingMesh.visible = false;
-    }
-
     this.markBuffersDirty(
       bikeColorsDirty,
       upperColorsDirty,
@@ -4014,7 +3969,6 @@ export class PelotonRenderer3D {
     this.thighMesh.count = 0;
     this.calfMesh.count = 0;
     this.sockShoeMesh.count = 0;
-    this.playerRingMesh.visible = false;
     for (let i = 0; i < this.geometries.length; i++) {
       this.geometries[i].dispose();
     }

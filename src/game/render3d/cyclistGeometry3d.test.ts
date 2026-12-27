@@ -56,7 +56,6 @@ import {
   CORNER_TUCK_EXIT_LEAN_RAD,
   LEG_IK_MAX_REACH_RATIO,
   MAX_CORNER_LEAN_RAD,
-  PLAYER_RING_SURFACE_OFFSET_M,
   PelotonRenderer3D,
   SHADOW_SURFACE_OFFSET_M,
   computeArmPlaneNormal,
@@ -1323,7 +1322,7 @@ test('PelotonRenderer3D keeps tires cleanly above road & highlight ring, deepens
   assert.ok(midBlur > 0.2 && midBlur < 0.85, `blur factor at 29 km/h must crossfade smoothly (got ${midBlur.toFixed(3)})`);
   assert.equal(computeWheelSpokeBlurFactor(40 / 3.6), 1, 'blur factor must saturate at 1 above 36 km/h');
 
-  // 3. Wheel grounding above road & player highlight ring + live aSpokeBlur updates
+  // 3. Wheel grounding above road, absence of player ring, & live aSpokeBlur updates
   const course = makeFlatZeroCourse();
   const spline = new CourseSpline3D(course);
   const renderer = new PelotonRenderer3D(4);
@@ -1334,7 +1333,8 @@ test('PelotonRenderer3D keeps tires cleanly above road & highlight ring, deepens
   const wheels = renderer.root.getObjectByName('peloton-wheel-rims') as THREE.InstancedMesh;
   const wheelSpokes = renderer.root.getObjectByName('peloton-wheel-spokes') as THREE.InstancedMesh;
   const shadows = renderer.root.getObjectByName('peloton-shadows') as THREE.InstancedMesh;
-  const ring = renderer.root.getObjectByName('player-highlight-ring') as THREE.Mesh;
+  const ring = renderer.root.getObjectByName('player-highlight-ring');
+  assert.equal(ring, undefined, 'yellow player highlight ring under rider should not be rendered');
 
   const mat = new THREE.Matrix4();
   const wheelPos = new THREE.Vector3();
@@ -1350,11 +1350,10 @@ test('PelotonRenderer3D keeps tires cleanly above road & highlight ring, deepens
     `tire bottom (${tireBottomY.toFixed(4)}m) must sit cleanly above road y=0`
   );
   assert.ok(
-    tireBottomY > ring.position.y + 0.004 && ring.position.y > shadowPos.y + 0.003,
-    `layering must hold: tireBottom (${tireBottomY.toFixed(4)}) > ring (${ring.position.y.toFixed(4)}) > shadow (${shadowPos.y.toFixed(4)})`
+    tireBottomY > shadowPos.y + 0.005,
+    `layering must hold: tireBottom (${tireBottomY.toFixed(4)}) > shadow (${shadowPos.y.toFixed(4)})`
   );
   assert.ok(Math.abs(shadowPos.y - SHADOW_SURFACE_OFFSET_M) < 0.002);
-  assert.ok(Math.abs(ring.position.y - PLAYER_RING_SURFACE_OFFSET_M) < 0.002);
 
   const blurAttr = wheelSpokes.geometry.getAttribute('aSpokeBlur') as THREE.InstancedBufferAttribute;
   assert.equal(blurAttr.getX(0), 0, 'slow wheel (<22 km/h) must render crisp discrete spokes');
