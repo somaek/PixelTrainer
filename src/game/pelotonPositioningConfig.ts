@@ -264,13 +264,13 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** Calm lateral acceleration cap (m/s^2) */
     calmMaxLatAccelMps2: 0.78,
     /** Deliberate non-sprint pass lateral velocity cap (m/s) */
-    deliberatePassLaneVelMps: 1.24,
+    deliberatePassLaneVelMps: 0.88,
     /** Deliberate non-sprint pass render velocity cap (m/s) */
-    deliberatePassRenderVelMps: 1.28,
+    deliberatePassRenderVelMps: 0.92,
     /** Deliberate non-sprint pass steering gain (1/s) */
-    deliberatePassSteerGain: 2.75,
+    deliberatePassSteerGain: 2.15,
     /** Deliberate non-sprint pass lateral acceleration cap (m/s^2) */
-    deliberatePassMaxLatAccelMps2: 3.5,
+    deliberatePassMaxLatAccelMps2: 1.70,
     /** Minimum lane commitment cooldown when cruising in main peloton (s) */
     pelotonCalmCooldownSec: 5.5,
     /** Minimum lane commitment cooldown in loose Z2 / ERG group rides (s) */

@@ -5035,8 +5035,8 @@ export class PackPositioning3D {
               );
               candCount = this.pushCandidate(candCount, outsideGutterLane, null, 0, minLane, maxLane);
             } else {
-              const gutterL = clamp(envMin - (isNonTenseOutsideMover ? 0.90 : 0.65), edgeSafeMin, edgeSafeMax);
-              const gutterR = clamp(envMax + (isNonTenseOutsideMover ? 0.90 : 0.65), edgeSafeMin, edgeSafeMax);
+              const gutterL = clamp(envMin - (isNonTenseOutsideMover ? 0.62 : 0.55), edgeSafeMin, edgeSafeMax);
+              const gutterR = clamp(envMax + (isNonTenseOutsideMover ? 0.62 : 0.55), edgeSafeMin, edgeSafeMax);
               candCount = this.pushCandidate(candCount, gutterL, null, 0, minLane, maxLane);
               candCount = this.pushCandidate(candCount, gutterR, null, 0, minLane, maxLane);
             }
@@ -5545,14 +5545,14 @@ export class PackPositioning3D {
                 !st.isAttacking && !st.isSprinting ? 1 - 0.65 * fastLineBlendPass2 : 1;
               cornerOutsideBonus = outsideNorm * 0.20 * cornerBias * fastOutsideAtten;
             } else if (isNonTenseOutsideMover) {
-              // Non-tense AI movers strongly prefer gliding out into the open wind channel
-              // (left side preferred, right gutter fallback) so they leave the pack interior intact.
-              if (candLane <= envMin - 0.45) {
-                cornerOutsideBonus = 0.58;
-              } else if (candLane >= envMax + 0.45) {
+              // Non-tense AI movers gently prefer sliding just outside the pack edge
+              // (left side preferred, right fallback) without swinging wildly into the gutter.
+              if (candLane <= envMin - 0.35) {
                 cornerOutsideBonus = 0.42;
+              } else if (candLane >= envMax + 0.35) {
+                cornerOutsideBonus = 0.28;
               } else if (candLane < st.corridorCenterM) {
-                cornerOutsideBonus = 0.14;
+                cornerOutsideBonus = 0.10;
               }
             }
 
@@ -6740,8 +6740,8 @@ export class PackPositioning3D {
       const isOutsideEnv = envOvershoot > (st.isBotErgRacePack ? 0.18 : 0.12);
       const isClearingOutsideCorridor =
         isOutsideEnv &&
-        envOvershoot > 0.25 &&
-        (st.racePhaseTension >= 0.35 || st.corridorHalfSpanM < 2.65 || st.speedMps >= 14.5);
+        envOvershoot > 0.35 &&
+        (st.racePhaseTension >= 0.72 || st.corridorHalfSpanM < 2.2);
       const isUrgent =
         st.isSprinting ||
         st.isAttacking ||
@@ -6758,7 +6758,12 @@ export class PackPositioning3D {
         st.isYieldingCorridor ||
         st.chaseStatus === 'PEELING_OFF' ||
         (st.playerLaneSideDir !== 0 && Math.abs(st.targetLaneM - st.laneM) > 0.25);
-      const isDeliberatePass = !isUrgent && st.passTargetId !== null;
+      const isNonTenseGlideMove =
+        !isUrgent &&
+        st.isMovingUp &&
+        !st.isPlayer &&
+        !isTenseInternalMoveUpAllowed(st.positioningUrgency);
+      const isDeliberatePass = !isUrgent && (st.passTargetId !== null || isNonTenseGlideMove);
       const isPlayerAutoWindSeek = !isUrgent && !isDeliberatePass && st.isPlayerAutoSeekingDraft;
       const isTrainOrSurfActive =
         st.isInActiveSprintTrain || st.sprintTrainStatus === 'WHEEL_SURFING';
@@ -7952,8 +7957,8 @@ export class PackPositioning3D {
       const hasRenderLag = Math.abs(st.laneM - st.renderLaneM) > 0.16;
       const isOutsideRenderEnv =
         st.isDraftingOrCruising &&
-        (st.racePhaseTension >= 0.35 || st.corridorHalfSpanM < 2.65 || st.speedMps >= 14.5) &&
-        (st.renderLaneM < st.envMinM - 0.18 || st.renderLaneM > st.envMaxM + 0.18);
+        (st.racePhaseTension >= 0.72 || st.corridorHalfSpanM < 2.2) &&
+        (st.renderLaneM < st.envMinM - 0.30 || st.renderLaneM > st.envMaxM + 0.30);
       const isTrainOrSurfRender =
         st.isInActiveSprintTrain || st.sprintTrainStatus === 'WHEEL_SURFING';
       const isInTheWheelsRender =
