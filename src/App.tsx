@@ -255,6 +255,7 @@ import {
   migrateSnapshotTeamOrder,
   resetTeamTacticsContextState,
   stepTeamTacticsContext,
+  syncTeamTacticsClimbContextImmediate,
 } from './game/teamTactics.ts';
 import { InteractiveElevationMap } from './components/InteractiveElevationMap.tsx';
 import { TrainingSetupModal } from './components/TrainingSetupModal.tsx';
@@ -463,6 +464,14 @@ import {
   type ParsedStructuredWorkout,
   type StructuredWorkoutSample,
 } from './career/intervalsWorkoutParser.ts';
+import {
+  applyWorkoutWattOffsetToSample,
+  buildFallbackIntervalWorkout,
+  clampWorkoutTargetOffsetWatts,
+  computeIntervalSeekOffsetSec,
+  WORKOUT_TARGET_STEP_WATTS,
+} from './career/workoutHudControls.ts';
+import { IntervalWorkoutBottomHud } from './components/IntervalWorkoutBottomHud.tsx';
 import {
   computeExpectedRank,
   createDsExecutionTracker,
@@ -1834,6 +1843,10 @@ export default function App() {
   const [careerWorkoutErgEnabled, setCareerWorkoutErgEnabled] = useState<boolean>(false);
   const careerWorkoutBiasPctRef = useRef<number>(100);
   const [careerWorkoutBiasPct, setCareerWorkoutBiasPct] = useState<number>(100);
+  const workoutTargetOffsetWattsRef = useRef<number>(0);
+  const [workoutTargetOffsetWatts, setWorkoutTargetOffsetWatts] = useState<number>(0);
+  const workoutTimelineOffsetSecRef = useRef<number>(0);
+  const [workoutElapsedHudSec, setWorkoutElapsedHudSec] = useState<number>(0);
   const careerWorkoutLastStepIdxRef = useRef<number>(-1);
   const careerWorkoutLastErgWattsRef = useRef<number | null>(null);
   const careerWorkoutLastErgSentMsRef = useRef<number>(0);
@@ -3390,6 +3403,7 @@ export default function App() {
       const route = stage.route;
       setActiveRoute(route);
       setActiveRouteState(route);
+      activeRideMakeupRef.current = 'team';
       setCompetitorMakeup('team');
       setPelotonSize(saveData.lockedRoster.length);
       setDifficulty(saveData.difficulty);
@@ -3514,6 +3528,7 @@ export default function App() {
         setPlayerTeamOrder(migratedSnapOrder);
         playerTeamOrderRef.current = migratedSnapOrder;
         resetTeamTacticsContextState(teamTacticsContextRef.current);
+        syncTeamTacticsClimbContextImmediate(teamTacticsContextRef.current, player, route);
         autonomousDsStateRef.current = createInitialAutonomousDsState(migratedSnapOrder);
 
         const restoredPaceCar = createNeutralPaceCar(restoredRiders, route.totalDistanceKm);
@@ -3937,6 +3952,10 @@ export default function App() {
     setCareerWorkoutErgEnabled(false);
     careerWorkoutBiasPctRef.current = 100;
     setCareerWorkoutBiasPct(100);
+    workoutTargetOffsetWattsRef.current = 0;
+    setWorkoutTargetOffsetWatts(0);
+    workoutTimelineOffsetSecRef.current = 0;
+    setWorkoutElapsedHudSec(0);
     careerWorkoutLastStepIdxRef.current = -1;
     careerWorkoutLastErgWattsRef.current = null;
     careerWorkoutLastErgSentMsRef.current = 0;
@@ -4053,15 +4072,25 @@ export default function App() {
         let targetWatts = manualErgWattsRef.current;
         let stepIdx = -1;
         if (sess.structuredWorkout) {
-          const elapsed = careerTrainingTrackerRef.current?.elapsedSeconds ?? 0;
-          const sample = sampleStructuredWorkoutAtTime(
+          const elapsed = Math.max(
+            0,
+            (careerTrainingTrackerRef.current?.elapsedSeconds ?? 0) +
+              workoutTimelineOffsetSecRef.current
+          );
+          const rawSample = sampleStructuredWorkoutAtTime(
             sess.structuredWorkout,
             elapsed,
             sess.referenceCpWatts,
             careerWorkoutBiasPctRef.current
           );
+          const sample = applyWorkoutWattOffsetToSample(
+            rawSample,
+            sess.referenceCpWatts,
+            workoutTargetOffsetWattsRef.current
+          );
           careerWorkoutSampleRef.current = sample;
           setCareerWorkoutHudSample(sample);
+          setWorkoutElapsedHudSec(elapsed);
           if (!sample.isComplete) {
             targetWatts = sample.targetWatts;
             stepIdx = sample.activeStep?.index ?? -1;
@@ -4091,21 +4120,27 @@ export default function App() {
 
       let targetWatts: number;
       if (sess.structuredWorkout) {
-        const elapsed = careerTrainingTrackerRef.current?.elapsedSeconds ?? 0;
-        const sample =
-          careerWorkoutSampleRef.current ??
-          sampleStructuredWorkoutAtTime(
-            sess.structuredWorkout,
-            elapsed,
-            sess.referenceCpWatts,
-            careerWorkoutBiasPctRef.current
-          );
+        const elapsed = Math.max(
+          0,
+          (careerTrainingTrackerRef.current?.elapsedSeconds ?? 0) +
+            workoutTimelineOffsetSecRef.current
+        );
+        const rawSample = sampleStructuredWorkoutAtTime(
+          sess.structuredWorkout,
+          elapsed,
+          sess.referenceCpWatts,
+          careerWorkoutBiasPctRef.current
+        );
+        const sample = applyWorkoutWattOffsetToSample(
+          rawSample,
+          sess.referenceCpWatts,
+          workoutTargetOffsetWattsRef.current
+        );
         careerWorkoutSampleRef.current = sample;
         setCareerWorkoutHudSample(sample);
+        setWorkoutElapsedHudSec(elapsed);
         if (!sample.isComplete) {
-          targetWatts = clampBotErgTargetWatts(
-            sample.targetWatts + botErgWorkoutOffsetWattsRef.current
-          );
+          targetWatts = clampBotErgTargetWatts(sample.targetWatts);
         } else {
           targetWatts =
             careerBotErgStateRef.current?.targetWatts ??
@@ -4220,6 +4255,136 @@ export default function App() {
     handleSetTrainingControlMode(nextMode);
   }, [handleSetTrainingControlMode]);
 
+  const handleAdjustIntervalTargetWatts = useCallback(
+    (deltaWatts: number) => {
+      const sess = activeCareerSessionRef.current;
+      if (!sess || sess.kind !== 'training' || !sess.structuredWorkout) return;
+      const nextOffset = clampWorkoutTargetOffsetWatts(
+        workoutTargetOffsetWattsRef.current + deltaWatts
+      );
+      workoutTargetOffsetWattsRef.current = nextOffset;
+      setWorkoutTargetOffsetWatts(nextOffset);
+      const elapsed = Math.max(
+        0,
+        (careerTrainingTrackerRef.current?.elapsedSeconds ?? 0) +
+          workoutTimelineOffsetSecRef.current
+      );
+      const rawSample = sampleStructuredWorkoutAtTime(
+        sess.structuredWorkout,
+        elapsed,
+        sess.referenceCpWatts,
+        careerWorkoutBiasPctRef.current
+      );
+      const sample = applyWorkoutWattOffsetToSample(
+        rawSample,
+        sess.referenceCpWatts,
+        nextOffset
+      );
+      careerWorkoutSampleRef.current = sample;
+      setCareerWorkoutHudSample(sample);
+      setWorkoutElapsedHudSec(elapsed);
+      if (trainingControlModeRef.current === 'erg' && !sample.isComplete) {
+        applyTrainingErgOutput(sample.targetWatts, sample.activeStep?.index ?? -1);
+      } else if (
+        trainingControlModeRef.current === 'bot_erg' &&
+        !sample.isComplete &&
+        careerBotErgStateRef.current
+      ) {
+        const updated = setBotErgTargetWatts(
+          careerBotErgStateRef.current,
+          clampBotErgTargetWatts(sample.targetWatts)
+        );
+        careerBotErgStateRef.current = updated;
+        setCareerBotErgHudSnapshot(getBotErgHudSnapshot(updated));
+      }
+      if (!sample.isComplete) {
+        const offsetText =
+          nextOffset === 0 ? '' : ` (${nextOffset > 0 ? '+' : ''}${nextOffset}W)`;
+        setHudToast(`Target · ${sample.targetWatts} W${offsetText}`);
+        if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
+        hudToastTimerRef.current = window.setTimeout(() => {
+          setHudToast(null);
+          hudToastTimerRef.current = null;
+        }, 1200);
+      }
+    },
+    [applyTrainingErgOutput]
+  );
+
+  const handleSeekWorkoutInterval = useCallback(
+    (direction: 'prev' | 'next') => {
+      const sess = activeCareerSessionRef.current;
+      if (!sess || sess.kind !== 'training' || !sess.structuredWorkout) return;
+      const trackerElapsedSec = careerTrainingTrackerRef.current?.elapsedSeconds ?? 0;
+      const seek = computeIntervalSeekOffsetSec({
+        workout: sess.structuredWorkout,
+        trackerElapsedSec,
+        currentTimelineOffsetSec: workoutTimelineOffsetSecRef.current,
+        direction,
+      });
+      workoutTimelineOffsetSecRef.current = seek.nextTimelineOffsetSec;
+      setWorkoutElapsedHudSec(seek.targetWorkoutSec);
+      const rawSample = sampleStructuredWorkoutAtTime(
+        sess.structuredWorkout,
+        seek.targetWorkoutSec,
+        sess.referenceCpWatts,
+        careerWorkoutBiasPctRef.current
+      );
+      const sample = applyWorkoutWattOffsetToSample(
+        rawSample,
+        sess.referenceCpWatts,
+        workoutTargetOffsetWattsRef.current
+      );
+      careerWorkoutSampleRef.current = sample;
+      setCareerWorkoutHudSample(sample);
+      careerWorkoutLastStepIdxRef.current = -1;
+      careerWorkoutLastErgWattsRef.current = null;
+      careerWorkoutLastErgSentMsRef.current = 0;
+
+      if (sample.isComplete) {
+        if (trainingControlModeRef.current === 'erg') {
+          trainingControlModeRef.current = 'terrain';
+          setTrainingControlMode('terrain');
+          careerWorkoutErgEnabledRef.current = false;
+          setCareerWorkoutErgEnabled(false);
+          void bluetoothCyclingManager.exitErgMode();
+        }
+        setHudToast('Workout complete');
+        if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
+        hudToastTimerRef.current = window.setTimeout(() => {
+          setHudToast(null);
+          hudToastTimerRef.current = null;
+        }, 1600);
+        return;
+      }
+
+      if (trainingControlModeRef.current === 'erg') {
+        applyTrainingErgOutput(sample.targetWatts, sample.activeStep?.index ?? -1);
+      } else if (
+        trainingControlModeRef.current === 'bot_erg' &&
+        careerBotErgStateRef.current
+      ) {
+        const updated = setBotErgTargetWatts(
+          careerBotErgStateRef.current,
+          clampBotErgTargetWatts(sample.targetWatts)
+        );
+        careerBotErgStateRef.current = updated;
+        setCareerBotErgHudSnapshot(getBotErgHudSnapshot(updated));
+      }
+
+      const blockNum = (seek.targetStepIndex ?? 0) + 1;
+      const totalBlocks = sess.structuredWorkout.steps.length;
+      const labelPrefix = seek.restartedCurrent ? 'Restarted' : 'Block';
+      setHudToast(`${labelPrefix} ${blockNum}/${totalBlocks} · ${sample.targetWatts} W`);
+      if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
+      hudToastTimerRef.current = window.setTimeout(() => {
+        setHudToast(null);
+        hudToastTimerRef.current = null;
+      }, 1400);
+    },
+    [applyTrainingErgOutput]
+  );
+
   const handleAdjustCareerWorkoutBias = useCallback(
     (deltaPct: number) => {
       const clamped = Math.max(
@@ -4230,15 +4395,25 @@ export default function App() {
       setCareerWorkoutBiasPct(clamped);
       const sess = activeCareerSessionRef.current;
       if (!sess || sess.kind !== 'training' || !sess.structuredWorkout) return;
-      const elapsed = careerTrainingTrackerRef.current?.elapsedSeconds ?? 0;
-      const sample = sampleStructuredWorkoutAtTime(
+      const elapsed = Math.max(
+        0,
+        (careerTrainingTrackerRef.current?.elapsedSeconds ?? 0) +
+          workoutTimelineOffsetSecRef.current
+      );
+      const rawSample = sampleStructuredWorkoutAtTime(
         sess.structuredWorkout,
         elapsed,
         sess.referenceCpWatts,
         clamped
       );
+      const sample = applyWorkoutWattOffsetToSample(
+        rawSample,
+        sess.referenceCpWatts,
+        workoutTargetOffsetWattsRef.current
+      );
       careerWorkoutSampleRef.current = sample;
       setCareerWorkoutHudSample(sample);
+      setWorkoutElapsedHudSec(elapsed);
       if (trainingControlModeRef.current === 'erg' && !sample.isComplete) {
         applyTrainingErgOutput(sample.targetWatts, sample.activeStep?.index ?? -1);
       } else if (
@@ -4246,10 +4421,10 @@ export default function App() {
         !sample.isComplete &&
         careerBotErgStateRef.current
       ) {
-        const nextBotW = clampBotErgTargetWatts(
-          sample.targetWatts + botErgWorkoutOffsetWattsRef.current
+        const updated = setBotErgTargetWatts(
+          careerBotErgStateRef.current,
+          clampBotErgTargetWatts(sample.targetWatts)
         );
-        const updated = setBotErgTargetWatts(careerBotErgStateRef.current, nextBotW);
         careerBotErgStateRef.current = updated;
         setCareerBotErgHudSnapshot(getBotErgHudSnapshot(updated));
       }
@@ -5855,10 +6030,12 @@ export default function App() {
       }
     } else if (isBotErgActive) {
       if (careerBotErgStateRef.current) {
-        careerBotErgStateRef.current = setBotErgTargetWatts(
+        const updatedBotErg = setBotErgTargetWatts(
           careerBotErgStateRef.current,
           clampBotErgTargetWatts(nextWatts)
         );
+        careerBotErgStateRef.current = updatedBotErg;
+        setCareerBotErgHudSnapshot(getBotErgHudSnapshot(updatedBotErg));
       }
       if (!hasFtms) {
         simPowerModeRef.current = 'manual';
@@ -7065,6 +7242,9 @@ export default function App() {
       setPlayerTeamOrder(migratedRideOrder);
       playerTeamOrderRef.current = migratedRideOrder;
       resetTeamTacticsContextState(teamTacticsContextRef.current);
+      if (!isTraining) {
+        syncTeamTacticsClimbContextImmediate(teamTacticsContextRef.current, player, ride.route);
+      }
       autonomousDsStateRef.current = createInitialAutonomousDsState(migratedRideOrder);
 
       const restoredPaceCar = isTraining
@@ -7149,8 +7329,12 @@ export default function App() {
           userPowerProfile: userPowerProfileRef.current,
           riderCriticalPower: params.riderCriticalPower,
         });
-        const initWorkoutSample = params.structuredWorkout
-          ? sampleStructuredWorkoutAtTime(params.structuredWorkout, 0, refCp, 100)
+        const resolvedStructuredWorkout =
+          params.structuredWorkout ??
+          buildFallbackIntervalWorkout(params.trainingType, params.durationMinutes) ??
+          undefined;
+        const initWorkoutSample = resolvedStructuredWorkout
+          ? sampleStructuredWorkoutAtTime(resolvedStructuredWorkout, 0, refCp, 100)
           : null;
         const band = getTrainingZoneBand(params.trainingType);
         const targetMinW = initWorkoutSample
@@ -7162,22 +7346,22 @@ export default function App() {
 
         const useCompanionEscort = isCareerStructuredWorkoutSession(
           params.trainingType,
-          params.structuredWorkout
+          resolvedStructuredWorkout
         );
         const canEnableErg = Boolean(
-          params.structuredWorkout &&
+          resolvedStructuredWorkout &&
             isTrainerConnected &&
             bleStateRef.current.supportsSimControl
         );
         const useBotErg =
           params.trainingType === 'z2_group' &&
-          !params.structuredWorkout &&
+          !resolvedStructuredWorkout &&
           !canEnableErg &&
           (params.botErgEnabled ?? true);
         const botErgEnabledDefault = useBotErg;
 
-        const targetDurationSec = params.structuredWorkout
-          ? params.structuredWorkout.totalDurationSec
+        const targetDurationSec = resolvedStructuredWorkout
+          ? resolvedStructuredWorkout.totalDurationSec
           : Math.max(300, Math.round(params.durationMinutes * 60));
         careerTrainingTrackerRef.current = createTrainingTrackerState({
           type: params.trainingType,
@@ -7223,6 +7407,10 @@ export default function App() {
         setBotErgWorkoutOffsetWatts(0);
         careerWorkoutBiasPctRef.current = 100;
         setCareerWorkoutBiasPct(100);
+        workoutTargetOffsetWattsRef.current = 0;
+        setWorkoutTargetOffsetWatts(0);
+        workoutTimelineOffsetSecRef.current = 0;
+        setWorkoutElapsedHudSec(0);
         careerWorkoutSampleRef.current = initWorkoutSample;
         setCareerWorkoutHudSample(initWorkoutSample);
         careerWorkoutErgEnabledRef.current = canEnableErg;
@@ -7254,7 +7442,7 @@ export default function App() {
           referenceCpWatts: refCp,
           targetMinW,
           targetMaxW,
-          structuredWorkout: params.structuredWorkout,
+          structuredWorkout: resolvedStructuredWorkout,
           grantReconBuff: params.grantReconBuff,
           useCompanionEscort,
           botErgEnabledDefault,
@@ -8800,45 +8988,92 @@ export default function App() {
         !e.altKey &&
         gameState === 'playing' &&
         !hasSecondaryRaceModalOpen &&
-        !briefingContext &&
-        activeCareerSessionRef.current?.kind === 'training' &&
-        (trainingControlModeRef.current === 'bot_erg' || trainingControlModeRef.current === 'erg')
+        !briefingContext
       ) {
-        e.preventDefault();
         const isIncrease = e.code === 'Period' || e.key === '.';
         const sign = isIncrease ? 1 : -1;
+        const delta = sign * WORKOUT_TARGET_STEP_WATTS;
+        const cd = cooldownStateRef.current;
+        const isCooldownErgAdjustable =
+          cd.phase === 'active' &&
+          (cd.mode === 'team-bus-erg' ||
+            (cd.origin === 'training' &&
+              (trainingControlModeRef.current === 'erg' ||
+                trainingControlModeRef.current === 'bot_erg')));
         const sess = activeCareerSessionRef.current;
-        if (trainingControlModeRef.current === 'bot_erg') {
+        const isTrainingActive = cd.phase !== 'active' && sess?.kind === 'training';
+        const hasActiveWorkout = Boolean(
+          isTrainingActive &&
+            sess?.structuredWorkout &&
+            careerWorkoutSampleRef.current &&
+            !careerWorkoutSampleRef.current.isComplete
+        );
+        const isManualSimActive =
+          bleStateRef.current.trainerStatus !== 'connected' &&
+          simPowerModeRef.current === 'manual' &&
+          !isTrainingActive &&
+          !isCooldownErgAdjustable;
+
+        if (isCooldownErgAdjustable) {
+          e.preventDefault();
+          handleAdjustCooldownErgWatts(delta);
+          const nextW =
+            cd.mode === 'team-bus-erg'
+              ? cooldownStateRef.current.ergTargetWatts
+              : trainingControlModeRef.current === 'bot_erg' && careerBotErgStateRef.current
+              ? careerBotErgStateRef.current.targetWatts
+              : manualErgWattsRef.current;
+          const label =
+            cd.mode === 'team-bus-erg'
+              ? 'Team Bus ERG'
+              : trainingControlModeRef.current === 'bot_erg'
+              ? 'Bot ERG'
+              : 'ERG';
+          showCornerToast(`${label} · ${nextW} W`, 1200);
+        } else if (hasActiveWorkout) {
+          e.preventDefault();
+          handleAdjustIntervalTargetWatts(delta);
+        } else if (isTrainingActive && trainingControlModeRef.current === 'bot_erg') {
+          e.preventDefault();
           handleAdjustBotErgTargetWatts(sign * BOT_ERG_TARGET_STEP_WATTS);
           const nextBotW = careerBotErgStateRef.current?.targetWatts;
           if (typeof nextBotW === 'number') {
             showCornerToast(`Bot ERG · ${nextBotW} W`, 1200);
           }
-        } else {
-          const hasActiveWorkout = Boolean(
-            sess?.structuredWorkout &&
-              careerWorkoutSampleRef.current &&
-              !careerWorkoutSampleRef.current.isComplete
+        } else if (isTrainingActive && trainingControlModeRef.current === 'erg') {
+          e.preventDefault();
+          handleAdjustManualErgWatts(sign * MANUAL_ERG_STEP_WATTS);
+          const hasFtms =
+            bleStateRef.current.trainerStatus === 'connected' &&
+            bleStateRef.current.supportsSimControl;
+          showCornerToast(
+            `${hasFtms ? 'ERG' : 'Virtual ERG'} · ${manualErgWattsRef.current} W`,
+            1200
           );
-          if (hasActiveWorkout) {
-            handleAdjustCareerWorkoutBias(sign * 5);
-            const sampleW = careerWorkoutSampleRef.current?.targetWatts;
-            showCornerToast(
-              sampleW !== undefined
-                ? `ERG Bias · ${careerWorkoutBiasPctRef.current}% (${sampleW} W)`
-                : `ERG Bias · ${careerWorkoutBiasPctRef.current}%`,
-              1200
-            );
-          } else {
-            handleAdjustManualErgWatts(sign * MANUAL_ERG_STEP_WATTS);
-            const hasFtms =
-              bleStateRef.current.trainerStatus === 'connected' &&
-              bleStateRef.current.supportsSimControl;
-            showCornerToast(
-              `${hasFtms ? 'ERG' : 'Virtual ERG'} · ${manualErgWattsRef.current} W`,
-              1200
-            );
-          }
+        } else if (isManualSimActive) {
+          e.preventDefault();
+          handleNudgeSimWatts(delta);
+          showCornerToast(`Target · ${simTargetWattsRef.current} W`, 1200);
+        }
+      } else if (
+        (e.code === 'BracketLeft' ||
+          e.key === '[' ||
+          e.code === 'BracketRight' ||
+          e.key === ']') &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        gameState === 'playing' &&
+        !hasSecondaryRaceModalOpen &&
+        !briefingContext &&
+        cooldownStateRef.current.phase !== 'active' &&
+        activeCareerSessionRef.current?.kind === 'training' &&
+        Boolean(activeCareerSessionRef.current.structuredWorkout)
+      ) {
+        e.preventDefault();
+        if (!e.repeat) {
+          const isNext = e.code === 'BracketRight' || e.key === ']';
+          handleSeekWorkoutInterval(isNext ? 'next' : 'prev');
         }
       } else if (
         e.code === 'KeyT' &&
@@ -9036,7 +9271,9 @@ export default function App() {
     handleCycleTrainingControlMode,
     handleAdjustBotErgTargetWatts,
     handleAdjustManualErgWatts,
-    handleAdjustCareerWorkoutBias,
+    handleAdjustIntervalTargetWatts,
+    handleSeekWorkoutInterval,
+    handleAdjustCooldownErgWatts,
   ]);
 
   // OpenBikeControl (Stages SB200 & compatible controllers) left/right steering buttons -> lane stepping
@@ -9608,12 +9845,21 @@ export default function App() {
                   Math.abs(simPlayerForPull.distance - playerGroup.leadDistance) <= 1.2);
               const draftEff = Math.max(0, Math.min(1, simPlayerForPull.draftBenefit || 0));
               const structuredWorkout = activeCareerSess.structuredWorkout;
+              const workoutClockSec = Math.max(
+                0,
+                careerTrainingTrackerRef.current.elapsedSeconds +
+                  workoutTimelineOffsetSecRef.current
+              );
               const wSample = structuredWorkout
-                ? sampleStructuredWorkoutAtTime(
-                    structuredWorkout,
-                    careerTrainingTrackerRef.current.elapsedSeconds,
+                ? applyWorkoutWattOffsetToSample(
+                    sampleStructuredWorkoutAtTime(
+                      structuredWorkout,
+                      workoutClockSec,
+                      activeCareerSess.referenceCpWatts,
+                      careerWorkoutBiasPctRef.current
+                    ),
                     activeCareerSess.referenceCpWatts,
-                    careerWorkoutBiasPctRef.current
+                    workoutTargetOffsetWattsRef.current
                   )
                 : null;
               careerWorkoutSampleRef.current = wSample;
@@ -9672,9 +9918,7 @@ export default function App() {
                   trainingControlModeRef.current === 'bot_erg' &&
                   careerBotErgStateRef.current
                 ) {
-                  const desiredBotW = clampBotErgTargetWatts(
-                    wSample.targetWatts + botErgWorkoutOffsetWattsRef.current
-                  );
+                  const desiredBotW = clampBotErgTargetWatts(wSample.targetWatts);
                   if (careerBotErgStateRef.current.targetWatts !== desiredBotW) {
                     careerBotErgStateRef.current = setBotErgTargetWatts(
                       careerBotErgStateRef.current,
@@ -9698,7 +9942,7 @@ export default function App() {
                 controlMode: trainingControlModeRef.current,
                 manualErgWatts: manualErgWattsRef.current,
                 botErgTargetWatts: careerBotErgStateRef.current?.targetWatts ?? null,
-                botErgWorkoutOffsetWatts: botErgWorkoutOffsetWattsRef.current,
+                botErgWorkoutOffsetWatts: 0,
                 workoutSample: wSample,
               });
               const { powerWatts: liveRefWatts, targetPullWatts: liveTargetPullWatts } =
@@ -11486,6 +11730,13 @@ export default function App() {
               );
               if (activeCareerSessionRef.current.structuredWorkout) {
                 setCareerWorkoutHudSample(careerWorkoutSampleRef.current);
+                setWorkoutElapsedHudSec(
+                  Math.max(
+                    0,
+                    careerTrainingTrackerRef.current.elapsedSeconds +
+                      workoutTimelineOffsetSecRef.current
+                  )
+                );
               }
               const isBotErgHudActiveNow = Boolean(
                 activeCareerSessionRef.current.useBotErgRacePack &&
@@ -11988,6 +12239,11 @@ export default function App() {
               const isCareerAdaptiveTrainingHud = Boolean(
                 isCareerTrainingActive && (isCareerBotErgPackHud || isCareerCompanionEscortHud)
               );
+              const isIntervalWorkoutHud = Boolean(
+                isCareerTrainingActive &&
+                  cooldownState.phase !== 'active' &&
+                  activeCareerSession.structuredWorkout
+              );
 
               const komDisplayLabel = milestone.labelType.replace(/^KOM\s+(.+)$/i, '$1 KOM');
               const showNextCheckpointPill =
@@ -12201,8 +12457,8 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* 2. Groups & Gaps (capped height, scrolls cleanly with thin dark scrollbar) */}
-                    {!isCareerAdaptiveTrainingHud && (
+                    {/* 2. Groups & Gaps (hidden during adaptive training & interval workouts) */}
+                    {!isCareerAdaptiveTrainingHud && !isIntervalWorkoutHud && (
                       <HudGroupGapsPanel
                         player={playerState}
                         groups={groupsState}
@@ -12240,34 +12496,36 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* 4. Team Roster (anchored to bottom of left column via mt-auto) */}
-                    <TeamControlSidebar
-                      embedded
-                      smallScreenMode={smallScreenHud}
-                      riders={allRidersState}
-                      teamRiders={squadList}
-                      activeRiderId={selectedRiderId}
-                      fallbackRealWatts={
-                        bleState.trainerStatus === 'connected'
-                          ? isStartCountdownHoldingHud
-                            ? 0
-                            : bleState.rawPowerWatts
-                          : 0
-                      }
-                      pullDurationSec={groupRidePullDurationSec}
-                      domestiqueDsOrder={domestiqueDsOrder}
-                      pullMeterState={pullMeterState}
-                      chaingangState={chaingangHudState}
-                      careerAdaptiveMode={
-                        isCareerBotErgPackHud
-                          ? 'bot-erg'
-                          : isCareerCompanionEscortHud
-                          ? 'companion-escort'
-                          : null
-                      }
-                      escortFormationMode={careerEscortHudMode}
-                      onSelectControlRider={handleFocusRiderCamera}
-                    />
+                    {/* 4. Team Roster (hidden during interval workouts) */}
+                    {!isIntervalWorkoutHud && (
+                      <TeamControlSidebar
+                        embedded
+                        smallScreenMode={smallScreenHud}
+                        riders={allRidersState}
+                        teamRiders={squadList}
+                        activeRiderId={selectedRiderId}
+                        fallbackRealWatts={
+                          bleState.trainerStatus === 'connected'
+                            ? isStartCountdownHoldingHud
+                              ? 0
+                              : bleState.rawPowerWatts
+                            : 0
+                        }
+                        pullDurationSec={groupRidePullDurationSec}
+                        domestiqueDsOrder={domestiqueDsOrder}
+                        pullMeterState={pullMeterState}
+                        chaingangState={chaingangHudState}
+                        careerAdaptiveMode={
+                          isCareerBotErgPackHud
+                            ? 'bot-erg'
+                            : isCareerCompanionEscortHud
+                            ? 'companion-escort'
+                            : null
+                        }
+                        escortFormationMode={careerEscortHudMode}
+                        onSelectControlRider={handleFocusRiderCamera}
+                      />
+                    )}
                   </div>
 
                   {/* TOP-CENTER TRAINER TELEMETRY + FLANKING STATUS CARDS + BANNERS + RADIO */}
@@ -13050,6 +13308,7 @@ export default function App() {
                         </div>
                       )}
                       {isCareerTrainingActive &&
+                        !isIntervalWorkoutHud &&
                         cooldownState.phase !== 'active' &&
                         activeCareerSession &&
                         careerTrainingHudSnapshot && (() => {
@@ -13221,14 +13480,29 @@ export default function App() {
               </div>
             )}
 
-            {/* Floating Translucent Bottom Course Elevation Profile (hidden during stationary Team Bus ERG) */}
-            {cooldownState.mode !== 'team-bus-erg' && (
+            {/* Bottom Dock: Prominent Intervals Graph Banner (interval workouts) OR Course Elevation Profile */}
+            {cooldownState.mode !== 'team-bus-erg' && (() => {
+              const activeCareerSession = activeCareerSessionRef.current;
+              const isIntervalWorkoutHud = Boolean(
+                activeCareerSession?.kind === 'training' &&
+                  cooldownState.phase !== 'active' &&
+                  activeCareerSession.structuredWorkout
+              );
+              return (
               <div
-                data-testid="elevation-profile-viewport"
+                data-testid={
+                  isIntervalWorkoutHud
+                    ? 'interval-workout-dock-viewport'
+                    : 'elevation-profile-viewport'
+                }
                 className="pointer-events-auto absolute bottom-2 left-3 right-3 z-20"
                 style={{
                   height: `${
-                    smallScreenHud
+                    isIntervalWorkoutHud
+                      ? smallScreenHud
+                        ? Math.max(152, Math.min(profileHeightPx, 172))
+                        : Math.max(176, profileHeightPx)
+                      : smallScreenHud
                       ? Math.min(profileHeightPx, SMALL_SCREEN_PROFILE_HEIGHT_PX)
                       : profileHeightPx
                   }px`,
@@ -13238,8 +13512,16 @@ export default function App() {
                   data-testid="elevation-profile-resize-handle"
                   role="separator"
                   aria-orientation="horizontal"
-                  aria-label="Resize elevation profile height"
-                  title="Drag up/down to resize elevation profile · Double-click to reset (124px)"
+                  aria-label={
+                    isIntervalWorkoutHud
+                      ? 'Resize intervals graph height'
+                      : 'Resize elevation profile height'
+                  }
+                  title={
+                    isIntervalWorkoutHud
+                      ? 'Drag up/down to resize intervals graph'
+                      : 'Drag up/down to resize elevation profile · Double-click to reset (124px)'
+                  }
                   onPointerDown={handleProfileResizePointerDown}
                   onDoubleClick={handleProfileResizeDoubleClick}
                   className="group absolute -top-[5px] left-0 right-0 h-[10px] z-30 flex items-center justify-center cursor-ns-resize touch-none select-none"
@@ -13252,15 +13534,46 @@ export default function App() {
                     }`}
                   />
                 </div>
-                <InteractiveElevationMap
-                  route={activeRoute}
-                  playerRider={playerState}
-                  allRiders={allRidersState}
-                  groups={groupsState}
-                  activeSector={activeSector}
-                />
+                {isIntervalWorkoutHud &&
+                activeCareerSession?.kind === 'training' &&
+                activeCareerSession.structuredWorkout &&
+                careerWorkoutHudSample ? (
+                  <IntervalWorkoutBottomHud
+                    snapshot={careerTrainingHudSnapshot}
+                    sessionType={activeCareerSession.type}
+                    workout={activeCareerSession.structuredWorkout}
+                    workoutSample={careerWorkoutHudSample}
+                    referenceCpWatts={activeCareerSession.referenceCpWatts}
+                    livePowerWatts={
+                      bleState.trainerStatus === 'connected'
+                        ? Math.max(0, bleState.rawPowerWatts || 0)
+                        : Math.round(playerState.power || 0)
+                    }
+                    targetOffsetWatts={workoutTargetOffsetWatts}
+                    workoutElapsedSec={workoutElapsedHudSec}
+                    trainerConnected={bleState.trainerStatus === 'connected'}
+                    supportsFtmsControl={bleState.supportsSimControl}
+                    controlMode={trainingControlMode}
+                    botErgSnapshot={careerBotErgHudSnapshot}
+                    onSelectControlMode={(mode) => handleSetTrainingControlMode(mode)}
+                    onAdjustTargetWatts={handleAdjustIntervalTargetWatts}
+                    onSeekInterval={handleSeekWorkoutInterval}
+                    onFinishTrainingEarly={handleFinalizeCurrentSingleRace}
+                    onExitTrainingWithoutSaving={handleExitCareerTrainingWithoutSaving}
+                    isStandalone={Boolean(activeCareerSession.standalone)}
+                  />
+                ) : (
+                  <InteractiveElevationMap
+                    route={activeRoute}
+                    playerRider={playerState}
+                    allRiders={allRidersState}
+                    groups={groupsState}
+                    activeSector={activeSector}
+                  />
+                )}
               </div>
-            )}
+              );
+            })()}
 
             {cooldownState.phase === 'active' && (
               <CooldownBottomDock

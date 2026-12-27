@@ -958,6 +958,108 @@ test('High-speed descent (~72 km/h) into coarse angular GPX bend: smooth road fi
   renderer.dispose();
 });
 
+test('Fast-descending large group (>14 riders) on left bend funnels onto shared racing line and pulls wide player into apex wheel track', () => {
+  // Mirror the descending left-hand bend scenario (-7% grade, ~50 km/h / 14 m/s, 18 riders)
+  const rawLeftBend = buildBendCourse({
+    id: 'fast-descent-left-group',
+    radiusM: 38,
+    arcAngleRad: Math.PI * 0.45,
+    roadType: 'tarmac',
+    grade: -0.07,
+  });
+  // Mirror lon around lon0 (6.0) to make it a left-hand turn (negative curvature κ < 0, inside apex at negative laneM)
+  const lon0 = 6.0;
+  const leftBendCourse = {
+    ...rawLeftBend,
+    gpxTrackPoints: (rawLeftBend.gpxTrackPoints ?? []).map((p) => ({
+      ...p,
+      lon: lon0 - (p.lon - lon0),
+    })),
+  };
+  const spline = new CourseSpline3D(leftBendCourse, {
+    stepMeters: 3.0,
+    leadInMeters: 0,
+    leadOutMeters: 0,
+  });
+
+  let apexDist = 0;
+  let minRoadCurv = 0;
+  for (let d = 0; d <= spline.totalDistanceM; d += 2.0) {
+    const k = spline.sampleRoadCurvature(d);
+    if (k < minRoadCurv) {
+      minRoadCurv = k;
+      apexDist = d;
+    }
+  }
+  assert.ok(minRoadCurv < -0.015, `expected left-hand curvature < -0.015 rad/m (got ${minRoadCurv.toFixed(4)})`);
+
+  const pack = new PackPositioning3D();
+  const dt = 1 / 30;
+  const startLeadDist = Math.max(40, apexDist - 75);
+  const speedMps = 14.0; // ~50.4 km/h
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 18; i++) {
+    const isPlayer = i === 12; // starts wide on the right outside gutter behind the group
+    riders.push(
+      makeCornerTestRider({
+        id: isPlayer ? 'player-descender' : `desc-pack-${i}`,
+        bib: i + 1,
+        isPlayer,
+        distance: startLeadDist - i * 2.4,
+        speed: speedMps,
+        currentGradient: -0.07,
+        targetRole: i === 0 ? 'pull' : 'draft',
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        lane3dM: isPlayer ? 2.15 : ((i % 3) - 1) * 1.1,
+      })
+    );
+  }
+  const player = riders[12];
+  let playerMinLaneAtApex = Infinity;
+  let maxEnvHalfWidthAtApex = 0;
+  let sumWheelErrM = 0;
+  let wheelErrSamples = 0;
+
+  for (let f = 0; f < 320 && riders[0].distance < apexDist + 35; f++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    pack.update(riders, spline, dt, spline.totalDistanceM);
+    const leadDist = riders[0].dist3dM ?? riders[0].distance;
+    if (Math.abs(leadDist - apexDist) <= 8) {
+      for (let i = 1; i < riders.length; i++) {
+        const st = pack.getRiderSpatialState(riders[i].id);
+        const ahead = pack.getRiderSpatialState(riders[i - 1].id);
+        if (st && ahead) {
+          // Compare follower's lane against leader's lane projected onto the follower's station on the shared racing line
+          const expectedLane = ahead.laneM + (st.idealLineOffsetM - ahead.idealLineOffsetM);
+          sumWheelErrM += Math.abs(st.laneM - expectedLane);
+          wheelErrSamples++;
+        }
+      }
+      const pSt = pack.getRiderSpatialState(player.id);
+      if (pSt) {
+        maxEnvHalfWidthAtApex = Math.max(maxEnvHalfWidthAtApex, 0.5 * (pSt.envMaxM - pSt.envMinM));
+      }
+    }
+    const pDist = player.dist3dM ?? player.distance;
+    if (Math.abs(pDist - apexDist) <= 10) {
+      playerMinLaneAtApex = Math.min(playerMinLaneAtApex, player.lane3dM ?? 0);
+    }
+  }
+  const meanWheelErrM = wheelErrSamples > 0 ? sumWheelErrM / wheelErrSamples : Infinity;
+
+  assert.ok(
+    maxEnvHalfWidthAtApex < 1.65,
+    `fast-descent >14-rider envelope must stay tight instead of expanding to 94% road width (envHalfW=${maxEnvHalfWidthAtApex.toFixed(2)}m)`
+  );
+  assert.ok(
+    meanWheelErrM < 1.0,
+    `descending riders must follow the wheel ahead smoothly along the curved racing line (meanWheelErr=${meanWheelErrM.toFixed(2)}m)`
+  );
+  assert.ok(
+    playerMinLaneAtApex < -0.25,
+    `player starting wide on the right edge must sweep left into the apex wheel line (playerMinLane=${playerMinLaneAtApex.toFixed(2)}m)`
+  );
+});
 
 test('Sharp 90-degree street corner: oscillation-free racing line, true apex phase, parallel peloton arcs, and smooth world heading & lean', () => {
   // Tight 9m radius 90-degree urban corner (high localized curvature |κ| ~ 0.11 rad/m)

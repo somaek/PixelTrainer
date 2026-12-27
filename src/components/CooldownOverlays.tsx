@@ -327,7 +327,7 @@ export const CooldownBottomDock: React.FC<CooldownBottomDockProps> = ({
                 onAdjustErgWatts(-5);
               }}
               className="bg-[#1C2840] hover:bg-[#293A5C] text-slate-100 border border-[#3A4D73] px-2 py-1 font-mono text-xs font-bold cursor-pointer inline-flex items-center gap-0.5"
-              title="Decrease ERG target by 5W"
+              title="Decrease ERG target by 5W ( , )"
             >
               <Minus className="w-3 h-3" />5
             </button>
@@ -349,7 +349,7 @@ export const CooldownBottomDock: React.FC<CooldownBottomDockProps> = ({
                 onAdjustErgWatts(5);
               }}
               className="bg-[#1C2840] hover:bg-[#293A5C] text-slate-100 border border-[#3A4D73] px-2 py-1 font-mono text-xs font-bold cursor-pointer inline-flex items-center gap-0.5"
-              title="Increase ERG target by 5W"
+              title="Increase ERG target by 5W ( . )"
             >
               <Plus className="w-3 h-3" />5
             </button>
@@ -467,6 +467,7 @@ export const CooldownBottomDock: React.FC<CooldownBottomDockProps> = ({
                   soundManager.playClick();
                   onAdjustErgWatts(-5);
                 }}
+                title="Decrease target by 5W ( , )"
                 className="bg-[#1C2840] hover:bg-[#293A5C] text-slate-100 border border-[#3A4D73] px-1.5 py-1 font-mono text-[11px] font-bold cursor-pointer"
               >
                 -5
@@ -480,6 +481,7 @@ export const CooldownBottomDock: React.FC<CooldownBottomDockProps> = ({
                   soundManager.playClick();
                   onAdjustErgWatts(5);
                 }}
+                title="Increase target by 5W ( . )"
                 className="bg-[#1C2840] hover:bg-[#293A5C] text-slate-100 border border-[#3A4D73] px-1.5 py-1 font-mono text-[11px] font-bold cursor-pointer"
               >
                 +5

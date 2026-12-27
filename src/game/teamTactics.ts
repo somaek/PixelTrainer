@@ -110,6 +110,42 @@ export function resetTeamTacticsContextState(state: TeamTacticsContextState): vo
   state.activeAttackersCount = 0;
 }
 
+/**
+ * Immediately seeds `smoothedClimbGradient` and `trainContextMode` on mid-race resume so
+ * players paused on a steep climb see Mountain Train right away instead of waiting for debounce.
+ */
+export function syncTeamTacticsClimbContextImmediate(
+  state: TeamTacticsContextState,
+  player: Pick<RiderState, 'distance' | 'currentGradient'> | undefined,
+  route: CourseRoute | null | undefined
+): void {
+  if (!player || !route) return;
+  const climbCfg = TEAM_TACTICS_CONFIG.climbContext;
+  const totalDistM = Math.max(1000, (route.totalDistanceKm ?? 48.5) * 1000);
+  const distToFinishM = Math.max(0, totalDistM - player.distance);
+  const blendedGrad = sampleClimbLookaheadGradient(
+    player.distance,
+    route,
+    player.currentGradient || 0
+  );
+  state.smoothedClimbGradient = blendedGrad;
+  let finishAvgGrad = blendedGrad;
+  if (distToFinishM <= climbCfg.flatFinaleGuardMeters) {
+    const finG0 = getGradientAtDistance(Math.max(0, totalDistM - 600), route);
+    const finG1 = getGradientAtDistance(Math.max(0, totalDistM - 200), route);
+    finishAvgGrad = 0.5 * (finG0 + finG1);
+  }
+  const isFlatSprintFinaleGuard =
+    distToFinishM <= climbCfg.flatFinaleGuardMeters &&
+    finishAvgGrad < climbCfg.enterGradient;
+  state.climbEnterAccumSec = 0;
+  state.climbExitAccumSec = 0;
+  state.trainContextMode =
+    !isFlatSprintFinaleGuard && blendedGrad >= climbCfg.enterGradient
+      ? 'mountain'
+      : 'sprint';
+}
+
 export function extractTeamTacticsHudSnapshot(
   state: TeamTacticsContextState
 ): TeamTacticsHudSnapshot {

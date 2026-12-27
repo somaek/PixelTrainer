@@ -153,6 +153,53 @@ export function computeSpeedScaledMaxLatSpeedMps(speedMps: number): number {
 }
 
 /**
+ * Smooth 0..1 blend indicating when riders should funnel tightly onto one shared
+ * outside -> apex -> exit racing ribbon instead of fanning out into concentric parallel arcs.
+ * - Stays 0 in slow/moderate flat bends (~<= 41.8 km/h) so urban parallel-arc carving stays intact.
+ * - Ramps toward 1 on fast descents (even at 38–48 km/h on -2% to -6%+ grades) and high-speed
+ *   strung-out stretches (42–53+ km/h) regardless of group size.
+ */
+function computeSingleFileRibbonBlend(
+  st: PackRiderSpatialState,
+  groupSprintBlend: number
+): number {
+  if (
+    st.isAttacking ||
+    st.isSprinting ||
+    st.isNeutralized ||
+    st.twoWayBlend > 0.5 ||
+    st.playerLaneSideDir !== 0
+  ) {
+    return 0;
+  }
+  const sprintFade = clamp(1 - groupSprintBlend, 0, 1);
+  if (sprintFade <= 1e-4) return 0;
+  const inOrApproachingBend =
+    st.cornerSeverity > 0.02 || Math.abs(st.lookaheadCornerCurv) > 0.004;
+  const speedRibbon = inOrApproachingBend ? smoothstep01((st.speedMps - 11.6) / 3.0) : 0;
+  const descentRibbon =
+    st.grade < -0.02
+      ? smoothstep01((st.speedMps - 9.5) / 3.0) * smoothstep01((-st.grade - 0.02) / 0.04)
+      : 0;
+  return Math.max(speedRibbon, descentRibbon) * sprintFade;
+}
+
+/**
+ * Projects an upstream rider's lateral position along the shared curved racing line back to
+ * the follower's station so drafting riders trace the leader's tire track through bends instead
+ * of cutting across on a chord.
+ */
+function computeCurvedWheelTrackLane(
+  up: PackRiderSpatialState,
+  follower: PackRiderSpatialState,
+  maxShiftM: number = 0.85
+): number {
+  const phaseShift = clamp(follower.idealLineOffsetM - up.idealLineOffsetM, -maxShiftM, maxShiftM);
+  const cornerW = clamp(follower.cornerSeverity * 1.6, 0, 1);
+  return up.laneM + phaseShift * cornerW;
+}
+
+/**
  * Race-aware wheel release for a rider directly ahead who switches to `isMovingUp`:
  * - Calm / non-tense moments (`positioningUrgency < 0.60`): cruising followers release
  *   non-protected, non-tethered riders so they stay tucked in and fill the vacated spot.
@@ -2634,33 +2681,42 @@ export class PackPositioning3D {
         st.twoWayBlend <= 0.5
           ? clamp(st.cornerSeverity, 0, 1) * smoothstep01((st.speedMps - 10.5) / 5.5)
           : 0;
-      // In bends, large pelotons smoothly expand usable corridor toward the full road width so
-      // side-by-side riders carve parallel concentric arcs. Smaller fast groups tighten around the
-      // shared outside->apex->outside racing ribbon for silky single-file / staggered-pair flow.
-      const cornerBandTargetRatio = 0.94 + (Math.max(baseRiderDynEnvRatio, 0.55) - 0.94) * fastSmallGroupCornerBlend;
+      const groupSprintBlend = this.groupFlatSprintBlend[g] ?? 0;
+      const fastLineBlend = computeSingleFileRibbonBlend(st, groupSprintBlend);
+      const fastCornerRibbonBlend = fastLineBlend * clamp(st.cornerSeverity, 0, 1);
+      // In slow/moderate flat bends, large pelotons smoothly expand usable corridor toward the
+      // full road width so side-by-side riders carve parallel concentric arcs. Smaller fast groups
+      // AND high-speed/descent stretches of ANY size tighten around the shared outside->apex->exit
+      // racing ribbon for true single-file pro wheel-following.
+      const baseCornerTargetRatio =
+        0.94 + (Math.max(baseRiderDynEnvRatio, 0.55) - 0.94) * fastSmallGroupCornerBlend;
+      const tightDescentTargetRatio = Math.max(0.26, Math.min(baseRiderDynEnvRatio, 0.40));
+      const cornerBandTargetRatio =
+        baseCornerTargetRatio +
+        (tightDescentTargetRatio - baseCornerTargetRatio) * fastCornerRibbonBlend;
       const cornerFullWidthRatio =
         !st.isNeutralized && st.twoWayBlend <= 0.5 && st.cornerSeverity > 0.02
           ? baseRiderDynEnvRatio + (cornerBandTargetRatio - baseRiderDynEnvRatio) * st.cornerSeverity
           : baseRiderDynEnvRatio;
+      const cornerExpansionHalfW =
+        st.cornerSeverity > 0.02
+          ? st.corridorHalfSpanM * cornerFullWidthRatio * (1 - 0.72 * fastCornerRibbonBlend)
+          : 0;
       const bandHalfW = st.isBotErgRacePack
         ? clamp(st.envelopeHalfWidthM, 0.25, roadSpanHalf)
         : clamp(
-            Math.max(
-              st.envelopeHalfWidthM,
-              st.cornerSeverity > 0.02 ? st.corridorHalfSpanM * cornerFullWidthRatio : 0
-            ),
+            Math.max(st.envelopeHalfWidthM, cornerExpansionHalfW),
             0.25,
-            Math.min(roadSpanHalf, st.corridorHalfSpanM * cornerFullWidthRatio)
+            Math.min(roadSpanHalf, Math.max(st.envelopeHalfWidthM, st.corridorHalfSpanM * cornerFullWidthRatio))
           );
       const phaseCfg = PELOTON_POSITIONING_CONFIG.phaseScaling;
-      const groupSprintBlend = this.groupFlatSprintBlend[g] ?? 0;
       const botErgAxisBias =
         st.isBotErgRacePack && st.twoWayBlend <= 0.5 && st.cornerSeverity <= 0.15
           ? BOT_ERG_PACK_AXIS_BIAS_M * (1 - st.cornerSeverity / 0.15)
           : 0;
       // Right-biased peloton leaving an open left move-up channel:
-      // Smoothly sweeps over to the left apex/gutter on left turns, and relaxes cleanly into
-      // parallel full-width carving through corners and final-km sprint approaches.
+      // Smoothly sweeps over to the left apex/gutter on left turns, and releases cleanly on fast
+      // descents, high-speed ribbons, corners, and final-km sprint approaches.
       const cornerRightAnchorRelease = 1 - st.cornerSeverity * 0.85;
       const rightAnchorWeight =
         archCode === ARCHETYPE_CODE_PELOTON &&
@@ -2670,7 +2726,8 @@ export class PackPositioning3D {
           ? phaseCfg.rightBiasAnchorStrength *
             (1 - groupSprintBlend) *
             (1 - st.leftTurnFactor) *
-            cornerRightAnchorRelease
+            cornerRightAnchorRelease *
+            (1 - 0.90 * fastCornerRibbonBlend)
           : 0;
       const rightEdgeCenter = maxLane - bandHalfW;
       const baseAxisX =
@@ -2698,7 +2755,8 @@ export class PackPositioning3D {
             )
           : st.corridorCenterM;
 
-      const ribbonScatterScale = 1 - 0.55 * fastSmallGroupCornerBlend;
+      const ribbonScatterScale =
+        1 - Math.max(0.55 * fastSmallGroupCornerBlend, 0.88 * fastCornerRibbonBlend);
       let desiredLane = clamp(
         bandCenter +
           (st.slotFrac * bandHalfW * 0.55 + st.personalBiasM * 0.3) * ribbonScatterScale +
@@ -2812,6 +2870,12 @@ export class PackPositioning3D {
     maxLane: number
   ): void {
     const upcomingCurv = st.upcomingCornerCurvRadPerM;
+    const fastLineBlend = computeSingleFileRibbonBlend(
+      st,
+      st.groupIndex >= 0 ? (this.groupFlatSprintBlend[st.groupIndex] ?? 0) : 0
+    );
+    const isActiveOvertaker =
+      st.isAttacking || st.isSprinting || st.isChasing || st.isMovingUp;
     let targetBiasM = 0;
     if (
       Math.abs(upcomingCurv) > PREDICTIVE_APEX_CURV_RAD_PER_M &&
@@ -2826,15 +2890,16 @@ export class PackPositioning3D {
         if (dLong > PREDICTIVE_APEX_CLOSE_MAX_M) break;
         if (dLong < 0.35 || ahead.effectiveRotatingOff) continue;
 
+        // On fast descents / high-speed single-file ribbons, cruising riders stay tucked on
+        // the inside racing wheel rather than peeling outside into the wind unless genuinely passing.
         const isClosing =
-          st.speedMps > ahead.speedMps + 0.08 ||
-          st.isAttacking ||
-          st.isSprinting ||
-          st.isChasing ||
-          st.isMovingUp ||
-          (dLong <= PREDICTIVE_APEX_CLOSE_MIN_M &&
-            st.speedMps >= ahead.speedMps - 0.05 &&
-            st.draftLeaderId !== ahead.riderKey);
+          isActiveOvertaker ||
+          (fastLineBlend > 0.35
+            ? st.speedMps > ahead.speedMps + 0.45
+            : st.speedMps > ahead.speedMps + 0.08 ||
+              (dLong <= PREDICTIVE_APEX_CLOSE_MIN_M &&
+                st.speedMps >= ahead.speedMps - 0.05 &&
+                st.draftLeaderId !== ahead.riderKey));
         if (!isClosing) continue;
 
         const apexTarget = ahead.apexLineM;
@@ -2864,6 +2929,9 @@ export class PackPositioning3D {
         if (candBias * outsideDir > targetBiasM * outsideDir) {
           targetBiasM = candBias;
         }
+      }
+      if (!isActiveOvertaker && fastLineBlend > 0) {
+        targetBiasM *= 1 - 0.85 * fastLineBlend;
       }
     }
 
@@ -3797,14 +3865,16 @@ export class PackPositioning3D {
           st.isInActiveSprintTrain ||
           st.isActivelyChasing ||
           st.activeDutyFilterActive;
+        const playerFastLineBlend = computeSingleFileRibbonBlend(st, this.groupFlatSprintBlend[g] ?? 0);
+        const allowPlayerCornerWheelLock = playerFastLineBlend > 0.25;
         if (playerIsActivelyBreaking) {
           st.playerAutoWheelId = null;
         } else if (
           st.tetheredTeammateId === null &&
           st.playerJustCenteredTimerSec <= 0 &&
           st.escortLeaderIdx < 0 &&
-          st.cornerSeverity < 0.20 &&
-          !st.cornerLaneLocked &&
+          (st.cornerSeverity < 0.20 || allowPlayerCornerWheelLock) &&
+          (!st.cornerLaneLocked || allowPlayerCornerWheelLock) &&
           !(
             st.hasExplicitRotState &&
             st.archetype === 'paceline' &&
@@ -3944,14 +4014,20 @@ export class PackPositioning3D {
             st.passTargetId = null;
             st.passSide = 0;
 
-            const latDiff = autoWheelSt.laneM - st.laneM;
+            const rawWheelTrackLane =
+              playerFastLineBlend > 0.05 && st.cornerSeverity > 0.04
+                ? computeCurvedWheelTrackLane(autoWheelSt, st, 0.85)
+                : autoWheelSt.laneM;
+            const wheelTrackLane =
+              autoWheelSt.laneM + (rawWheelTrackLane - autoWheelSt.laneM) * playerFastLineBlend;
+            const latDiff = wheelTrackLane - st.laneM;
             const absLatDiff = Math.abs(latDiff);
             let lockLane = clamp(st.laneM, minLane, maxLane);
             if (absLatDiff > 0.30) {
               // Actively sliding out of open wind into the center of the acquired wheel's slipstream
               st.isPlayerAutoSeekingDraft = true;
               st.isHoldingDraftLine = false;
-              lockLane = clamp(autoWheelSt.laneM, minLane, maxLane);
+              lockLane = clamp(wheelTrackLane, minLane, maxLane);
             } else {
               // On the wheel: hold straight with calm deadband and zero idle hunting
               st.isPlayerAutoSeekingDraft = false;
@@ -3962,7 +4038,8 @@ export class PackPositioning3D {
               }
             }
             if (st.cornerSeverity > 0.05) {
-              const cornerBlend = 1 - getCornerCalmFactor(st.cornerSeverity);
+              const cornerBlend =
+                (1 - getCornerCalmFactor(st.cornerSeverity)) * (1 - 0.78 * playerFastLineBlend);
               const cornerLine = clamp(st.idealLineOffsetM, minLane, maxLane);
               lockLane = clamp(lockLane + (cornerLine - lockLane) * cornerBlend, minLane, maxLane);
             }
@@ -4831,11 +4908,16 @@ export class PackPositioning3D {
           // 0: current lane, 1: apex-clamped band center (+ parallel racing-line arc in bends)
           // Front/open riders trace the exact ideal line; pack riders carve concentric parallel arcs
           // offset cleanly across the full usable road width so neighbors don't collide at the apex.
+          const fastLineBlendPass2 = computeSingleFileRibbonBlend(
+            st,
+            this.groupFlatSprintBlend[g] ?? 0
+          );
           const parallelSlotSpanM = Math.min(bandHalfW * 0.78, st.corridorHalfSpanM * 0.68);
-          const packCornerSpreadScale =
+          const baseSpreadScale =
             st.cornerCompression > 0
               ? 1.0 - 0.55 * st.cornerCompression
               : 1.0 - 0.28 * st.cornerSeverity;
+          const packCornerSpreadScale = baseSpreadScale * (1 - 0.85 * fastLineBlendPass2);
           const parallelArcLaneM =
             st.rankFromFront === 0
               ? st.idealLineOffsetM
@@ -4991,7 +5073,12 @@ export class PackPositioning3D {
             const echelonLaneShift = echelonActive
               ? clamp(Math.max(0.35, upGap) * safeCrosswindSkew, -0.55, 0.55)
               : 0;
-            const optimalWheelLane = up.laneM + echelonLaneShift;
+            const curvedWheelLane =
+              fastLineBlendPass2 > 0.05 && st.cornerSeverity > 0.04
+                ? up.laneM +
+                  (computeCurvedWheelTrackLane(up, st, 0.85) - up.laneM) * fastLineBlendPass2
+                : up.laneM;
+            const optimalWheelLane = curvedWheelLane + echelonLaneShift;
             const isWorkAhead =
               archCode === ARCHETYPE_CODE_PACELINE && uIdx === st.workingAheadIdx ? 1 : 0;
             const isProtectTarget = uIdx === st.protectTargetIdx;
@@ -5172,7 +5259,8 @@ export class PackPositioning3D {
             !useLocalCruiseChannel ||
             st.laneM < envMin ||
             st.laneM > envMax ||
-            st.cornerSeverity > 0.20;
+            st.cornerSeverity > 0.20 ||
+            (st.cornerSeverity > 0.06 && fastLineBlendPass2 > 0.20);
           const localCruiseMin = relaxLocalCruiseChannel
             ? minLane
             : Math.max(minLane, st.laneM - 1.15);
@@ -5202,13 +5290,18 @@ export class PackPositioning3D {
             let candTopWakeIdx = -1;
 
             for (let u = 0; u < localUpCount; u++) {
-              const signedLat =
-                this.localUpLane[u] - candLane + this.localUpGap[u] * safeCrosswindSkew;
+              const upIdx = this.localUpIndices[u];
+              const up = this.activeStates[upIdx]!;
+              const refUpLane =
+                fastLineBlendPass2 > 0.05 && st.cornerSeverity > 0.04
+                  ? this.localUpLane[u] +
+                    (computeCurvedWheelTrackLane(up, st, 0.85) - this.localUpLane[u]) *
+                      fastLineBlendPass2
+                  : this.localUpLane[u];
+              const signedLat = refUpLane - candLane + this.localUpGap[u] * safeCrosswindSkew;
               const absLat = signedLat < 0 ? -signedLat : signedLat;
               if (absLat > 3.2) continue;
 
-              const upIdx = this.localUpIndices[u];
-              const up = this.activeStates[upIdx]!;
               if (absLat <= this.localUpCutoff[u]) {
                 const latNorm = absLat * this.localUpInvHalfW[u];
                 const wake = this.localUpLongWake[u] * Math.exp(-0.5 * latNorm * latNorm);
@@ -5410,13 +5503,26 @@ export class PackPositioning3D {
               : 0;
 
             // Parallel-arc racing-line pull bonus when carving bends:
-            // pulls each rider smoothly onto their concentric parallel arc across the full road width
-            // rather than collapsing every rider onto one single inside-apex coordinate.
+            // On slow/moderate flat bends, pulls each rider onto their concentric parallel arc.
+            // On fast descents / strung-out ribbons with a real wheel ahead, drafting beats fanning
+            // out onto a separate parallel lane so riders lock onto one pro racing line.
+            const racingArcDraftFade =
+              frontalWake >= 0.14 && fastLineBlendPass2 > 0
+                ? 1 - 0.72 * fastLineBlendPass2
+                : 1;
             const racingLineBonus =
               st.cornerSeverity > 0.01
                 ? st.cornerSeverity *
                   0.24 *
+                  racingArcDraftFade *
                   Math.max(0, 1 - Math.abs(candLane - parallelArcLaneM) / 2.4)
+                : 0;
+            const fastWheelFollowBonus =
+              st.cornerSeverity > 0.02 &&
+              fastLineBlendPass2 > 0 &&
+              candLeaderId !== null &&
+              frontalWake >= 0.14
+                ? 0.09 * fastLineBlendPass2
                 : 0;
 
             let envPenalty = 0;
@@ -5435,7 +5541,9 @@ export class PackPositioning3D {
                 -1,
                 1
               );
-              cornerOutsideBonus = outsideNorm * 0.20 * cornerBias;
+              const fastOutsideAtten =
+                !st.isAttacking && !st.isSprinting ? 1 - 0.65 * fastLineBlendPass2 : 1;
+              cornerOutsideBonus = outsideNorm * 0.20 * cornerBias * fastOutsideAtten;
             } else if (isNonTenseOutsideMover) {
               // Non-tense AI movers strongly prefer gliding out into the open wind channel
               // (left side preferred, right gutter fallback) so they leave the pack interior intact.
@@ -5515,6 +5623,7 @@ export class PackPositioning3D {
               bonus +
               escortSeekBonus +
               racingLineBonus +
+              fastWheelFollowBonus +
               cornerOutsideBonus +
               sidePreferenceBonus -
               overlapPenalty -
@@ -5710,13 +5819,26 @@ export class PackPositioning3D {
             st.isHoldingDraftLine = false;
             // Corner Lane-Lock: when |κ| > 0.008 rad/m, suppress non-emergency WAKE_DRAFT_LOCK
             // target flips so riders hold their committed corner line instead of hunting wheels.
+            // On fast descents / strung-out ribbons, let exposed or wide riders drop in onto the
+            // shared outside->apex->exit wheel track instead of freezing out in the wind.
             const hasCollisionOnCur = curCandIdx >= 0 && curCandOverlap >= 0.55;
+            const fastCornerNeedsShelterOrLine =
+              fastLineBlendPass2 > 0.25 &&
+              bestOverlap < 0.45 &&
+              ((curFrontalWake < 0.14 &&
+                (bestFrontalWake >= Math.max(0.14, curFrontalWake + 0.08) ||
+                  Math.abs(this.candidateLanes[bestCandIdx] - st.idealLineOffsetM) <
+                    Math.abs(st.laneM - st.idealLineOffsetM) - 0.35)) ||
+                (Math.abs(st.laneM - st.idealLineOffsetM) > 1.25 &&
+                  Math.abs(this.candidateLanes[bestCandIdx] - st.idealLineOffsetM) <
+                    Math.abs(st.laneM - st.idealLineOffsetM) - 0.45));
             const cornerSuppressesWakeFlip =
               st.cornerLaneLocked &&
               st.playerLaneSideDir === 0 &&
               !st.effectiveRotatingOff &&
               !hasCollisionOnCur &&
               !prevLeaderRotatedOff &&
+              !fastCornerNeedsShelterOrLine &&
               !st.isSprinting &&
               !st.isAttacking;
             if (

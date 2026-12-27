@@ -1436,6 +1436,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                             type="range"
                             data-testid="sim-watts-slider"
                             aria-label="Target Watts"
+                            title="Adjust target watts by 5W with , (down) and . (up)"
                             min={0}
                             max={maxSprintWatts}
                             step={MANUAL_WATTS_STEP}
@@ -1450,7 +1451,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                         </div>
                         <div className="flex items-center justify-between text-[9.5px] text-slate-400 tabular-nums leading-none">
                           <span>0W</span>
-                          <span className="text-[#00E5FF]">CP {proCp}W</span>
+                          <span className="text-[#00E5FF]">CP {proCp}W · , / . ±5W</span>
                           <span>{maxSprintWatts}W</span>
                         </div>
                       </div>
