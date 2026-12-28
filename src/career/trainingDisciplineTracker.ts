@@ -18,6 +18,10 @@ export { MIN_BANKABLE_TRAINING_MINUTES };
 export const TRAINING_WARMUP_SECONDS = 60;
 export const TRAINING_GRACE_BUFFER_SECONDS = 5.0;
 export const TRAINING_GRACE_RECOVERY_RATE = 2.5; // Restores full 5s buffer after 2s back in-zone
+export const TRAINING_WORKOUT_SMOOTHING_SEC = 3.0;
+export const TRAINING_WORKOUT_SPRINT_SMOOTHING_SEC = 1.0;
+export const TRAINING_WORKOUT_GRACE_DEBOUNCE_SEC = 1.2;
+export const TRAINING_WORKOUT_STEP_TRANSITION_GRACE_SEC = 4.0;
 export const SMOOTH_RELAY_TOLERANCE_RATIO = 0.06;
 export const SMOOTH_RELAY_GRACE_SECONDS = 3.0;
 export const WHEEL_DISCIPLINE_TARGET_SECONDS = 180;
@@ -129,6 +133,11 @@ export interface TrainingTrackerState {
   graceRemainingSec: number;
   lastStatus: TrainingHudStatus;
   surgeWarningActive: boolean;
+  // Workout-mode anti-flicker smoothing for unsmoothed trainers (e.g., Stages SB200)
+  powerWindow?: Array<{ t: number; w: number }>;
+  outOfZoneDebounceSec?: number;
+  stepTransitionGraceRemainingSec?: number;
+  lastSeenStepId?: string;
   // Micro-objective 1: Smooth Relay
   smoothRelaySeconds: number;
   smoothRelayGraceRemainingSec: number;
@@ -397,6 +406,9 @@ export function createTrainingTrackerState(
     graceRemainingSec: TRAINING_GRACE_BUFFER_SECONDS,
     lastStatus: 'warmup',
     surgeWarningActive: false,
+    powerWindow: [],
+    outOfZoneDebounceSec: 0,
+    stepTransitionGraceRemainingSec: 0,
     smoothRelaySeconds: 0,
     smoothRelayGraceRemainingSec: SMOOTH_RELAY_GRACE_SECONDS,
     smoothRelayCompleted: false,
@@ -533,8 +545,64 @@ export function stepTrainingTracker(
   }
 
   const band = getTrainingZoneBand(state.type, sample.activeIntervalTarget);
-  const pctCp = Math.max(0, sample.powerWatts) / state.referenceCpWatts;
-  const instantBand = classifyPowerBand(state.type, pctCp, band, sample);
+  const rawPowerW = Math.max(0, sample.powerWatts);
+  const isWorkoutMode = state.goalMode === 'workout';
+
+  let nextPowerWindow = state.powerWindow ?? [];
+  let nextOutOfZoneDebounceSec = state.outOfZoneDebounceSec ?? 0;
+  let nextStepTransitionGraceSec = state.stepTransitionGraceRemainingSec ?? 0;
+  let nextLastSeenStepId = state.lastSeenStepId;
+
+  let evalPowerW = rawPowerW;
+  let inStepTransitionBuffer = false;
+
+  if (isWorkoutMode) {
+    const targetMidPctCp = sample.activeIntervalTarget
+      ? (sample.activeIntervalTarget.minPctCp + sample.activeIntervalTarget.maxPctCp) / 2
+      : (band.minPctCp + band.maxPctCp) / 2;
+    const smoothWindowSec =
+      targetMidPctCp > 1.3
+        ? TRAINING_WORKOUT_SPRINT_SMOOTHING_SEC
+        : TRAINING_WORKOUT_SMOOTHING_SEC;
+
+    if (sample.stepId) {
+      if (nextLastSeenStepId && nextLastSeenStepId !== sample.stepId) {
+        nextStepTransitionGraceSec = TRAINING_WORKOUT_STEP_TRANSITION_GRACE_SEC;
+        nextOutOfZoneDebounceSec = 0;
+        nextPowerWindow = [{ t: nextElapsed, w: rawPowerW }];
+      } else {
+        const cutoff = nextElapsed - smoothWindowSec;
+        nextPowerWindow = [
+          ...nextPowerWindow.filter((p) => p.t >= cutoff),
+          { t: nextElapsed, w: rawPowerW },
+        ];
+      }
+      nextLastSeenStepId = sample.stepId;
+    } else {
+      const cutoff = nextElapsed - smoothWindowSec;
+      nextPowerWindow = [
+        ...nextPowerWindow.filter((p) => p.t >= cutoff),
+        { t: nextElapsed, w: rawPowerW },
+      ];
+    }
+
+    if (nextPowerWindow.length > 0) {
+      let sumW = 0;
+      for (let i = 0; i < nextPowerWindow.length; i++) {
+        sumW += nextPowerWindow[i].w;
+      }
+      evalPowerW = sumW / nextPowerWindow.length;
+    }
+
+    if (nextStepTransitionGraceSec > 0) {
+      nextStepTransitionGraceSec = Math.max(0, nextStepTransitionGraceSec - trackedDt);
+      inStepTransitionBuffer = true;
+    }
+  }
+
+  const pctCp = rawPowerW / state.referenceCpWatts;
+  const evalPctCp = evalPowerW / state.referenceCpWatts;
+  let instantBand = classifyPowerBand(state.type, evalPctCp, band, sample);
 
   const prevWork = state.zoneWorkByStat ?? {
     criticalPower: 0,
@@ -559,6 +627,22 @@ export function stepTrainingTracker(
         maxSprintPower: prevWork.maxSprintPower + pctCp * 3.0 * trackedDt,
       };
     }
+  }
+
+  // Apply workout-mode step-transition buffer & out-of-zone debounce so unsmoothed
+  // smart bikes (e.g., Stages SB200) don't flicker Grace for 1-2s pedal ripple.
+  if (isWorkoutMode && instantBand !== 'in-zone') {
+    if (inStepTransitionBuffer) {
+      instantBand = 'in-zone';
+      nextOutOfZoneDebounceSec = 0;
+    } else if (nextOutOfZoneDebounceSec < TRAINING_WORKOUT_GRACE_DEBOUNCE_SEC) {
+      nextOutOfZoneDebounceSec += trackedDt;
+      if (nextOutOfZoneDebounceSec < TRAINING_WORKOUT_GRACE_DEBOUNCE_SEC) {
+        instantBand = 'in-zone';
+      }
+    }
+  } else if (isWorkoutMode) {
+    nextOutOfZoneDebounceSec = 0;
   }
 
   let totalTrackedSeconds = state.totalTrackedSeconds;
@@ -755,6 +839,10 @@ export function stepTrainingTracker(
     graceRemainingSec,
     lastStatus,
     surgeWarningActive,
+    powerWindow: nextPowerWindow,
+    outOfZoneDebounceSec: nextOutOfZoneDebounceSec,
+    stepTransitionGraceRemainingSec: nextStepTransitionGraceSec,
+    lastSeenStepId: nextLastSeenStepId,
     smoothRelaySeconds,
     smoothRelayGraceRemainingSec,
     smoothRelayCompleted,

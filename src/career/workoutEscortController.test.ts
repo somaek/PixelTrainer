@@ -19,6 +19,7 @@ import {
   stepTrainingTracker,
 } from './trainingDisciplineTracker.ts';
 import { calculateTrainingReward } from './careerProgression.ts';
+import { calculateRequiredPowerForSpeed, stepPhysics } from '../game/physics.ts';
 
 test('Companion Escort transitions smoothly camp-escort -> pacer-wheels -> abrupt 115%->50% ERG drop within accel/decel clamps', () => {
   const teammateIds = ['m1', 'm2', 'm3', 'm4', 'm5'];
@@ -260,3 +261,79 @@ test('workout-native smooth_execution falls back to 600s >= 80% in-zone when no 
   assert.equal(exec.completed, true);
   assert.equal(exec.targetValue, 600);
 });
+
+test('60 Hz standing-start launch with desiredAccelMps2Override accelerates teammates out of the pen alongside the player', () => {
+  const teammateIds = ['m1', 'm2', 'm3'];
+  let state = createWorkoutEscortState();
+
+  const dt = 1 / 60;
+  let playerPos = 0;
+  let playerSpeed = 0;
+  const mates = teammateIds.map((id, i) => ({
+    id,
+    posMeters: -1.5 * i,
+    speedMps: 0,
+    laneOffset: 0,
+  }));
+
+  for (let tick = 0; tick < 60 * 10; tick++) {
+    // Player accelerates steadily from 0 to 10 m/s
+    if (playerSpeed < 10) {
+      playerSpeed = Math.min(10, playerSpeed + 1.2 * dt);
+    }
+    playerPos += playerSpeed * dt;
+
+    const step = stepWorkoutEscort(
+      state,
+      {
+        playerPosMeters: playerPos,
+        playerSpeedMps: playerSpeed,
+        targetPctCp: 0.70,
+        isWarmupOrCooldown: true,
+        teammateIds,
+        currentTeammates: mates,
+      },
+      dt
+    );
+    state = step.state;
+
+    for (const t of step.targets) {
+      const m = mates.find((x) => x.id === t.id)!;
+      const watts = calculateRequiredPowerForSpeed({
+        currentSpeedMps: m.speedMps,
+        targetSpeedMps: t.targetSpeedMps,
+        totalMassKg: 78,
+        gradient: 0,
+        cdaBase: 0.30,
+        draftReduction: 0,
+        posture: 'hoods',
+        accelTimeConstantSec: 0.75,
+        maxAccelMps2: 1.6,
+        minAccelMps2: -2.0,
+        desiredAccelMps2Override: t.appliedAccelMps2,
+      });
+      const phys = stepPhysics({
+        speedMps: m.speedMps,
+        powerWatts: watts,
+        totalMassKg: 78,
+        gradient: 0,
+        cdaBase: 0.30,
+        draftReduction: 0,
+        posture: 'hoods',
+        dtSeconds: dt,
+      });
+      m.speedMps = phys.nextSpeedMps;
+      m.posMeters += phys.distanceTraveledMeters;
+      m.laneOffset = t.laneOffsetM;
+    }
+  }
+
+  for (const m of mates) {
+    assert.ok(m.speedMps > 9.0, `Expected ${m.id} to accelerate near 10 m/s, got ${m.speedMps.toFixed(2)}`);
+    assert.ok(
+      Math.abs(m.posMeters - playerPos) < 8,
+      `Expected ${m.id} to stay with player (gap ${(m.posMeters - playerPos).toFixed(2)}m)`
+    );
+  }
+});
+

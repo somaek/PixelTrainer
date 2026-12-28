@@ -192,7 +192,12 @@ test('FitRecorder encodes a valid Garmin FIT binary with @garmin/fitsdk, manual 
     });
     if (tick === 40) {
       const lapRes = recorder.triggerManualLap();
-      assert.deepEqual(lapRes, { completedLapNumber: 1, totalLapsNow: 2 });
+      assert.deepEqual(lapRes, {
+        completedLapNumber: 1,
+        totalLapsNow: 2,
+        completedLapAvgPowerWatts: 350,
+        completedLapDurationSeconds: 20,
+      });
     }
   }
 
@@ -643,3 +648,99 @@ test('encodeFitSessionToBytes & loadFitBackupFromStorage normalize legacy resume
   assert.equal(messages.sessionMesgs?.[0]?.totalDistance, 190);
   assert.equal(messages.sessionMesgs?.[0]?.totalElapsedTime, 20);
 });
+
+test('FitRecorder encodes mixed time (auto workout step) and manual laps with accurate live active-lap summary', () => {
+  const recorder = new FitRecorder();
+  const startMs = Date.UTC(2026, 11, 28, 8, 0, 0);
+  recorder.start({
+    routeId: 'workout-laps',
+    routeName: 'Workout Lap Test',
+    routeTotalDistanceMeters: 10000,
+    ftpWatts: 280,
+    startTimestampMs: startMs,
+    bleState: makeBleState({ trainerStatus: 'connected', trainerName: 'Stages SB200' }),
+  });
+
+  // Lap 1 (10s @ 180W) -> auto 'time' step transition
+  for (let s = 1; s <= 10; s++) {
+    recorder.stepAndMaybeRecord({
+      elapsedSimSeconds: s,
+      distanceMeters: s * 8,
+      speedMps: 8,
+      powerWatts: 180,
+      cadenceRpm: 85,
+      fallbackAltitudeMeters: 100,
+      gradePercent: 0,
+    });
+  }
+  const lap1 = recorder.triggerLap('time');
+  assert.deepEqual(lap1, {
+    completedLapNumber: 1,
+    totalLapsNow: 2,
+    completedLapAvgPowerWatts: 180,
+    completedLapDurationSeconds: 10,
+  });
+
+  // Lap 2 (first 5s @ 300W) -> check live active-lap summary before closing
+  for (let s = 11; s <= 15; s++) {
+    recorder.stepAndMaybeRecord({
+      elapsedSimSeconds: s,
+      distanceMeters: s * 8,
+      speedMps: 8,
+      powerWatts: 300,
+      cadenceRpm: 95,
+      fallbackAltitudeMeters: 100,
+      gradePercent: 0,
+    });
+  }
+  const midSummary = recorder.getSummary();
+  assert.equal(midSummary.currentLapNumber, 2);
+  assert.equal(midSummary.currentLapDurationSeconds, 5);
+  assert.equal(midSummary.currentLapAvgPowerWatts, 300);
+
+  // Close Lap 2 with 'manual' trigger (e.g., user pressed Next interval)
+  const lap2 = recorder.triggerLap('manual');
+  assert.deepEqual(lap2, {
+    completedLapNumber: 2,
+    totalLapsNow: 3,
+    completedLapAvgPowerWatts: 300,
+    completedLapDurationSeconds: 5,
+  });
+
+  // Lap 3 (10s @ 150W) -> closed by sessionEnd on export
+  for (let s = 16; s <= 25; s++) {
+    recorder.stepAndMaybeRecord({
+      elapsedSimSeconds: s,
+      distanceMeters: s * 8,
+      speedMps: 8,
+      powerWatts: 150,
+      cadenceRpm: 80,
+      fallbackAltitudeMeters: 100,
+      gradePercent: 0,
+    });
+  }
+  const finalSummary = recorder.getSummary();
+  assert.equal(finalSummary.currentLapNumber, 3);
+  assert.equal(finalSummary.currentLapDurationSeconds, 10);
+  assert.equal(finalSummary.currentLapAvgPowerWatts, 150);
+
+  const exported = recorder.exportFitBinary(startMs + 25_000);
+  assert.ok(exported);
+  const dec = new Decoder(Stream.fromByteArray(exported.bytes));
+  assert.equal(dec.checkIntegrity(), true);
+  const { messages, errors } = dec.read();
+  assert.equal(errors.length, 0);
+
+  const laps = messages.lapMesgs ?? [];
+  assert.equal(laps.length, 3);
+  assert.equal(laps[0].lapTrigger, 'time');
+  assert.equal(laps[0].avgPower, 180);
+  assert.equal(laps[0].totalElapsedTime, 10);
+  assert.equal(laps[1].lapTrigger, 'manual');
+  assert.equal(laps[1].avgPower, 300);
+  assert.equal(laps[1].totalElapsedTime, 5);
+  assert.equal(laps[2].lapTrigger, 'sessionEnd');
+  assert.equal(laps[2].avgPower, 150);
+  assert.equal(laps[2].totalElapsedTime, 10);
+});
+

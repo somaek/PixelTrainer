@@ -247,6 +247,10 @@ test('formatHumanTrainerSessionStats formats empty, sub-10 TSS, and 10+ TSS trai
     avgPowerLabel: '--',
     normalizedPowerLabel: '--',
     tssLabel: '--',
+    elapsedLabel: '--',
+    caloriesLabel: '--',
+    avgLapPowerLabel: '--',
+    currentLapNumber: 1,
   });
 
   const early = formatHumanTrainerSessionStats({
@@ -260,6 +264,10 @@ test('formatHumanTrainerSessionStats formats empty, sub-10 TSS, and 10+ TSS trai
     avgPowerLabel: '215W',
     normalizedPowerLabel: '231W',
     tssLabel: '4.7',
+    elapsedLabel: '--',
+    caloriesLabel: '0',
+    avgLapPowerLabel: '215W',
+    currentLapNumber: 1,
   });
 
   const steady = formatHumanTrainerSessionStats({
@@ -273,6 +281,10 @@ test('formatHumanTrainerSessionStats formats empty, sub-10 TSS, and 10+ TSS trai
     avgPowerLabel: '222W',
     normalizedPowerLabel: '238W',
     tssLabel: '42',
+    elapsedLabel: '--',
+    caloriesLabel: '0',
+    avgLapPowerLabel: '222W',
+    currentLapNumber: 1,
   });
 
   const missingTss = formatHumanTrainerSessionStats({
@@ -286,5 +298,62 @@ test('formatHumanTrainerSessionStats formats empty, sub-10 TSS, and 10+ TSS trai
     avgPowerLabel: '190W',
     normalizedPowerLabel: '195W',
     tssLabel: '--',
+    elapsedLabel: '--',
+    caloriesLabel: '0',
+    avgLapPowerLabel: '190W',
+    currentLapNumber: 1,
   });
 });
+
+test('formatHumanTrainerSessionStats formats workout elapsed time (including >1h), kcal, and live lap average power', () => {
+  const preSample = formatHumanTrainerSessionStats(
+    {
+      sampleCount: 0,
+      avgPowerWatts: 0,
+      normalizedPowerWatts: 0,
+      trainingStressScore: 0,
+    },
+    75
+  );
+  assert.equal(preSample.elapsedLabel, '01:15');
+  assert.equal(preSample.caloriesLabel, '--');
+  assert.equal(preSample.avgLapPowerLabel, '--');
+
+  const activeLap = formatHumanTrainerSessionStats(
+    {
+      sampleCount: 3725,
+      durationSeconds: 3725,
+      avgPowerWatts: 210,
+      normalizedPowerWatts: 232,
+      trainingStressScore: 68.4,
+      totalCalories: 782.6,
+      currentLapNumber: 4,
+      currentLapDurationSeconds: 120,
+      currentLapAvgPowerWatts: 285.4,
+    },
+    3700
+  );
+  assert.equal(activeLap.elapsedLabel, '1:02:05');
+  assert.equal(activeLap.caloriesLabel, '783');
+  assert.equal(activeLap.avgLapPowerLabel, '285W');
+  assert.equal(activeLap.currentLapNumber, 4);
+
+  const freshEmptyLap = formatHumanTrainerSessionStats(
+    {
+      sampleCount: 600,
+      durationSeconds: 600,
+      avgPowerWatts: 200,
+      normalizedPowerWatts: 210,
+      trainingStressScore: 10.2,
+      totalCalories: 120,
+      currentLapNumber: 2,
+      currentLapDurationSeconds: 0,
+      currentLapAvgPowerWatts: 0,
+    },
+    605
+  );
+  assert.equal(freshEmptyLap.elapsedLabel, '10:05');
+  assert.equal(freshEmptyLap.avgLapPowerLabel, '--');
+  assert.equal(freshEmptyLap.currentLapNumber, 2);
+});
+

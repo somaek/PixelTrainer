@@ -594,21 +594,26 @@ export function resolveTeamSprintTrainLineup(
       !r.hasFinished &&
       !r.isBonked &&
       r.sprintTrainStatus !== 'PEELING_OFF' &&
-      (r.wPrimeMax <= 0 || r.wPrimeBal / r.wPrimeMax > 0.08 || r.isProtectedSprinter || r.isPlayer)
+      (r.wPrimeMax <= 0 ||
+        r.wPrimeBal / r.wPrimeMax > 0.08 ||
+        r.isProtectedSprinter ||
+        (forcedAnchor != null && r.id === forcedAnchor.id) ||
+        r.teamRole === 'leader' ||
+        (r.isPlayer && r.teamRole !== 'domestique' && r.stageJob !== 'lead-out'))
   );
   if (healthy.length < 2) return null;
 
   // Identify Protected Sprinter: explicit forced anchor > explicit designation > highest sprint rating in the group
-  // (never auto-anchoring on a human domestique when non-domestique teammates are present).
+  // (never anchoring on a human domestique or lead-out rider when other healthy teammates are present).
+  const nonDomPlayerPool = healthy.filter(
+    (r) => !(r.isPlayer && (r.teamRole === 'domestique' || r.stageJob === 'lead-out'))
+  );
+  const basePool = nonDomPlayerPool.length > 0 ? nonDomPlayerPool : healthy;
   let sprinter: RiderState | undefined =
-    forcedAnchor && healthy.some((r) => r.id === forcedAnchor.id)
-      ? healthy.find((r) => r.id === forcedAnchor.id)
-      : healthy.find((r) => r.isProtectedSprinter && !(r.isPlayer && r.teamRole === 'domestique'));
+    forcedAnchor && basePool.some((r) => r.id === forcedAnchor.id)
+      ? basePool.find((r) => r.id === forcedAnchor.id)
+      : basePool.find((r) => r.isProtectedSprinter);
   if (!sprinter) {
-    const nonDomPlayerPool = healthy.filter(
-      (r) => !(r.isPlayer && r.teamRole === 'domestique')
-    );
-    const basePool = nonDomPlayerPool.length > 0 ? nonDomPlayerPool : healthy;
     const nonLeadOutPool = basePool.filter(
       (r) => r.stageJob !== 'lead-out' && !(r.leadOutOrder && r.leadOutOrder > 0)
     );
@@ -1733,7 +1738,7 @@ export function commandPlayerFormSprintTrain(
   const activeUserTeamRiders = allRiders.filter(
     (r) => r.team === player.team && !r.hasFinished
   );
-  const playerIsDomestique = player.teamRole === 'domestique';
+  const playerIsDomestique = player.teamRole === 'domestique' || player.stageJob === 'lead-out';
   const nonDomTeamLeaders = activeUserTeamRiders.filter(
     (r) =>
       r.id !== player.id &&
@@ -1764,9 +1769,14 @@ export function commandPlayerFormSprintTrain(
         !r.isBonked &&
         !(playerIsDomestique && r.id === player.id)
     );
-    const sprintCandidatePool = activeUserTeamRiders.filter(
+    const sprintBasePool = activeUserTeamRiders.filter(
       (r) => !r.isBonked && !(playerIsDomestique && r.id === player.id)
     );
+    const nonLeadOutSprintPool = sprintBasePool.filter(
+      (r) => r.stageJob !== 'lead-out' && !(r.leadOutOrder && r.leadOutOrder > 0)
+    );
+    const sprintCandidatePool =
+      nonLeadOutSprintPool.length > 0 ? nonLeadOutSprintPool : sprintBasePool;
     const fallbackAutoSprinter = [...sprintCandidatePool].sort(
       (a, b) => getRiderSprintRating(b) - getRiderSprintRating(a)
     )[0];
@@ -2453,7 +2463,12 @@ export function updateSprintTrains(
         if (isPlayerSquad) continue;
 
         const teamDesignatedSprinter = allRiders.find(
-          (r) => r.team === teamName && !r.hasFinished && !r.isBonked && r.isProtectedSprinter
+          (r) =>
+            r.team === teamName &&
+            !r.hasFinished &&
+            !r.isBonked &&
+            r.isProtectedSprinter &&
+            !(r.isPlayer && (r.teamRole === 'domestique' || r.stageJob === 'lead-out'))
         );
         if (teamDesignatedSprinter && !squad.some((r) => r.id === teamDesignatedSprinter.id)) {
           continue;
@@ -2572,7 +2587,12 @@ export function updateSprintTrains(
       // If this team has an explicit active Protected Sprinter on course who is NOT in this group,
       // never form a surrogate train in a different group without their Protected Sprinter.
       const teamDesignatedSprinter = allRiders.find(
-        (r) => r.team === teamName && !r.hasFinished && !r.isBonked && r.isProtectedSprinter
+        (r) =>
+          r.team === teamName &&
+          !r.hasFinished &&
+          !r.isBonked &&
+          r.isProtectedSprinter &&
+          !(r.isPlayer && (r.teamRole === 'domestique' || r.stageJob === 'lead-out'))
       );
       if (teamDesignatedSprinter && !squad.some((r) => r.id === teamDesignatedSprinter.id)) {
         continue;

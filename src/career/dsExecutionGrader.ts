@@ -950,15 +950,24 @@ function evaluateUnifiedDomestiqueCommand(params: {
   }
 
   // 6. Protect & Escort L1
+  const leaderActivelyDrafted = Boolean(
+    sample.aheadOfProtectedLeader &&
+      sample.protectedLeaderInPlayerDraft &&
+      gapToLeader !== undefined &&
+      gapToLeader <= PROTECT_GAIN_MAX_GAP_METERS
+  );
   if (
     orderId === 'protect-escort' ||
     (orderId === null && isProtectStageJob(state.stageJob) && !sample.inTrain)
   ) {
     if (!sameGroup) return { ratePerMin: -4.0, reason: 'SPLIT GROUP' };
-    if (sample.isPilotingLeader && (gapToLeader === undefined || gapToLeader <= 12.0)) {
+    if (sample.isPilotingLeader && leaderActivelyDrafted) {
       return { ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN, reason: `PILOTING ${leaderLabel}` };
     }
-    if (sample.isAttackingOrOffFront || sample.inBreakaway) {
+    if (
+      (sample.isAttackingOrOffFront || sample.inBreakaway) &&
+      (gapToLeader === undefined || gapToLeader > PROTECT_GAIN_MAX_GAP_METERS)
+    ) {
       return { ratePerMin: -4.0, reason: 'OFF FRONT' };
     }
     if (gapToLeader === undefined || gapToLeader > PROTECT_STEADY_MAX_GAP_METERS) {
@@ -967,16 +976,19 @@ function evaluateUnifiedDomestiqueCommand(params: {
     if (gapToLeader > PROTECT_GAIN_MAX_GAP_METERS) {
       return { ratePerMin: 0.0, reason: 'HOLD 5-10m' };
     }
-    if (sample.aheadOfProtectedLeader && sample.protectedLeaderInPlayerDraft) {
-      return { ratePerMin: 4.0, reason: `${leaderLabel} IN DRAFT` };
+    if (leaderActivelyDrafted) {
+      return { ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN, reason: `${leaderLabel} IN DRAFT` };
     }
     return { ratePerMin: 2.0, reason: 'ESCORT <=5m' };
   }
 
   // 7. Default Escort
   if (!sameGroup) return { ratePerMin: -4.0, reason: 'SPLIT GROUP' };
-  if (sample.isPilotingLeader && (gapToLeader === undefined || gapToLeader <= 12.0)) {
+  if (sample.isPilotingLeader && leaderActivelyDrafted) {
     return { ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN, reason: `PILOTING ${leaderLabel}` };
+  }
+  if (leaderActivelyDrafted) {
+    return { ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN, reason: `${leaderLabel} IN DRAFT` };
   }
   if (gapToLeader !== undefined && gapToLeader <= PROTECT_STEADY_MAX_GAP_METERS) {
     return { ratePerMin: 2.0, reason: 'NEAR LEADER' };
@@ -1159,26 +1171,20 @@ export function stepDsExecutionTracker(
       orderGraceRemainingSeconds = 0;
       orderGracePenaltyBlocked = false;
 
-      const sameGroupForOvertime =
-        sample.inSameGroupAsProtectedLeader === true || sample.isPilotingLeader === true;
+      const sameGroupForOvertime = sample.inSameGroupAsProtectedLeader === true;
       if (sameGroupForOvertime) {
-        const evaluated = sample.isPilotingLeader
-          ? {
-              ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN,
-              reason: `PILOTING ${state.protectedLeaderLabel || 'L1'}`,
-            }
-          : evaluateUnifiedDomestiqueCommand({
-              state,
-              sample,
-              pctCp,
-              draftEfficiency,
-              wPrimeFraction: lastWPrimeFraction,
-              gapToLeader,
-              emaWPrimeDeltaPerSec,
-              emaGapToLeaderDeltaMps: leaderGapEma.nextEma,
-              emaGapToMarkedRivalDeltaMps: rivalGapEma.nextEma,
-              emaGapToBreakDeltaMps: breakGapEma.nextEma,
-            });
+        const evaluated = evaluateUnifiedDomestiqueCommand({
+          state,
+          sample,
+          pctCp,
+          draftEfficiency,
+          wPrimeFraction: lastWPrimeFraction,
+          gapToLeader,
+          emaWPrimeDeltaPerSec,
+          emaGapToLeaderDeltaMps: leaderGapEma.nextEma,
+          emaGapToMarkedRivalDeltaMps: rivalGapEma.nextEma,
+          emaGapToBreakDeltaMps: breakGapEma.nextEma,
+        });
         if (evaluated.ratePerMin > 0) {
           overtimeCurrentlyEarning = true;
           overtimeActiveSeconds += dtSeconds;

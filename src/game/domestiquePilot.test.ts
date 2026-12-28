@@ -401,8 +401,8 @@ test('DS Execution Grader awards full protection credit and post-release overtim
     releaseDistanceKm: 10.0,
   });
 
-  // Pre-release: 60s actively piloting earns full +4.0/min protection rate
-  const preState = stepDsExecutionTracker(
+  // Pre-release: piloting WITHOUT leader actually in draft only earns escort credit (+2.0/min), never full +4.0/min
+  const nonDraftPilotState = stepDsExecutionTracker(
     baseTracker,
     {
       powerWatts: 310,
@@ -424,10 +424,36 @@ test('DS Execution Grader awards full protection credit and post-release overtim
     },
     60
   );
+  assert.equal(nonDraftPilotState.lastMeterRatePerMin, 2.0);
+  assert.equal(nonDraftPilotState.lastMeterReason, 'ESCORT <=5m');
+
+  // Pre-release: 60s actively piloting WITH leader in draft earns full +4.0/min protection rate
+  const preState = stepDsExecutionTracker(
+    baseTracker,
+    {
+      powerWatts: 310,
+      distanceRemainingKm: 20.0,
+      distanceCompletedKm: 5.0,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 3.2,
+      aheadOfProtectedLeader: true,
+      protectedLeaderInPlayerDraft: true,
+      isPilotingLeader: true,
+      activeDsOrder: {
+        id: 'protect-escort',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: 280,
+        pctCp: 88,
+        urgency: 'action',
+      },
+    },
+    60
+  );
   assert.equal(preState.lastMeterRatePerMin, PROTECT_DRAFT_SHIELD_RATE_PER_MIN);
   assert.equal(preState.domestiqueScore, 79);
 
-  // Release at 10 km and stay piloting for 60s -> locks score & earns overtime Flex XP + Tier 1 DS Trust
+  // Release at 10 km and stay piloting with leader in draft for 60s -> locks score & earns overtime Flex XP + Tier 1 DS Trust
   const postState = stepDsExecutionTracker(
     preState,
     {
@@ -437,6 +463,7 @@ test('DS Execution Grader awards full protection credit and post-release overtim
       inSameGroupAsProtectedLeader: true,
       gapToProtectedLeaderMeters: 3.0,
       aheadOfProtectedLeader: true,
+      protectedLeaderInPlayerDraft: true,
       isPilotingLeader: true,
     },
     60

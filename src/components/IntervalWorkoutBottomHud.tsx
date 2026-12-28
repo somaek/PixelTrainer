@@ -33,6 +33,8 @@ interface IntervalWorkoutBottomHudProps {
   referenceCpWatts: number;
   livePowerWatts: number;
   targetOffsetWatts: number;
+  intensityBiasPct?: number;
+  biasPulseKey?: number;
   workoutElapsedSec: number;
   trainerConnected?: boolean;
   supportsFtmsControl?: boolean;
@@ -88,6 +90,8 @@ export const IntervalWorkoutBottomHud: React.FC<IntervalWorkoutBottomHudProps> =
   referenceCpWatts,
   livePowerWatts,
   targetOffsetWatts,
+  intensityBiasPct = 100,
+  biasPulseKey = 0,
   workoutElapsedSec,
   trainerConnected = false,
   supportsFtmsControl = false,
@@ -467,17 +471,32 @@ export const IntervalWorkoutBottomHud: React.FC<IntervalWorkoutBottomHudProps> =
               <span className="text-[10px] text-slate-400 font-normal hidden sm:inline">,</span>
             </button>
 
-            <div className="min-w-[82px] text-center leading-tight">
+            <div className="min-w-[88px] text-center leading-tight">
               <div
                 data-testid="interval-hud-target-watts"
                 className="text-[15px] font-bold text-[#FFD700] whitespace-nowrap"
               >
                 {workoutSample.isComplete ? 'Done' : `${workoutSample.targetWatts} W`}
               </div>
-              {!workoutSample.isComplete && targetOffsetWatts !== 0 && (
-                <div className="text-[10px] text-[#00E5FF] whitespace-nowrap">
-                  {targetOffsetWatts > 0 ? '+' : ''}
-                  {targetOffsetWatts} W offset
+              {!workoutSample.isComplete && (
+                <div
+                  key={biasPulseKey}
+                  data-testid="interval-hud-intensity-pct"
+                  title="Workout intensity % — smart bike shifters adjust ±1% in ERG mode"
+                  className={`text-[10.5px] font-semibold whitespace-nowrap transition-colors ${
+                    intensityBiasPct !== 100 || targetOffsetWatts !== 0
+                      ? 'text-[#00E5FF]'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {intensityBiasPct}%
+                  {targetOffsetWatts !== 0 && (
+                    <span>
+                      {' '}
+                      · {targetOffsetWatts > 0 ? '+' : ''}
+                      {targetOffsetWatts}W
+                    </span>
+                  )}
                 </div>
               )}
             </div>

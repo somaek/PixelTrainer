@@ -555,6 +555,23 @@ test('BluetoothCyclingManager dispatches shift up/down actions from digital shif
   ]);
 
   assert.equal(resolveOpenBikeControlGearShiftDirection(null, mgr.getState().bikeGear), null);
+
+  // Press-counter style shift buttons (0 -> 1 -> 2 -> 3) emit on each increment, ignore repeats
+  actions.length = 0;
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_UP, 0x01]);
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_UP, 0x01]); // duplicate counter ignored
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_UP, 0x02]);
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_DOWN, 0x01]); // still 1 from earlier packet -> ignored
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_DOWN, 0x02]); // 1 -> 2 emits down
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_DOWN, 0x03]); // 2 -> 3 emits down
+  sendPacket([OBC_MSG_BUTTON_STATE, OBC_BTN_SHIFT_DOWN, 0x03]); // duplicate counter ignored
+  assert.deepEqual(actions, [
+    { type: 'shift', direction: 'up' },
+    { type: 'shift', direction: 'up' },
+    { type: 'shift', direction: 'down' },
+    { type: 'shift', direction: 'down' },
+  ]);
+
   unsub();
 });
 

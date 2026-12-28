@@ -876,5 +876,169 @@ test('coach evaluation updates dynamically to match adjusted ERG and Bot ERG wat
   assert.equal(floorBand.minPctCp, 0.15);
 });
 
+test('workout mode smooths unsmoothed ±15W SB200 ripple, grants 4s step-transition grace, debounces drops by 1.2s, and uses 1s window for >130% CP sprints', () => {
+  const refCp = 250;
+  let state = createTrainingTrackerState({
+    type: 'intervals_threshold',
+    referenceCpWatts: refCp,
+    targetDurationSec: 1200,
+    goalMode: 'workout',
+  });
+
+  // Pass through the initial 60s warmup window
+  state = advanceTicks(
+    state,
+    {
+      powerWatts: 150,
+      isOnFront: false,
+      isDrafting: false,
+      draftEfficiency: 0,
+      gapToGroupMeters: 0,
+      isWarmup: true,
+      stepId: 'warmup',
+    },
+    60,
+    1.0
+  );
+
+  // Step 1: Steady 260W ± 18W unsmoothed ripple around target band 245W..275W (0.98..1.10 CP)
+  const targetBand = { minPctCp: 0.98, maxPctCp: 1.10 };
+  for (let i = 0; i < 60; i++) {
+    const rippleWatts = i % 2 === 0 ? 278 : 242; // Just outside ±18W on each raw 0.5s tick
+    state = stepTrainingTracker(
+      state,
+      {
+        powerWatts: rippleWatts,
+        isOnFront: false,
+        isDrafting: false,
+        draftEfficiency: 0,
+        gapToGroupMeters: 0,
+        stepId: 'work-1',
+        activeIntervalTarget: targetBand,
+      },
+      0.5
+    );
+    const hud = getTrainingHudSnapshot(state);
+    assert.equal(
+      hud.status,
+      'in-zone',
+      `Unsmoothed SB200 ripple tick ${i} should stay in-zone, got ${hud.status}`
+    );
+  }
+
+  // Step 2: Transition to a brand-new step (e.g. 145W recovery) while trainer still spins down from 260W
+  for (let i = 0; i < 6; i++) {
+    state = stepTrainingTracker(
+      state,
+      {
+        powerWatts: 250, // way above recovery band while ERG settles
+        isOnFront: false,
+        isDrafting: false,
+        draftEfficiency: 0,
+        gapToGroupMeters: 0,
+        stepId: 'rec-1',
+        activeIntervalTarget: { minPctCp: 0.52, maxPctCp: 0.64 },
+      },
+      0.5
+    );
+    assert.equal(
+      getTrainingHudSnapshot(state).status,
+      'in-zone',
+      `Step transition 4s buffer (t=${(i + 1) * 0.5}s) should keep status in-zone`
+    );
+  }
+
+  // Wait out the remaining transition buffer and let the 250W spin-down leave the 3s window
+  state = advanceTicks(
+    state,
+    {
+      powerWatts: 145,
+      isOnFront: false,
+      isDrafting: false,
+      draftEfficiency: 0,
+      gapToGroupMeters: 0,
+      stepId: 'rec-1',
+      activeIntervalTarget: { minPctCp: 0.52, maxPctCp: 0.64 },
+    },
+    3.5,
+    0.5
+  );
+
+  // Brief 1.0s drop below recovery floor stays in-zone due to 3s smoothing + 1.2s debounce
+  state = advanceTicks(
+    state,
+    {
+      powerWatts: 80,
+      isOnFront: false,
+      isDrafting: false,
+      draftEfficiency: 0,
+      gapToGroupMeters: 0,
+      stepId: 'rec-1',
+      activeIntervalTarget: { minPctCp: 0.52, maxPctCp: 0.64 },
+    },
+    1.0,
+    0.5
+  );
+  assert.equal(getTrainingHudSnapshot(state).status, 'in-zone');
+
+  // Sustained drop past 3s window + 1.2s debounce enters grace, then too-easy after grace buffer expires
+  state = advanceTicks(
+    state,
+    {
+      powerWatts: 80,
+      isOnFront: false,
+      isDrafting: false,
+      draftEfficiency: 0,
+      gapToGroupMeters: 0,
+      stepId: 'rec-1',
+      activeIntervalTarget: { minPctCp: 0.52, maxPctCp: 0.64 },
+    },
+    2.5,
+    0.5
+  );
+  assert.equal(getTrainingHudSnapshot(state).status, 'grace');
+
+  state = advanceTicks(
+    state,
+    {
+      powerWatts: 80,
+      isOnFront: false,
+      isDrafting: false,
+      draftEfficiency: 0,
+      gapToGroupMeters: 0,
+      stepId: 'rec-1',
+      activeIntervalTarget: { minPctCp: 0.52, maxPctCp: 0.64 },
+    },
+    6.0,
+    0.5
+  );
+  assert.equal(getTrainingHudSnapshot(state).status, 'too-easy');
+
+  // Step 3: Sprint step (>130% CP) uses a shorter 1s rolling window so power settles quickly
+  const sprintBand = { minPctCp: 1.40, maxPctCp: 1.80 }; // midpoint 1.60 CP = 400W
+  state = advanceTicks(
+    state,
+    {
+      powerWatts: 400,
+      isOnFront: false,
+      isDrafting: false,
+      draftEfficiency: 0,
+      gapToGroupMeters: 0,
+      stepId: 'sprint-1',
+      activeIntervalTarget: sprintBand,
+    },
+    2.0,
+    0.5
+  );
+  assert.equal(getTrainingHudSnapshot(state).status, 'in-zone');
+  const win = state.powerWindow ?? [];
+  assert.ok(win.length > 0, 'Expected sprint powerWindow to contain samples');
+  const totalWindowSpan = win[win.length - 1].t - win[0].t;
+  assert.ok(
+    totalWindowSpan <= 1.01,
+    `Expected >130% CP sprint window trimmed near 1.0s, got ${totalWindowSpan.toFixed(2)}s`
+  );
+});
+
 
 

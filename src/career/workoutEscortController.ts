@@ -174,7 +174,7 @@ export function stepWorkoutEscort(
     const velErrorMps = input.playerSpeedMps - mate.speedMps;
 
     let rawAccel: number;
-    if (input.playerSpeedMps < 0.3 && Math.abs(posErrorM) < 3.0) {
+    if (input.playerSpeedMps < 0.25 && Math.abs(posErrorM) < 3.0 && mate.speedMps < 0.5) {
       rawAccel = dt > 0 ? (0 - mate.speedMps) / Math.max(dt, 0.25) : 0;
     } else {
       rawAccel = omega * omega * posErrorM + 2 * omega * velErrorMps;

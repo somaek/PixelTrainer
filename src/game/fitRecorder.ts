@@ -50,7 +50,7 @@ export interface FitLapRange {
   lapIndex: number;
   startSampleIndex: number;
   endSampleIndex: number; // Exclusive
-  trigger: 'manual' | 'sessionEnd';
+  trigger: 'manual' | 'time' | 'sessionEnd';
   endTimestampMs: number;
 }
 
@@ -69,7 +69,8 @@ export interface FitRideSession {
   totalElapsedSeconds: number;
   sensors: FitDeviceSensorInfo[];
   records: FitRecordSample[];
-  manualLapEndIndices: number[]; // Sample indices where manual lap button was pressed
+  manualLapEndIndices: number[]; // Sample indices where manual or workout-step lap splits occurred
+  lapTriggersByEndIndex?: Record<number, 'manual' | 'time'>;
 }
 
 export interface FitSummaryStats {
@@ -92,6 +93,9 @@ export interface FitSummaryStats {
   totalCalories: number;
   intensityFactor?: number;
   trainingStressScore?: number;
+  currentLapNumber?: number;
+  currentLapDurationSeconds?: number;
+  currentLapAvgPowerWatts?: number;
 }
 
 export type { StorageLike };
@@ -333,11 +337,12 @@ function buildLapRanges(session: FitRideSession): FitLapRange[] {
   for (let i = 0; i < splitPoints.length; i++) {
     const end = splitPoints[i];
     if (end > start) {
+      const explicitTrigger = session.lapTriggersByEndIndex?.[end];
       ranges.push({
         lapIndex: ranges.length,
         startSampleIndex: start,
         endSampleIndex: end,
-        trigger: 'manual',
+        trigger: explicitTrigger === 'time' ? 'time' : 'manual',
         endTimestampMs: session.records[end - 1].timestampMs + 1000,
       });
       start = end;
@@ -1058,10 +1063,15 @@ export class FitRecorder {
   }
 
   /**
-   * Triggers a manual lap split at the current sample position.
-   * Returns the new completed lap number (1-based) or null if no samples exist yet in the current lap.
+   * Triggers a lap split at the current sample position with either a 'manual' or 'time' trigger.
+   * Returns the completed lap metadata or null if no new samples exist in the current lap.
    */
-  public triggerManualLap(): { completedLapNumber: number; totalLapsNow: number } | null {
+  public triggerLap(trigger: 'manual' | 'time' = 'manual'): {
+    completedLapNumber: number;
+    totalLapsNow: number;
+    completedLapAvgPowerWatts: number;
+    completedLapDurationSeconds: number;
+  } | null {
     if (!this.session) return null;
     const currentIdx = this.session.records.length;
     const prevSplit =
@@ -1073,12 +1083,38 @@ export class FitRecorder {
       return null;
     }
 
+    const lapSlice = this.session.records.slice(prevSplit, currentIdx);
+    const lapStats = computeSummaryFromRecords(lapSlice, {
+      startDistanceMeters: prevSplit > 0 ? this.session.records[prevSplit - 1].distanceMeters : 0,
+      ftpWatts: this.session.ftpWatts,
+      lapCount: 1,
+    });
+
     this.session.manualLapEndIndices.push(currentIdx);
+    if (!this.session.lapTriggersByEndIndex) {
+      this.session.lapTriggersByEndIndex = {};
+    }
+    this.session.lapTriggersByEndIndex[currentIdx] = trigger;
     const completedLapNumber = this.session.manualLapEndIndices.length;
     return {
       completedLapNumber,
       totalLapsNow: completedLapNumber + 1,
+      completedLapAvgPowerWatts: lapStats.avgPowerWatts,
+      completedLapDurationSeconds: lapSlice.length,
     };
+  }
+
+  /**
+   * Triggers a manual lap split at the current sample position.
+   * Returns the new completed lap number (1-based) or null if no samples exist yet in the current lap.
+   */
+  public triggerManualLap(): {
+    completedLapNumber: number;
+    totalLapsNow: number;
+    completedLapAvgPowerWatts: number;
+    completedLapDurationSeconds: number;
+  } | null {
+    return this.triggerLap('manual');
   }
 
   public getSession(): FitRideSession | null {
@@ -1088,20 +1124,55 @@ export class FitRecorder {
       sensors: [...this.session.sensors],
       records: [...this.session.records],
       manualLapEndIndices: [...this.session.manualLapEndIndices],
+      ...(this.session.lapTriggersByEndIndex
+        ? { lapTriggersByEndIndex: { ...this.session.lapTriggersByEndIndex } }
+        : {}),
     };
   }
 
   public getSummary(): FitSummaryStats {
     if (!this.session) {
-      return computeSummaryFromRecords([], { lapCount: 0 });
+      return {
+        ...computeSummaryFromRecords([], { lapCount: 0 }),
+        currentLapNumber: 1,
+        currentLapDurationSeconds: 0,
+        currentLapAvgPowerWatts: 0,
+      };
     }
-    const lapCount = buildLapRanges(this.session).length;
-    return computeSummaryFromRecords(this.session.records, {
+    const lapRanges = buildLapRanges(this.session);
+    const baseSummary = computeSummaryFromRecords(this.session.records, {
       startDistanceMeters: 0,
       ftpWatts: this.session.ftpWatts,
       totalElapsedSecondsOverride: this.session.totalElapsedSeconds,
-      lapCount,
+      lapCount: lapRanges.length,
     });
+    const lastLap = lapRanges.length > 0 ? lapRanges[lapRanges.length - 1] : null;
+    if (!lastLap || lastLap.endSampleIndex <= lastLap.startSampleIndex) {
+      return {
+        ...baseSummary,
+        currentLapNumber: this.session.manualLapEndIndices.length + 1,
+        currentLapDurationSeconds: 0,
+        currentLapAvgPowerWatts: 0,
+      };
+    }
+    const activeLapSlice = this.session.records.slice(
+      lastLap.startSampleIndex,
+      lastLap.endSampleIndex
+    );
+    const activeLapStats = computeSummaryFromRecords(activeLapSlice, {
+      startDistanceMeters:
+        lastLap.startSampleIndex > 0
+          ? this.session.records[lastLap.startSampleIndex - 1].distanceMeters
+          : 0,
+      ftpWatts: this.session.ftpWatts,
+      lapCount: 1,
+    });
+    return {
+      ...baseSummary,
+      currentLapNumber: lastLap.lapIndex + 1,
+      currentLapDurationSeconds: activeLapSlice.length,
+      currentLapAvgPowerWatts: activeLapStats.avgPowerWatts,
+    };
   }
 
   public exportFitBinary(endTimestampMs?: number): { bytes: Uint8Array; filename: string } | null {

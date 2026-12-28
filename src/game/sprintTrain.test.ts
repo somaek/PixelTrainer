@@ -3112,4 +3112,140 @@ test('Unattached riders surf an active mountain train on a summit finish without
   );
 });
 
+test('domestique or lead-out player never anchors intermediate sprint, finish sprint, or mountain trains even when forced or sprinter is low W\'', () => {
+  const player = makeRider({
+    id: 'yates',
+    name: 'Rowdy Yates',
+    team: 'Unibet Rose Rockets',
+    isPlayer: true,
+    isUserTeam: true,
+    teamRole: 'domestique',
+    stageJob: 'lead-out',
+    isProtectedSprinter: true, // stale flag should never override domestique/lead-out role
+    criticalPower: 340,
+    maxSprintPower: 1120,
+    wPrimeMax: 20000,
+    wPrimeBal: 18000,
+    distance: 10000,
+  });
+  const groenewegen = makeRider({
+    id: 'groenewegen',
+    name: 'Dylan Groenewegen',
+    team: 'Unibet Rose Rockets',
+    isUserTeam: true,
+    teamRole: 'leader',
+    teamTarget: 'sprint',
+    isProtectedSprinter: false, // test even without explicit flag + very low W'
+    criticalPower: 375,
+    maxSprintPower: 1520,
+    wPrimeMax: 24000,
+    wPrimeBal: 1200, // 5% W' (below 8% floor)
+    distance: 9997,
+  });
+  const kopecky = makeRider({
+    id: 'kopecky',
+    name: 'Tomas Kopecky',
+    team: 'Unibet Rose Rockets',
+    isUserTeam: true,
+    teamRole: 'domestique',
+    stageJob: 'lead-out',
+    criticalPower: 350,
+    maxSprintPower: 1260,
+    wPrimeMax: 21000,
+    wPrimeBal: 17000,
+    distance: 9999,
+  });
+
+  // 1. Direct lineup resolution with stale forcedAnchor on domestique player still puts Groenewegen last
+  const lineup = resolveTeamSprintTrainLineup(
+    'Unibet Rose Rockets',
+    [player, groenewegen, kopecky],
+    10000,
+    true,
+    player
+  );
+  assert.ok(lineup);
+  assert.equal(lineup.protectedSprinter.id, groenewegen.id);
+  assert.equal(lineup.orderedRiders[lineup.orderedRiders.length - 1].id, groenewegen.id);
+
+  // 2. Intermediate sprint banner formation via commandPlayerFormSprintTrain keeps Groenewegen as final anchor
+  const banner: CourseBanner = {
+    id: 'spr-1',
+    name: 'Intermediate Sprint',
+    type: 'sprint',
+    distanceKm: 12.0,
+  };
+  const group: PelotonGroup = {
+    id: 'g-1',
+    name: 'Peloton',
+    riderIds: [player.id, groenewegen.id, kopecky.id],
+    leaderId: player.id,
+    leadDistance: 10000,
+    avgSpeed: 14.5,
+    gapToNextAheadMeters: 0,
+    gapToNextAheadSeconds: 0,
+  };
+  const coord = createSprintTrainCoordinatorState();
+  const bannerRes = commandPlayerFormSprintTrain(
+    coord,
+    [player, groenewegen, kopecky],
+    [group],
+    44000,
+    'sprint',
+    [banner]
+  );
+  assert.equal(bannerRes.ok, true);
+  assert.equal(bannerRes.targetKind, 'banner');
+  const activeBannerTrain = coord.activeTrains['Unibet Rose Rockets'];
+  assert.ok(activeBannerTrain);
+  assert.equal(activeBannerTrain.protectedSprinterId, groenewegen.id);
+  assert.equal(
+    activeBannerTrain.riderIds[activeBannerTrain.riderIds.length - 1],
+    groenewegen.id
+  );
+  assert.equal(player.sprintTrainAnchorId, groenewegen.id);
+  assert.equal(kopecky.sprintTrainAnchorId, groenewegen.id);
+  assert.equal(groenewegen.sprintTrainAnchorId, groenewegen.id);
+
+  // 3. Lead-out player with non-domestique teamRole also never anchors a finish train
+  const leadOutPlayer = makeRider({
+    ...player,
+    id: 'leadout-p',
+    teamRole: 'secondary-leader',
+    stageJob: 'lead-out',
+    isProtectedSprinter: false,
+    distance: 41500,
+  });
+  const finishSprinter = makeRider({
+    ...groenewegen,
+    id: 'fin-sprinter',
+    isProtectedSprinter: true,
+    wPrimeBal: 20000,
+    distance: 41498,
+  });
+  const finishGroup: PelotonGroup = {
+    id: 'g-fin',
+    name: 'Peloton',
+    riderIds: [leadOutPlayer.id, finishSprinter.id],
+    leaderId: leadOutPlayer.id,
+    leadDistance: 41500,
+    avgSpeed: 14.5,
+    gapToNextAheadMeters: 0,
+    gapToNextAheadSeconds: 0,
+  };
+  const finCoord = createSprintTrainCoordinatorState();
+  const finRes = commandPlayerFormSprintTrain(
+    finCoord,
+    [leadOutPlayer, finishSprinter],
+    [finishGroup],
+    44000,
+    'sprint'
+  );
+  assert.equal(finRes.ok, true);
+  const finTrain = finCoord.activeTrains['Unibet Rose Rockets'];
+  assert.ok(finTrain);
+  assert.equal(finTrain.protectedSprinterId, finishSprinter.id);
+  assert.equal(finTrain.riderIds[finTrain.riderIds.length - 1], finishSprinter.id);
+});
+
 

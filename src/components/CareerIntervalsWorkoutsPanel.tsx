@@ -177,6 +177,15 @@ export const CareerIntervalsWorkoutsPanel: React.FC<CareerIntervalsWorkoutsPanel
   const [rideAsRecon, setRideAsRecon] = useState<boolean>(Boolean(nextEventReconRoute));
   const [rideWithLeader, setRideWithLeader] = useState<boolean>(true);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const prevReconRouteIdRef = useRef<string | undefined>(nextEventReconRoute?.id);
+
+  useEffect(() => {
+    const nextId = nextEventReconRoute?.id;
+    if (nextId !== prevReconRouteIdRef.current) {
+      prevReconRouteIdRef.current = nextId;
+      setRideAsRecon(Boolean(nextId));
+    }
+  }, [nextEventReconRoute?.id]);
 
   const isConnected = Boolean(intervalsStatus?.connected);
   const isAvailable = Boolean(intervalsStatus?.available);
@@ -463,8 +472,16 @@ export const CareerIntervalsWorkoutsPanel: React.FC<CareerIntervalsWorkoutsPanel
               onChange={(e) => setRideAsRecon(e.target.checked)}
             />
             <span>
-              Ride on <b>{nextEventName}</b> course (Course Recon{' '}
-              <b className="text-[#FFD700]">-0.002 m² CdA</b> if ≥15m &amp; ≥75% in-zone)
+              {nextEventReconRoute ? (
+                <>
+                  Ride on <b>{nextEventReconRoute.name}</b> ({nextEventName} preview ·{' '}
+                  <b className="text-[#FFD700]">-0.002 m² CdA</b> if ≥15m &amp; ≥75% in-zone)
+                </>
+              ) : (
+                <span className="text-slate-400">
+                  Course preview unavailable for <b>{nextEventName}</b> (no route assigned)
+                </span>
+              )}
             </span>
           </label>
           <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">

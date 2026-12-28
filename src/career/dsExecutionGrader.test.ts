@@ -1419,5 +1419,136 @@ test('Domestique Overperformance XP scales with spots gained over expected finis
   );
 });
 
+test('Pilot mode never grants +4.0/m without active leader draft and riding beside leader avoids OFF FRONT -4.0/m', () => {
+  const base = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'protect-leader',
+    referenceCpWatts: 300,
+    protectedLeaderId: 'groenewegen',
+    protectedLeaderLabel: 'L1',
+    releaseDistanceKm: 5.0,
+  });
+
+  // 1. Pilot active but leader is NOT in draft (e.g., ahead / beside) -> +2.0/m escort, not +4.0/m
+  const pilotNotInDraft = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 290,
+      distanceRemainingKm: 25,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 2.5,
+      aheadOfProtectedLeader: false,
+      protectedLeaderInPlayerDraft: false,
+      isPilotingLeader: true,
+      activeDsOrder: {
+        id: 'protect-escort',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: 270,
+        pctCp: 90,
+        urgency: 'action',
+      },
+    },
+    10
+  );
+  assert.equal(pilotNotInDraft.lastMeterRatePerMin, 2.0);
+  assert.equal(pilotNotInDraft.lastMeterReason, 'ESCORT <=5m');
+
+  // 2. Pilot active with leader stretched 8m behind (not in draft) -> 0.0/m hold, not +4.0/m
+  const pilotStretched = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 290,
+      distanceRemainingKm: 25,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 8.0,
+      aheadOfProtectedLeader: true,
+      protectedLeaderInPlayerDraft: false,
+      isPilotingLeader: true,
+      activeDsOrder: {
+        id: 'protect-escort',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: 270,
+        pctCp: 90,
+        urgency: 'action',
+      },
+    },
+    10
+  );
+  assert.equal(pilotStretched.lastMeterRatePerMin, 0.0);
+  assert.equal(pilotStretched.lastMeterReason, 'HOLD 5-10m');
+
+  // 3. Pilot active with leader truly dropped 11.5m behind -> -4.0/m GAP >10m, not +4.0/m
+  const pilotDropped = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 290,
+      distanceRemainingKm: 25,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 11.5,
+      aheadOfProtectedLeader: true,
+      protectedLeaderInPlayerDraft: false,
+      isPilotingLeader: true,
+      activeDsOrder: {
+        id: 'protect-escort',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: 270,
+        pctCp: 90,
+        urgency: 'action',
+      },
+    },
+    10
+  );
+  assert.equal(pilotDropped.lastMeterRatePerMin, -4.0);
+  assert.equal(pilotDropped.lastMeterReason, 'GAP >10m');
+
+  // 4. Pilot active with leader right beside/behind (<=5m) while player targetRole is attack/bridge -> no OFF FRONT -4.0/m
+  const besideWhileSurging = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 340,
+      distanceRemainingKm: 25,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 1.5,
+      aheadOfProtectedLeader: true,
+      protectedLeaderInPlayerDraft: false,
+      isAttackingOrOffFront: true,
+      isPilotingLeader: true,
+      activeDsOrder: {
+        id: 'protect-escort',
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: 270,
+        pctCp: 90,
+        urgency: 'action',
+      },
+    },
+    10
+  );
+  assert.equal(besideWhileSurging.lastMeterRatePerMin, 2.0);
+  assert.equal(besideWhileSurging.lastMeterReason, 'ESCORT <=5m');
+
+  // 5. Overtime: piloting with leader NOT in draft does NOT award +4.0/m bonus
+  const released = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 260,
+      distanceRemainingKm: 4.0,
+      distanceCompletedKm: 12.0,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 8.5,
+      aheadOfProtectedLeader: true,
+      protectedLeaderInPlayerDraft: false,
+      isPilotingLeader: true,
+    },
+    10
+  );
+  assert.equal(released.dutyReleased, true);
+  assert.equal(released.overtimeActiveSeconds, 0);
+  assert.equal(released.overtimeBonusFlexXp, 0);
+});
+
 
 

@@ -199,6 +199,7 @@ export function calculateRequiredPowerForSpeed(params: {
   accelTimeConstantSec?: number;
   maxAccelMps2?: number;
   minAccelMps2?: number;
+  desiredAccelMps2Override?: number;
 }): number {
   const {
     currentSpeedMps,
@@ -214,11 +215,15 @@ export function calculateRequiredPowerForSpeed(params: {
     accelTimeConstantSec = 3.5,
     maxAccelMps2 = 0.85,
     minAccelMps2 = -0.50,
+    desiredAccelMps2Override,
   } = params;
 
   const effCurrentSpeed = Math.max(1.4, currentSpeedMps);
   const effTargetSpeed = Math.max(1.4, Math.min(26.4, targetSpeedMps));
-  const rawAccel = (effTargetSpeed - effCurrentSpeed) / Math.max(0.5, accelTimeConstantSec);
+  const rawAccel =
+    typeof desiredAccelMps2Override === 'number' && Number.isFinite(desiredAccelMps2Override)
+      ? desiredAccelMps2Override
+      : (effTargetSpeed - effCurrentSpeed) / Math.max(0.5, accelTimeConstantSec);
   const desiredAccel = Math.max(minAccelMps2, Math.min(maxAccelMps2, rawAccel));
 
   const effCda = calculateEffectiveCda(cdaBase, draftReduction, posture);

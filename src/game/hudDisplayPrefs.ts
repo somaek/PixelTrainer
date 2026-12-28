@@ -193,30 +193,79 @@ export interface HumanTrainerSessionStatsDisplay {
   avgPowerLabel: string;
   normalizedPowerLabel: string;
   tssLabel: string;
+  elapsedLabel: string;
+  caloriesLabel: string;
+  avgLapPowerLabel: string;
+  currentLapNumber: number;
+}
+
+function formatCompactSessionElapsed(totalSeconds: number): string {
+  const sec = Math.max(0, Math.floor(Number.isFinite(totalSeconds) ? totalSeconds : 0));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
 /**
- * Formats live 1Hz smart-trainer telemetry (Average Power, Normalized Power, and TSS)
- * for the human rider's top-left HUD card.
+ * Formats live 1Hz smart-trainer telemetry (Average Power, Normalized Power, TSS,
+ * plus Elapsed Time, kcal, and Average Lap Power for workout mode) for the top-left HUD card.
  */
 export function formatHumanTrainerSessionStats(
   summary: Pick<
     FitSummaryStats,
-    'sampleCount' | 'avgPowerWatts' | 'normalizedPowerWatts' | 'trainingStressScore'
-  >
+    | 'sampleCount'
+    | 'avgPowerWatts'
+    | 'normalizedPowerWatts'
+    | 'trainingStressScore'
+  > &
+    Partial<
+      Pick<
+        FitSummaryStats,
+        | 'durationSeconds'
+        | 'totalCalories'
+        | 'currentLapAvgPowerWatts'
+        | 'currentLapDurationSeconds'
+        | 'currentLapNumber'
+      >
+    >,
+  fallbackElapsedSeconds?: number
 ): HumanTrainerSessionStatsDisplay {
   const hasData = (summary?.sampleCount ?? 0) > 0;
+  const elapsedSec = hasData
+    ? Math.max(summary.durationSeconds ?? 0, fallbackElapsedSeconds ?? 0)
+    : Math.max(0, fallbackElapsedSeconds ?? 0);
+  const elapsedLabel = elapsedSec > 0 || fallbackElapsedSeconds !== undefined
+    ? formatCompactSessionElapsed(elapsedSec)
+    : '--';
+  const currentLapNumber = Math.max(1, summary?.currentLapNumber ?? 1);
+
   if (!hasData) {
     return {
       hasData: false,
       avgPowerLabel: '--',
       normalizedPowerLabel: '--',
       tssLabel: '--',
+      elapsedLabel,
+      caloriesLabel: '--',
+      avgLapPowerLabel: '--',
+      currentLapNumber,
     };
   }
 
   const avg = Math.max(0, Math.round(summary.avgPowerWatts || 0));
   const np = Math.max(0, Math.round(summary.normalizedPowerWatts || 0));
+  const kcal = Math.max(0, Math.round(summary.totalCalories || 0));
+  const hasLapData =
+    typeof summary.currentLapDurationSeconds === 'number'
+      ? summary.currentLapDurationSeconds > 0
+      : hasData;
+  const lapAvg = hasLapData
+    ? Math.max(0, Math.round(summary.currentLapAvgPowerWatts ?? avg))
+    : null;
   const tssRaw = summary.trainingStressScore;
   const tssLabel =
     typeof tssRaw === 'number' && Number.isFinite(tssRaw)
@@ -230,5 +279,9 @@ export function formatHumanTrainerSessionStats(
     avgPowerLabel: `${avg}W`,
     normalizedPowerLabel: `${np}W`,
     tssLabel,
+    elapsedLabel,
+    caloriesLabel: `${kcal}`,
+    avgLapPowerLabel: lapAvg !== null ? `${lapAvg}W` : '--',
+    currentLapNumber,
   };
 }

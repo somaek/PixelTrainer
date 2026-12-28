@@ -199,47 +199,10 @@ for (const scope of SCOPES) {
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
 let cachedAccessTokenExpiresAt = 0;
-let gsiScriptLoadPromise: Promise<boolean> | null = null;
-let silentTokenRefreshPromise: Promise<string | null> | null = null;
-
-interface GoogleOAuth2TokenResponse {
-  access_token?: string;
-  expires_in?: number | string;
-  error?: string;
-}
-
-interface GoogleOAuth2TokenClient {
-  requestAccessToken(overrideConfig?: {
-    prompt?: string;
-    login_hint?: string;
-  }): void;
-}
-
-interface GoogleIdentityWindow extends Window {
-  google?: {
-    accounts?: {
-      oauth2?: {
-        initTokenClient(config: {
-          client_id: string;
-          scope: string;
-          prompt?: string;
-          login_hint?: string;
-          callback: (response: GoogleOAuth2TokenResponse) => void;
-          error_callback?: (error: { type?: string; message?: string }) => void;
-        }): GoogleOAuth2TokenClient;
-      };
-    };
-  };
-}
 
 export function isOfflineFileProtocol(): boolean {
   if (typeof window === 'undefined') return false;
   return window.location.protocol === 'file:';
-}
-
-function getConfiguredOAuthClientId(): string | null {
-  const raw = (firebaseConfig as { oAuthClientId?: unknown }).oAuthClientId;
-  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
 }
 
 function isCachedTokenFresh(nowMs: number = Date.now()): boolean {
@@ -257,141 +220,6 @@ function setCachedAccessToken(token: string, expiresInSec?: number): void {
       ? expiresInSec - 90
       : 50 * 60;
   cachedAccessTokenExpiresAt = Date.now() + ttlSec * 1000;
-}
-
-function loadGoogleIdentityServicesScript(): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return Promise.resolve(false);
-  }
-  if (isOfflineFileProtocol()) {
-    return Promise.resolve(false);
-  }
-  const win = window as GoogleIdentityWindow;
-  if (win.google?.accounts?.oauth2?.initTokenClient) {
-    return Promise.resolve(true);
-  }
-  if (gsiScriptLoadPromise) return gsiScriptLoadPromise;
-
-  gsiScriptLoadPromise = new Promise<boolean>((resolve) => {
-    const existing = document.querySelector<HTMLScriptElement>(
-      'script[data-gsi-client="true"], script[src*="accounts.google.com/gsi/client"]'
-    );
-    const finish = (ok: boolean) => {
-      if (!ok) {
-        gsiScriptLoadPromise = null;
-      }
-      resolve(ok);
-    };
-
-    const timer = window.setTimeout(() => {
-      finish(Boolean((window as GoogleIdentityWindow).google?.accounts?.oauth2?.initTokenClient));
-    }, 3000);
-
-    const onReady = () => {
-      window.clearTimeout(timer);
-      finish(Boolean((window as GoogleIdentityWindow).google?.accounts?.oauth2?.initTokenClient));
-    };
-
-    if (existing) {
-      existing.addEventListener('load', onReady, { once: true });
-      existing.addEventListener('error', () => {
-        window.clearTimeout(timer);
-        finish(false);
-      }, { once: true });
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.src = 'https://accounts.google.com/gsi/client';
-    script.async = true;
-    script.defer = true;
-    script.dataset.gsiClient = 'true';
-    script.onload = onReady;
-    script.onerror = () => {
-      window.clearTimeout(timer);
-      finish(false);
-    };
-    document.head.appendChild(script);
-  });
-
-  return gsiScriptLoadPromise;
-}
-
-/**
- * Attempts a silent, zero-popup OAuth access token acquisition via Google Identity Services
- * for an already-authenticated user. Returns `null` cleanly if browser privacy rules or
- * session state require an interactive sign-in click.
- */
-export async function trySilentGoogleAccessToken(
-  loginHint?: string | null
-): Promise<string | null> {
-  if (typeof window === 'undefined' || isOfflineFileProtocol()) {
-    return null;
-  }
-  const clientId = getConfiguredOAuthClientId();
-  if (!clientId) return null;
-
-  if (silentTokenRefreshPromise) {
-    return silentTokenRefreshPromise;
-  }
-
-  silentTokenRefreshPromise = (async (): Promise<string | null> => {
-    try {
-      const loaded = await loadGoogleIdentityServicesScript();
-      if (!loaded) return null;
-
-      const oauth2 = (window as GoogleIdentityWindow).google?.accounts?.oauth2;
-      if (!oauth2?.initTokenClient) return null;
-
-      return await new Promise<string | null>((resolve) => {
-        let settled = false;
-        const done = (token: string | null) => {
-          if (settled) return;
-          settled = true;
-          window.clearTimeout(timeoutId);
-          resolve(token);
-        };
-
-        const timeoutId = window.setTimeout(() => done(null), 4000);
-
-        try {
-          const client = oauth2.initTokenClient({
-            client_id: clientId,
-            scope: SCOPES.join(' '),
-            prompt: '',
-            ...(loginHint ? { login_hint: loginHint } : {}),
-            callback: (res) => {
-              if (res && !res.error && typeof res.access_token === 'string' && res.access_token) {
-                const parsedExp =
-                  typeof res.expires_in === 'string'
-                    ? Number(res.expires_in)
-                    : res.expires_in;
-                setCachedAccessToken(res.access_token, parsedExp);
-                done(res.access_token);
-              } else {
-                done(null);
-              }
-            },
-            error_callback: () => {
-              done(null);
-            },
-          });
-          client.requestAccessToken({
-            prompt: '',
-            ...(loginHint ? { login_hint: loginHint } : {}),
-          });
-        } catch {
-          done(null);
-        }
-      });
-    } catch {
-      return null;
-    }
-  })().finally(() => {
-    silentTokenRefreshPromise = null;
-  });
-
-  return silentTokenRefreshPromise;
 }
 
 export const initAuth = (
@@ -443,17 +271,6 @@ export const getAccessToken = async (): Promise<string | null> => {
   }
   return cachedAccessToken;
 };
-
-export async function ensureGoogleAccessToken(options?: {
-  allowSilentRefresh?: boolean;
-  loginHint?: string | null;
-}): Promise<string | null> {
-  const existing = await getAccessToken();
-  if (existing) return existing;
-  if (!options?.allowSilentRefresh) return null;
-  const hint = options.loginHint ?? auth.currentUser?.email ?? null;
-  return trySilentGoogleAccessToken(hint);
-}
 
 export const clearCachedAccessToken = (): void => {
   cachedAccessToken = null;

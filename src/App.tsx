@@ -340,7 +340,6 @@ import {
   CloudSaveBundle,
   collectLocalCloudSaveBundle,
   deleteCloudSaveFromDrive,
-  ensureGoogleAccessToken,
   fetchCloudSaveFromDrive,
   getAccessToken,
   googleSignIn,
@@ -351,7 +350,6 @@ import {
   mergeCloudSaveBundles,
   saveCloudSyncLocalMeta,
   summarizeCloudSaveBundle,
-  trySilentGoogleAccessToken,
   uploadCloudSaveToDrive,
 } from './game/cloudSync.ts';
 import {
@@ -509,6 +507,7 @@ import {
   createDsExecutionTracker,
   gradeRaceExecution,
   PROTECT_GAIN_MAX_GAP_METERS,
+  PROTECT_STEADY_MAX_GAP_METERS,
   sanitizeDsExecutionTrackerState,
   stepDsExecutionTracker,
   type DsExecutionTrackerState,
@@ -2006,11 +2005,13 @@ export default function App() {
   const [careerWorkoutErgEnabled, setCareerWorkoutErgEnabled] = useState<boolean>(false);
   const careerWorkoutBiasPctRef = useRef<number>(100);
   const [careerWorkoutBiasPct, setCareerWorkoutBiasPct] = useState<number>(100);
+  const [workoutBiasPulseKey, setWorkoutBiasPulseKey] = useState<number>(0);
   const workoutTargetOffsetWattsRef = useRef<number>(0);
   const [workoutTargetOffsetWatts, setWorkoutTargetOffsetWatts] = useState<number>(0);
   const workoutTimelineOffsetSecRef = useRef<number>(0);
   const [workoutElapsedHudSec, setWorkoutElapsedHudSec] = useState<number>(0);
   const careerWorkoutLastStepIdxRef = useRef<number>(-1);
+  const careerWorkoutAutoLapStepIdxRef = useRef<number>(-1);
   const careerWorkoutLastErgWattsRef = useRef<number | null>(null);
   const careerWorkoutLastErgSentMsRef = useRef<number>(0);
   const careerWorkoutSampleRef = useRef<StructuredWorkoutSample | null>(null);
@@ -2180,7 +2181,6 @@ export default function App() {
       options?: {
         mode?: 'interactive' | 'background';
         keepalive?: boolean;
-        retryAfterSilentRefresh?: boolean;
       }
     ) => {
       const isBackground = options?.mode === 'background';
@@ -2306,18 +2306,6 @@ export default function App() {
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Cloud sync failed.';
         if (msg === 'AUTH_EXPIRED') {
-          if (options?.retryAfterSilentRefresh !== false) {
-            const refreshedToken = await trySilentGoogleAccessToken(
-              cloudUserRef.current?.email
-            );
-            if (refreshedToken) {
-              await reconcileWithGoogleDrive(refreshedToken, {
-                ...options,
-                retryAfterSilentRefresh: false,
-              });
-              return;
-            }
-          }
           setCloudSyncStatus('needs-token');
           setIsReconnectBannerDismissed(false);
           setCloudStatusMessage(
@@ -2359,10 +2347,7 @@ export default function App() {
         return;
       }
 
-      const token = await ensureGoogleAccessToken({
-        allowSilentRefresh: true,
-        loginHint: cloudUserRef.current.email,
-      });
+      const token = await getAccessToken();
       if (!token) {
         keepaliveOnUnloadRef.current = false;
         setCloudSyncStatus('needs-token');
@@ -2415,32 +2400,13 @@ export default function App() {
           cloudUserRef.current = profile;
           setCloudUser(profile);
 
-          if (!autoBackupEnabledRef.current) {
-            setCloudSyncStatus('needs-token');
-            setCloudStatusMessage(
-              'Signed in. Auto-backup is paused; click Reconnect Drive when you want to sync.'
-            );
-            return;
-          }
-
-          setCloudSyncStatus('checking');
-          setCloudStatusMessage('Reconnecting Google Drive session…');
-          void (async () => {
-            const silentToken = await trySilentGoogleAccessToken(user.email);
-            if (cancelled || !cloudUserRef.current || cloudUserRef.current.uid !== user.uid) {
-              return;
-            }
-            if (silentToken) {
-              setIsReconnectBannerDismissed(false);
-              await reconcileRef.current(silentToken, { mode: 'interactive' });
-            } else {
-              setCloudSyncStatus('needs-token');
-              setIsReconnectBannerDismissed(false);
-              setCloudStatusMessage(
-                'Signed in. Click Reconnect Drive to resume automatic backups in this session.'
-              );
-            }
-          })();
+          setCloudSyncStatus('needs-token');
+          setIsReconnectBannerDismissed(false);
+          setCloudStatusMessage(
+            autoBackupEnabledRef.current
+              ? 'Signed in. Click Reconnect Drive to resume automatic backups in this session.'
+              : 'Signed in. Auto-backup is paused; click Reconnect Drive when you want to sync.'
+          );
         } else {
           cloudUserRef.current = null;
           setCloudUser(null);
@@ -2512,10 +2478,7 @@ export default function App() {
   }, []);
 
   const handleRefreshCloudFromDrive = useCallback(async () => {
-    const token = await ensureGoogleAccessToken({
-      allowSilentRefresh: true,
-      loginHint: cloudUserRef.current?.email,
-    });
+    const token = await getAccessToken();
     if (!token) {
       setCloudSyncStatus('needs-token');
       setIsReconnectBannerDismissed(false);
@@ -2526,10 +2489,7 @@ export default function App() {
   }, [reconcileWithGoogleDrive]);
 
   const handleUploadLocalToDrive = useCallback(async () => {
-    const token = await ensureGoogleAccessToken({
-      allowSilentRefresh: true,
-      loginHint: cloudUserRef.current?.email,
-    });
+    const token = await getAccessToken();
     if (!token) {
       setCloudSyncStatus('needs-token');
       setIsReconnectBannerDismissed(false);
@@ -2590,10 +2550,7 @@ export default function App() {
 
   const handleMergeLocalAndDrive = useCallback(async () => {
     if (!remoteCloudBundle) return;
-    const token = await ensureGoogleAccessToken({
-      allowSilentRefresh: true,
-      loginHint: cloudUserRef.current?.email,
-    });
+    const token = await getAccessToken();
     if (!token) {
       setCloudSyncStatus('needs-token');
       setIsReconnectBannerDismissed(false);
@@ -2638,10 +2595,7 @@ export default function App() {
 
   const handleDeleteDriveSave = useCallback(async () => {
     if (!remoteCloudFileId) return;
-    const token = await ensureGoogleAccessToken({
-      allowSilentRefresh: true,
-      loginHint: cloudUserRef.current?.email,
-    });
+    const token = await getAccessToken();
     if (!token) {
       setCloudSyncStatus('needs-token');
       setIsReconnectBannerDismissed(false);
@@ -2686,10 +2640,7 @@ export default function App() {
       setCloudStatusMessage('Automatic Google Drive backups enabled.');
       if (!cloudUserRef.current) return;
       void (async () => {
-        const token = await ensureGoogleAccessToken({
-          allowSilentRefresh: true,
-          loginHint: cloudUserRef.current?.email,
-        });
+        const token = await getAccessToken();
         if (token) {
           await reconcileRef.current(token, { mode: 'interactive' });
         } else {
@@ -3007,7 +2958,9 @@ export default function App() {
       if (
         prev.sampleCount === next.sampleCount &&
         prev.lapCount === next.lapCount &&
-        prev.durationSeconds === next.durationSeconds
+        prev.durationSeconds === next.durationSeconds &&
+        prev.currentLapAvgPowerWatts === next.currentLapAvgPowerWatts &&
+        prev.currentLapDurationSeconds === next.currentLapDurationSeconds
       ) {
         return prev;
       }
@@ -4490,6 +4443,7 @@ export default function App() {
     workoutTimelineOffsetSecRef.current = 0;
     setWorkoutElapsedHudSec(0);
     careerWorkoutLastStepIdxRef.current = -1;
+    careerWorkoutAutoLapStepIdxRef.current = -1;
     careerWorkoutLastErgWattsRef.current = null;
     careerWorkoutLastErgSentMsRef.current = 0;
     careerWorkoutSampleRef.current = null;
@@ -4905,6 +4859,17 @@ export default function App() {
       careerWorkoutLastErgWattsRef.current = null;
       careerWorkoutLastErgSentMsRef.current = 0;
 
+      let completedLapMsg = '';
+      if (fitRecorderRef.current.isActive()) {
+        const lapRes = fitRecorderRef.current.triggerLap('manual');
+        if (lapRes) {
+          setFitSummary(fitRecorderRef.current.getSummary());
+          flushFitBackupToStorage();
+          completedLapMsg = ` · Lap ${lapRes.completedLapNumber} ${lapRes.completedLapAvgPowerWatts}W avg`;
+        }
+      }
+      careerWorkoutAutoLapStepIdxRef.current = sample.isComplete ? -1 : (seek.targetStepIndex ?? -1);
+
       if (sample.isComplete) {
         if (trainingControlModeRef.current === 'erg') {
           trainingControlModeRef.current = 'terrain';
@@ -4913,7 +4878,7 @@ export default function App() {
           setCareerWorkoutErgEnabled(false);
           void bluetoothCyclingManager.exitErgMode();
         }
-        setHudToast('Workout complete');
+        setHudToast(`Workout complete${completedLapMsg}`);
         if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
         hudToastTimerRef.current = window.setTimeout(() => {
           setHudToast(null);
@@ -4939,14 +4904,14 @@ export default function App() {
       const blockNum = (seek.targetStepIndex ?? 0) + 1;
       const totalBlocks = sess.structuredWorkout.steps.length;
       const labelPrefix = seek.restartedCurrent ? 'Restarted' : 'Block';
-      setHudToast(`${labelPrefix} ${blockNum}/${totalBlocks} · ${sample.targetWatts} W`);
+      setHudToast(`${labelPrefix} ${blockNum}/${totalBlocks} · ${sample.targetWatts} W${completedLapMsg}`);
       if (hudToastTimerRef.current !== null) window.clearTimeout(hudToastTimerRef.current);
       hudToastTimerRef.current = window.setTimeout(() => {
         setHudToast(null);
         hudToastTimerRef.current = null;
-      }, 1400);
+      }, 1600);
     },
-    [applyTrainingErgOutput]
+    [applyTrainingErgOutput, flushFitBackupToStorage]
   );
 
   const handleAdjustCareerWorkoutBias = useCallback(
@@ -4957,6 +4922,7 @@ export default function App() {
       );
       careerWorkoutBiasPctRef.current = clamped;
       setCareerWorkoutBiasPct(clamped);
+      setWorkoutBiasPulseKey((k) => k + 1);
       const sess = activeCareerSessionRef.current;
       if (!sess || sess.kind !== 'training' || !sess.structuredWorkout) return;
       const elapsed = Math.max(
@@ -8219,6 +8185,9 @@ export default function App() {
         setCareerWorkoutHudSample(initWorkoutSample);
         careerWorkoutErgEnabledRef.current = canEnableErg;
         setCareerWorkoutErgEnabled(canEnableErg);
+        careerWorkoutAutoLapStepIdxRef.current = initWorkoutSample
+          ? (initWorkoutSample.activeStep?.index ?? -1)
+          : -1;
         if (canEnableErg && initWorkoutSample) {
           careerWorkoutLastStepIdxRef.current = -1;
           careerWorkoutLastErgWattsRef.current = null;
@@ -10805,6 +10774,28 @@ export default function App() {
                 : null;
               careerWorkoutSampleRef.current = wSample;
               if (wSample) {
+                // Record automatic FIT workout laps on every interval block transition
+                // regardless of ERG, Bot ERG, or Terrain control mode.
+                if (!wSample.isComplete && wSample.activeStep) {
+                  const currentAutoLapStepIdx = wSample.activeStep.index;
+                  const prevAutoLapStepIdx = careerWorkoutAutoLapStepIdxRef.current;
+                  if (
+                    prevAutoLapStepIdx >= 0 &&
+                    currentAutoLapStepIdx !== prevAutoLapStepIdx &&
+                    fitRecorderRef.current.isActive()
+                  ) {
+                    const autoLap = fitRecorderRef.current.triggerLap('time');
+                    if (autoLap) {
+                      setFitSummary(fitRecorderRef.current.getSummary());
+                      flushFitBackupToStorage();
+                      showHudActionToast(
+                        `Lap ${autoLap.completedLapNumber} · ${autoLap.completedLapAvgPowerWatts} W avg`,
+                        2200
+                      );
+                    }
+                  }
+                  careerWorkoutAutoLapStepIdxRef.current = currentAutoLapStepIdx;
+                }
                 if (
                   wSample.isComplete &&
                   !cooldownWorkoutCompletedTriggeredRef.current &&
@@ -11008,16 +10999,18 @@ export default function App() {
               const leaderGroupIdx = leaderRider
                 ? groups.findIndex((g) => g.riderIds.includes(leaderRider.id))
                 : -1;
+              const gapToLeader = leaderRider
+                ? Math.abs(simPlayerForPull.distance - leaderRider.distance)
+                : undefined;
               const inSameGroupAsProtectedLeader = Boolean(
-                leaderRider && playerGroupIdx >= 0 && leaderGroupIdx === playerGroupIdx
+                leaderRider &&
+                  ((playerGroupIdx >= 0 && leaderGroupIdx === playerGroupIdx) ||
+                    (gapToLeader !== undefined && gapToLeader <= PROTECT_STEADY_MAX_GAP_METERS))
               );
               const distRemainingKm = Math.max(
                 0,
                 (liveRoute.totalDistanceKm * 1000 - simPlayerForPull.distance) / 1000
               );
-              const gapToLeader = leaderRider
-                ? Math.abs(simPlayerForPull.distance - leaderRider.distance)
-                : undefined;
               const leaderBehindM = leaderRider
                 ? simPlayerForPull.distance - leaderRider.distance
                 : -1;
@@ -11865,6 +11858,7 @@ export default function App() {
                   accelTimeConstantSec: 0.75,
                   maxAccelMps2: 1.4,
                   minAccelMps2: -1.8,
+                  desiredAccelMps2Override: escortTarget.appliedAccelMps2,
                 });
                 const maxEscortWatts = Math.max(
                   rider.maxSprintPower || 1200,
@@ -13532,78 +13526,127 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* 1b. Human Trainer Telemetry Card (Avg Power, Normalized Power, TSS) */}
+                    {/* 1b. Human Trainer Telemetry Card (Avg Pwr, NP, TSS; expands in workout mode to include Elapsed, kcal, Avg Lap) */}
                     {(() => {
-                      const trainerStats = formatHumanTrainerSessionStats(fitSummary);
+                      const isExpandedWorkoutCard =
+                        isIntervalWorkoutHud || isCareerAdaptiveTrainingHud;
+                      const fallbackElapsed = isIntervalWorkoutHud
+                        ? workoutElapsedHudSec
+                        : simRef.current.elapsedSeconds;
+                      const trainerStats = formatHumanTrainerSessionStats(
+                        fitSummary,
+                        isExpandedWorkoutCard ? fallbackElapsed : undefined
+                      );
+                      const cellLabelCls = smallScreenHud ? 'text-[10.5px]' : 'text-[9.5px]';
+                      const cellValueCls = smallScreenHud ? 'text-[14px]' : 'text-[12.5px]';
                       return (
                         <div
                           data-testid="hud-trainer-power-stats"
                           title={
                             trainerStats.hasData
-                              ? `Human Trainer Session (${fitSummary.sampleCount}s · CP ${userPowerProfile.userCpWatts}W): Avg ${trainerStats.avgPowerLabel} · NP ${trainerStats.normalizedPowerLabel} · TSS ${trainerStats.tssLabel}`
-                              : `Human Trainer Stats (CP ${userPowerProfile.userCpWatts}W) — pair a smart trainer to record Average Power, Normalized Power, and TSS`
+                              ? `Human Trainer Session (${fitSummary.sampleCount}s · CP ${userPowerProfile.userCpWatts}W): Avg ${trainerStats.avgPowerLabel} · NP ${trainerStats.normalizedPowerLabel} · TSS ${trainerStats.tssLabel} · Elapsed ${trainerStats.elapsedLabel} · ${trainerStats.caloriesLabel} kcal · Lap ${trainerStats.currentLapNumber} Avg ${trainerStats.avgLapPowerLabel}`
+                              : `Human Trainer Stats (CP ${userPowerProfile.userCpWatts}W) — pair a smart trainer to record Average Power, Normalized Power, TSS, kcal, and Avg Lap Power`
                           }
-                          className={`shrink-0 w-full bg-slate-950/78 border border-white/15 rounded font-mono text-slate-100 shadow-sm grid grid-cols-3 divide-x divide-white/10 tabular-nums select-none ${
-                            smallScreenHud ? 'px-1.5 py-1.5' : 'px-1.5 py-1'
+                          className={`shrink-0 w-full bg-slate-950/78 border border-white/15 rounded font-mono text-slate-100 shadow-sm tabular-nums select-none ${
+                            isExpandedWorkoutCard ? 'divide-y divide-white/10' : ''
                           }`}
                         >
-                          <div className="flex flex-col items-center justify-center px-1 min-w-0">
-                            <span
-                              className={`${
-                                smallScreenHud ? 'text-[10.5px]' : 'text-[9.5px]'
-                              } text-slate-400 leading-none whitespace-nowrap`}
-                            >
-                              Avg Pwr
-                            </span>
-                            <span
-                              data-testid="hud-trainer-avg-power"
-                              className={`${
-                                smallScreenHud ? 'text-[14px]' : 'text-[12.5px]'
-                              } font-bold leading-tight mt-0.5 ${
-                                trainerStats.hasData ? 'text-[#00E5FF]' : 'text-slate-500'
+                          <div
+                            className={`grid grid-cols-3 divide-x divide-white/10 ${
+                              smallScreenHud ? 'px-1.5 py-1.5' : 'px-1.5 py-1'
+                            }`}
+                          >
+                            <div className="flex flex-col items-center justify-center px-1 min-w-0">
+                              <span className={`${cellLabelCls} text-slate-400 leading-none whitespace-nowrap`}>
+                                Avg Pwr
+                              </span>
+                              <span
+                                data-testid="hud-trainer-avg-power"
+                                className={`${cellValueCls} font-bold leading-tight mt-0.5 ${
+                                  trainerStats.hasData ? 'text-[#00E5FF]' : 'text-slate-500'
+                                }`}
+                              >
+                                {trainerStats.avgPowerLabel}
+                              </span>
+                            </div>
+                            <div className="flex flex-col items-center justify-center px-1 min-w-0">
+                              <span className={`${cellLabelCls} text-slate-400 leading-none whitespace-nowrap`}>
+                                NP
+                              </span>
+                              <span
+                                data-testid="hud-trainer-normalized-power"
+                                className={`${cellValueCls} font-bold leading-tight mt-0.5 ${
+                                  trainerStats.hasData ? 'text-[#FFD700]' : 'text-slate-500'
+                                }`}
+                              >
+                                {trainerStats.normalizedPowerLabel}
+                              </span>
+                            </div>
+                            <div className="flex flex-col items-center justify-center px-1 min-w-0">
+                              <span className={`${cellLabelCls} text-slate-400 leading-none whitespace-nowrap`}>
+                                TSS
+                              </span>
+                              <span
+                                data-testid="hud-trainer-tss"
+                                className={`${cellValueCls} font-bold leading-tight mt-0.5 ${
+                                  trainerStats.hasData ? 'text-emerald-300' : 'text-slate-500'
+                                }`}
+                              >
+                                {trainerStats.tssLabel}
+                              </span>
+                            </div>
+                          </div>
+                          {isExpandedWorkoutCard && (
+                            <div
+                              data-testid="hud-trainer-workout-extra-row"
+                              className={`grid grid-cols-3 divide-x divide-white/10 ${
+                                smallScreenHud ? 'px-1.5 py-1.5' : 'px-1.5 py-1'
                               }`}
                             >
-                              {trainerStats.avgPowerLabel}
-                            </span>
-                          </div>
-                          <div className="flex flex-col items-center justify-center px-1 min-w-0">
-                            <span
-                              className={`${
-                                smallScreenHud ? 'text-[10.5px]' : 'text-[9.5px]'
-                              } text-slate-400 leading-none whitespace-nowrap`}
-                            >
-                              NP
-                            </span>
-                            <span
-                              data-testid="hud-trainer-normalized-power"
-                              className={`${
-                                smallScreenHud ? 'text-[14px]' : 'text-[12.5px]'
-                              } font-bold leading-tight mt-0.5 ${
-                                trainerStats.hasData ? 'text-[#FFD700]' : 'text-slate-500'
-                              }`}
-                            >
-                              {trainerStats.normalizedPowerLabel}
-                            </span>
-                          </div>
-                          <div className="flex flex-col items-center justify-center px-1 min-w-0">
-                            <span
-                              className={`${
-                                smallScreenHud ? 'text-[10.5px]' : 'text-[9.5px]'
-                              } text-slate-400 leading-none whitespace-nowrap`}
-                            >
-                              TSS
-                            </span>
-                            <span
-                              data-testid="hud-trainer-tss"
-                              className={`${
-                                smallScreenHud ? 'text-[14px]' : 'text-[12.5px]'
-                              } font-bold leading-tight mt-0.5 ${
-                                trainerStats.hasData ? 'text-emerald-300' : 'text-slate-500'
-                              }`}
-                            >
-                              {trainerStats.tssLabel}
-                            </span>
-                          </div>
+                              <div className="flex flex-col items-center justify-center px-1 min-w-0">
+                                <span className={`${cellLabelCls} text-slate-400 leading-none whitespace-nowrap`}>
+                                  Elapsed
+                                </span>
+                                <span
+                                  data-testid="hud-trainer-elapsed"
+                                  className={`${cellValueCls} font-bold leading-tight mt-0.5 text-slate-100`}
+                                >
+                                  {trainerStats.elapsedLabel}
+                                </span>
+                              </div>
+                              <div className="flex flex-col items-center justify-center px-1 min-w-0">
+                                <span className={`${cellLabelCls} text-slate-400 leading-none whitespace-nowrap`}>
+                                  kcal
+                                </span>
+                                <span
+                                  data-testid="hud-trainer-kcal"
+                                  className={`${cellValueCls} font-bold leading-tight mt-0.5 ${
+                                    trainerStats.hasData ? 'text-orange-300' : 'text-slate-500'
+                                  }`}
+                                >
+                                  {trainerStats.caloriesLabel}
+                                </span>
+                              </div>
+                              <div className="flex flex-col items-center justify-center px-1 min-w-0">
+                                <span
+                                  className={`${cellLabelCls} text-slate-400 leading-none whitespace-nowrap`}
+                                  title={`Current Lap ${trainerStats.currentLapNumber} Average Power`}
+                                >
+                                  Avg Lap
+                                </span>
+                                <span
+                                  data-testid="hud-trainer-avg-lap-power"
+                                  className={`${cellValueCls} font-bold leading-tight mt-0.5 ${
+                                    trainerStats.avgLapPowerLabel !== '--'
+                                      ? 'text-sky-300'
+                                      : 'text-slate-500'
+                                  }`}
+                                >
+                                  {trainerStats.avgLapPowerLabel}
+                                </span>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       );
                     })()}
@@ -14046,7 +14089,9 @@ export default function App() {
                           (cooldownState.phase === 'active' &&
                             (cooldownState.mode === 'team-bus-erg' ||
                               trainingControlMode === 'erg')) ||
-                          (cooldownState.phase !== 'active' && trainingControlMode === 'erg');
+                          (cooldownState.phase !== 'active' &&
+                            trainingControlMode !== 'bot_erg' &&
+                            (trainingControlMode === 'erg' || careerWorkoutErgEnabled));
                         const buttonHint = isNonBotErg
                           ? 'Shifters ±1% ERG · L/R steer'
                           : 'L/R buttons steer lanes';
@@ -14742,6 +14787,8 @@ export default function App() {
                         : Math.round(playerState.power || 0)
                     }
                     targetOffsetWatts={workoutTargetOffsetWatts}
+                    intensityBiasPct={careerWorkoutBiasPct}
+                    biasPulseKey={workoutBiasPulseKey}
                     workoutElapsedSec={workoutElapsedHudSec}
                     trainerConnected={bleState.trainerStatus === 'connected'}
                     supportsFtmsControl={bleState.supportsSimControl}

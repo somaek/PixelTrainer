@@ -697,7 +697,10 @@ export class BluetoothCyclingManager {
       const prevState = this.obcButtonStates.get(buttonId) ?? 0;
       this.obcButtonStates.set(buttonId, state);
 
-      if (!suppressActions && prevState === 0 && state >= 1) {
+      const isShiftBtn = buttonId === OBC_BTN_SHIFT_UP || buttonId === OBC_BTN_SHIFT_DOWN;
+      const buttonTriggered =
+        !suppressActions && state >= 1 && (prevState === 0 || (isShiftBtn && state > prevState));
+      if (buttonTriggered) {
         if (buttonId === OBC_BTN_STEER_LEFT || buttonId === OBC_BTN_NAV_LEFT) {
           steerLeftTriggered = true;
         } else if (buttonId === OBC_BTN_STEER_RIGHT || buttonId === OBC_BTN_NAV_RIGHT) {

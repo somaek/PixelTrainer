@@ -352,6 +352,40 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
     );
   };
 
+  const resolveEventReconRoute = (item: CareerScheduleItem | null | undefined): CourseRoute | null => {
+    if (!item) return null;
+    const activeStageIdx =
+      career.activeCareerStageRace?.eventId === item.eventId
+        ? Math.max(0, career.activeCareerStageRace.stageRaceSave.currentStageIndex ?? 0)
+        : 0;
+    if (item.routeId) {
+      const byId =
+        savedRoutes.find((r) => r.id === item.routeId) ??
+        SHIPPED_COURSE_ROUTES.find((r) => r.id === item.routeId);
+      if (byId) return byId;
+    }
+    const cal = findMatchingSeasonEvent(item);
+    if (cal?.route) return cal.route;
+    if (cal?.tour?.stages && cal.tour.stages.length > 0) {
+      const st = cal.tour.stages[Math.min(activeStageIdx, cal.tour.stages.length - 1)];
+      if (st?.route) return st.route;
+      const firstWithRoute = cal.tour.stages.find((s) => Boolean(s.route));
+      if (firstWithRoute?.route) return firstWithRoute.route;
+    }
+    if (item.tourId) {
+      const tourById =
+        savedCustomTours.find((t) => t.id === item.tourId) ??
+        SHIPPED_STAGE_RACE_PRESETS.find((p) => p.preset.id === item.tourId)?.preset;
+      if (tourById?.stages && tourById.stages.length > 0) {
+        const st = tourById.stages[Math.min(activeStageIdx, tourById.stages.length - 1)];
+        if (st?.route) return st.route;
+        const firstWithRoute = tourById.stages.find((s) => Boolean(s.route));
+        if (firstWithRoute?.route) return firstWithRoute.route;
+      }
+    }
+    return null;
+  };
+
   const handleConfirmSkip = (item: CareerScheduleItem) => {
     soundManager.playClick();
     const evalRes = evaluateScheduleAction(career, item.eventId, 'skip', liveRoster, seasonCalendar);
@@ -1769,26 +1803,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {/* Z2 Base */}
                 {(() => {
-                  const defaultZ2Route = nextUpcomingEvent
-                    ? (() => {
-                        if (nextUpcomingEvent.routeId) {
-                          const byId =
-                            savedRoutes.find((r) => r.id === nextUpcomingEvent.routeId) ??
-                            SHIPPED_COURSE_ROUTES.find((r) => r.id === nextUpcomingEvent.routeId);
-                          if (byId) return byId;
-                        }
-                        const cal = findMatchingSeasonEvent(nextUpcomingEvent);
-                        if (cal?.route) return cal.route;
-                        if (cal?.tour?.stages?.[0]?.route) return cal.tour.stages[0].route;
-                        if (nextUpcomingEvent.tourId) {
-                          const tourById =
-                            savedCustomTours.find((t) => t.id === nextUpcomingEvent.tourId) ??
-                            SHIPPED_STAGE_RACE_PRESETS.find((p) => p.preset.id === nextUpcomingEvent.tourId)?.preset;
-                          if (tourById?.stages?.[0]?.route) return tourById.stages[0].route;
-                        }
-                        return null;
-                      })()
-                    : null;
+                  const defaultZ2Route = resolveEventReconRoute(nextUpcomingEvent);
                   const isZ2Overridden = Boolean(
                     z2CourseOverride &&
                       nextUpcomingEvent &&
@@ -1997,14 +2012,14 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                     disabled={!nextUpcomingEvent || career.retired}
                     onClick={() => {
                       soundManager.playClick();
-                      const cal = nextUpcomingEvent ? findMatchingSeasonEvent(nextUpcomingEvent) : undefined;
+                      const resolvedRecon = resolveEventReconRoute(nextUpcomingEvent);
                       onLaunchCareerTraining({
                         type: 'recon',
                         durationMinutes: 0,
                         rodeWithTeamLeader: rideWithLeader,
                         targetEventId: nextUpcomingEvent?.eventId ?? '',
-                        reconRoute: cal?.route ?? cal?.tour?.stages?.[0]?.route ?? undefined,
-                        grantReconBuff: true,
+                        reconRoute: resolvedRecon ?? undefined,
+                        grantReconBuff: Boolean(resolvedRecon),
                         botErgEnabled: true,
                       });
                     }}
@@ -2020,31 +2035,21 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 onConnectIntervals={onConnectIntervals}
                 referenceCpWatts={referenceCpWatts ?? career.playerStats.criticalPower}
                 nextEventName={nextUpcomingEvent?.eventName ?? 'Next Event'}
-                nextEventReconRoute={
-                  nextUpcomingEvent
-                    ? (() => {
-                        const cal = findMatchingSeasonEvent(nextUpcomingEvent);
-                        return cal?.route ?? cal?.tour?.stages?.[0]?.route ?? undefined;
-                      })()
-                    : undefined
-                }
+                nextEventReconRoute={resolveEventReconRoute(nextUpcomingEvent) ?? undefined}
                 squadLeaderName={squadLeaderName}
                 disabled={!nextUpcomingEvent || career.retired}
                 onLaunchStructuredWorkout={({ workout, rideAsRecon, rodeWithTeamLeader }) => {
-                  const cal =
-                    rideAsRecon && nextUpcomingEvent
-                      ? findMatchingSeasonEvent(nextUpcomingEvent)
-                      : undefined;
+                  const resolvedRecon = rideAsRecon
+                    ? resolveEventReconRoute(nextUpcomingEvent)
+                    : null;
                   onLaunchCareerTraining({
                     type: workout.classifiedType,
                     durationMinutes: Math.max(5, Math.round(workout.totalDurationSec / 60)),
                     rodeWithTeamLeader,
                     targetEventId: nextUpcomingEvent?.eventId ?? '',
-                    reconRoute: rideAsRecon
-                      ? cal?.route ?? cal?.tour?.stages?.[0]?.route ?? undefined
-                      : undefined,
+                    reconRoute: resolvedRecon ?? undefined,
                     structuredWorkout: workout,
-                    grantReconBuff: rideAsRecon,
+                    grantReconBuff: Boolean(rideAsRecon && resolvedRecon),
                   });
                 }}
               />

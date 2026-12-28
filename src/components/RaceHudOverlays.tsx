@@ -1179,7 +1179,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     {domestiquePilotHud.readyLeaderName} in draft
                   </span>
                 ) : (
-                  <span className="text-[9.5px] text-slate-500">Leader in draft</span>
+                  <span className="text-[9.5px] text-slate-500 truncate">Need leader behind</span>
                 )}
               </div>
               <button
