@@ -904,3 +904,68 @@ test('Bot ERG AI teammates keep W\' >= 35% and never bonk at sustained 110% CP w
   assert.equal(raceAiGuard.suppressBonk, false);
 });
 
+test('tighter inner Bot ERG band lifts riders riding 5–7% below Sweet Spot (88%) and Tempo (70%) while leaving ±6% scoring band unchanged', () => {
+  // Sweet Spot 88% CP = 264W on 300W CP -> riding at 82% (246W) previously sat inside ±7% and never lifted
+  let ssState = createBotErgState({
+    referenceCpWatts: CP,
+    enabled: true,
+    targetWatts: Math.round(CP * 0.88),
+  });
+  ssState = advanceBotErg(
+    ssState,
+    {
+      rawWatts: Math.round(CP * 0.82),
+      gapAheadOfPackMeters: 0,
+      gapBehindPackMeters: 0,
+      isOnFront: false,
+      isDrafting: false,
+    },
+    12,
+    0.25
+  );
+  assert.equal(ssState.status, 'lifting');
+  assert.ok(
+    ssState.botPaceMultiplier > 1.02,
+    `Expected Sweet Spot 82% vs 88% target to gently lift bots (>1.02x), got ${ssState.botPaceMultiplier.toFixed(4)}x`
+  );
+
+  // Riding near the exact 88% target (87%) stays calm and locked
+  const ssCentered = advanceBotErg(
+    createBotErgState({ referenceCpWatts: CP, enabled: true, targetWatts: Math.round(CP * 0.88) }),
+    {
+      rawWatts: Math.round(CP * 0.87),
+      gapAheadOfPackMeters: 0,
+      gapBehindPackMeters: 0,
+      isOnFront: false,
+      isDrafting: false,
+    },
+    15,
+    0.25
+  );
+  assert.equal(ssCentered.status, 'locked');
+  assert.equal(ssCentered.botPaceMultiplier, 1.0);
+
+  // Tempo 70% CP = 210W on 300W CP -> riding at 63% (189W) previously sat at the old deadband floor and never lifted
+  let tempoState = createBotErgState({
+    referenceCpWatts: CP,
+    enabled: true,
+    targetWatts: Math.round(CP * 0.70),
+  });
+  tempoState = advanceBotErg(
+    tempoState,
+    {
+      rawWatts: Math.round(CP * 0.63),
+      gapAheadOfPackMeters: 0,
+      gapBehindPackMeters: 0,
+      isOnFront: false,
+      isDrafting: false,
+    },
+    12,
+    0.25
+  );
+  assert.equal(tempoState.status, 'lifting');
+  assert.ok(
+    tempoState.botPaceMultiplier > 1.03,
+    `Expected Tempo 63% vs 70% target to gently lift bots (>1.03x), got ${tempoState.botPaceMultiplier.toFixed(4)}x`
+  );
+});

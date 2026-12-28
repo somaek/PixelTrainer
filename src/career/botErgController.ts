@@ -22,8 +22,11 @@ export const BOT_ERG_MIN_MULTIPLIER = 0.65;
 export const BOT_ERG_MAX_MULTIPLIER = 1.25;
 export const BOT_ERG_PLAYER_Z2_MIDPOINT = 0.65;
 export const BOT_ERG_EXPECTED_DRAFT_SAVINGS = 0;
-export const BOT_ERG_DEADBAND_LOW_PCT_CP = 0.58;
-export const BOT_ERG_DEADBAND_HIGH_PCT_CP = 0.72;
+export const BOT_ERG_DEADBAND_FRACTION = 0.035;
+export const BOT_ERG_DEADBAND_MIN_HALF_PCT_CP = 0.02;
+export const BOT_ERG_DEADBAND_MAX_HALF_PCT_CP = 0.03;
+export const BOT_ERG_DEADBAND_LOW_PCT_CP = 0.627;
+export const BOT_ERG_DEADBAND_HIGH_PCT_CP = 0.673;
 export const BOT_ERG_COAST_WATTS_THRESHOLD = 30;
 export const BOT_ERG_COAST_PCT_CP_THRESHOLD = 0.12;
 export const BOT_ERG_SURGE_GAP_METERS = 3.0;
@@ -34,7 +37,7 @@ export const BOT_ERG_WAIT_UP_MIN_PCT_CP = 0.48;
 export const BOT_ERG_WAIT_UP_RELEASE_PCT_CP = 0.40;
 export const BOT_ERG_WAIT_UP_SCALE = 0.85;
 export const BOT_ERG_WAIT_UP_BLEND_RATE_PER_SEC = 1.5;
-export const BOT_ERG_OUTSIDE_DEADBAND_CONFIRM_SEC = 2.0;
+export const BOT_ERG_OUTSIDE_DEADBAND_CONFIRM_SEC = 3.25;
 export const BOT_ERG_LIFT_RATE_MIN_PER_SEC = 0.008;
 export const BOT_ERG_LIFT_RATE_MAX_PER_SEC = 0.012;
 export const BOT_ERG_EASE_RATE_MIN_PER_SEC = 0.008;
@@ -153,7 +156,11 @@ function getDeadbandBounds(targetPctCp: number): {
   waitUpMinPctCp: number;
   waitUpReleasePctCp: number;
 } {
-  const half = clamp(targetPctCp * 0.108, 0.04, 0.07);
+  const half = clamp(
+    targetPctCp * BOT_ERG_DEADBAND_FRACTION,
+    BOT_ERG_DEADBAND_MIN_HALF_PCT_CP,
+    BOT_ERG_DEADBAND_MAX_HALF_PCT_CP
+  );
   return {
     lowPctCp: Math.max(0.15, targetPctCp - half),
     highPctCp: targetPctCp + half,
