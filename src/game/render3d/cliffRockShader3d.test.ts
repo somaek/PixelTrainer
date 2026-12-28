@@ -16,6 +16,7 @@ import {
 } from './cliffRockShader3d.ts';
 import { CourseSpline3D } from './courseSpline3d.ts';
 import { buildCourseRoadMeshes } from './roadMeshBuilder.ts';
+import { createAtmosphericHazeUniforms } from './skySystem3d.ts';
 import { Terrain3D } from './terrainMeshBuilder.ts';
 
 const ALL_BIOMES: SceneryBiomeId[] = [
@@ -176,6 +177,9 @@ test('Shared GLSL helpers stay balanced; 3D ridged crags, scree transition, and 
   assert.ok(terrainCombined.includes('tnLipShadowMul'));
   assert.ok(terrainCombined.includes('RK_ROCK_THRESH'));
   assert.ok(terrainCombined.includes('viewMatrix'));
+  assert.ok(terrainCombined.includes('rkWarpCliffPlaneUV'));
+  assert.ok(terrainCombined.includes('CR_MEGA_INV'));
+  assert.ok(terrainCombined.includes('CR_FAR_MEGA_INV'));
 
   const skirtFacet = buildFacetedSkirtNormalGlsl('vPos', 'vNorm', 'rkStr');
   assertBalancedBraces(skirtFacet, 'skirt faceted GLSL');
@@ -314,3 +318,110 @@ test('Terrain3D fragment shader distance-fades procedural rock, early-outs heavy
   assert.equal(checkedTier2, true, 'expected compiled Tier 2 terrain material');
   terrain.dispose();
 });
+
+test('Terrain3D Pass 1 clamps steep road-cut grass warp, slope-compensates detail UVs, and reconnects atmospheric haze while keeping fog_fragment', async () => {
+  const course = makeCliffSwitchbackCourse();
+  const spline = new CourseSpline3D(course, { stepMeters: 6.0, leadInMeters: 0, leadOutMeters: 0 });
+  const hazeUniforms = createAtmosphericHazeUniforms();
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, course, 'alpine', undefined, {
+    hazeUniforms,
+  });
+
+  let checkedTier1 = false;
+  let checkedTier2 = false;
+  terrain.root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const isTier1 = obj.name.startsWith('terrain-near-');
+    const isTier2 = obj.name.startsWith('terrain-far-');
+    if (!isTier1 && !isTier2) return;
+    if ((isTier1 && checkedTier1) || (isTier2 && checkedTier2)) return;
+
+    const mat = obj.material as THREE.MeshLambertMaterial;
+    const mockShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: THREE.ShaderChunk.meshlambert_vert,
+      fragmentShader: THREE.ShaderChunk.meshlambert_frag,
+    };
+    mat.onBeforeCompile(mockShader as never, {} as never);
+
+    const frag = mockShader.fragmentShader;
+    assertBalancedBraces(frag, `${obj.name} haze fragmentShader`);
+    assert.ok(frag.includes('tnSteepWarpDamp'), `${obj.name} must damp positive warp on steep cuts`);
+    assert.ok(frag.includes('tnSteepRockBias'), `${obj.name} must bias steep cuts toward rock`);
+    assert.ok(frag.includes('computeSlopeCompensatedDetailPos('), `${obj.name} must use slope-compensated detail coords`);
+    assert.ok(frag.includes('#include <fog_fragment>'), `${obj.name} must preserve #include <fog_fragment>`);
+    assert.ok(!/\bdFdx\s*\(|\bdFdy\s*\(/.test(frag), `${obj.name} must NOT call dFdx/dFdy`);
+
+    assert.equal(mockShader.uniforms.uHazeMidColor, hazeUniforms.uHazeMidColor);
+    assert.equal(mockShader.uniforms.uValleyMistColor, hazeUniforms.uValleyMistColor);
+    assert.equal(mockShader.uniforms.uHazeParams, hazeUniforms.uHazeParams);
+    assert.equal(mockShader.uniforms.uHazeStyle, hazeUniforms.uHazeStyle);
+
+    if (isTier1) checkedTier1 = true;
+    if (isTier2) checkedTier2 = true;
+  });
+
+  assert.equal(checkedTier1, true, 'expected compiled Tier 1 haze terrain material');
+  assert.equal(checkedTier2, true, 'expected compiled Tier 2 haze terrain material');
+  terrain.dispose();
+});
+
+test('Terrain3D Pass 2 binds cliff rock atlas, bakes aTopoRelief, and wires far-mountain relief, talus chutes, and shadow-side relief', async () => {
+  for (const biome of ALL_BIOMES) {
+    const uniforms = buildRockShaderUniforms(biome, '#599442');
+    assert.ok(uniforms.uCliffRockPack.value instanceof THREE.DataTexture, `${biome} uCliffRockPack`);
+    assert.ok(uniforms.uCliffRockNormal.value instanceof THREE.DataTexture, `${biome} uCliffRockNormal`);
+  }
+
+  const course = makeCliffSwitchbackCourse();
+  const spline = new CourseSpline3D(course, { stepMeters: 6.0, leadInMeters: 0, leadOutMeters: 0 });
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, course, 'alpine');
+
+  let checkedTier1 = false;
+  let checkedTier2 = false;
+  terrain.root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const isTier1 = obj.name.startsWith('terrain-near-');
+    const isTier2 = obj.name.startsWith('terrain-far-');
+    if (!isTier1 && !isTier2) return;
+    if ((isTier1 && checkedTier1) || (isTier2 && checkedTier2)) return;
+
+    const topoAttr = obj.geometry.getAttribute('aTopoRelief');
+    assert.ok(topoAttr, `${obj.name} must expose aTopoRelief attribute`);
+    assert.equal(topoAttr.itemSize, 2, `${obj.name} aTopoRelief must be vec2`);
+    assert.equal(topoAttr.count, obj.geometry.getAttribute('position').count);
+
+    const mat = obj.material as THREE.MeshLambertMaterial;
+    const mockShader = {
+      uniforms: {} as Record<string, { value: unknown }>,
+      vertexShader: THREE.ShaderChunk.meshlambert_vert,
+      fragmentShader: THREE.ShaderChunk.meshlambert_frag,
+    };
+    mat.onBeforeCompile(mockShader as never, {} as never);
+
+    assert.ok(mockShader.uniforms.uCliffRockPack instanceof Object, `${obj.name} must bind uCliffRockPack`);
+    assert.ok(mockShader.uniforms.uCliffRockNormal instanceof Object, `${obj.name} must bind uCliffRockNormal`);
+    assert.ok(mockShader.vertexShader.includes('attribute vec2 aTopoRelief;'), `${obj.name} vert aTopoRelief`);
+    assert.ok(mockShader.vertexShader.includes('vTopoRelief'), `${obj.name} vert vTopoRelief`);
+
+    const frag = mockShader.fragmentShader;
+    assertBalancedBraces(frag, `${obj.name} pass2 fragmentShader`);
+    assert.ok(!/\bdFdx\s*\(|\bdFdy\s*\(/.test(frag), `${obj.name} must NOT call dFdx/dFdy`);
+    assert.ok(frag.includes('sampleCliffAtlasPlane('), `${obj.name} must use biplanar cliff atlas`);
+    assert.ok(frag.includes('evalFarMountainCliffRelief('), `${obj.name} must wire far-mountain cliff relief`);
+    assert.ok(frag.includes('tnTalusChute'), `${obj.name} must wire gravity-fed talus chutes`);
+    assert.ok(frag.includes('tnRockShadeRelief'), `${obj.name} must wire shadow-side cliff directional relief`);
+    assert.ok(frag.includes('tnDistCalm'), `${obj.name} must calm mid-distance grass normal sparkle`);
+    assert.ok(frag.includes('#include <fog_fragment>'), `${obj.name} must preserve #include <fog_fragment>`);
+
+    if (isTier1) checkedTier1 = true;
+    if (isTier2) checkedTier2 = true;
+  });
+
+  assert.equal(checkedTier1, true, 'expected compiled Tier 1 pass2 terrain material');
+  assert.equal(checkedTier2, true, 'expected compiled Tier 2 pass2 terrain material');
+  terrain.dispose();
+});
+

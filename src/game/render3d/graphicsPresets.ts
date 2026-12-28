@@ -9,6 +9,8 @@ export type SkyCloudQuality3D = 'full' | 'simplified' | 'flat';
 
 export const GRAPHICS_PRESET_STORAGE_KEY = 'velopixel_graphics_preset_v1';
 const LEGACY_GRAPHICS_QUALITY_STORAGE_KEY = 'velopixel_graphics_quality_v1';
+export const ENHANCED_SCENERY_V1_STORAGE_KEY = 'chasse_patate_enhanced_scenery_v1';
+export const ENHANCED_SCENERY_V2_STORAGE_KEY = 'chasse_patate_enhanced_scenery_v2';
 
 export interface GraphicsPresetConfig {
   readonly tier: GraphicsPresetTier;
@@ -293,6 +295,80 @@ export function saveGraphicsPresetPreference(
   if (!target) return;
   try {
     target.setItem(GRAPHICS_PRESET_STORAGE_KEY, tier);
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
+
+export function loadEnhancedSceneryV1Preference(
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof localStorage !== 'undefined'
+        ? localStorage
+        : null;
+  if (!target) return true;
+  try {
+    const saved = target.getItem(ENHANCED_SCENERY_V1_STORAGE_KEY);
+    if (saved === '0' || saved === 'false') return false;
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+  return true;
+}
+
+export function saveEnhancedSceneryV1Preference(
+  enabled: boolean,
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof localStorage !== 'undefined'
+        ? localStorage
+        : null;
+  if (!target) return;
+  try {
+    target.setItem(ENHANCED_SCENERY_V1_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage quota/privacy mode errors
+  }
+}
+
+export function loadEnhancedSceneryV2Preference(
+  storage?: Pick<Storage, 'getItem'> | null
+): boolean {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof localStorage !== 'undefined'
+        ? localStorage
+        : null;
+  if (!target) return true;
+  try {
+    const saved = target.getItem(ENHANCED_SCENERY_V2_STORAGE_KEY);
+    if (saved === '0' || saved === 'false') return false;
+  } catch {
+    // Ignore storage access errors in restricted contexts
+  }
+  return true;
+}
+
+export function saveEnhancedSceneryV2Preference(
+  enabled: boolean,
+  storage?: Pick<Storage, 'setItem'> | null
+): void {
+  const target =
+    storage !== undefined
+      ? storage
+      : typeof localStorage !== 'undefined'
+        ? localStorage
+        : null;
+  if (!target) return;
+  try {
+    target.setItem(ENHANCED_SCENERY_V2_STORAGE_KEY, enabled ? '1' : '0');
   } catch {
     // Ignore storage quota/privacy mode errors
   }

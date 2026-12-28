@@ -6,7 +6,11 @@
 import * as THREE from 'three';
 import type { SceneryBiomeId } from '../types.ts';
 import type { FoliageTextureFamily } from './foliageTextures3d.ts';
-import type { DistanceFadeUniforms } from './distanceFadeShader.ts';
+import {
+  PORTABLE_BAYER4_GLSL,
+  type DistanceFadeUniforms,
+  type TreeLodCrossFadeUniforms,
+} from './distanceFadeShader.ts';
 
 export type ConiferVariantIndex = 0 | 1 | 2;
 
@@ -797,16 +801,78 @@ interface LeafClusterCardSpec {
   tiltBias?: number;
 }
 
+export interface BroadleafNormalOptions {
+  /** When true (default), blend outward crown-center normals (+upward bias) with card planar normals. When false, keep original card planar normals. */
+  blendCrownNormals?: boolean;
+  /** Blend weight for crown-center outward normal (default 0.75; remaining 0.25 is original card face normal). */
+  crownNormalBlendWeight?: number;
+  /** Upward Y bias added to (vertex - crownCenter) before normalizing (default 0.25). */
+  crownUpwardBias?: number;
+}
+
+export const DEFAULT_BROADLEAF_CROWN_NORMAL_BLEND = 0.75;
+export const DEFAULT_BROADLEAF_CROWN_UPWARD_BIAS = 0.25;
+
+/**
+ * Computes a unit vertex normal for a broadleaf leaf-cluster card vertex.
+ * When `blendCrownNormals` is false, returns the card's planar face normal (`cardN`).
+ * When true (default), blends `crownNormalBlendWeight` (0.75) of the normalized outward
+ * crown-center vector (biased upward by `crownUpwardBias` = +0.25 Y) with `(1 - w)` of `cardN`.
+ */
+export function computeBroadleafVertexNormal(
+  vx: number,
+  vy: number,
+  vz: number,
+  crownCx: number,
+  crownCy: number,
+  crownCz: number,
+  cardNx: number,
+  cardNy: number,
+  cardNz: number,
+  options?: BroadleafNormalOptions
+): [number, number, number] {
+  const cLen = Math.hypot(cardNx, cardNy, cardNz);
+  const cnx = cLen > 1e-5 ? cardNx / cLen : 0;
+  const cny = cLen > 1e-5 ? cardNy / cLen : 1;
+  const cnz = cLen > 1e-5 ? cardNz / cLen : 0;
+
+  if (options?.blendCrownNormals === false) {
+    return [cnx, cny, cnz];
+  }
+
+  const upwardBias = options?.crownUpwardBias ?? DEFAULT_BROADLEAF_CROWN_UPWARD_BIAS;
+  const rawW = options?.crownNormalBlendWeight ?? DEFAULT_BROADLEAF_CROWN_NORMAL_BLEND;
+  const w = rawW < 0 ? 0 : rawW > 1 ? 1 : rawW;
+
+  const ox = vx - crownCx;
+  const oy = vy - crownCy + upwardBias;
+  const oz = vz - crownCz;
+  const oLen = Math.hypot(ox, oy, oz);
+  const onx = oLen > 1e-5 ? ox / oLen : 0;
+  const ony = oLen > 1e-5 ? oy / oLen : 1;
+  const onz = oLen > 1e-5 ? oz / oLen : 0;
+
+  const bx = onx * w + cnx * (1 - w);
+  const by = ony * w + cny * (1 - w);
+  const bz = onz * w + cnz * (1 - w);
+  const bLen = Math.hypot(bx, by, bz);
+  if (bLen <= 1e-5) {
+    return [0, 1, 0];
+  }
+  return [bx / bLen, by / bLen, bz / bLen];
+}
+
 /**
  * Builds a volumetric cloud of crossed, organically tilted alpha-cutout botanical leaf-cluster cards.
- * Each cluster uses 3 intersecting quads (6 non-indexed triangles) with UVs in [0..1] and smooth
- * spherical outward-upward normals so crossed cards shade softly like real sunlit leaf sprays
- * without harsh planar X-seams.
+ * Each cluster uses 2 intersecting quads (4 non-indexed triangles) with UVs in [0..1] and
+ * crown-center blended normals (75% outward +0.25 Y sky-fill bias, 25% card planar normal)
+ * so crossed cards shade softly like real sunlit leaf sprays without harsh planar X-seams.
  */
 function buildAlphaLeafClusterGeo(
   clusters: readonly LeafClusterCardSpec[],
   seed: number,
-  snowTipped = false
+  snowTipped = false,
+  normalOptions?: BroadleafNormalOptions
 ): THREE.BufferGeometry {
   let minX = Infinity,
     maxX = -Infinity,
@@ -837,19 +903,32 @@ function buildAlphaLeafClusterGeo(
 
   let pOff = 0;
   let uOff = 0;
-  const pushVert = (vx: number, vy: number, vz: number, uCoord: number, vCoord: number) => {
+  const pushVert = (
+    vx: number,
+    vy: number,
+    vz: number,
+    uCoord: number,
+    vCoord: number,
+    cardNx: number,
+    cardNy: number,
+    cardNz: number
+  ) => {
     pos[pOff] = vx;
     pos[pOff + 1] = vy;
     pos[pOff + 2] = vz;
 
-    // Spherical outward normal biased upward for warm sky-bounce shading across crossed cards
-    let nx = vx - crownCx;
-    let ny = (vy - crownCy) * 0.85 + 0.55;
-    let nz = vz - crownCz;
-    const nLen = Math.hypot(nx, ny, nz) || 1;
-    nx /= nLen;
-    ny /= nLen;
-    nz /= nLen;
+    const [nx, ny, nz] = computeBroadleafVertexNormal(
+      vx,
+      vy,
+      vz,
+      crownCx,
+      crownCy,
+      crownCz,
+      cardNx,
+      cardNy,
+      cardNz,
+      normalOptions
+    );
     norm[pOff] = nx;
     norm[pOff + 1] = ny;
     norm[pOff + 2] = nz;
@@ -891,6 +970,28 @@ function buildAlphaLeafClusterGeo(
       const uy = cosP * hh;
       const uz = cosY * sinP * hh;
 
+      // Original geometric face normal = normalize(cross(R, U)), oriented outward from crown center
+      let cardNx = -rz * uy;
+      let cardNy = rz * ux - rx * uz;
+      let cardNz = rx * uy;
+      const cardNLen = Math.hypot(cardNx, cardNy, cardNz);
+      if (cardNLen > 1e-5) {
+        cardNx /= cardNLen;
+        cardNy /= cardNLen;
+        cardNz /= cardNLen;
+      } else {
+        cardNx = 0;
+        cardNy = 1;
+        cardNz = 0;
+      }
+      const outDot =
+        cardNx * (c.x - crownCx) + cardNy * (c.y - crownCy) + cardNz * (c.z - crownCz);
+      if (outDot < 0) {
+        cardNx = -cardNx;
+        cardNy = -cardNy;
+        cardNz = -cardNz;
+      }
+
       const flipU = seededRand(seed, salt + 5) < 0.5;
       const u0 = flipU ? 1 : 0;
       const u1 = flipU ? 0 : 1;
@@ -911,13 +1012,13 @@ function buildAlphaLeafClusterGeo(
       const y01 = c.y - ry + uy;
       const z01 = c.z - rz + uz;
 
-      pushVert(x00, y00, z00, u0, 0);
-      pushVert(x10, y10, z10, u1, 0);
-      pushVert(x11, y11, z11, u1, 1);
+      pushVert(x00, y00, z00, u0, 0, cardNx, cardNy, cardNz);
+      pushVert(x10, y10, z10, u1, 0, cardNx, cardNy, cardNz);
+      pushVert(x11, y11, z11, u1, 1, cardNx, cardNy, cardNz);
 
-      pushVert(x00, y00, z00, u0, 0);
-      pushVert(x11, y11, z11, u1, 1);
-      pushVert(x01, y01, z01, u0, 1);
+      pushVert(x00, y00, z00, u0, 0, cardNx, cardNy, cardNz);
+      pushVert(x11, y11, z11, u1, 1, cardNx, cardNy, cardNz);
+      pushVert(x01, y01, z01, u0, 1, cardNx, cardNy, cardNz);
     }
   }
 
@@ -939,7 +1040,10 @@ function buildAlphaLeafClusterGeo(
  * Gently crooked forked trunk with 3 visible limbs supporting layered
  * alpha-cutout leafy crown clusters.
  */
-export function buildBroadleafTreeGeometry(seed = 101): PairedTreeGeometry {
+export function buildBroadleafTreeGeometry(
+  seed = 101,
+  normalOptions?: BroadleafNormalOptions
+): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
     3.65,
     0.34,
@@ -990,7 +1094,7 @@ export function buildBroadleafTreeGeometry(seed = 101): PairedTreeGeometry {
     { x: -1.04, y: 4.86, z: -0.46, radiusXZ: 1.48, radiusY: 1.22 },
   ];
 
-  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false, normalOptions);
   return { trunkGeo, foliageGeo };
 }
 
@@ -1000,7 +1104,10 @@ export function buildBroadleafTreeGeometry(seed = 101): PairedTreeGeometry {
  * creamy-silver peeling bark, high-forking wide limbs, and feathery pendulous leaf clusters
  * that let sunlit summer sky shine through the branches.
  */
-export function buildEucalyptusTreeGeometry(seed = 657): PairedTreeGeometry {
+export function buildEucalyptusTreeGeometry(
+  seed = 657,
+  normalOptions?: BroadleafNormalOptions
+): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
     6.4,
     0.34,
@@ -1062,7 +1169,7 @@ export function buildEucalyptusTreeGeometry(seed = 657): PairedTreeGeometry {
     { x: 0.88, y: 5.20, z: -0.60, radiusXZ: 1.44, radiusY: 1.22, tiltBias: 0.20 },
   ];
 
-  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false, normalOptions);
   return { trunkGeo, foliageGeo };
 }
 
@@ -1071,7 +1178,10 @@ export function buildEucalyptusTreeGeometry(seed = 657): PairedTreeGeometry {
  * Short sturdy base trunk supporting stacked feathery columnar foliage clusters
  * that bulge gently in the lower-middle third and taper to a soft tip.
  */
-export function buildCypressTreeGeometry(seed = 202): PairedTreeGeometry {
+export function buildCypressTreeGeometry(
+  seed = 202,
+  normalOptions?: BroadleafNormalOptions
+): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
     2.45,
     0.26,
@@ -1108,7 +1218,7 @@ export function buildCypressTreeGeometry(seed = 202): PairedTreeGeometry {
     { x: 0.12, y: 7.75, z: -0.02, radiusXZ: 0.46, radiusY: 0.92, tiltBias: 0.06 },
   ];
 
-  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false, normalOptions);
   return { trunkGeo, foliageGeo };
 }
 
@@ -1117,7 +1227,10 @@ export function buildCypressTreeGeometry(seed = 202): PairedTreeGeometry {
  * Slightly leaning bare lower trunk splitting into 3 spreading upper limbs supporting
  * a wide flat-topped parasol crown of feathery alpha-textured Mediterranean pine clusters.
  */
-export function buildUmbrellaPineTreeGeometry(seed = 303): PairedTreeGeometry {
+export function buildUmbrellaPineTreeGeometry(
+  seed = 303,
+  normalOptions?: BroadleafNormalOptions
+): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
     4.65,
     0.33,
@@ -1163,7 +1276,7 @@ export function buildUmbrellaPineTreeGeometry(seed = 303): PairedTreeGeometry {
     { x: 0.16, y: 6.02, z: 0.04, radiusXZ: 1.76, radiusY: 0.90, tiltBias: 0.60 },
   ];
 
-  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false, normalOptions);
   return { trunkGeo, foliageGeo };
 }
 
@@ -1619,7 +1732,10 @@ export function buildConiferTreeGeometry(
  * Tall, slender pale silver-white barked trunk with dark base scar shading,
  * supporting an airy high-set crown of fluttering sunlit leaf-cluster cards.
  */
-export function buildAspenTreeGeometry(seed = 505): PairedTreeGeometry {
+export function buildAspenTreeGeometry(
+  seed = 505,
+  normalOptions?: BroadleafNormalOptions
+): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
     4.95,
     0.22,
@@ -1665,7 +1781,7 @@ export function buildAspenTreeGeometry(seed = 505): PairedTreeGeometry {
     { x: -0.06, y: 7.05, z: 0.06, radiusXZ: 0.98, radiusY: 1.08 },
   ];
 
-  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false, normalOptions);
   return { trunkGeo, foliageGeo };
 }
 
@@ -1675,7 +1791,10 @@ export function buildAspenTreeGeometry(seed = 505): PairedTreeGeometry {
  * and semi-arid deserts (replaces tall savanna/Mediterranean umbrella canopies in open desert).
  * Keeps the `-1.4m` flared root skirt so trees on red-rock cut-banks never float.
  */
-export function buildAridJuniperTreeGeometry(seed = 606): PairedTreeGeometry {
+export function buildAridJuniperTreeGeometry(
+  seed = 606,
+  normalOptions?: BroadleafNormalOptions
+): PairedTreeGeometry {
   const trunkGeo = buildOrganicTrunk(
     1.65,
     0.24,
@@ -1729,7 +1848,7 @@ export function buildAridJuniperTreeGeometry(seed = 606): PairedTreeGeometry {
     { x: 0.14, y: 2.68, z: -0.08, radiusXZ: 0.82, radiusY: 0.54, tiltBias: 0.42 },
   ];
 
-  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false);
+  const foliageGeo = buildAlphaLeafClusterGeo(clusters, seed, false, normalOptions);
   return { trunkGeo, foliageGeo };
 }
 
@@ -2295,7 +2414,8 @@ export function buildMidgroundOutcropScrubGeo(seed = 911): THREE.BufferGeometry 
  * Builds paired `{ trunkGeo, foliageGeo }` for any canonical archetype or legacy variant ID.
  */
 export function buildPairedTreeGeometry(
-  variantOrArchetype: TreeArchetypeId | LegacyTreeVariantId
+  variantOrArchetype: TreeArchetypeId | LegacyTreeVariantId,
+  normalOptions?: BroadleafNormalOptions
 ): PairedTreeGeometry {
   if (variantOrArchetype === 'snowPine') {
     return buildConiferTreeGeometry(461, true);
@@ -2303,17 +2423,17 @@ export function buildPairedTreeGeometry(
   const archetype = mapVariantToArchetype(variantOrArchetype);
   switch (archetype) {
     case 'eucalyptus':
-      return buildEucalyptusTreeGeometry(657);
+      return buildEucalyptusTreeGeometry(657, normalOptions);
     case 'aspen':
-      return buildAspenTreeGeometry(505);
+      return buildAspenTreeGeometry(505, normalOptions);
     case 'broadleaf':
-      return buildBroadleafTreeGeometry(101);
+      return buildBroadleafTreeGeometry(101, normalOptions);
     case 'cypress':
-      return buildCypressTreeGeometry(202);
+      return buildCypressTreeGeometry(202, normalOptions);
     case 'umbrellaPine':
-      return buildUmbrellaPineTreeGeometry(303);
+      return buildUmbrellaPineTreeGeometry(303, normalOptions);
     case 'juniper':
-      return buildAridJuniperTreeGeometry(606);
+      return buildAridJuniperTreeGeometry(606, normalOptions);
     case 'conifer':
     default:
       return buildConiferTreeGeometry(404, false);
@@ -2649,7 +2769,8 @@ export function sampleConiferFoliageColor(
 export function createOpaqueConiferMaterial(
   timeUniform: { value: number },
   fadeUniforms: DistanceFadeUniforms,
-  cacheKey = 'stylized-conifer-opaque-v1'
+  cacheKey = 'stylized-conifer-opaque-v1',
+  lodCrossFade?: TreeLodCrossFadeUniforms
 ): THREE.MeshLambertMaterial {
   const material = new THREE.MeshLambertMaterial({
     color: 0xffffff,
@@ -2678,6 +2799,21 @@ export function createOpaqueConiferMaterial(
     shader.uniforms.uConiferWrap = { value: CONIFER_STYLE_TUNING.wrapLightingFactor };
     shader.uniforms.uConiferSunRim = { value: CONIFER_STYLE_TUNING.sunRimStrength };
     shader.uniforms.uConiferShadowFloor = { value: shadowFloorVec };
+    if (lodCrossFade) {
+      shader.uniforms.uTreeLodV2Enabled = lodCrossFade.uTreeLodV2Enabled;
+      shader.uniforms.uTreeLodFullM = lodCrossFade.uTreeLodFullM;
+      shader.uniforms.uTreeLodCrossM = lodCrossFade.uTreeLodCrossM;
+    }
+
+    const lodVertDecls = lodCrossFade
+      ? `uniform float uTreeLodV2Enabled;\nuniform float uTreeLodFullM;\nuniform float uTreeLodCrossM;\nvarying float vConiferDetailedShare;\n`
+      : '';
+    const lodVertCalc = lodCrossFade
+      ? `vConiferDetailedShare = 1.0 - clamp( ( _cfCamDist - uTreeLodFullM ) / max( 0.001, uTreeLodCrossM ), 0.0, 1.0 );
+          float _cfInstScale = uTreeLodV2Enabled >= 0.5
+            ? ( vConiferDetailedShare <= 0.0 ? 0.0 : 1.0 )
+            : ( 1.0 - smoothstep( _cfFadeStart, _cfFadeEnd, _cfCamDist ) );`
+      : `float _cfInstScale = 1.0 - smoothstep( _cfFadeStart, _cfFadeEnd, _cfCamDist );`;
 
     shader.vertexShader =
       `attribute float aFoliageMask;\n` +
@@ -2688,6 +2824,7 @@ export function createOpaqueConiferMaterial(
       `uniform float uConiferPopInSpan;\n` +
       `uniform float uConiferSwayFadeStart;\n` +
       `uniform float uConiferSwayCutoff;\n` +
+      lodVertDecls +
       shader.vertexShader
         .replace(
           '#include <color_vertex>',
@@ -2720,7 +2857,7 @@ export function createOpaqueConiferMaterial(
           float _cfCamDist = length( _cfOriginWorld - cameraPosition );
           float _cfFadeEnd = max( 40.0, uConiferFadeEnd + _cfJitter );
           float _cfFadeStart = max( 0.0, _cfFadeEnd - uConiferPopInSpan );
-          float _cfInstScale = 1.0 - smoothstep( _cfFadeStart, _cfFadeEnd, _cfCamDist );
+          ${lodVertCalc}
           if ( _cfInstScale <= 0.002 ) {
             transformed = vec3( 0.0 );
           } else {
@@ -2739,11 +2876,15 @@ export function createOpaqueConiferMaterial(
           }`
         );
 
-    shader.fragmentShader =
+    let nextFrag =
       `varying float vFoliageMask;\n` +
       `uniform float uConiferWrap;\n` +
       `uniform float uConiferSunRim;\n` +
       `uniform vec3 uConiferShadowFloor;\n` +
+      (lodCrossFade
+        ? `uniform float uTreeLodV2Enabled;\nvarying float vConiferDetailedShare;\n` +
+          PORTABLE_BAYER4_GLSL
+        : '') +
       shader.fragmentShader.replace(
         '#include <lights_lambert_pars_fragment>',
         `varying vec3 vViewPosition;
@@ -2769,8 +2910,21 @@ export function createOpaqueConiferMaterial(
         #define RE_Direct RE_Direct_Lambert
         #define RE_IndirectDiffuse RE_IndirectDiffuse_Lambert`
       );
+
+    if (lodCrossFade) {
+      nextFrag = nextFrag.replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>
+        if ( uTreeLodV2Enabled >= 0.5 ) {
+          if ( vConiferDetailedShare <= 0.001 ) discard;
+          if ( vConiferDetailedShare < 0.999 && dfBayer4x4( gl_FragCoord.xy ) >= vConiferDetailedShare ) discard;
+        }`
+      );
+    }
+
+    shader.fragmentShader = nextFrag;
   };
 
-  material.customProgramCacheKey = () => cacheKey;
+  material.customProgramCacheKey = () => (lodCrossFade ? `${cacheKey}|lodcf-v2` : cacheKey);
   return material;
 }

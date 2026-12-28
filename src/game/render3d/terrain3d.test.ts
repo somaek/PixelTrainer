@@ -15,8 +15,10 @@ import {
   Terrain3D,
   computeBakeSliceBudgetMs,
   computeBlendedSatelliteWeight,
+  computeGridVertexTopoRelief,
   createSatelliteCoverSample,
   isBakeSliceExhausted,
+  sampleCheckerboardQuadHeight,
 } from './terrainMeshBuilder.ts';
 import {
   DEM_CACHE_SCHEMA_VERSION,
@@ -2501,5 +2503,148 @@ test('Terrain3D.waitForBakeBudget skips >16ms high-load frames, cancels pending 
     }
   }
 });
+
+test('sampleCheckerboardQuadHeight matches alternating triangle planes on concave quads and bilinear on planar quads', () => {
+  // Concave quad: h00=10, h10=10, h01=10, h11=0
+  // Even cell (diagonal v00 -> v11): at (0.5, 0.5) on the diagonal, height = 5.0 (bilinear would be 7.5)
+  assert.equal(sampleCheckerboardQuadHeight(10, 10, 10, 0, 0.5, 0.5, 0, 0), 5.0);
+  // Lower-left triangle (fz >= fx): (0.2, 0.6) -> h00 + 0*0.6 + (-10)*0.2 = 8.0
+  assert.equal(sampleCheckerboardQuadHeight(10, 10, 10, 0, 0.2, 0.6, 0, 0), 8.0);
+  // Upper-right triangle (fx > fz): (0.6, 0.2) -> h00 + 0*0.6 + (-10)*0.2 = 8.0
+  assert.equal(sampleCheckerboardQuadHeight(10, 10, 10, 0, 0.6, 0.2, 0, 0), 8.0);
+
+  // Odd cell (diagonal v01 -> v10): at (0.5, 0.5) on the diagonal, height = 10.0 (bilinear would be 7.5)
+  assert.equal(sampleCheckerboardQuadHeight(10, 10, 10, 0, 0.5, 0.5, 0, 1), 10.0);
+  // Upper-left triangle (fx + fz <= 1): (0.2, 0.3) -> 10.0
+  assert.equal(sampleCheckerboardQuadHeight(10, 10, 10, 0, 0.2, 0.3, 0, 1), 10.0);
+  // Lower-right triangle (fx + fz > 1): (0.8, 0.8) -> 0 + 10*0.2 + 10*0.2 = 4.0
+  assert.ok(Math.abs(sampleCheckerboardQuadHeight(10, 10, 10, 0, 0.8, 0.8, 0, 1) - 4.0) < 1e-9);
+
+  // Planar quad: h(fx, fz) = 2 + 4*fx + 6*fz -> exact match across both parities
+  for (const [r, c] of [[0, 0], [0, 1]] as const) {
+    for (const [fx, fz] of [[0.15, 0.25], [0.7, 0.2], [0.3, 0.8], [0.85, 0.9]] as const) {
+      const expected = 2 + 4 * fx + 6 * fz;
+      const got = sampleCheckerboardQuadHeight(2, 6, 8, 12, fx, fz, r, c);
+      assert.ok(Math.abs(got - expected) < 1e-9, `planar mismatch at (${r},${c}) (${fx},${fz}): ${got} vs ${expected}`);
+    }
+  }
+});
+
+test('sampleVisualGroundHeight drops to terrainY beyond clipped verge reach on steep DEM cliff-drop side', async () => {
+  const course = makeStraightCourse('test-cliff-drop-verge', 1.2, 20, 100);
+  const spline = new CourseSpline3D(course, { stepMeters: 6.0, leadInMeters: 0, leadOutMeters: 0 });
+  const f = createRoadFrame3D();
+  spline.sampleRoadFrame(600, 0, f);
+
+  // Asymmetric hillside: drops >12m on the +right side of the road while staying level on the -right side
+  const dem = makeSyntheticDemDataset(spline, course, (x, z) => {
+    const lat = (x - f.position.x) * f.right.x + (z - f.position.z) * f.right.z;
+    if (lat <= 0) return 0;
+    return -Math.min(28, lat * 1.15);
+  });
+
+  const terrain = new Terrain3D();
+  const ok = await terrain.buildForCourse(spline, course, 'alpine', undefined, {
+    satelliteOverlayEnabled: false,
+    demDatasetOverride: dem,
+  });
+  assert.equal(ok, true);
+
+  for (const latM of [6.0, 10.0, 14.0]) {
+    const cx = f.position.x + f.right.x * latM;
+    const cz = f.position.z + f.right.z * latM;
+    const expectedCliffY = Math.min(
+      terrain.sampleTerrainHeight(cx, cz),
+      terrain.sampleUncarvedTerrainHeight(cx, cz)
+    );
+    const cliffVisualY = terrain.sampleVisualGroundHeight(cx, cz);
+    const cliffApronY = sampleRoadVergeApronY(latM, f.position.y);
+    assert.ok(
+      Math.abs(cliffVisualY - expectedCliffY) < 1e-4,
+      `expected cliff-drop side at ${latM}m to return min(terrainY, uncarvedY) (${expectedCliffY.toFixed(2)}), got ${cliffVisualY.toFixed(2)}`
+    );
+    assert.ok(
+      cliffVisualY < cliffApronY - 2.5,
+      `expected cliff-drop side at ${latM}m (${cliffVisualY.toFixed(2)}) to drop >2.5m below apron (${cliffApronY.toFixed(2)})`
+    );
+
+    const lx = f.position.x - f.right.x * latM;
+    const lz = f.position.z - f.right.z * latM;
+    const levelVisualY = terrain.sampleVisualGroundHeight(lx, lz);
+    const expectedLevelY = Math.max(
+      terrain.sampleTerrainHeight(lx, lz),
+      sampleRoadVergeApronY(latM, f.position.y)
+    );
+    assert.ok(
+      Math.abs(levelVisualY - expectedLevelY) < 0.05,
+      `expected level side at ${latM}m to match max(terrain, apron) (${expectedLevelY.toFixed(2)}), got ${levelVisualY.toFixed(2)}`
+    );
+  }
+
+  terrain.dispose();
+});
+
+test('computeGridVertexTopoRelief distinguishes flat planes, convex ridges, and concave gullies', async () => {
+  const dim = 9;
+  const stepM = 20;
+  const out = { curvature: 0, topoAo: 1 };
+
+  // Flat plane: curvature === 0, topoAo === 1.0
+  const flatH = new Float32Array(dim * dim).fill(50);
+  computeGridVertexTopoRelief(flatH, dim, 4, 4, stepM, out);
+  assert.equal(out.curvature, 0);
+  assert.equal(out.topoAo, 1.0);
+
+  // Convex ridge crest: center peak above surrounding valley
+  const ridgeH = new Float32Array(dim * dim);
+  for (let r = 0; r < dim; r++) {
+    for (let c = 0; c < dim; c++) {
+      ridgeH[r * dim + c] = Math.max(0, 40 - Math.hypot(r - 4, c - 4) * 10);
+    }
+  }
+  computeGridVertexTopoRelief(ridgeH, dim, 4, 4, stepM, out);
+  assert.ok(out.curvature > 0, `expected positive ridge curvature, got ${out.curvature}`);
+  assert.ok(out.topoAo >= 1.0, `expected lifted ridge topoAo >= 1.0, got ${out.topoAo}`);
+
+  // Concave gully/ravine: center bowl surrounded by steep walls
+  const gullyH = new Float32Array(dim * dim);
+  for (let r = 0; r < dim; r++) {
+    for (let c = 0; c < dim; c++) {
+      gullyH[r * dim + c] = Math.hypot(r - 4, c - 4) * 12;
+    }
+  }
+  computeGridVertexTopoRelief(gullyH, dim, 4, 4, stepM, out);
+  assert.ok(out.curvature < 0, `expected negative gully curvature, got ${out.curvature}`);
+  assert.ok(out.topoAo < 0.90, `expected darkened gully topoAo < 0.90, got ${out.topoAo}`);
+
+  // Verify Tier 1 & Tier 2 meshes populate aTopoRelief with finite values
+  const course = makeStraightCourse('test-topo-relief-attr', 0.8, 20, 100);
+  const spline = new CourseSpline3D(course, { stepMeters: 6.0, leadInMeters: 0, leadOutMeters: 0 });
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, course, 'alpine', undefined, { satelliteOverlayEnabled: false });
+
+  let sawTier1 = false;
+  let sawTier2 = false;
+  terrain.root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const isT1 = obj.name.startsWith('terrain-near-');
+    const isT2 = obj.name.startsWith('terrain-far-');
+    if (!isT1 && !isT2) return;
+    const attr = obj.geometry.getAttribute('aTopoRelief') as THREE.BufferAttribute | undefined;
+    assert.ok(attr && attr.itemSize === 2, `${obj.name} must expose vec2 aTopoRelief`);
+    for (let i = 0; i < Math.min(attr.count, 50); i++) {
+      const curv = attr.getX(i);
+      const ao = attr.getY(i);
+      assert.ok(curv >= -1.0 && curv <= 1.0 && Number.isFinite(curv));
+      assert.ok(ao >= 0.70 && ao <= 1.04 && Number.isFinite(ao));
+    }
+    if (isT1) sawTier1 = true;
+    if (isT2) sawTier2 = true;
+  });
+  assert.equal(sawTier1, true);
+  assert.equal(sawTier2, true);
+  terrain.dispose();
+});
+
 
 

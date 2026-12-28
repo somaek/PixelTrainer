@@ -21,6 +21,10 @@ interface SettingsModalProps {
   onToggleAutoBrakeFeathering: (next: boolean) => void;
   graphicsPreset: GraphicsPresetTier;
   onChangeGraphicsPreset: (next: GraphicsPresetTier) => void;
+  enhancedSceneryV1?: boolean;
+  onToggleEnhancedSceneryV1?: (enabled: boolean) => void;
+  enhancedSceneryV2?: boolean;
+  onToggleEnhancedSceneryV2?: (enabled: boolean) => void;
   isMuted: boolean;
   onToggleMute: () => void;
   showFpsCounter: boolean;
@@ -37,6 +41,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onToggleAutoBrakeFeathering,
   graphicsPreset,
   onChangeGraphicsPreset,
+  enhancedSceneryV1 = true,
+  onToggleEnhancedSceneryV1,
+  enhancedSceneryV2 = true,
+  onToggleEnhancedSceneryV2,
   isMuted,
   onToggleMute,
   showFpsCounter,
@@ -201,6 +209,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 );
               })}
             </div>
+            {onToggleEnhancedSceneryV1 && (
+              <div className="flex items-start justify-between gap-3 border-t border-white/10 pt-2.5 mt-2">
+                <div className="min-w-0">
+                  <div className="font-pixel text-[10.5px] text-emerald-300">
+                    ENHANCED SCENERY V1
+                  </div>
+                  <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">
+                    Broadleaf crown normals, OSM height fallbacks &amp; strict tree clearances (A/B
+                    toggle)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enhancedSceneryV1}
+                  data-testid="settings-enhanced-scenery-v1-toggle"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onToggleEnhancedSceneryV1(!enhancedSceneryV1);
+                  }}
+                  className={`shrink-0 px-3 py-1.5 font-pixel text-[11px] font-bold border-2 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
+                    enhancedSceneryV1
+                      ? 'bg-emerald-500 text-[#121824] border-[#070B14]'
+                      : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:bg-[#25314B] hover:text-white'
+                  }`}
+                >
+                  {enhancedSceneryV1 ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            )}
+            {onToggleEnhancedSceneryV2 && (
+              <div className="flex items-start justify-between gap-3 border-t border-white/10 pt-2.5 mt-2">
+                <div className="min-w-0">
+                  <div className="font-pixel text-[10.5px] text-[#00E5FF]">
+                    ENHANCED SCENERY V2
+                  </div>
+                  <p className="text-[11px] text-slate-300 mt-0.5 leading-snug">
+                    Slope-grounded plinths, metric window facades &amp; 40m tree LOD cross-fade (A/B
+                    toggle)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={enhancedSceneryV2}
+                  data-testid="settings-enhanced-scenery-v2-toggle"
+                  onClick={() => {
+                    soundManager.playClick();
+                    onToggleEnhancedSceneryV2(!enhancedSceneryV2);
+                  }}
+                  className={`shrink-0 px-3 py-1.5 font-pixel text-[11px] font-bold border-2 cursor-pointer transition-colors whitespace-nowrap focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
+                    enhancedSceneryV2
+                      ? 'bg-[#00E5FF] text-[#121824] border-[#070B14]'
+                      : 'bg-[#1A2234] text-slate-300 border-[#2C3B59] hover:bg-[#25314B] hover:text-white'
+                  }`}
+                >
+                  {enhancedSceneryV2 ? 'ON' : 'OFF'}
+                </button>
+              </div>
+            )}
           </div>
 
           {/* 3. Audio & Performance Overlays */}

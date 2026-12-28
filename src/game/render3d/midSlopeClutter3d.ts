@@ -278,7 +278,7 @@ export function buildMidSlopeSlateBoulderGeometry(variantIdx: 0 | 1): THREE.Buff
     shade: number;
   }
 
-  const botCenter: RockPt = { x: 0, y: -0.24, z: 0, shade: 0.60 };
+  const botCenter: RockPt = { x: 0, y: -0.68, z: 0, shade: 0.60 };
   const topCenter: RockPt = {
     x: variantIdx === 0 ? 0.14 : -0.18,
     y: hTop,
@@ -294,7 +294,7 @@ export function buildMidSlopeSlateBoulderGeometry(variantIdx: 0 | 1): THREE.Buff
     const facScale = 0.80 + detRand(seed, i * 13 + 2) * 0.36;
     const lx = Math.cos(a) * rx * facScale;
     const lz = Math.sin(a) * rz * facScale;
-    const ly = -0.02 + detRand(seed, i * 13 + 3) * 0.24;
+    const ly = -0.18 + detRand(seed, i * 13 + 3) * 0.22;
     lowerRing.push({
       x: lx,
       y: ly,

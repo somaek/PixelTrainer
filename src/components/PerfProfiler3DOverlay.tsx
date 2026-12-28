@@ -77,8 +77,19 @@ export const PerfProfiler3DOverlay: React.FC<PerfProfiler3DOverlayProps> = ({
         </span>
         <span className="text-[9px] text-slate-400">
           {snap
-            ? `${snap.graphicsPreset.toUpperCase()} · ${snap.pixelRatio.toFixed(2)}x · ${snap.cameraMode}`
+            ? `${snap.graphicsPreset.toUpperCase()} · ${snap.pixelRatio.toFixed(2)}x · ${snap.cameraMode} · `
             : 'Shift+F'}
+          {snap && (
+            <>
+              <span className={snap.enhancedSceneryV1 ? 'text-emerald-300' : 'text-amber-300'}>
+                {snap.enhancedSceneryV1 ? 'V1' : 'v1:off'}
+              </span>
+              <span className="text-slate-500">/</span>
+              <span className={snap.enhancedSceneryV2 ? 'text-cyan-300' : 'text-amber-300'}>
+                {snap.enhancedSceneryV2 ? 'V2' : 'v2:off'}
+              </span>
+            </>
+          )}
         </span>
       </div>
 

@@ -15,6 +15,7 @@ import {
 } from '../render3d/courseSpline3d.ts';
 import {
   ROAD_HALF_WIDTH_METERS,
+  ROAD_SURFACE_ELEV_M,
   buildCourseRoadMeshes,
   createRetainingWallTexture,
 } from '../render3d/roadMeshBuilder.ts';
@@ -799,4 +800,64 @@ test('Real Alpe d Huez switchbacks (12.2 km to go) have continuous retaining wal
     terrain.dispose();
   }
 });
+
+test('Real Alpe d Huez terrain mesh has zero triangles overlapping road tarmac across all 21 switchbacks', async () => {
+  const rawJson = readFileSync(
+    new URL('../../courses/stage-9-tour-de-france-alpe-d-huez.route.json', import.meta.url),
+    'utf8'
+  );
+  const parsed = JSON.parse(rawJson) as { route: CourseRoute };
+  const course = parsed.route;
+  const spline = new CourseSpline3D(course);
+  const terrain = new Terrain3D();
+
+  try {
+    const ok = await terrain.buildForCourse(spline, course, 'alpine', undefined, {
+      satelliteOverlayEnabled: false,
+    });
+    assert.equal(ok, true);
+
+    const nearMeshes: THREE.Mesh[] = [];
+    terrain.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.name.startsWith('terrain-near-')) {
+        nearMeshes.push(obj);
+      }
+    });
+    assert.ok(nearMeshes.length > 0);
+
+    const ray = new THREE.Raycaster();
+    const down = new THREE.Vector3(0, -1, 0);
+    const origin = new THREE.Vector3();
+    const frame = createRoadFrame3D();
+    const hitsAbove: Array<{ distM: number; toGoKm: number; latM: number; diffM: number; mesh: string }> = [];
+
+    for (let d = 0; d <= spline.totalDistanceM; d += 4) {
+      for (const lat of [-4.2, -3.0, -1.5, 0, 1.5, 3.0, 4.2]) {
+        spline.sampleRoadFrame(d, lat, frame);
+        const tarmacY = frame.position.y + ROAD_SURFACE_ELEV_M;
+        origin.set(frame.position.x, tarmacY + 250, frame.position.z);
+        ray.set(origin, down);
+        const hits = ray.intersectObjects(nearMeshes, false);
+        if (hits.length > 0 && hits[0].point.y > tarmacY - 0.08) {
+          hitsAbove.push({
+            distM: d,
+            toGoKm: Number(((spline.totalDistanceM - d) / 1000).toFixed(2)),
+            latM: lat,
+            diffM: Number((hits[0].point.y - tarmacY).toFixed(2)),
+            mesh: hits[0].object.name,
+          });
+        }
+      }
+    }
+
+    assert.equal(
+      hitsAbove.length,
+      0,
+      `Found ${hitsAbove.length} terrain ray hits above tarmac on Alpe d Huez: ${JSON.stringify(hitsAbove.slice(0, 8))}`
+    );
+  } finally {
+    terrain.dispose();
+  }
+});
+
 

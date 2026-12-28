@@ -495,23 +495,39 @@ export function createUrbanFacadeTexture(
   return tex;
 }
 
+export interface BuildUrbanArchetypeOptions {
+  /**
+   * When true (Scenery Pass 2), anchors wall geometry cleanly at `y = 0.0` (instead of `-0.06`)
+   * so instance base `minY - 0.25m` is the exact physical bottom of the sloped foundation plinth.
+   */
+  groundedBase?: boolean;
+}
+
 /**
- * Builds paired unit-scale (1x1x1, bottom-center pivoted with -0.06 unit buried foundation skirt)
- * composite geometries for each urban architectural archetype.
+ * Builds paired unit-scale (1x1x1) composite geometries for each urban architectural archetype.
+ * By default (`groundedBase = false`), includes a `-0.06` unit buried foundation skirt for legacy placement;
+ * when `groundedBase = true`, walls start cleanly at `y = 0.0` for multi-point slope grounding.
  */
 export function buildUrbanArchetypeGeometries(
-  kind: 'haussmann' | 'townhouse' | 'commercial' | 'tower' | 'towerBroad'
+  kind: 'haussmann' | 'townhouse' | 'commercial' | 'tower' | 'towerBroad',
+  options?: BuildUrbanArchetypeOptions
 ): {
   wall: THREE.BufferGeometry;
   roof: THREE.BufferGeometry;
 } {
-  if (kind === 'haussmann') {
-    // Primary stone body (y = -0.06..0.78) + protruding cornice trim + ground stone plinth
-    const body = new THREE.BoxGeometry(1.0, 0.84, 1.0);
-    body.translate(0, 0.36, 0);
+  const grounded = options?.groundedBase === true;
 
-    const plinth = new THREE.BoxGeometry(1.03, 0.16, 1.03);
-    plinth.translate(0, 0.02, 0);
+  if (kind === 'haussmann') {
+    // Primary stone body (y = -0.06..0.78 legacy, or 0.0..0.78 grounded) + protruding cornice trim + ground stone plinth
+    const body = grounded
+      ? new THREE.BoxGeometry(1.0, 0.78, 1.0)
+      : new THREE.BoxGeometry(1.0, 0.84, 1.0);
+    body.translate(0, grounded ? 0.39 : 0.36, 0);
+
+    const plinth = grounded
+      ? new THREE.BoxGeometry(1.015, 0.10, 1.015)
+      : new THREE.BoxGeometry(1.03, 0.16, 1.03);
+    plinth.translate(0, grounded ? 0.05 : 0.02, 0);
 
     const cornice = new THREE.BoxGeometry(1.06, 0.045, 1.06);
     cornice.translate(0, 0.77, 0);
@@ -540,8 +556,10 @@ export function buildUrbanArchetypeGeometries(
   }
 
   if (kind === 'townhouse') {
-    const body = new THREE.BoxGeometry(1.0, 0.80, 1.0);
-    body.translate(0, 0.34, 0);
+    const body = grounded
+      ? new THREE.BoxGeometry(1.0, 0.74, 1.0)
+      : new THREE.BoxGeometry(1.0, 0.80, 1.0);
+    body.translate(0, grounded ? 0.37 : 0.34, 0);
 
     const eave = new THREE.BoxGeometry(1.05, 0.04, 1.05);
     eave.translate(0, 0.73, 0);
@@ -562,8 +580,10 @@ export function buildUrbanArchetypeGeometries(
 
   if (kind === 'commercial') {
     // Wide podium + main commercial block + slight setback upper terrace
-    const podium = new THREE.BoxGeometry(1.04, 0.22, 1.04);
-    podium.translate(0, 0.05, 0);
+    const podium = grounded
+      ? new THREE.BoxGeometry(1.015, 0.16, 1.015)
+      : new THREE.BoxGeometry(1.04, 0.22, 1.04);
+    podium.translate(0, grounded ? 0.08 : 0.05, 0);
 
     const mainShaft = new THREE.BoxGeometry(0.98, 0.70, 0.98);
     mainShaft.translate(0, 0.50, 0);
@@ -586,8 +606,10 @@ export function buildUrbanArchetypeGeometries(
 
   if (kind === 'towerBroad') {
     // Clean flat-top modern precast/concrete & glass high-rise slab (zero spire)
-    const plinth = new THREE.BoxGeometry(1.03, 0.14, 1.03);
-    plinth.translate(0, 0.01, 0);
+    const plinth = grounded
+      ? new THREE.BoxGeometry(1.015, 0.08, 1.015)
+      : new THREE.BoxGeometry(1.03, 0.14, 1.03);
+    plinth.translate(0, grounded ? 0.04 : 0.01, 0);
 
     const shaft = new THREE.BoxGeometry(1.0, 0.94, 1.0);
     shaft.translate(0, 0.51, 0);
@@ -608,8 +630,10 @@ export function buildUrbanArchetypeGeometries(
   }
 
   // Clean flat-top rectangular glass curtain-wall skyscraper slab (zero spire, understated silhouette)
-  const podium = new THREE.BoxGeometry(1.02, 0.14, 1.02);
-  podium.translate(0, 0.01, 0);
+  const podium = grounded
+    ? new THREE.BoxGeometry(1.01, 0.08, 1.01)
+    : new THREE.BoxGeometry(1.02, 0.14, 1.02);
+  podium.translate(0, grounded ? 0.04 : 0.01, 0);
 
   const mainShaft = new THREE.BoxGeometry(0.98, 0.94, 0.98);
   mainShaft.translate(0, 0.51, 0);
@@ -624,4 +648,680 @@ export function buildUrbanArchetypeGeometries(
     wall: mergeSimpleGeometries([podium, mainShaft]),
     roof: mergeSimpleGeometries([roofParapet, mechPenthouse]),
   };
+}
+
+// ============================================================================
+// Scenery Pass 2: Multi-Point Slope Grounding & Metric-Scaled Facade Shader
+// ============================================================================
+
+/** Sub-grade burial margin below `minY` so downhill building corners never float on steep cuts. */
+export const BUILDING_SLOPE_EMBED_M = 0.25;
+/** Minimum vertical wall clearance guaranteed between `maxY` (uphill ground) and the roof eave (1 full storey). */
+export const MIN_BUILDING_EAVE_CLEARANCE_M = 3.0;
+/** Footprint edge length threshold above which intermediate perimeter elevation points are sampled (~10 m spacing). */
+export const BUILDING_EDGE_SUBDIVIDE_THRESHOLD_M = 12.0;
+export const BUILDING_EDGE_SAMPLE_STEP_M = 10.0;
+
+export function getArchetypeEaveFraction(archKind: UrbanArchetypeId): number {
+  switch (archKind) {
+    case 'haussmann':
+      return 0.78;
+    case 'townhouse':
+      return 0.74;
+    case 'commercial':
+    case 'tower':
+    case 'towerBroad':
+    case 'gable':
+      return 0.98;
+    case 'block':
+    default:
+      return 1.0;
+  }
+}
+
+export interface ArchetypeFacadeMetrics {
+  bayWidthTargetM: number;
+  storeyHeightTargetM: number;
+  styleId: number;
+  eaveFrac: number;
+}
+
+export function getArchetypeFacadeMetrics(archKind: UrbanArchetypeId): ArchetypeFacadeMetrics {
+  const eaveFrac = getArchetypeEaveFraction(archKind);
+  switch (archKind) {
+    case 'townhouse':
+      return { bayWidthTargetM: 2.85, storeyHeightTargetM: 3.0, styleId: 1, eaveFrac };
+    case 'haussmann':
+      return { bayWidthTargetM: 3.0, storeyHeightTargetM: 3.15, styleId: 2, eaveFrac };
+    case 'commercial':
+      return { bayWidthTargetM: 3.1, storeyHeightTargetM: 3.2, styleId: 3, eaveFrac };
+    case 'tower':
+    case 'towerBroad':
+      return { bayWidthTargetM: 3.0, storeyHeightTargetM: 3.2, styleId: 4, eaveFrac };
+    case 'gable':
+    case 'block':
+    default:
+      return { bayWidthTargetM: 2.9, storeyHeightTargetM: 3.0, styleId: 0, eaveFrac };
+  }
+}
+
+export interface BuildingSlopeGroundingInput {
+  x: number;
+  z: number;
+  widthM: number;
+  depthM: number;
+  nominalHeightM: number;
+  yawRad: number;
+  archKind: UrbanArchetypeId;
+  sampleGroundHeight: (wx: number, wz: number) => number;
+  centerGroundY?: number;
+}
+
+export interface BuildingSlopeGroundingResult {
+  minY: number;
+  maxY: number;
+  baseY: number;
+  totalScaleY: number;
+  wallHeightM: number;
+  plinthHeightM: number;
+  eaveWorldY: number;
+  eaveClearanceAboveMaxYM: number;
+  sampleCount: number;
+}
+
+/**
+ * Multi-point build-time terrain grounding across a rotated building footprint:
+ * samples the center, all 4 corners, and intermediate perimeter points every ~10 m on edges > 12 m.
+ * Anchors `baseY = minY - 0.25 m`, records `plinthHeightM = max(0, maxY - baseY)`, and guarantees
+ * the roof eave clears `maxY` by at least one full storey (`>= 3.0 m`).
+ */
+export function computeBuildingSlopeGrounding(
+  input: BuildingSlopeGroundingInput
+): BuildingSlopeGroundingResult | null {
+  const {
+    x,
+    z,
+    widthM,
+    depthM,
+    nominalHeightM,
+    yawRad,
+    archKind,
+    sampleGroundHeight,
+    centerGroundY,
+  } = input;
+
+  const safeW = Number.isFinite(widthM) && widthM > 0 ? widthM : 6.0;
+  const safeD = Number.isFinite(depthM) && depthM > 0 ? depthM : 6.0;
+  const safeH = Number.isFinite(nominalHeightM) && nominalHeightM > 0 ? nominalHeightM : 6.0;
+  const hw = safeW * 0.5;
+  const hd = safeD * 0.5;
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let sampleCount = 0;
+
+  const recordSample = (yVal: number): void => {
+    if (!Number.isFinite(yVal)) return;
+    if (yVal < minY) minY = yVal;
+    if (yVal > maxY) maxY = yVal;
+    sampleCount++;
+  };
+
+  const cY =
+    typeof centerGroundY === 'number' && Number.isFinite(centerGroundY)
+      ? centerGroundY
+      : sampleGroundHeight(x, z);
+  recordSample(cY);
+
+  const stepsX =
+    safeW > BUILDING_EDGE_SUBDIVIDE_THRESHOLD_M
+      ? Math.max(2, Math.ceil(safeW / BUILDING_EDGE_SAMPLE_STEP_M))
+      : 1;
+  const stepsZ =
+    safeD > BUILDING_EDGE_SUBDIVIDE_THRESHOLD_M
+      ? Math.max(2, Math.ceil(safeD / BUILDING_EDGE_SAMPLE_STEP_M))
+      : 1;
+
+  const sampleLocal = (lx: number, lz: number): void => {
+    // Matches `Quaternion.setFromAxisAngle(UP_Y, yawRad)`: local (lx, lz) -> world (x + lx*cosY + lz*sinY, z - lx*sinY + lz*cosY)
+    const wx = x + lx * cosY + lz * sinY;
+    const wz = z - lx * sinY + lz * cosY;
+    recordSample(sampleGroundHeight(wx, wz));
+  };
+
+  // Front (-hd) & back (+hd) edges including all 4 corners
+  for (let ix = 0; ix <= stepsX; ix++) {
+    const lx = -hw + (ix / stepsX) * safeW;
+    sampleLocal(lx, -hd);
+    sampleLocal(lx, hd);
+  }
+  // Interior points along left (-hw) & right (+hw) edges (corners already sampled above)
+  for (let iz = 1; iz < stepsZ; iz++) {
+    const lz = -hd + (iz / stepsZ) * safeD;
+    sampleLocal(-hw, lz);
+    sampleLocal(hw, lz);
+  }
+
+  if (sampleCount === 0 || !Number.isFinite(minY) || !Number.isFinite(maxY)) {
+    return null;
+  }
+
+  const refCenterY = Number.isFinite(cY) ? cY : (minY + maxY) * 0.5;
+  const eaveFrac = getArchetypeEaveFraction(archKind);
+  const baseY = minY - BUILDING_SLOPE_EMBED_M;
+  const plinthHeightM = Math.max(0, maxY - baseY);
+  const nominalEaveWorldY = refCenterY + safeH * eaveFrac;
+  const minRequiredEaveWorldY = maxY + MIN_BUILDING_EAVE_CLEARANCE_M;
+  const eaveWorldY = Math.max(nominalEaveWorldY, minRequiredEaveWorldY);
+  const wallHeightM = Math.max(MIN_BUILDING_EAVE_CLEARANCE_M, eaveWorldY - baseY);
+  const totalScaleY = wallHeightM / eaveFrac;
+  const eaveClearanceAboveMaxYM = eaveWorldY - maxY;
+
+  return {
+    minY,
+    maxY,
+    baseY,
+    totalScaleY,
+    wallHeightM,
+    plinthHeightM,
+    eaveWorldY,
+    eaveClearanceAboveMaxYM,
+    sampleCount,
+  };
+}
+
+export interface MetricFacadeGrid {
+  bayCount: number;
+  storeyCount: number;
+  bayWidthM: number;
+  storeyHeightM: number;
+}
+
+/**
+ * Computes integer bay & storey counts for a physical wall length and above-plinth storey height
+ * so windows hold consistent ~2.8–3.2 m bay widths and ~3.0–3.2 m floor heights without partial-window clipping.
+ */
+export function computeMetricFacadeGrid(
+  wallLengthM: number,
+  abovePlinthHeightM: number,
+  bayWidthTargetM = 3.0,
+  storeyHeightTargetM = 3.1
+): MetricFacadeGrid {
+  const safeBayTarget =
+    Number.isFinite(bayWidthTargetM) && bayWidthTargetM > 0.25 ? bayWidthTargetM : 3.0;
+  const safeStoreyTarget =
+    Number.isFinite(storeyHeightTargetM) && storeyHeightTargetM > 0.25 ? storeyHeightTargetM : 3.1;
+  const safeWallM =
+    Number.isFinite(wallLengthM) && wallLengthM > 0.1 ? wallLengthM : safeBayTarget;
+  const safeHeightM =
+    Number.isFinite(abovePlinthHeightM) && abovePlinthHeightM > 0.1
+      ? abovePlinthHeightM
+      : safeStoreyTarget;
+
+  const bayCount = Math.max(1, Math.round(safeWallM / safeBayTarget));
+  const storeyCount = Math.max(1, Math.round(safeHeightM / safeStoreyTarget));
+  return {
+    bayCount,
+    storeyCount,
+    bayWidthM: safeWallM / bayCount,
+    storeyHeightM: safeHeightM / storeyCount,
+  };
+}
+
+export interface ComputeMetricFacadeUvInput {
+  /** Normalized horizontal position along the wall face `[0..1]`. */
+  uFrac: number;
+  /** Physical height above the building's `baseY` (`minY - 0.25 m`). */
+  heightAboveBaseM: number;
+  /** Physical length of this wall face in metres (`widthM` or `depthM`). */
+  wallLengthM: number;
+  /** Physical eave height above `baseY` in metres (`totalScaleY * eaveFrac`). */
+  eaveHeightM: number;
+  /** Sloped foundation plinth height above `baseY` in metres. */
+  plinthHeightM: number;
+  bayWidthTargetM?: number;
+  storeyHeightTargetM?: number;
+}
+
+export interface ComputedMetricFacadeUv {
+  inPlinth: boolean;
+  bayCount: number;
+  storeyCount: number;
+  bayWidthM: number;
+  storeyHeightM: number;
+  bayIndex: number;
+  storeyIndex: number;
+  bayUvX: number;
+  storeyUvY: number;
+}
+
+export function computeMetricFacadeUv(input: ComputeMetricFacadeUvInput): ComputedMetricFacadeUv {
+  const safePlinth =
+    Number.isFinite(input.plinthHeightM) && input.plinthHeightM > 0 ? input.plinthHeightM : 0;
+  const safeEave =
+    Number.isFinite(input.eaveHeightM) && input.eaveHeightM > safePlinth + 0.5
+      ? input.eaveHeightM
+      : safePlinth + MIN_BUILDING_EAVE_CLEARANCE_M;
+  const grid = computeMetricFacadeGrid(
+    input.wallLengthM,
+    safeEave - safePlinth,
+    input.bayWidthTargetM,
+    input.storeyHeightTargetM
+  );
+  const clampedU = Number.isFinite(input.uFrac)
+    ? Math.min(0.999999, Math.max(0, input.uFrac))
+    : 0;
+  const yM = Number.isFinite(input.heightAboveBaseM) ? input.heightAboveBaseM : 0;
+  const inPlinth = yM < safePlinth;
+  const vFrac = inPlinth
+    ? 0
+    : Math.min(0.999999, Math.max(0, (yM - safePlinth) / Math.max(0.5, safeEave - safePlinth)));
+
+  const bayCoord = clampedU * grid.bayCount;
+  const storeyCoord = vFrac * grid.storeyCount;
+  const bayIndex = Math.min(grid.bayCount - 1, Math.max(0, Math.floor(bayCoord)));
+  const storeyIndex = Math.min(grid.storeyCount - 1, Math.max(0, Math.floor(storeyCoord)));
+  return {
+    inPlinth,
+    bayCount: grid.bayCount,
+    storeyCount: grid.storeyCount,
+    bayWidthM: grid.bayWidthM,
+    storeyHeightM: grid.storeyHeightM,
+    bayIndex,
+    storeyIndex,
+    bayUvX: bayCoord - bayIndex,
+    storeyUvY: storeyCoord - storeyIndex,
+  };
+}
+
+export interface ApplyMetricFacadeShaderOptions {
+  archKind: UrbanArchetypeId;
+  /** Shared `0.0` / `1.0` uniform toggling Pass 2 metric facades vs. legacy stretched canvas atlas. */
+  enabledUniform: { value: number };
+  cacheKey?: string;
+}
+
+const METRIC_FACADE_GLSL = /* glsl */ `
+float mfHash12(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float mfHash13(vec3 p3) {
+  p3 = fract(p3 * 0.1031);
+  p3 += dot(p3, p3.zyx + 31.32);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+float mfNoise2(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = mfHash12(i);
+  float b = mfHash12(i + vec2(1.0, 0.0));
+  float c = mfHash12(i + vec2(0.0, 1.0));
+  float d = mfHash12(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float mfFbm2(vec2 p) {
+  float v = mfNoise2(p) * 0.65;
+  v += mfNoise2(p * 2.13 + vec2(17.1, 31.7)) * 0.35;
+  return v;
+}
+
+vec3 evaluateMetricFacade(
+  vec3 wallBaseRgb,
+  vec4 bldgMetrics,
+  float bldgSeed,
+  vec3 localPos,
+  vec3 localNorm,
+  float eaveFrac,
+  float bayTargetM,
+  float storeyTargetM,
+  float styleId
+) {
+  float widthM = max(1.5, bldgMetrics.x);
+  float depthM = max(1.5, bldgMetrics.y);
+  float totalH = max(1.5, bldgMetrics.z);
+  float plinthH = max(0.0, bldgMetrics.w);
+  float eaveH = max(plinthH + 2.5, totalH * eaveFrac);
+  float yM = localPos.y * totalH;
+
+  // Subtle ground-contact AO darkening near the lowest foundation edge
+  float groundContactAo = mix(0.72, 1.0, smoothstep(0.0, 1.25, max(0.0, yM)));
+
+  float absNx = abs(localNorm.x);
+  float absNy = abs(localNorm.y);
+  float absNz = abs(localNorm.z);
+
+  float wallLenM = absNz >= absNx ? widthM : depthM;
+  float rawU = absNz >= absNx
+    ? (localNorm.z >= 0.0 ? localPos.x : -localPos.x) + 0.5
+    : (localNorm.x >= 0.0 ? -localPos.z : localPos.z) + 0.5;
+  float uFrac = clamp(rawU, 0.0, 0.9999);
+  float faceId = absNz >= absNx
+    ? (localNorm.z >= 0.0 ? 0.0 : 2.0)
+    : (localNorm.x >= 0.0 ? 1.0 : 3.0);
+  float wallX = uFrac * wallLenM;
+  float seedMod = fract(bldgSeed * 0.173) * 61.0;
+  vec2 seedOff = vec2(seedMod + faceId * 13.7, seedMod * 0.71 + faceId * 5.3);
+
+  float wallDeriv = max(fwidth(wallX), fwidth(yM));
+  float fineTexVis = 1.0 - smoothstep(0.09, 0.36, wallDeriv);
+  float medTexVis = 1.0 - smoothstep(0.35, 1.25, wallDeriv);
+
+  // Horizontal cornice / podium ledges or end-gable apex triangles above the eave line
+  if (absNy > 0.72 || yM > eaveH + 0.04) {
+    float gPatina = mfFbm2(vec2(wallX * 0.45, yM * 0.45) + seedOff);
+    float gGrit = mfNoise2(vec2(wallX * 3.6, yM * 3.6) + seedOff);
+    float courseBand = 0.95 + 0.05 * sin(yM * 14.0);
+    vec3 apexRgb = wallBaseRgb * courseBand * mix(1.0, 0.88 + 0.22 * gPatina, 0.65 * medTexVis);
+    apexRgb *= mix(1.0, 0.93 + 0.14 * gGrit, fineTexVis);
+    float ridgeShade = mix(0.86, 1.0, 1.0 - smoothstep(eaveH, totalH + 0.2, yM) * 0.55);
+    return apexRgb * ridgeShade * (absNy > 0.72 ? 0.86 : 0.96);
+  }
+
+  // Below plinthHeight: staggered rough stone/concrete foundation with moss/damp darkening
+  if (yM < plinthH) {
+    vec3 stoneTint = mix(wallBaseRgb * 0.50, vec3(0.26, 0.27, 0.28), 0.52);
+    float rowH = 0.38;
+    float rowIdx = floor(yM / rowH);
+    float rowF = fract(yM / rowH);
+    float blockW = 0.72;
+    float blockCoord = (wallX + mod(rowIdx, 2.0) * blockW * 0.5) / blockW;
+    float blockIdx = floor(blockCoord);
+    float blockF = fract(blockCoord);
+    float hJoint = smoothstep(0.06, 0.14, min(rowF, 1.0 - rowF));
+    float vJoint = smoothstep(0.05, 0.12, min(blockF, 1.0 - blockF));
+    float mortarMask = mix(1.0, hJoint * vJoint, fineTexVis);
+    float blockVar = mfHash12(vec2(blockIdx + seedOff.x, rowIdx + seedOff.y));
+    float stoneGrain = mfNoise2(vec2(wallX * 4.2, yM * 4.2) + seedOff);
+    float dampNoise = mfFbm2(vec2(wallX * 0.7, yM * 0.8) + seedOff);
+    float dampBand = (1.0 - smoothstep(0.0, 0.85, yM)) * (0.45 + 0.55 * dampNoise);
+    float sillCap = smoothstep(plinthH - 0.16, plinthH - 0.03, yM);
+
+    vec3 plinthCol = stoneTint * mix(0.84, 1.12, blockVar);
+    plinthCol *= mix(0.68, 1.0, 1.0 - mortarMask);
+    plinthCol *= mix(1.0, 0.90 + 0.20 * stoneGrain, fineTexVis);
+    // Subtle moss/damp green-slate tint at the base of sloped stone walls
+    plinthCol = mix(plinthCol, vec3(0.18, 0.21, 0.17), clamp(dampBand * 0.42 * medTexVis, 0.0, 0.42));
+    plinthCol = mix(plinthCol, mix(wallBaseRgb * 0.68, vec3(0.45, 0.44, 0.42), 0.35), sillCap * 0.68);
+    return plinthCol * groundContactAo;
+  }
+
+  float storeySpanH = max(2.5, eaveH - plinthH);
+  float vFrac = clamp((yM - plinthH) / storeySpanH, 0.0, 0.9999);
+
+  float bayCount = max(1.0, floor(wallLenM / max(0.5, bayTargetM) + 0.5));
+  float storeyCount = max(1.0, floor(storeySpanH / max(0.5, storeyTargetM) + 0.5));
+
+  float bayCoord = uFrac * bayCount;
+  float storeyCoord = vFrac * storeyCount;
+  float bayIdx = floor(bayCoord);
+  float storeyIdx = floor(storeyCoord);
+  vec2 cell = vec2(fract(bayCoord), fract(storeyCoord));
+
+  // Screen-space derivative filter fades fine mullions/panes/grain smoothly at distance (zero shimmer)
+  float cellFootprint = max(fwidth(bayCoord), fwidth(storeyCoord));
+  float detailVis = 1.0 - smoothstep(0.22, 0.68, cellFootprint);
+  float grainVis = detailVis * medTexVis;
+
+  float isTower = step(3.5, styleId);
+  float isCommercial = step(2.5, styleId) * (1.0 - isTower);
+  float isHaussmann = step(1.5, styleId) * (1.0 - step(2.5, styleId));
+  float isTraditional = (1.0 - isTower) * (1.0 - isCommercial);
+  float isGroundFloor = (1.0 - step(0.5, storeyIdx)) * step(1.5, storeyCount);
+
+  // Metric-scale plaster/stucco/masonry weathering (medium patina mottling + fine grit)
+  float patina = mfFbm2(vec2(wallX * 0.42, yM * 0.42) + seedOff);
+  float stuccoGrit = mfNoise2(vec2(wallX * 3.8, yM * 3.8) + seedOff);
+  vec3 masonryRgb = wallBaseRgb;
+  masonryRgb *= mix(1.0, 0.88 + 0.22 * patina, 0.85 * medTexVis);
+  masonryRgb *= mix(1.0, 0.92 + 0.16 * stuccoGrit, 0.72 * fineTexVis * detailVis);
+
+  // Brick running-bond courses on warm/terracotta traditional walls vs dressed stone joints on pale walls
+  float isBrick = isTraditional * smoothstep(0.06, 0.12, wallBaseRgb.r - wallBaseRgb.b);
+  if (isTraditional > 0.5 && fineTexVis > 0.01) {
+    if (isBrick > 0.05) {
+      float bRowH = 0.095;
+      float bColW = 0.24;
+      float bRowIdx = floor((yM - plinthH) / bRowH);
+      float bRowF = fract((yM - plinthH) / bRowH);
+      float bColCoord = (wallX + mod(bRowIdx, 2.0) * bColW * 0.5) / bColW;
+      float bColIdx = floor(bColCoord);
+      float bColF = fract(bColCoord);
+      float bMortar = (1.0 - smoothstep(0.0, 0.14, min(bRowF, 1.0 - bRowF))) +
+                      (1.0 - smoothstep(0.0, 0.09, min(bColF, 1.0 - bColF)));
+      float bJitter = mfHash12(vec2(bColIdx + seedOff.x, bRowIdx + seedOff.y));
+      vec3 brickRgb = masonryRgb * mix(0.84, 1.15, bJitter);
+      vec3 mortarRgb = mix(wallBaseRgb * 0.72, vec3(0.56, 0.54, 0.50), 0.58);
+      brickRgb = mix(brickRgb, mortarRgb, clamp(bMortar, 0.0, 1.0) * 0.55);
+      masonryRgb = mix(masonryRgb, brickRgb, isBrick * fineTexVis * detailVis);
+    } else {
+      // Dressed limestone / weathered stucco courses on pale plaster facades
+      float sRowH = 0.48;
+      float sRowIdx = floor((yM - plinthH) / sRowH);
+      float sRowF = fract((yM - plinthH) / sRowH);
+      float sJointH = 1.0 - smoothstep(0.0, 0.06, min(sRowF, 1.0 - sRowF));
+      float sBlockCoord = (wallX + mod(sRowIdx, 2.0) * 0.45) / 0.90;
+      float sBlockF = fract(sBlockCoord);
+      float sJointV = 1.0 - smoothstep(0.0, 0.035, min(sBlockF, 1.0 - sBlockF));
+      float sShade = 0.96 + 0.06 * mfHash12(vec2(floor(sBlockCoord) + seedOff.x, sRowIdx + seedOff.y));
+      float sJoint = clamp(sJointH * 0.75 + sJointV * 0.45, 0.0, 1.0);
+      masonryRgb *= mix(1.0, sShade * (1.0 - sJoint * 0.14), fineTexVis * detailVis);
+    }
+  } else {
+    // Subtle precast panel / ashlar courses on commercial & tower cladding
+    float ashlar = 0.965 + 0.035 * sin((yM - plinthH) * 16.0);
+    masonryRgb *= ashlar;
+  }
+
+  // Slight vertical rain/soot drip streaks under the roof eave cornice (top 0.75m below eaveH)
+  float eaveProx = 1.0 - smoothstep(0.0, 0.75, max(0.0, eaveH - yM));
+  float eaveStreak = mfNoise2(vec2(wallX * 2.6, yM * 0.35) + seedOff + vec2(3.1, 9.7));
+  float eaveGrime = eaveProx * (0.45 + 0.55 * eaveStreak) * 0.24 * medTexVis;
+  masonryRgb *= (1.0 - eaveGrime);
+
+  // Uneven dirt/splash-back mottling rising 0.0 - 1.1m above plinthH
+  float splashNoise = mfFbm2(vec2(wallX * 1.1, yM * 1.4) + seedOff + vec2(11.3, 4.9));
+  float splashBand = (1.0 - smoothstep(0.0, 1.1, max(0.0, yM - plinthH))) *
+                     (0.35 + 0.65 * splashNoise);
+  masonryRgb = mix(masonryRgb, masonryRgb * vec3(0.68, 0.66, 0.61), clamp(splashBand * 0.42 * medTexVis, 0.0, 0.42));
+
+  if (isGroundFloor > 0.5 && styleId >= 0.5) {
+    // Slightly darker rusticated ground-floor band on town & urban buildings
+    masonryRgb *= 0.86;
+  }
+
+  // Window / shopfront aperture bounds per architectural style
+  float winHalfW = mix(0.23, 0.37, max(isCommercial, isTower));
+  float winBot = mix(0.20, 0.28, max(isCommercial, isTower));
+  float winTop = mix(0.78, 0.86, max(isHaussmann, isTower));
+  if (isGroundFloor > 0.5 && (styleId >= 1.5 || (styleId >= 0.5 && wallLenM >= 10.5))) {
+    winHalfW = max(winHalfW, 0.31);
+    winBot = 0.04;
+    winTop = 0.82;
+  }
+
+  float aaX = clamp(fwidth(bayCoord) * 1.15, 0.012, 0.16);
+  float aaY = clamp(fwidth(storeyCoord) * 1.15, 0.012, 0.16);
+  float inX = 1.0 - smoothstep(winHalfW - aaX, winHalfW + aaX, abs(cell.x - 0.5));
+  float inY = smoothstep(winBot - aaY, winBot + aaY, cell.y) *
+              (1.0 - smoothstep(winTop - aaY, winTop + aaY, cell.y));
+  float winMask = inX * inY;
+
+  // Stone sill bar, drop-shadow, and subtle downward rain-runoff streaks below each window
+  if (isTower < 0.5) {
+    float sillWidth = winHalfW + 0.035;
+    float inSillX = 1.0 - smoothstep(sillWidth - aaX, sillWidth + aaX, abs(cell.x - 0.5));
+    float sillBar = inSillX *
+                    smoothstep(winBot - 0.055 - aaY, winBot - 0.042, cell.y) *
+                    (1.0 - smoothstep(winBot - 0.008, winBot + aaY, cell.y));
+    vec3 sillCol = mix(wallBaseRgb * 0.88, vec3(0.74, 0.72, 0.67), 0.52) * (0.94 + 0.12 * stuccoGrit);
+    masonryRgb = mix(masonryRgb, sillCol, sillBar * detailVis * (1.0 - isGroundFloor * 0.65));
+
+    float belowSill = (1.0 - smoothstep(0.0, 0.18, max(0.0, winBot - 0.04 - cell.y))) *
+                      step(cell.y, winBot - 0.035);
+    float edgeRunoff = 0.55 + 0.45 * smoothstep(winHalfW * 0.3, winHalfW, abs(cell.x - 0.5));
+    float runoffNoise = 0.55 + 0.45 * mfNoise2(vec2(wallX * 5.2, storeyIdx * 3.1) + seedOff);
+    float sillDropAo = (1.0 - smoothstep(0.0, 0.05, max(0.0, winBot - 0.045 - cell.y))) *
+                       step(cell.y, winBot - 0.042) * inSillX * 0.24;
+    float stain = (belowSill * inSillX * edgeRunoff * runoffNoise * 0.18 + sillDropAo) *
+                  grainVis * (1.0 - isGroundFloor * 0.7);
+    masonryRgb *= (1.0 - clamp(stain, 0.0, 0.34));
+  }
+
+  // Deterministic per-(building, face, bay, storey) variation hash
+  float seedBase = floor(bldgSeed) + faceId * 137.0;
+  float h1 = mfHash13(vec3(seedBase, bayIdx * 1.7 + 3.0, storeyIdx * 2.3 + 7.0));
+  float h2 = mfHash13(vec3(seedBase + 19.0, bayIdx * 3.1 + 11.0, storeyIdx * 1.3 + 5.0));
+
+  // Glass interior states: dark slate, cool sky reflection, warm indoor glow, or closed blinds/shutters
+  float isWarmLit = step(0.86, h1);
+  float isShuttered = (1.0 - isTower) * (1.0 - isCommercial) * (1.0 - isGroundFloor) * step(h1, 0.16);
+
+  vec3 darkGlass = mix(vec3(0.11, 0.15, 0.21), vec3(0.17, 0.25, 0.34), h2);
+  float skyReflect = smoothstep(winBot, winTop, cell.y) * (0.28 + 0.34 * h2);
+  vec3 coolGlass = mix(darkGlass, vec3(0.46, 0.58, 0.71), skyReflect);
+  vec3 warmGlass = mix(vec3(0.82, 0.69, 0.42), vec3(0.93, 0.81, 0.54), h2);
+  vec3 shutterCol = mix(wallBaseRgb * 0.50, vec3(0.22, 0.26, 0.30), 0.56);
+
+  vec3 paneRgb = mix(coolGlass, warmGlass, isWarmLit);
+  paneRgb = mix(paneRgb, shutterCol, isShuttered);
+
+  // Subtle recessed top/side shadow inside the window aperture so panes sit behind the wall plane
+  float recessTop = smoothstep(winTop - 0.10, winTop, cell.y);
+  float recessSide = smoothstep(winHalfW - 0.055, winHalfW, abs(cell.x - 0.5));
+  float recessAo = 1.0 - clamp(recessTop * 0.38 + recessSide * 0.26, 0.0, 0.48);
+  paneRgb *= recessAo;
+
+  // Entrance door on ground-floor bay 1 of low/mid-rise townhouses & cottages
+  if (isGroundFloor > 0.5 && isTower < 0.5 && isCommercial < 0.5 && abs(bayIdx - min(1.0, bayCount - 1.0)) < 0.25 && faceId < 1.5) {
+    vec3 doorRgb = mix(vec3(0.21, 0.15, 0.12), warmGlass * 0.72, step(0.62, cell.y) * 0.35);
+    paneRgb = doorRgb * mix(0.88, 1.0, recessAo);
+  }
+
+  // Crisp window mullions & stone sill/lintel accent on traditional facades
+  if (isTower < 0.5 && isCommercial < 0.5 && isShuttered < 0.5) {
+    float mullionV = 1.0 - smoothstep(0.012, 0.012 + aaX, abs(cell.x - 0.5));
+    float mullionH = 1.0 - smoothstep(0.014, 0.014 + aaY, abs(cell.y - mix(winBot, winTop, 0.54)));
+    float mullion = max(mullionV, mullionH) * (1.0 - isGroundFloor * 0.6);
+    paneRgb = mix(paneRgb, mix(wallBaseRgb * 0.90, vec3(0.82, 0.80, 0.76), 0.5), mullion * 0.65);
+  }
+
+  // Flanking shutter slats outside window frame on Haussmann & townhouse facades
+  if ((isHaussmann > 0.5 || abs(styleId - 1.0) < 0.25) && isGroundFloor < 0.5) {
+    float flankX = smoothstep(winHalfW, winHalfW + 0.02, abs(cell.x - 0.5)) *
+                   (1.0 - smoothstep(winHalfW + 0.075, winHalfW + 0.095, abs(cell.x - 0.5)));
+    float slat = 0.88 + 0.12 * sin(cell.y * 120.0);
+    masonryRgb = mix(masonryRgb, shutterCol * slat, flankX * inY * 0.58 * detailVis);
+  }
+
+  // Subtle floor stringcourse / balcony shadow line on Haussmann & commercial facades
+  if (isHaussmann > 0.5 || isCommercial > 0.5 || isTower > 0.5) {
+    float slabBand = 1.0 - smoothstep(0.0, 0.055 + aaY, cell.y);
+    masonryRgb *= mix(1.0, 0.82, slabBand * detailVis);
+  }
+
+  float groundFloorAo = mix(0.85, 1.0, smoothstep(0.0, 1.45, yM - plinthH));
+  vec3 finalRgb = mix(masonryRgb, paneRgb, winMask * detailVis) * groundFloorAo * groundContactAo;
+  return finalRgb;
+}
+`;
+
+/**
+ * Chains metric-scaled bay/storey UVs, sloped foundation plinth shading, and per-window variation
+ * onto a `MeshLambertMaterial` while preserving legacy canvas-atlas behavior when `enabledUniform` is `0`.
+ */
+export function applyMetricFacadeShader<T extends THREE.Material>(
+  material: T,
+  options: ApplyMetricFacadeShaderOptions
+): T {
+  const { archKind, enabledUniform, cacheKey = archKind } = options;
+  const metrics = getArchetypeFacadeMetrics(archKind);
+
+  const prevOnBeforeCompile =
+    material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile
+      ? material.onBeforeCompile
+      : null;
+  const prevCacheKey =
+    typeof material.customProgramCacheKey === 'function'
+      ? material.customProgramCacheKey.bind(material)
+      : null;
+
+  material.onBeforeCompile = (shader, renderer) => {
+    if (prevOnBeforeCompile) {
+      prevOnBeforeCompile.call(material, shader, renderer);
+    }
+
+    shader.uniforms.uFacadeV2Enabled = enabledUniform;
+    shader.uniforms.uFacadeEaveFrac = { value: metrics.eaveFrac };
+    shader.uniforms.uFacadeBayTargetM = { value: metrics.bayWidthTargetM };
+    shader.uniforms.uFacadeStoreyTargetM = { value: metrics.storeyHeightTargetM };
+    shader.uniforms.uFacadeStyleId = { value: metrics.styleId };
+
+    shader.vertexShader =
+      `attribute vec4 aBuildingMetrics;\n` +
+      `attribute float aBuildingSeed;\n` +
+      `varying vec4 vBldgMetrics;\n` +
+      `varying float vBldgSeed;\n` +
+      `varying vec3 vBldgLocalPos;\n` +
+      `varying vec3 vBldgLocalNorm;\n` +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vBldgMetrics = aBuildingMetrics;
+        vBldgSeed = aBuildingSeed;
+        vBldgLocalPos = position;
+        vBldgLocalNorm = normal;`
+      );
+
+    shader.fragmentShader =
+      `uniform float uFacadeV2Enabled;\n` +
+      `uniform float uFacadeEaveFrac;\n` +
+      `uniform float uFacadeBayTargetM;\n` +
+      `uniform float uFacadeStoreyTargetM;\n` +
+      `uniform float uFacadeStyleId;\n` +
+      `varying vec4 vBldgMetrics;\n` +
+      `varying float vBldgSeed;\n` +
+      `varying vec3 vBldgLocalPos;\n` +
+      `varying vec3 vBldgLocalNorm;\n` +
+      METRIC_FACADE_GLSL +
+      shader.fragmentShader
+        .replace(
+          '#include <map_fragment>',
+          `if (uFacadeV2Enabled < 0.5) {
+            #include <map_fragment>
+          }`
+        )
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          if (uFacadeV2Enabled >= 0.5 && vBldgMetrics.z > 0.1) {
+            diffuseColor.rgb = evaluateMetricFacade(
+              diffuseColor.rgb,
+              vBldgMetrics,
+              vBldgSeed,
+              vBldgLocalPos,
+              vBldgLocalNorm,
+              uFacadeEaveFrac,
+              uFacadeBayTargetM,
+              uFacadeStoreyTargetM,
+              uFacadeStyleId
+            );
+          }`
+        );
+  };
+
+  const suffix = `mf-v2-${cacheKey}`;
+  material.customProgramCacheKey = () => {
+    const base = prevCacheKey ? prevCacheKey() : '';
+    return base ? `${base}|${suffix}` : suffix;
+  };
+
+  return material;
 }
