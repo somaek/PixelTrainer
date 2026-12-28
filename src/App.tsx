@@ -80,7 +80,11 @@ import {
 } from './game/render3d/sceneManager.ts';
 import {
   GRAPHICS_PRESETS,
+  loadEnhancedSceneryV1Preference,
+  loadEnhancedSceneryV2Preference,
   loadGraphicsPresetPreference,
+  saveEnhancedSceneryV1Preference,
+  saveEnhancedSceneryV2Preference,
   saveGraphicsPresetPreference,
 } from './game/render3d/graphicsPresets.ts';
 import {
@@ -1114,6 +1118,42 @@ export default function App() {
     },
     []
   );
+  const [enhancedSceneryV1, setEnhancedSceneryV1] = useState<boolean>(() =>
+    loadEnhancedSceneryV1Preference()
+  );
+  const enhancedSceneryV1Ref = useRef<boolean>(enhancedSceneryV1);
+  const handleToggleEnhancedSceneryV1 = useCallback((next: boolean) => {
+    enhancedSceneryV1Ref.current = next;
+    setEnhancedSceneryV1(next);
+    saveEnhancedSceneryV1Preference(next);
+    threeRendererRef.current?.setEnhancedSceneryV1(next);
+    if (hudToastTimerRef.current !== null) {
+      window.clearTimeout(hudToastTimerRef.current);
+    }
+    setHudToast(next ? 'Enhanced Scenery V1: ON' : 'Enhanced Scenery V1: OFF (Legacy)');
+    hudToastTimerRef.current = window.setTimeout(() => {
+      setHudToast(null);
+      hudToastTimerRef.current = null;
+    }, 2200);
+  }, []);
+  const [enhancedSceneryV2, setEnhancedSceneryV2] = useState<boolean>(() =>
+    loadEnhancedSceneryV2Preference()
+  );
+  const enhancedSceneryV2Ref = useRef<boolean>(enhancedSceneryV2);
+  const handleToggleEnhancedSceneryV2 = useCallback((next: boolean) => {
+    enhancedSceneryV2Ref.current = next;
+    setEnhancedSceneryV2(next);
+    saveEnhancedSceneryV2Preference(next);
+    threeRendererRef.current?.setEnhancedSceneryV2(next);
+    if (hudToastTimerRef.current !== null) {
+      window.clearTimeout(hudToastTimerRef.current);
+    }
+    setHudToast(next ? 'Enhanced Scenery V2: ON' : 'Enhanced Scenery V2: OFF (Legacy)');
+    hudToastTimerRef.current = window.setTimeout(() => {
+      setHudToast(null);
+      hudToastTimerRef.current = null;
+    }, 2200);
+  }, []);
   const use3DSatelliteTerrainRef = useRef<boolean>(true);
   const weather3DModeRef = useRef<WeatherMode3D>('live');
   const show3DNameTagsRef = useRef<boolean>(true);
@@ -13014,6 +13054,8 @@ export default function App() {
         renderer3D.resize(stage.clientWidth, stage.clientHeight);
       }
       renderer3D.setGraphicsPreset(graphicsPresetRef.current);
+      renderer3D.setEnhancedSceneryV1(enhancedSceneryV1Ref.current);
+      renderer3D.setEnhancedSceneryV2(enhancedSceneryV2Ref.current);
       renderer3D.setTerrainColorMode(renderer3D.getTerrainColorMode());
       renderer3D.setWeatherMode(weather3DModeRef.current);
       renderer3D.setHudVisible(hudVisibleRef.current && gameStateRef.current !== 'title');
@@ -15148,6 +15190,10 @@ export default function App() {
         onToggleAutoBrakeFeathering={handleToggleAutoBrakeFeathering}
         graphicsPreset={graphicsPreset}
         onChangeGraphicsPreset={handleChangeGraphicsPreset}
+        enhancedSceneryV1={enhancedSceneryV1}
+        onToggleEnhancedSceneryV1={handleToggleEnhancedSceneryV1}
+        enhancedSceneryV2={enhancedSceneryV2}
+        onToggleEnhancedSceneryV2={handleToggleEnhancedSceneryV2}
         isMuted={isMuted}
         onToggleMute={handleToggleMute}
         showFpsCounter={showFpsCounter}

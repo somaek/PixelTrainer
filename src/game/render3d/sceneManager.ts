@@ -191,6 +191,8 @@ export interface Scene3DProfilerSnapshot {
   pass4bCapHits: number;
   maxLatJumpM: number;
   maxLongJumpM: number;
+  enhancedSceneryV1: boolean;
+  enhancedSceneryV2: boolean;
 }
 
 const HELICOPTER_FOG_SCALE = 1.15;
@@ -387,6 +389,8 @@ export class ThreeSceneRenderer {
   private activeThemeKey: string | null = null;
 
   private graphicsPreset: GraphicsPresetTier = loadGraphicsPresetPreference();
+  private enhancedSceneryV1 = true;
+  private enhancedSceneryV2 = true;
   private terrainColorMode: TerrainColorMode3D = 'satellite';
   private satelliteOverlayEnabled = true;
   private cssWidth = 960;
@@ -816,6 +820,8 @@ export class ThreeSceneRenderer {
       pass4bCapHits: this.profPass4bCapHits,
       maxLatJumpM: this.profMaxLatJumpM,
       maxLongJumpM: this.profMaxLongJumpM,
+      enhancedSceneryV1: this.enhancedSceneryV1,
+      enhancedSceneryV2: this.enhancedSceneryV2,
     };
   }
 
@@ -1017,6 +1023,81 @@ export class ThreeSceneRenderer {
     return this.graphicsPreset;
   }
 
+  public getEnhancedSceneryV1(): boolean {
+    return this.enhancedSceneryV1;
+  }
+
+  public setEnhancedSceneryV1(enabled: boolean): void {
+    const next = Boolean(enabled);
+    this.enhancedSceneryV1 = next;
+    this.scenery?.setEnhancedSceneryV1(next);
+    this.roadsideClutter?.setEnhancedSceneryV1(next);
+    if (this.cameraRig.isInitialized()) {
+      const presetCfg = getGraphicsPresetConfig(this.graphicsPreset);
+      const isRearView = this.cameraRig.getEffectiveMode() === 'rear-view';
+      this.camera.getWorldDirection(this.tmpCamFwd);
+      if (this.scenery) {
+        const distM = this.cameraRig.getSmoothedDistM();
+        this.scenery.update(
+          this.camera.position,
+          this.raceClockSec,
+          0,
+          distM,
+          this.activeFogCullCapM,
+          distM,
+          this.tmpCamFwd.x,
+          this.tmpCamFwd.z,
+          presetCfg.sceneryDrawDistanceM,
+          this.tmpFrustum,
+          isRearView
+        );
+      }
+      if (this.roadsideClutter) {
+        this.roadsideClutter.update(
+          this.cameraRig.getSmoothedDistM(),
+          this.raceClockSec,
+          presetCfg.sceneryDrawDistanceM,
+          this.camera.position,
+          this.tmpFrustum,
+          isRearView
+        );
+      }
+      this.refreshCameraPreviewIfPaused();
+    }
+  }
+
+  public getEnhancedSceneryV2(): boolean {
+    return this.enhancedSceneryV2;
+  }
+
+  public setEnhancedSceneryV2(enabled: boolean): void {
+    const next = Boolean(enabled);
+    this.enhancedSceneryV2 = next;
+    this.scenery?.setEnhancedSceneryV2(next);
+    if (this.cameraRig.isInitialized()) {
+      const presetCfg = getGraphicsPresetConfig(this.graphicsPreset);
+      const isRearView = this.cameraRig.getEffectiveMode() === 'rear-view';
+      this.camera.getWorldDirection(this.tmpCamFwd);
+      if (this.scenery) {
+        const distM = this.cameraRig.getSmoothedDistM();
+        this.scenery.update(
+          this.camera.position,
+          this.raceClockSec,
+          0,
+          distM,
+          this.activeFogCullCapM,
+          distM,
+          this.tmpCamFwd.x,
+          this.tmpCamFwd.z,
+          presetCfg.sceneryDrawDistanceM,
+          this.tmpFrustum,
+          isRearView
+        );
+      }
+      this.refreshCameraPreviewIfPaused();
+    }
+  }
+
   public setCourse(course: CourseRoute, theme?: RouteTheme): void {
     if (this.disposed || !course) return;
     const themeKey = `${theme ?? course.theme ?? 'default'}:${course.totalDistanceKm}:${course.sectors.length}:${course.banners?.length ?? 0}`;
@@ -1191,6 +1272,8 @@ export class ThreeSceneRenderer {
         }
 
         const initialScenery = new SceneryInstancer3D();
+        initialScenery.setEnhancedSceneryV1(this.enhancedSceneryV1);
+        initialScenery.setEnhancedSceneryV2(this.enhancedSceneryV2);
         const initialStats = initialScenery.buildForCourse(
           spline,
           nextTerrain,
@@ -1209,6 +1292,7 @@ export class ThreeSceneRenderer {
         }
         const initialClutter = new RoadsideClutter3D();
         initialClutter.setGraphicsPreset(this.graphicsPreset);
+        initialClutter.setEnhancedSceneryV1(this.enhancedSceneryV1);
         initialClutter.configureForCourse(
           spline,
           nextTerrain,
@@ -1254,6 +1338,8 @@ export class ThreeSceneRenderer {
                 );
               }
               const liveScenery = new SceneryInstancer3D();
+              liveScenery.setEnhancedSceneryV1(this.enhancedSceneryV1);
+              liveScenery.setEnhancedSceneryV2(this.enhancedSceneryV2);
               const aniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;
               const liveClimate =
                 this.roadsideClutter?.getClimateProfile() ?? immediateClimate;

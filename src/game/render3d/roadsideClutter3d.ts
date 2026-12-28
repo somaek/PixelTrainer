@@ -26,9 +26,12 @@ import {
 } from '../routeClimate.ts';
 import {
   FARMLAND_ROADSIDE_CORRIDOR_MAX_M,
+  TREE_BUILDING_CLEARANCE_M,
   WATER_SHORELINE_BUFFER_M,
   collectBridgeAndWaterCausewaySpans,
+  createBuildingSpatialIndex,
   type OsmBuildingFootprint3D,
+  type OsmBuildingSpatialIndex,
   type OsmSceneryDataset3D,
 } from './osmLandcover3d.ts';
 import {
@@ -1093,6 +1096,7 @@ export class RoadsideClutter3D {
 
   private readonly buildingCells = new Set<number>();
   private readonly buildingsBySlice = new Map<number, OsmBuildingFootprint3D[]>();
+  private osmBuildingIndex: OsmBuildingSpatialIndex | null = null;
   private barrierChutes: Array<{ startM: number; endM: number }> = [];
   private bridgeSpans: Array<{ startM: number; endM: number }> = [];
   private course: CourseRoute | null = null;
@@ -1115,6 +1119,9 @@ export class RoadsideClutter3D {
   private coniferFirGeom: THREE.BufferGeometry | null = null;
   private treeAIsConifer = false;
   private treeBIsConifer = false;
+  private activeTreeA: TreeArchetype = 'deciduous';
+  private activeTreeB: TreeArchetype = 'pine';
+  private enhancedSceneryV1 = true;
   private midgroundTreeGeom: THREE.BufferGeometry | null = null;
   private outcropGeom: THREE.BufferGeometry | null = null;
   private desertScrubGeom: THREE.BufferGeometry | null = null;
@@ -1439,8 +1446,12 @@ export class RoadsideClutter3D {
     this.coniferOpaqueMat = coniferOpaqueMat;
     this.materials.push(coniferOpaqueMat);
 
-    const pairA = buildPairedTreeGeometry('deciduous');
-    const pairB = buildPairedTreeGeometry('pine');
+    const pairA = buildPairedTreeGeometry('deciduous', {
+      blendCrownNormals: this.enhancedSceneryV1,
+    });
+    const pairB = buildPairedTreeGeometry('pine', {
+      blendCrownNormals: this.enhancedSceneryV1,
+    });
     this.treePrimaryGeom = pairA.foliageGeo;
     this.treeSecondaryGeom = pairB.foliageGeo;
     this.treePrimaryTrunkGeom = pairA.trunkGeo;
@@ -1602,10 +1613,13 @@ export class RoadsideClutter3D {
     const treeBIsConifer = treeB === 'pine' || treeB === 'snowPine';
     this.treeAIsConifer = treeAIsConifer;
     this.treeBIsConifer = treeBIsConifer;
+    this.activeTreeA = treeA;
+    this.activeTreeB = treeB;
     const coniferSnow = treeA === 'snowPine' || treeB === 'snowPine';
 
-    const pairA = treeAIsConifer ? null : buildPairedTreeGeometry(treeA);
-    const pairB = treeBIsConifer ? null : buildPairedTreeGeometry(treeB);
+    const normalOpts = { blendCrownNormals: this.enhancedSceneryV1 };
+    const pairA = treeAIsConifer ? null : buildPairedTreeGeometry(treeA, normalOpts);
+    const pairB = treeBIsConifer ? null : buildPairedTreeGeometry(treeB, normalOpts);
     const effectiveRailKind: RailArchetype =
       this.isWesternMontane || biomeId === 'alpine' ? 'metal' : nextSpec.railKind;
     const effectiveFenceKind: FenceArchetype = this.isAustralia ? 'postFence' : nextSpec.fenceKind;
@@ -1883,6 +1897,7 @@ export class RoadsideClutter3D {
     this.osmData = osmData;
     this.buildingCells.clear();
     this.buildingsBySlice.clear();
+    this.osmBuildingIndex = createBuildingSpatialIndex(osmData.buildings);
     if (this.spline && this.course) {
       this.bridgeSpans = collectBridgeAndWaterCausewaySpans(
         this.spline,
@@ -1939,6 +1954,28 @@ export class RoadsideClutter3D {
 
   public getGraphicsPreset(): GraphicsPresetTier {
     return this.graphicsPreset;
+  }
+
+  public getEnhancedSceneryV1(): boolean {
+    return this.enhancedSceneryV1;
+  }
+
+  public setEnhancedSceneryV1(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.enhancedSceneryV1 === next) return;
+    this.enhancedSceneryV1 = next;
+    const normalOpts = { blendCrownNormals: next };
+    if (!this.treeAIsConifer) {
+      const pairA = buildPairedTreeGeometry(this.activeTreeA, normalOpts);
+      this.swapLayerGeometry(LAYER_TREE_A, pairA.foliageGeo, 'treePrimaryGeom');
+      pairA.trunkGeo.dispose();
+    }
+    if (!this.treeBIsConifer) {
+      const pairB = buildPairedTreeGeometry(this.activeTreeB, normalOpts);
+      this.swapLayerGeometry(LAYER_TREE_B, pairB.foliageGeo, 'treeSecondaryGeom');
+      pairB.trunkGeo.dispose();
+    }
+    this.invalidateAllSlices();
   }
 
   private invalidateAllSlices(): void {
@@ -2609,6 +2646,11 @@ export class RoadsideClutter3D {
   }
 
   private isBuildingBlocked(wx: number, wz: number): boolean {
+    if (this.enhancedSceneryV1) {
+      return this.osmBuildingIndex
+        ? this.osmBuildingIndex.isPointBlocked(wx, wz, TREE_BUILDING_CLEARANCE_M)
+        : false;
+    }
     if (this.buildingCells.size === 0) return false;
     return this.buildingCells.has(packCellKey(Math.floor(wx / 12), Math.floor(wz / 12)));
   }
@@ -2619,6 +2661,11 @@ export class RoadsideClutter3D {
     canonicalSliceIdx: number,
     marginM = 1.8
   ): boolean {
+    if (this.enhancedSceneryV1) {
+      return this.osmBuildingIndex
+        ? this.osmBuildingIndex.isPointBlocked(wx, wz, Math.max(marginM, TREE_BUILDING_CLEARANCE_M))
+        : false;
+    }
     if (this.buildingsBySlice.size === 0) return false;
     for (let ds = -2; ds <= 2; ds++) {
       const list = this.buildingsBySlice.get(canonicalSliceIdx + ds);
@@ -3866,7 +3913,18 @@ export class RoadsideClutter3D {
           }
 
           const cHit = spline.queryNearestRoad(cx, cz, this.tmpRoadHit);
-          if (cHit && cHit.distToCenterM < MIN_CLEAR_TREE_M) continue;
+          if (cHit) {
+            let cMinClear = MIN_CLEAR_TREE_M;
+            if (this.enhancedSceneryV1) {
+              if (this.isInBarrierChute(cHit.distAlongCourseM)) {
+                cMinClear = Math.max(cMinClear, MIN_CHUTE_CLEAR_M);
+              }
+              if (this.isOnBridgeSpan(cHit.distAlongCourseM)) {
+                cMinClear = Math.max(cMinClear, 14.0);
+              }
+            }
+            if (cHit.distToCenterM < cMinClear) continue;
+          }
           if (
             this.osmData?.isFarmlandAt(cx, cz) &&
             !this.osmData.isForestAt(cx, cz) &&
@@ -3934,7 +3992,10 @@ export class RoadsideClutter3D {
 
               const hit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
               const hitDistM = hit ? hit.distAlongCourseM : canonicalMidM;
-              const reqClear = this.isInBarrierChute(hitDistM) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_TREE_M;
+              let reqClear = this.isInBarrierChute(hitDistM) ? MIN_CHUTE_CLEAR_M : MIN_CLEAR_TREE_M;
+              if (this.enhancedSceneryV1 && hit && this.isOnBridgeSpan(hit.distAlongCourseM)) {
+                reqClear = Math.max(reqClear, 14.0);
+              }
               if (hit && hit.distToCenterM < reqClear) continue;
               if (spline.isPointInSwitchbackDropZone(tx, tz, hit, 28.0)) continue;
 
@@ -3976,7 +4037,18 @@ export class RoadsideClutter3D {
             }
 
             const hit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
-            if (hit && hit.distToCenterM < MIN_CLEAR_TREE_M) continue;
+            if (hit) {
+              let townMinClear = MIN_CLEAR_TREE_M;
+              if (this.enhancedSceneryV1) {
+                if (this.isInBarrierChute(hit.distAlongCourseM)) {
+                  townMinClear = Math.max(townMinClear, MIN_CHUTE_CLEAR_M);
+                }
+                if (this.isOnBridgeSpan(hit.distAlongCourseM)) {
+                  townMinClear = Math.max(townMinClear, 14.0);
+                }
+              }
+              if (hit.distToCenterM < townMinClear) continue;
+            }
             if (spline.isPointInSwitchbackDropZone(tx, tz, hit, 28.0)) continue;
 
             const gy = terrain.sampleVisualGroundHeight(tx, tz, hit);

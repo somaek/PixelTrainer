@@ -25,9 +25,13 @@ import {
 } from './courseSpline3d.ts';
 import {
   FARMLAND_ROADSIDE_CORRIDOR_MAX_M,
+  TREE_BUILDING_CLEARANCE_M,
   WATER_SHORELINE_BUFFER_M,
   collectBridgeAndWaterCausewaySpans,
+  createBuildingSpatialIndex,
+  isPointInsideBuildingFootprintObb,
   type OsmBuildingFootprint3D,
+  type OsmBuildingSpatialIndex,
   type OsmSceneryDataset3D,
 } from './osmLandcover3d.ts';
 import {
@@ -36,7 +40,9 @@ import {
 } from './graphicsPresets.ts';
 import {
   applyDistanceFade,
+  applyTreeLodSilhouetteCrossFade,
   createDistanceFadeUniforms,
+  createTreeLodCrossFadeUniforms,
   getChunkCullDistance,
 } from './distanceFadeShader.ts';
 import { ROAD_SURFACE_ELEV_M } from './roadMeshBuilder.ts';
@@ -76,7 +82,9 @@ import {
   type FoliageTextureFamily,
 } from './foliageTextures3d.ts';
 import {
+  applyMetricFacadeShader,
   buildUrbanArchetypeGeometries,
+  computeBuildingSlopeGrounding,
   createUrbanFacadeTexture,
   inferRegionalCityStyle,
   REGIONAL_CITY_PALETTES,
@@ -98,6 +106,35 @@ export const BUILDING_CULL_RADIUS_M = 5200;
 export const FOREST_CULL_RADIUS_M = 6400;
 /** Distance threshold where 250m forest chunks switch from hero trees to 18-tri LOD silhouettes (High preset default: 295 + 28 + 35). */
 export const TREE_HERO_LOD_DIST_M = 358;
+export const TREE_LOD_CROSS_M = 40;
+export const TREE_LOD_FULL_M = TREE_HERO_LOD_DIST_M - TREE_LOD_CROSS_M * 0.5;
+export const TREE_LOD_END_M = TREE_LOD_FULL_M + TREE_LOD_CROSS_M;
+
+export interface TreeLodShares {
+  detailedShare: number;
+  silhouetteShare: number;
+}
+
+/**
+ * Complementary tree LOD cross-fade shares across [fullM, fullM + crossM].
+ * Always satisfies detailedShare + silhouetteShare === 1.
+ */
+export function computeTreeLodShares(
+  distanceM: number,
+  fullM = TREE_LOD_FULL_M,
+  crossM = TREE_LOD_CROSS_M
+): TreeLodShares {
+  const span = Math.max(1e-4, crossM);
+  if (!(distanceM > fullM)) {
+    return { detailedShare: 1, silhouetteShare: 0 };
+  }
+  if (distanceM >= fullM + span) {
+    return { detailedShare: 0, silhouetteShare: 1 };
+  }
+  const silhouetteShare = Math.min(1, Math.max(0, (distanceM - fullM) / span));
+  const detailedShare = 1 - silhouetteShare;
+  return { detailedShare, silhouetteShare };
+}
 const FOREST_SUBCHUNK_COUNT = 8;
 const MAX_LIVE_SEGMENTS = 10;
 const MAX_LIVE_SEGMENTS_ULTRA = 12;
@@ -673,13 +710,18 @@ export function createFarmTractorGeometry(): THREE.BufferGeometry {
  * Low-poly building walls with a -3.5m extended stone foundation skirt below y=0
  * so buildings placed on fjord hillsides or road embankments NEVER float.
  */
-function createBuildingWallsGeometry(hasGable: boolean): THREE.BufferGeometry {
+function createBuildingWallsGeometry(
+  hasGable: boolean,
+  groundedBase = false
+): THREE.BufferGeometry {
   const parts: Array<{ geom: THREE.BufferGeometry; color: number }> = [];
 
-  // Concrete/stone plinth from -3.5m up to +0.25m
-  const plinth = new THREE.BoxGeometry(1.04, 3.75, 1.04);
-  plinth.translate(0, -1.625, 0);
-  parts.push({ geom: plinth, color: 0x878d96 });
+  if (!groundedBase) {
+    // Legacy concrete/stone plinth from -3.5m up to +0.25m
+    const plinth = new THREE.BoxGeometry(1.04, 3.75, 1.04);
+    plinth.translate(0, -1.625, 0);
+    parts.push({ geom: plinth, color: 0x878d96 });
+  }
 
   // Main textured walls from 0.0 to 1.0m (scaled per building height)
   const body = new THREE.BoxGeometry(1.0, 1.0, 1.0);
@@ -1221,6 +1263,8 @@ function applyTextureFiltering(
 interface PlacementBucket {
   matrices: number[];
   colors: number[];
+  bldgMetrics?: number[];
+  bldgSeeds?: number[];
 }
 
 interface SegmentRuntime {
@@ -1266,6 +1310,18 @@ export class SceneryInstancer3D {
   private readonly spectatorTimeUniform = { value: 0 };
   private readonly cameraPosUniform = { value: new THREE.Vector3() };
   private readonly heroTreeFadeUniforms = createDistanceFadeUniforms(210, 295, 28, 0.55);
+  private readonly forestHeroTreeFadeUniforms = createDistanceFadeUniforms(
+    TREE_LOD_FULL_M,
+    TREE_LOD_END_M,
+    0,
+    0.35
+  );
+  private readonly treeLodCrossFadeUniforms = createTreeLodCrossFadeUniforms(
+    TREE_LOD_FULL_M,
+    TREE_LOD_CROSS_M,
+    true
+  );
+  private readonly facadeV2EnabledUniform = { value: 1 };
   private readonly farHorizonFadeUniforms = createDistanceFadeUniforms(5080, 5180, 45, 0.65);
   private readonly sharedGeoms = new Map<string, THREE.BufferGeometry>();
   private readonly sharedMats = new Map<string, THREE.Material>();
@@ -1296,6 +1352,7 @@ export class SceneryInstancer3D {
   private reservedChuteClearances: Array<{ startM: number; endM: number }> = [];
   private bridgeSpans: Array<{ startM: number; endM: number }> = [];
   private osmBuildingsBySeg = new Map<number, OsmBuildingFootprint3D[]>();
+  private osmBuildingIndex: OsmBuildingSpatialIndex | null = null;
 
   // Dedicated toggleable final-lap finish chute for closed loops and approach-into-circuit finishes
   private finishChuteGroup: THREE.Group | null = null;
@@ -1334,6 +1391,8 @@ export class SceneryInstancer3D {
   private readonly tmpSwitchback = createSwitchbackSideSample3D();
 
   private graphicsPreset: GraphicsPresetTier = 'high';
+  private enhancedSceneryV1 = true;
+  private enhancedSceneryV2 = true;
   private maxAnisotropy = 4;
   private disposed = false;
 
@@ -1396,6 +1455,119 @@ export class SceneryInstancer3D {
     return this.graphicsPreset;
   }
 
+  public getEnhancedSceneryV1(): boolean {
+    return this.enhancedSceneryV1;
+  }
+
+  private disposeTrackedGeometry(oldGeom: THREE.BufferGeometry | undefined): void {
+    if (!oldGeom) return;
+    const idx = this.geometries.indexOf(oldGeom);
+    if (idx !== -1) {
+      this.geometries.splice(idx, 1);
+    }
+    oldGeom.dispose();
+  }
+
+  private rebuildBroadleafTreeGeometries(): void {
+    const normalOpts = { blendCrownNormals: this.enhancedSceneryV1 };
+    for (const v of [
+      'deciduous',
+      'aspen',
+      'cypress',
+      'umbrella',
+      'aridTree',
+      'eucalyptus',
+    ] as const) {
+      const foliageKey = `tree:${v}:foliage`;
+      const trunkKey = `tree:${v}:trunk`;
+      const prevFoliage = this.sharedGeoms.get(foliageKey);
+      const prevTrunk = this.sharedGeoms.get(trunkKey);
+      const { trunkGeo, foliageGeo } = buildPairedTreeGeometry(v, normalOpts);
+      if (prevTrunk) {
+        trunkGeo.dispose();
+      } else {
+        this.geometries.push(trunkGeo);
+        this.sharedGeoms.set(trunkKey, trunkGeo);
+      }
+      this.disposeTrackedGeometry(prevFoliage);
+      this.geometries.push(foliageGeo);
+      this.sharedGeoms.set(foliageKey, foliageGeo);
+    }
+  }
+
+  private rebuildLiveSegmentsInPlace(): void {
+    if (!this.activeSpline || !this.activeTerrain || !this.activeOsmData || !this.activeCourse) {
+      return;
+    }
+    const prevSegs = this.getLiveSegmentIndices();
+    for (let i = 0; i < this.segmentsList.length; i++) {
+      const seg = this.segmentsList[i];
+      this.disposeSegmentMeshes(seg);
+      this.root.remove(seg.group);
+    }
+    this.liveSegments.clear();
+    this.segmentsList = [];
+    for (let i = 0; i < prevSegs.length; i++) {
+      this.buildSegment(prevSegs[i]);
+    }
+  }
+
+  public setEnhancedSceneryV1(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.enhancedSceneryV1 === next) return;
+    this.enhancedSceneryV1 = next;
+    this.rebuildBroadleafTreeGeometries();
+    this.rebuildLiveSegmentsInPlace();
+  }
+
+  public getEnhancedSceneryV2(): boolean {
+    return this.enhancedSceneryV2;
+  }
+
+  private rebuildBuildingWallGeometries(): void {
+    const groundedBase = this.enhancedSceneryV2;
+    for (const kind of ['gable', 'block'] as const) {
+      const wallKey = `building:${kind}:wall`;
+      const roofKey = `building:${kind}:roof`;
+      const prevWall = this.sharedGeoms.get(wallKey);
+      const wg = createBuildingWallsGeometry(kind === 'gable', groundedBase);
+      this.disposeTrackedGeometry(prevWall);
+      this.geometries.push(wg);
+      this.sharedGeoms.set(wallKey, wg);
+      if (!this.sharedGeoms.has(roofKey)) {
+        const rg = createBuildingRoofGeometry(kind === 'gable');
+        this.geometries.push(rg);
+        this.sharedGeoms.set(roofKey, rg);
+      }
+    }
+
+    for (const urbanKind of ['haussmann', 'townhouse', 'commercial', 'tower', 'towerBroad'] as const) {
+      const wallKey = `building:${urbanKind}:wall`;
+      const roofKey = `building:${urbanKind}:roof`;
+      const prevWall = this.sharedGeoms.get(wallKey);
+      const { wall, roof } = buildUrbanArchetypeGeometries(urbanKind, { groundedBase });
+      this.disposeTrackedGeometry(prevWall);
+      this.geometries.push(wall);
+      this.sharedGeoms.set(wallKey, wall);
+      if (this.sharedGeoms.has(roofKey)) {
+        roof.dispose();
+      } else {
+        this.geometries.push(roof);
+        this.sharedGeoms.set(roofKey, roof);
+      }
+    }
+  }
+
+  public setEnhancedSceneryV2(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.enhancedSceneryV2 === next) return;
+    this.enhancedSceneryV2 = next;
+    this.facadeV2EnabledUniform.value = next ? 1 : 0;
+    this.treeLodCrossFadeUniforms.uTreeLodV2Enabled.value = next ? 1 : 0;
+    this.rebuildBuildingWallGeometries();
+    this.rebuildLiveSegmentsInPlace();
+  }
+
   private initSharedAssets(): void {
     const makeLambert = (
       key: string,
@@ -1413,7 +1585,7 @@ export class SceneryInstancer3D {
       return mat;
     };
 
-    // 1. Paired organic tree archetypes (trunk + alpha-cutout botanical leaf-cluster foliage) + GPU wind sway & opaque Bayer dither
+    // 1. Paired organic tree archetypes (trunk + alpha-cutout botanical leaf-cluster foliage) + GPU wind sway & complementary 40m Bayer cross-fade
     const treeTrunkMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -1422,7 +1594,10 @@ export class SceneryInstancer3D {
     });
     applyDistanceFade(treeTrunkMat, {
       mode: 'dither',
-      uniforms: this.heroTreeFadeUniforms,
+      uniforms: this.forestHeroTreeFadeUniforms,
+      linear: true,
+      collapseWhenZero: true,
+      softenIntoFog: false,
       cacheKey: 'scenery-tree-trunk',
     });
     this.materials.push(treeTrunkMat);
@@ -1451,7 +1626,10 @@ export class SceneryInstancer3D {
       attachFoliageWindShader(famMat, this.spectatorTimeUniform, `scenery-tree-foliage-${fam}`);
       applyDistanceFade(famMat, {
         mode: 'dither',
-        uniforms: this.heroTreeFadeUniforms,
+        uniforms: this.forestHeroTreeFadeUniforms,
+        linear: true,
+        collapseWhenZero: true,
+        softenIntoFog: false,
         cacheKey: `scenery-tree-foliage-${fam}`,
       });
       this.materials.push(famMat);
@@ -1473,6 +1651,11 @@ export class SceneryInstancer3D {
         trunkUvBypass: true,
         swayStartY: 2.2,
       });
+      applyTreeLodSilhouetteCrossFade(
+        lodMat,
+        this.treeLodCrossFadeUniforms,
+        `scenery-tree-lod-cf-${fam}`
+      );
       applyDistanceFade(lodMat, {
         mode: 'dither',
         uniforms: this.farHorizonFadeUniforms,
@@ -1484,11 +1667,12 @@ export class SceneryInstancer3D {
     }
     this.sharedMats.set('treeFoliage', this.sharedMats.get('treeFoliage:broadleaf')!);
 
-    // Opaque single-draw-call stylized conifer material (wrap-lit, 50m sway cutoff, vertex scale pop-in fade, zero alpha overdraw)
+    // Opaque single-draw-call stylized conifer material (wrap-lit, 50m sway cutoff, complementary 40m LOD cross-fade, zero alpha overdraw)
     const coniferOpaqueMat = createOpaqueConiferMaterial(
       this.spectatorTimeUniform,
       this.heroTreeFadeUniforms,
-      'scenery-conifer-opaque'
+      'scenery-conifer-opaque',
+      this.treeLodCrossFadeUniforms
     );
     this.materials.push(coniferOpaqueMat);
     this.lambertMaterials.push(coniferOpaqueMat);
@@ -1535,19 +1719,7 @@ export class SceneryInstancer3D {
     this.sharedGeoms.set('midSlope:boulder0', boulderGeo0);
     this.sharedGeoms.set('midSlope:boulder1', boulderGeo1);
 
-    for (const v of [
-      'deciduous',
-      'aspen',
-      'cypress',
-      'umbrella',
-      'aridTree',
-      'eucalyptus',
-    ] as const) {
-      const { trunkGeo, foliageGeo } = buildPairedTreeGeometry(v);
-      this.geometries.push(trunkGeo, foliageGeo);
-      this.sharedGeoms.set(`tree:${v}:trunk`, trunkGeo);
-      this.sharedGeoms.set(`tree:${v}:foliage`, foliageGeo);
-    }
+    this.rebuildBroadleafTreeGeometries();
 
     for (const lodStyle of ['conifer', 'eucalyptus', 'broadleaf'] as const) {
       const lodGeo = buildMidgroundTreeSilhouetteGeo(707, lodStyle);
@@ -1555,7 +1727,7 @@ export class SceneryInstancer3D {
       this.sharedGeoms.set(`treeLod:${lodStyle}`, lodGeo);
     }
 
-    // 2. Building wall & roof textures/materials (both gable & block archetypes)
+    // 2. Building wall & roof textures/materials (both gable & block archetypes + regional urban archetypes)
     const wallTex = createBuildingWallTexture();
     const roofTex = createBuildingRoofTexture();
     if (wallTex) this.textures.push(wallTex);
@@ -1566,6 +1738,11 @@ export class SceneryInstancer3D {
       map: wallTex,
       vertexColors: true,
       fog: true,
+    });
+    applyMetricFacadeShader(buildingWallMat, {
+      archKind: 'gable',
+      enabledUniform: this.facadeV2EnabledUniform,
+      cacheKey: 'rural-wall',
     });
     applyDistanceFade(buildingWallMat, {
       mode: 'dither',
@@ -1583,14 +1760,6 @@ export class SceneryInstancer3D {
       cacheKey: 'scenery-building-roof',
     });
 
-    for (const kind of ['gable', 'block'] as const) {
-      const wg = createBuildingWallsGeometry(kind === 'gable');
-      const rg = createBuildingRoofGeometry(kind === 'gable');
-      this.geometries.push(wg, rg);
-      this.sharedGeoms.set(`building:${kind}:wall`, wg);
-      this.sharedGeoms.set(`building:${kind}:roof`, rg);
-    }
-
     // 2B. Regional urban architectural archetypes (Haussmann, townhouse, commercial mid-rise, clean flat-top skyline towers)
     for (const urbanKind of ['haussmann', 'townhouse', 'commercial', 'tower', 'towerBroad'] as const) {
       const facadeTex = createUrbanFacadeTexture(urbanKind, this.maxAnisotropy);
@@ -1601,16 +1770,19 @@ export class SceneryInstancer3D {
         vertexColors: false,
         fog: true,
       });
+      applyMetricFacadeShader(urbanWallMat, {
+        archKind: urbanKind,
+        enabledUniform: this.facadeV2EnabledUniform,
+        cacheKey: urbanKind,
+      });
       applyDistanceFade(urbanWallMat, {
         mode: 'dither',
         uniforms: this.farHorizonFadeUniforms,
         cacheKey: `scenery-building-${urbanKind}`,
       });
-      const { wall, roof } = buildUrbanArchetypeGeometries(urbanKind);
-      this.geometries.push(wall, roof);
-      this.sharedGeoms.set(`building:${urbanKind}:wall`, wall);
-      this.sharedGeoms.set(`building:${urbanKind}:roof`, roof);
     }
+
+    this.rebuildBuildingWallGeometries();
 
     // 3. Roadside furniture & farmland hero props (streetlights, race barriers, farm silos, tractors)
     const propMat = makeLambert('prop', { color: 0xffffff, vertexColors: true, fog: true });
@@ -1856,6 +2028,7 @@ export class SceneryInstancer3D {
 
     // Pre-bucket OSM buildings once by canonical 2km segment index so segment builds are O(local buildings)
     this.osmBuildingsBySeg.clear();
+    this.osmBuildingIndex = createBuildingSpatialIndex(osmData.buildings);
     for (let i = 0; i < osmData.buildings.length; i++) {
       const b = osmData.buildings[i];
       const hit = spline.queryNearestRoad(b.x, b.z, this.tmpRoadHit);
@@ -2001,15 +2174,32 @@ export class SceneryInstancer3D {
       ? Math.min(scaledForestBase, Math.max(700, maxFogDistM!))
       : scaledForestBase;
 
-    // Live hero tree/prop Bayer dither band + jitter from active graphics preset
+    // Live roadside prop Bayer dither band + jitter from active graphics preset
     this.heroTreeFadeUniforms.uFadeStart.value = qualityCfg.treeFadeStartM;
     this.heroTreeFadeUniforms.uFadeEnd.value = qualityCfg.treeFadeEndM;
     this.heroTreeFadeUniforms.uJitterM.value = qualityCfg.treeFadeJitterM;
 
+    // Complementary 40m forest Hero <-> 18-tri silhouette cross-fade band centered on treeHeroLodDistM
+    const lodFullM = Math.max(40, treeHeroLodDistM - TREE_LOD_CROSS_M * 0.5);
+    const lodEndM = lodFullM + TREE_LOD_CROSS_M;
+    this.treeLodCrossFadeUniforms.uTreeLodV2Enabled.value = this.enhancedSceneryV2 ? 1 : 0;
+    this.treeLodCrossFadeUniforms.uTreeLodFullM.value = lodFullM;
+    this.treeLodCrossFadeUniforms.uTreeLodCrossM.value = TREE_LOD_CROSS_M;
+    if (this.enhancedSceneryV2) {
+      this.forestHeroTreeFadeUniforms.uFadeStart.value = lodFullM;
+      this.forestHeroTreeFadeUniforms.uFadeEnd.value = lodEndM;
+      this.forestHeroTreeFadeUniforms.uJitterM.value = 0;
+    } else {
+      this.forestHeroTreeFadeUniforms.uFadeStart.value = qualityCfg.treeFadeStartM;
+      this.forestHeroTreeFadeUniforms.uFadeEnd.value = qualityCfg.treeFadeEndM;
+      this.forestHeroTreeFadeUniforms.uJitterM.value = qualityCfg.treeFadeJitterM;
+    }
+
     // Smooth far-horizon dither for distant 18-tri forest silhouettes and buildings
-    const farEndM = Math.max(treeHeroLodDistM + 60, effForestDist - 45);
+    const effectiveHeroEndM = this.enhancedSceneryV2 ? lodEndM : treeHeroLodDistM;
+    const farEndM = Math.max(effectiveHeroEndM + 60, effForestDist - 45);
     this.farHorizonFadeUniforms.uFadeEnd.value = farEndM;
-    this.farHorizonFadeUniforms.uFadeStart.value = Math.max(treeHeroLodDistM, farEndM - 120);
+    this.farHorizonFadeUniforms.uFadeStart.value = Math.max(effectiveHeroEndM, farEndM - 120);
     this.farHorizonFadeUniforms.uJitterM.value = Math.max(25, qualityCfg.treeFadeJitterM * 1.25);
 
     const hasDir =
@@ -2191,21 +2381,38 @@ export class SceneryInstancer3D {
         continue;
       }
 
-      // Per-250m forest sub-chunk Hero <-> 18-tri LOD silhouette handoff with overlap across the dither zone
+      // Per-250m forest sub-chunk Hero <-> 18-tri LOD silhouette handoff with overlap strictly across the 40m dither band
       const lodBand = child.userData?.lodBand as 'hero' | 'far' | undefined;
       if (lodBand === 'hero' || lodBand === 'far') {
         const cx = child.userData.chunkCenterX as number;
         const cz = child.userData.chunkCenterZ as number;
         const cr = child.userData.chunkRadius as number;
-        const edgeDist = Math.hypot(cx - camX, cz - camZ) - cr;
-        if (lodBand === 'hero') {
-          if (edgeDist > treeHeroLodDistM) {
+        const centerDist = Math.hypot(cx - camX, cz - camZ);
+        if (this.enhancedSceneryV2) {
+          const minEdgeDist = centerDist - cr;
+          const maxEdgeDist = centerDist + cr;
+          const lodFullM = Math.max(40, treeHeroLodDistM - TREE_LOD_CROSS_M * 0.5);
+          const lodEndM = lodFullM + TREE_LOD_CROSS_M;
+          if (lodBand === 'hero') {
+            if (minEdgeDist >= lodEndM) {
+              child.visible = false;
+              continue;
+            }
+          } else if (maxEdgeDist <= lodFullM || minEdgeDist > maxDistM) {
             child.visible = false;
             continue;
           }
-        } else if (edgeDist <= farOverlapStartM || edgeDist > maxDistM) {
-          child.visible = false;
-          continue;
+        } else {
+          const edgeDist = centerDist - cr;
+          if (lodBand === 'hero') {
+            if (edgeDist > treeHeroLodDistM) {
+              child.visible = false;
+              continue;
+            }
+          } else if (edgeDist <= farOverlapStartM || edgeDist > maxDistM) {
+            child.visible = false;
+            continue;
+          }
         }
       }
 
@@ -2351,6 +2558,9 @@ export class SceneryInstancer3D {
       for (let c = 0; c < children.length; c++) {
         const child = children[c];
         if (child instanceof THREE.InstancedMesh) {
+          if (child.userData?.ownsGeometry === true) {
+            child.geometry.dispose();
+          }
           child.dispose();
         }
       }
@@ -2883,6 +3093,39 @@ export class SceneryInstancer3D {
       return false;
     };
 
+    const isInsidePlacedBuildingObb = (
+      px: number,
+      pz: number,
+      bufferM = TREE_BUILDING_CLEARANCE_M
+    ): boolean => {
+      const cgx = Math.floor(px / 28);
+      const cgz = Math.floor(pz / 28);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const list = placedBldgHash.get(packCellKey(cgx + dx, cgz + dz));
+          if (!list) continue;
+          for (let i = 0; i < list.length; i++) {
+            const idx = list[i];
+            if (
+              isPointInsideBuildingFootprintObb(
+                px,
+                pz,
+                placedBldgX[idx],
+                placedBldgZ[idx],
+                placedBldgW[idx],
+                placedBldgD[idx],
+                placedBldgYaw[idx],
+                bufferM
+              )
+            ) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    };
+
     const recordPlacedBuilding = (
       bx: number,
       bz: number,
@@ -3044,9 +3287,31 @@ export class SceneryInstancer3D {
         archKind = seededRand(seed, salt * 13 + 1) < 0.76 ? 'gable' : 'block';
       }
 
-      tmpPos.set(bx, groundY, bz);
+      let placedBaseY = groundY;
+      let placedScaleY = hM;
+      let plinthHeightM = 0;
+      if (this.enhancedSceneryV2) {
+        const grounded = computeBuildingSlopeGrounding({
+          x: bx,
+          z: bz,
+          widthM: wM,
+          depthM: dM,
+          nominalHeightM: hM,
+          yawRad,
+          archKind,
+          centerGroundY: groundY,
+          sampleGroundHeight: (sx, sz) => terrain.sampleVisualGroundHeight(sx, sz),
+        });
+        if (grounded) {
+          placedBaseY = grounded.baseY;
+          placedScaleY = grounded.totalScaleY;
+          plinthHeightM = grounded.plinthHeightM;
+        }
+      }
+
+      tmpPos.set(bx, placedBaseY, bz);
       tmpQuat.setFromAxisAngle(UP_Y, yawRad);
-      tmpScale.set(wM, hM, dM);
+      tmpScale.set(wM, placedScaleY, dM);
       tmpMat.compose(tmpPos, tmpQuat, tmpScale);
 
       let wallPal: readonly number[];
@@ -3070,16 +3335,25 @@ export class SceneryInstancer3D {
       if (customWallPal) wallPal = customWallPal;
       if (customRoofPal) roofPal = customRoofPal;
 
+      const wallSlotKey = `${bucketPrefix}building:${archKind}:wall`;
       const wallHex = wallPal[Math.floor(seededRand(seed, salt * 13 + 2) * wallPal.length)];
       tmpColor.setHex(wallHex);
-      pushLocal(`${bucketPrefix}building:${archKind}:wall`, bx, bz);
+      pushLocal(wallSlotKey, bx, bz);
+      const wallBucket = buckets.get(wallSlotKey);
+      if (wallBucket) {
+        if (!wallBucket.bldgMetrics) wallBucket.bldgMetrics = [];
+        if (!wallBucket.bldgSeeds) wallBucket.bldgSeeds = [];
+        wallBucket.bldgMetrics.push(wM, dM, placedScaleY, plinthHeightM);
+        const bSeed = (((seed ^ (salt * 2654435761)) >>> 0) % 4093) + 0.5;
+        wallBucket.bldgSeeds.push(bSeed);
+      }
 
       const roofHex = roofPal[Math.floor(seededRand(seed, salt * 13 + 3) * roofPal.length)];
       tmpColor.setHex(roofHex);
       pushLocal(`${bucketPrefix}building:${archKind}:roof`, bx, bz);
 
       markBuildingCell(bx, bz, wM, dM);
-      recordPlacedBuilding(bx, bz, footAvgR, wM, dM, hM, yawRad);
+      recordPlacedBuilding(bx, bz, footAvgR, wM, dM, placedScaleY, yawRad);
       buildingCount++;
       return true;
     };
@@ -3131,7 +3405,13 @@ export class SceneryInstancer3D {
       if (treeDedupeGrid.has(cellKey)) return null;
       if (this.isWaterAtXZ(tx, tz)) return null;
 
-      if (skipCoarseBuildingGrid) {
+      if (this.enhancedSceneryV1) {
+        if (!skipCoarseBuildingGrid && buildingOccupancy.has(packCellKey(Math.floor(tx / 12), Math.floor(tz / 12)))) {
+          return null;
+        }
+        if (isInsidePlacedBuildingObb(tx, tz, TREE_BUILDING_CLEARANCE_M)) return null;
+        if (this.osmBuildingIndex?.isPointBlocked(tx, tz, TREE_BUILDING_CLEARANCE_M)) return null;
+      } else if (skipCoarseBuildingGrid) {
         if (overlapsExistingBuilding(tx, tz, 2.0)) return null;
       } else if (buildingOccupancy.has(packCellKey(Math.floor(tx / 12), Math.floor(tz / 12)))) {
         return null;
@@ -3139,7 +3419,18 @@ export class SceneryInstancer3D {
 
       if (spline.isNearCrossingOrTurnaroundBulb(tx, tz, 14.0)) return null;
       const roadHit = spline.queryNearestRoad(tx, tz, this.tmpRoadHit);
-      if (roadHit && roadHit.distToCenterM < minRoadClearM) return null;
+      if (roadHit) {
+        let effMinClear = minRoadClearM;
+        if (this.enhancedSceneryV1) {
+          if (this.isInBarrierChute(roadHit.distAlongCourseM)) {
+            effMinClear = Math.max(effMinClear, MIN_CLEAR_TREE_M + 2.0);
+          }
+          if (this.isOnBridgeSpan(roadHit.distAlongCourseM)) {
+            effMinClear = Math.max(effMinClear, 14.0);
+          }
+        }
+        if (roadHit.distToCenterM < effMinClear) return null;
+      }
       if (spline.isPointInSwitchbackDropZone(tx, tz, roadHit, 28.0)) return null;
       const groundY = terrain.sampleVisualGroundHeight(tx, pzOrTz(tz), roadHit);
       if (!Number.isFinite(groundY) || this.isWaterAt(tx, tz, groundY)) return null;
@@ -3501,7 +3792,11 @@ export class SceneryInstancer3D {
         const b = segBuildings[i];
         const bHit = spline.queryNearestRoad(b.x, b.z, this.tmpRoadHit);
         const bMetro = bHit ? osmData.sampleMetroIntensityAtDistance(bHit.distAlongCourseM) : 0;
-        let resolvedH = clamp(b.heightM, 4.5, 140.0);
+        let resolvedH = clamp(
+          this.enhancedSceneryV1 ? b.heightM : (b.legacyHeightM ?? b.heightM),
+          4.5,
+          140.0
+        );
         // Only lift untagged low-rise OSM footprints to mid-rise Haussmann height inside true major cities
         if (resolvedH <= 9.5 && b.hasExplicitHeight !== true && bMetro >= 0.52) {
           const liftRoll = seededRand(seed, segIdx * 4099 + i * 7 + 3);
@@ -4838,7 +5133,17 @@ export class SceneryInstancer3D {
       const geom = this.sharedGeoms.get(geomKey);
       if (!geom) return;
       const mat = materialForSlot(baseSlotKey);
-      const mesh = new THREE.InstancedMesh(geom, mat, count);
+      const hasBldgMetrics = Boolean(
+        bucket.bldgMetrics &&
+          bucket.bldgSeeds &&
+          bucket.bldgSeeds.length === count &&
+          bucket.bldgMetrics.length === count * 4
+      );
+      const meshGeom = hasBldgMetrics ? geom.clone() : geom;
+      const mesh = new THREE.InstancedMesh(meshGeom, mat, count);
+      if (hasBldgMetrics) {
+        mesh.userData.ownsGeometry = true;
+      }
       mesh.name = `scenery-${segIdx}-${slotKey}`;
       mesh.matrixAutoUpdate = false;
       mesh.updateMatrix();
@@ -4876,6 +5181,11 @@ export class SceneryInstancer3D {
         stride--;
       }
 
+      const metricsArr = hasBldgMetrics ? new Float32Array(count * 4) : null;
+      const seedsArr = hasBldgMetrics ? new Float32Array(count) : null;
+      const srcMetrics = bucket.bldgMetrics;
+      const srcSeeds = bucket.bldgSeeds;
+
       for (let i = 0; i < count; i++) {
         const srcIdx = count > 2 ? (i * stride) % count : i;
         this.buildMat.fromArray(bucket.matrices, srcIdx * 16);
@@ -4889,6 +5199,19 @@ export class SceneryInstancer3D {
           );
           mesh.setColorAt(i, this.buildColor);
         }
+        if (metricsArr && seedsArr && srcMetrics && srcSeeds) {
+          const mSrc = srcIdx * 4;
+          const mDst = i * 4;
+          metricsArr[mDst] = srcMetrics[mSrc];
+          metricsArr[mDst + 1] = srcMetrics[mSrc + 1];
+          metricsArr[mDst + 2] = srcMetrics[mSrc + 2];
+          metricsArr[mDst + 3] = srcMetrics[mSrc + 3];
+          seedsArr[i] = srcSeeds[srcIdx];
+        }
+      }
+      if (metricsArr && seedsArr) {
+        meshGeom.setAttribute('aBuildingMetrics', new THREE.InstancedBufferAttribute(metricsArr, 4));
+        meshGeom.setAttribute('aBuildingSeed', new THREE.InstancedBufferAttribute(seedsArr, 1));
       }
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;

@@ -34,6 +34,37 @@ export interface ApplyDistanceFadeOptions {
    * When `false`, fades in as distance increases (`0` near -> `1` far) for distant LOD handoff.
    */
   fadeOut?: boolean;
+  /**
+   * When `true`, uses a strictly linear `[0..1]` ramp instead of `smoothstep` so paired
+   * complementary Bayer cross-fade layers satisfy `detailedShare + silhouetteShare === 1.0`.
+   */
+  linear?: boolean;
+  /**
+   * When `true`, collapses `transformed = vec3(0.0)` in the vertex shader once `vFadeFactor <= 0.0`
+   * so out-of-band instances inside straddling sub-chunks cost zero fragment rasterization.
+   */
+  collapseWhenZero?: boolean;
+}
+
+export interface TreeLodCrossFadeUniforms {
+  /** `1.0` when Scenery Pass 2 complementary 40m cross-fade is active; `0.0` for legacy swap. */
+  uTreeLodV2Enabled: { value: number };
+  /** Start distance of the 40m cross-fade overlap band (e.g. `338m` on High). */
+  uTreeLodFullM: { value: number };
+  /** Width of the cross-fade overlap band in metres (`40m`). */
+  uTreeLodCrossM: { value: number };
+}
+
+export function createTreeLodCrossFadeUniforms(
+  fullM: number,
+  crossM: number,
+  enabled = true
+): TreeLodCrossFadeUniforms {
+  return {
+    uTreeLodV2Enabled: { value: enabled ? 1 : 0 },
+    uTreeLodFullM: { value: fullM },
+    uTreeLodCrossM: { value: crossM },
+  };
 }
 
 /** Recommended safety margin beyond `uFadeEnd + uJitterM` before hiding a chunk/segment. */
@@ -75,6 +106,8 @@ export function createDistanceFadeUniforms(
  * with zero dynamic array indexing for full WebGL2, Metal, ANGLE, and older-GPU compatibility.
  */
 export const PORTABLE_BAYER4_GLSL = /* glsl */ `
+#ifndef DF_BAYER4X4_DEFINED
+#define DF_BAYER4X4_DEFINED
 float dfBayer4x4(vec2 fragXY) {
   vec2 p = mod(floor(fragXY), 4.0);
   float x = p.x;
@@ -93,6 +126,7 @@ float dfBayer4x4(vec2 fragXY) {
   else sub = 1.0;
   return (idx + sub + 0.5) * (1.0 / 16.0);
 }
+#endif
 `;
 
 const FADE_ORIGIN_GLSL = /* glsl */ `
@@ -122,7 +156,15 @@ export function applyDistanceFade<T extends THREE.Material>(
   material: T,
   options: ApplyDistanceFadeOptions
 ): T {
-  const { mode, uniforms, cacheKey = 'v1', softenIntoFog = mode === 'dither', fadeOut = true } = options;
+  const {
+    mode,
+    uniforms,
+    cacheKey = 'v1',
+    softenIntoFog = mode === 'dither',
+    fadeOut = true,
+    linear = false,
+    collapseWhenZero = false,
+  } = options;
 
   // Preserve Early-Z and avoid transparent sorting artifacts on all foliage and props.
   material.transparent = false;
@@ -142,9 +184,10 @@ export function applyDistanceFade<T extends THREE.Material>(
       ? material.customProgramCacheKey.bind(material)
       : null;
 
-  const fadeExpr = fadeOut
-    ? '1.0 - smoothstep(uFadeStart + _dfJitter, max(uFadeStart + _dfJitter + 0.5, uFadeEnd + _dfJitter), _dfDist)'
+  const rampExpr = linear
+    ? 'clamp((_dfDist - (uFadeStart + _dfJitter)) / max(0.5, (uFadeEnd + _dfJitter) - (uFadeStart + _dfJitter)), 0.0, 1.0)'
     : 'smoothstep(uFadeStart + _dfJitter, max(uFadeStart + _dfJitter + 0.5, uFadeEnd + _dfJitter), _dfDist)';
+  const fadeExpr = fadeOut ? `1.0 - ${rampExpr}` : rampExpr;
 
   material.onBeforeCompile = (shader, renderer) => {
     // Chain any pre-existing hook first (e.g. wind sway, wildflower bloom tint, trunk UV bypass).
@@ -186,9 +229,12 @@ export function applyDistanceFade<T extends THREE.Material>(
         );
       }
     } else {
+      const collapseSnippet = collapseWhenZero
+        ? `\n        if (vFadeFactor <= 0.0) { transformed = vec3(0.0); }`
+        : '';
       const ditherVertSnippet = `
         ${FADE_ORIGIN_GLSL}
-        vFadeFactor = ${fadeExpr};
+        vFadeFactor = ${fadeExpr};${collapseSnippet}
       `;
       nextVert = nextVert.replace(
         '#include <begin_vertex>',
@@ -237,7 +283,93 @@ export function applyDistanceFade<T extends THREE.Material>(
     }
   };
 
-  const suffix = `df-${mode}-${fadeOut ? 'out' : 'in'}-${softenIntoFog ? 'haze' : 'raw'}-${cacheKey}`;
+  const suffix = `df-${mode}-${fadeOut ? 'out' : 'in'}-${linear ? 'lin' : 'sm'}-${softenIntoFog ? 'haze' : 'raw'}-${cacheKey}`;
+  material.customProgramCacheKey = () => {
+    const base = prevCacheKey ? prevCacheKey() : '';
+    return base ? `${base}|${suffix}` : suffix;
+  };
+
+  return material;
+}
+
+/**
+ * Patches a 18-tri far tree LOD silhouette material with the strictly complementary near Bayer
+ * screen-door mask (`discard` when `dfBayer4x4(gl_FragCoord.xy) < detailedShare`, keeping
+ * `ditherVal >= detailedShare`) so detailed trees and silhouettes partition screen pixels 1:1
+ * across the 40m overlap band with zero double-punched holes and zero rasterization below `uTreeLodFullM`.
+ */
+export function applyTreeLodSilhouetteCrossFade<T extends THREE.Material>(
+  material: T,
+  uniforms: TreeLodCrossFadeUniforms,
+  cacheKey = 'tree-lod-cross-v2'
+): T {
+  material.transparent = false;
+
+  const prevOnBeforeCompile =
+    material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile
+      ? material.onBeforeCompile
+      : null;
+  const prevCacheKey =
+    typeof material.customProgramCacheKey === 'function'
+      ? material.customProgramCacheKey.bind(material)
+      : null;
+
+  material.onBeforeCompile = (shader, renderer) => {
+    if (prevOnBeforeCompile) {
+      prevOnBeforeCompile.call(material, shader, renderer);
+    }
+
+    shader.uniforms.uTreeLodV2Enabled = uniforms.uTreeLodV2Enabled;
+    shader.uniforms.uTreeLodFullM = uniforms.uTreeLodFullM;
+    shader.uniforms.uTreeLodCrossM = uniforms.uTreeLodCrossM;
+
+    shader.vertexShader =
+      `uniform float uTreeLodV2Enabled;\n` +
+      `uniform float uTreeLodFullM;\n` +
+      `uniform float uTreeLodCrossM;\n` +
+      `varying float vLodDetailedShare;\n` +
+      shader.vertexShader.replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        vec4 _tlOriginLocal = vec4(0.0, 0.0, 0.0, 1.0);
+        #ifdef USE_INSTANCING
+          _tlOriginLocal = instanceMatrix * _tlOriginLocal;
+        #endif
+        vec3 _tlOriginWorld = (modelMatrix * _tlOriginLocal).xyz;
+        float _tlDist = length(_tlOriginWorld - cameraPosition);
+        vLodDetailedShare = 1.0 - clamp((_tlDist - uTreeLodFullM) / max(0.001, uTreeLodCrossM), 0.0, 1.0);
+        if (uTreeLodV2Enabled >= 0.5 && vLodDetailedShare >= 1.0) {
+          transformed = vec3(0.0);
+        }`
+      );
+
+    const complementDiscard = `
+      if (uTreeLodV2Enabled >= 0.5) {
+        if (vLodDetailedShare >= 0.999) discard;
+        if (vLodDetailedShare > 0.001 && dfBayer4x4(gl_FragCoord.xy) < vLodDetailedShare) discard;
+      }
+    `;
+
+    let nextFrag =
+      `uniform float uTreeLodV2Enabled;\nvarying float vLodDetailedShare;\n` +
+      PORTABLE_BAYER4_GLSL +
+      shader.fragmentShader;
+
+    if (nextFrag.includes('#include <clipping_planes_fragment>')) {
+      nextFrag = nextFrag.replace(
+        '#include <clipping_planes_fragment>',
+        `#include <clipping_planes_fragment>\n${complementDiscard}`
+      );
+    } else {
+      nextFrag = nextFrag.replace(
+        '#include <alphatest_fragment>',
+        `#include <alphatest_fragment>\n${complementDiscard}`
+      );
+    }
+    shader.fragmentShader = nextFrag;
+  };
+
+  const suffix = `tlcf-${cacheKey}`;
   material.customProgramCacheKey = () => {
     const base = prevCacheKey ? prevCacheKey() : '';
     return base ? `${base}|${suffix}` : suffix;

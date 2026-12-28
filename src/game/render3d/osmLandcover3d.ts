@@ -23,8 +23,8 @@ import {
 import { latLonToTilePixel } from './demGridSampler3d.ts';
 import type { Terrain3D } from './terrainMeshBuilder.ts';
 
-export const OSM_SCENERY_CACHE_VERSION = 6;
-const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v6:';
+export const OSM_SCENERY_CACHE_VERSION = 7;
+const OSM_SCENERY_CACHE_KEY_PREFIX = 'velopixel_3d_osm_scenery_v7:';
 
 const OSM_CORRIDOR_TILE_PAD_M = 350;
 export const OSM_MASK_CELL_M = 20;
@@ -32,6 +32,7 @@ const OSM_MASK_CORRIDOR_M = 400;
 export const URBAN_PROFILE_SLICE_STEP_M = 20;
 export const FARMLAND_ROADSIDE_CORRIDOR_MAX_M = 16.5;
 export const WATER_SHORELINE_BUFFER_M = 4.5;
+export const TREE_BUILDING_CLEARANCE_M = 2.0;
 
 const MAX_Z14_TILES_BEFORE_Z13 = OPENFREEMAP_MAX_Z14_TILES;
 const MAX_TOTAL_OSM_TILES = OPENFREEMAP_MAX_TOTAL_TILES;
@@ -50,6 +51,16 @@ export const MASK_WATER = 8;
 export const MASK_FARMLAND = 16;
 const MAX_CACHE_JSON_CHARS = 2_800_000;
 
+export type OsmBuildingHeightSource = 'height' | 'levels' | 'class' | 'area_landuse' | 'default';
+
+const OSM_BUILDING_HEIGHT_SOURCE_ENUM: readonly OsmBuildingHeightSource[] = [
+  'height',
+  'levels',
+  'class',
+  'area_landuse',
+  'default',
+];
+
 export interface OsmBuildingFootprint3D {
   x: number;
   z: number;
@@ -60,6 +71,10 @@ export interface OsmBuildingFootprint3D {
   distToRoadM: number;
   /** True when OSM tile explicitly provided render_height / height / building:levels. */
   hasExplicitHeight?: boolean;
+  /** Provenance of `heightM` from the ordered fallback chain. */
+  heightSource?: OsmBuildingHeightSource;
+  /** Pre-Pass-1 hash/3.3x height preserved for instant A/B toggling when `enhancedSceneryV1` is off. */
+  legacyHeightM?: number;
 }
 
 export interface OsmSceneryDataset3D {
@@ -118,6 +133,293 @@ function clamp(v: number, lo: number, hi: number): number {
 
 export function packMaskCell(gx: number, gz: number): number {
   return (gx + 131072) * 262144 + (gz + 131072);
+}
+
+const BUILDING_SUBTYPE_HEIGHT_M: Readonly<Record<string, number>> = {
+  barn: 5.0,
+  shed: 5.0,
+  garage: 5.0,
+  garages: 5.0,
+  hut: 5.0,
+  cabin: 5.0,
+  greenhouse: 5.0,
+  carport: 5.0,
+  farm_auxiliary: 5.0,
+  outbuilding: 5.0,
+  roof: 5.0,
+  house: 6.0,
+  detached: 6.0,
+  semidetached_house: 6.0,
+  bungalow: 6.0,
+  villa: 6.0,
+  residential: 6.0,
+  farm: 6.0,
+  farmhouse: 6.0,
+  chalet: 6.0,
+  terrace: 7.5,
+  industrial: 9.0,
+  warehouse: 9.0,
+  factory: 9.0,
+  hangar: 9.0,
+  manufacture: 9.0,
+  storage_tank: 9.0,
+  retail: 10.5,
+  supermarket: 10.5,
+  school: 10.5,
+  church: 10.5,
+  chapel: 10.5,
+  civic: 10.5,
+  public: 10.5,
+  train_station: 10.5,
+  sports_hall: 10.5,
+  apartments: 15.0,
+  dormitory: 15.0,
+  hotel: 15.0,
+  hospital: 15.0,
+  university: 15.0,
+  commercial: 19.0,
+  office: 19.0,
+  offices: 19.0,
+};
+
+function parsePositiveMeters(val: unknown): number {
+  if (typeof val === 'number') {
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  }
+  if (typeof val === 'string') {
+    const cleaned = val.trim().replace(/\s*m(?:eters?)?$/i, '');
+    if (!cleaned) return 0;
+    const parsed = Number.parseFloat(cleaned);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  return 0;
+}
+
+function lookupBuildingSubtypeHeightM(props: Record<string, unknown>): number {
+  const keys = ['class', 'subclass', 'building', 'type'] as const;
+  for (let i = 0; i < keys.length; i++) {
+    const raw = props[keys[i]];
+    if (typeof raw !== 'string') continue;
+    const normalized = raw.trim().toLowerCase();
+    if (
+      !normalized ||
+      normalized === 'yes' ||
+      normalized === 'building' ||
+      normalized === 'true'
+    ) {
+      continue;
+    }
+    const mapped = BUILDING_SUBTYPE_HEIGHT_M[normalized];
+    if (mapped !== undefined) return mapped;
+  }
+  return 0;
+}
+
+export interface ResolveOsmBuildingHeightInput {
+  properties?: Record<string, unknown> | null;
+  widthM: number;
+  depthM: number;
+  footprintAreaM2?: number;
+  isUrbanOrTown: boolean;
+  x: number;
+  z: number;
+}
+
+export interface ResolvedOsmBuildingHeight {
+  heightM: number;
+  legacyHeightM: number;
+  hasExplicitHeight: boolean;
+  heightSource: OsmBuildingHeightSource;
+}
+
+/**
+ * Resolves a building's 3D height using the ordered Pass 1 fallback chain:
+ * 1. Explicit `render_height` or `height` tag (`'height'`)
+ * 2. `building:levels` / `levels` * 3.0 m (`'levels'`)
+ * 3. OpenMapTiles / OSM subtype default when present (`'class'`)
+ * 4. Footprint area + town/urban land-use mask with ±1 m deterministic jitter (`'area_landuse'`)
+ * 5. Final fallback 6.0 m (`'default'`)
+ */
+export function resolveOsmBuildingHeight(
+  input: ResolveOsmBuildingHeightInput
+): ResolvedOsmBuildingHeight {
+  const props = input.properties ?? {};
+  const hashVar =
+    Math.abs(Math.imul(Math.round(input.x * 13) ^ Math.round(input.z * 31), 2654435761)) % 100;
+  const jitterM = (hashVar / 99 - 0.5) * 2.0; // -1.0 .. +1.0 m
+
+  const explicitH =
+    parsePositiveMeters(props.render_height) || parsePositiveMeters(props.height);
+  const levels =
+    parsePositiveMeters(props['building:levels']) || parsePositiveMeters(props.levels);
+  const legacyRawH =
+    explicitH || parsePositiveMeters(props['building:levels']) * 3.3;
+  const legacyHeightM = clamp(
+    legacyRawH > 1.5 ? legacyRawH : 7.0 + (hashVar / 100) * 4.8,
+    4.5,
+    140.0
+  );
+
+  // 1. Explicit height tag
+  if (explicitH > 1.5) {
+    return {
+      heightM: clamp(explicitH, 4.5, 140.0),
+      legacyHeightM,
+      hasExplicitHeight: true,
+      heightSource: 'height',
+    };
+  }
+
+  // 2. Levels * 3.0 m
+  if (levels > 0) {
+    return {
+      heightM: clamp(levels * 3.0, 4.5, 140.0),
+      legacyHeightM,
+      hasExplicitHeight: true,
+      heightSource: 'levels',
+    };
+  }
+
+  // 3. Subtype / class default
+  const subtypeH = lookupBuildingSubtypeHeightM(props);
+  if (subtypeH > 0) {
+    return {
+      heightM: clamp(subtypeH, 4.5, 140.0),
+      legacyHeightM,
+      hasExplicitHeight: false,
+      heightSource: 'class',
+    };
+  }
+
+  // 4. Footprint area + town/urban land-use mask
+  const area =
+    typeof input.footprintAreaM2 === 'number' &&
+    Number.isFinite(input.footprintAreaM2) &&
+    input.footprintAreaM2 > 0
+      ? input.footprintAreaM2
+      : Number.isFinite(input.widthM) &&
+          Number.isFinite(input.depthM) &&
+          input.widthM > 0 &&
+          input.depthM > 0
+        ? input.widthM * input.depthM
+        : 0;
+  if (area > 0) {
+    let h: number;
+    if (area < 90) {
+      h = clamp(5.5 + jitterM * 0.5, 5.0, 6.0);
+    } else if (area > 250 && input.isUrbanOrTown) {
+      const t = clamp((area - 250) / 650, 0, 1);
+      h = clamp(12.5 + t * 5.0 + jitterM, 12.0, 18.0);
+    } else if (area > 250 && !input.isUrbanOrTown) {
+      h = clamp(8.5 + jitterM, 7.5, 9.5);
+    } else {
+      const t = (area - 90) / 160;
+      const base = (input.isUrbanOrTown ? 8.1 : 7.4) + t * 0.9;
+      h = clamp(base + jitterM * 0.75, 7.0, 9.5);
+    }
+    return {
+      heightM: clamp(h, 4.5, 140.0),
+      legacyHeightM,
+      hasExplicitHeight: false,
+      heightSource: 'area_landuse',
+    };
+  }
+
+  // 5. Final default fallback
+  return {
+    heightM: 6.0,
+    legacyHeightM,
+    hasExplicitHeight: false,
+    heightSource: 'default',
+  };
+}
+
+/**
+ * Exact oriented bounding-box containment check matching the `rotation.y = yawRad`
+ * building local axes in `osmLandcover3d.ts` (`local +X -> (cosY, -sinY)`, `local +Z -> (sinY, cosY)`).
+ */
+export function isPointInsideBuildingFootprintObb(
+  px: number,
+  pz: number,
+  bx: number,
+  bz: number,
+  widthM: number,
+  depthM: number,
+  yawRad: number,
+  bufferM = TREE_BUILDING_CLEARANCE_M
+): boolean {
+  const rx = px - bx;
+  const rz = pz - bz;
+  const hw = widthM * 0.5 + bufferM;
+  const hd = depthM * 0.5 + bufferM;
+  const maxRSq = hw * hw + hd * hd;
+  if (rx * rx + rz * rz > maxRSq) return false;
+  const cosY = Math.cos(yawRad);
+  const sinY = Math.sin(yawRad);
+  const u = rx * cosY - rz * sinY;
+  const v = rx * sinY + rz * cosY;
+  return Math.abs(u) <= hw && Math.abs(v) <= hd;
+}
+
+export interface OsmBuildingSpatialIndex {
+  isPointBlocked(px: number, pz: number, bufferM?: number): boolean;
+}
+
+const BUILDING_SPATIAL_CELL_M = 28;
+const INV_BUILDING_SPATIAL_CELL_M = 1 / BUILDING_SPATIAL_CELL_M;
+
+/**
+ * Builds a lightweight 28m spatial hash of all OSM building footprints once per load
+ * so build-time tree exclusion checks run in O(local buildings) with exact OBB accuracy.
+ */
+export function createBuildingSpatialIndex(
+  buildings: readonly OsmBuildingFootprint3D[]
+): OsmBuildingSpatialIndex {
+  const grid = new Map<number, OsmBuildingFootprint3D[]>();
+  for (let i = 0; i < buildings.length; i++) {
+    const b = buildings[i];
+    const key = packMaskCell(
+      Math.floor(b.x * INV_BUILDING_SPATIAL_CELL_M),
+      Math.floor(b.z * INV_BUILDING_SPATIAL_CELL_M)
+    );
+    let list = grid.get(key);
+    if (!list) {
+      list = [];
+      grid.set(key, list);
+    }
+    list.push(b);
+  }
+  return {
+    isPointBlocked(px: number, pz: number, bufferM = TREE_BUILDING_CLEARANCE_M): boolean {
+      if (grid.size === 0) return false;
+      const gx0 = Math.floor(px * INV_BUILDING_SPATIAL_CELL_M);
+      const gz0 = Math.floor(pz * INV_BUILDING_SPATIAL_CELL_M);
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dz = -1; dz <= 1; dz++) {
+          const list = grid.get(packMaskCell(gx0 + dx, gz0 + dz));
+          if (!list) continue;
+          for (let i = 0; i < list.length; i++) {
+            const b = list[i];
+            if (
+              isPointInsideBuildingFootprintObb(
+                px,
+                pz,
+                b.x,
+                b.z,
+                b.widthM,
+                b.depthM,
+                b.yawRad,
+                bufferM
+              )
+            ) {
+              return true;
+            }
+          }
+        }
+      }
+      return false;
+    },
+  };
 }
 
 function buildAffineTransform(spline: CourseSpline3D): LatLonAffineTransform {
@@ -784,7 +1086,7 @@ export function createMaskBackedDataset(
       const gx = Math.floor(x * invCell);
       const gz = Math.floor(z * invCell);
       const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
-      return (mask & MASK_FOREST) !== 0;
+      return (mask & MASK_WATER) === 0 && (mask & MASK_FOREST) !== 0;
     },
     isTownAt(x: number, z: number): boolean {
       const gx = Math.floor(x * invCell);
@@ -809,7 +1111,7 @@ export function createMaskBackedDataset(
       const gx = Math.floor(x * invCell);
       const gz = Math.floor(z * invCell);
       const mask = cellMasks.get(packMaskCell(gx, gz)) ?? 0;
-      return (mask & MASK_PARK) !== 0;
+      return (mask & MASK_WATER) === 0 && (mask & MASK_PARK) !== 0;
     },
     isWaterAt(x: number, z: number): boolean {
       const gx = Math.floor(x * invCell);
@@ -1047,7 +1349,12 @@ export function loadCachedOsmSceneryDataset(
 
     const buildings: OsmBuildingFootprint3D[] = [];
     const flatB = parsed.buildings;
-    for (let i = 0; i + 7 < flatB.length; i += 8) {
+    for (let i = 0; i + 9 < flatB.length; i += 10) {
+      const srcIdx = flatB[i + 8];
+      const heightSource =
+        srcIdx >= 0 && srcIdx < OSM_BUILDING_HEIGHT_SOURCE_ENUM.length
+          ? OSM_BUILDING_HEIGHT_SOURCE_ENUM[srcIdx]
+          : 'default';
       buildings.push({
         x: flatB[i],
         z: flatB[i + 1],
@@ -1057,6 +1364,8 @@ export function loadCachedOsmSceneryDataset(
         yawRad: flatB[i + 5],
         distToRoadM: flatB[i + 6],
         hasExplicitHeight: flatB[i + 7] === 1,
+        heightSource,
+        legacyHeightM: flatB[i + 9],
       });
     }
 
@@ -1090,6 +1399,7 @@ function saveCachedOsmSceneryDataset(course: CourseRoute, dataset: OsmSceneryDat
     const buildings: number[] = [];
     for (let i = 0; i < dataset.buildings.length; i++) {
       const b = dataset.buildings[i];
+      const srcIdx = b.heightSource ? OSM_BUILDING_HEIGHT_SOURCE_ENUM.indexOf(b.heightSource) : 4;
       buildings.push(
         Math.round(b.x * 100) / 100,
         Math.round(b.z * 100) / 100,
@@ -1098,7 +1408,9 @@ function saveCachedOsmSceneryDataset(course: CourseRoute, dataset: OsmSceneryDat
         Math.round(b.heightM * 100) / 100,
         Math.round(b.yawRad * 1000) / 1000,
         Math.round(b.distToRoadM * 100) / 100,
-        b.hasExplicitHeight ? 1 : 0
+        b.hasExplicitHeight ? 1 : 0,
+        srcIdx >= 0 ? srcIdx : 4,
+        Math.round((b.legacyHeightM ?? b.heightM) * 100) / 100
       );
     }
 
@@ -1851,27 +2163,40 @@ export async function fetchOsmSceneryForCourse(
                 const widthM = clamp(maxU - minU, 5.0, 34.0);
                 const depthM = clamp(maxV - minV, 5.0, 34.0);
 
-                const rawH =
-                  Number(feat.properties.render_height) ||
-                  Number(feat.properties.height) ||
-                  (Number(feat.properties['building:levels']) || 0) * 3.3;
-                const hasExplicitHeight = Number.isFinite(rawH) && rawH > 1.5;
-                const hashVar = Math.abs(Math.imul(Math.round(cx * 13) ^ Math.round(cz * 31), 2654435761)) % 100;
-                const heightM = clamp(
-                  hasExplicitHeight ? rawH : 7.0 + (hashVar / 100) * 4.8,
-                  4.5,
-                  140.0
-                );
+                // Shoelace area of local building polygon footprint (falls back to widthM * depthM when tiny/degenerate)
+                let shoelace2 = 0;
+                for (let p = 0; p < vertCount; p++) {
+                  const q = (p + 1) % vertCount;
+                  shoelace2 += localPts[p].x * localPts[q].z - localPts[q].x * localPts[p].z;
+                }
+                const polyAreaM2 = Math.abs(shoelace2) * 0.5;
+                const cellMask =
+                  cellMasks.get(packMaskCell(Math.floor(cx / OSM_MASK_CELL_M), Math.floor(cz / OSM_MASK_CELL_M))) ?? 0;
+                const isUrbanOrTown =
+                  (cellMask & MASK_TOWN) !== 0 ||
+                  isCityThemedCourse(course) ||
+                  getCourseSectorCityFloor(course, nearHit ? nearHit.distAlongCourseM : 0) >= 0.35;
+                const resolvedH = resolveOsmBuildingHeight({
+                  properties: feat.properties as Record<string, unknown>,
+                  widthM,
+                  depthM,
+                  footprintAreaM2: polyAreaM2 >= 8 ? polyAreaM2 : undefined,
+                  isUrbanOrTown,
+                  x: cx,
+                  z: cz,
+                });
 
                 buildings.push({
                   x: cx,
                   z: cz,
                   widthM,
                   depthM,
-                  heightM,
+                  heightM: resolvedH.heightM,
                   yawRad,
                   distToRoadM,
-                  hasExplicitHeight,
+                  hasExplicitHeight: resolvedH.hasExplicitHeight,
+                  heightSource: resolvedH.heightSource,
+                  legacyHeightM: resolvedH.legacyHeightM,
                 });
               }
             }
