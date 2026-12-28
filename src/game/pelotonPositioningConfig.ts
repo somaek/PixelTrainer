@@ -849,10 +849,9 @@ export function getPhaseBumpToleranceScale(tension: number): number {
  */
 export function getSpeedElongationFactor(speedMps: number, gradient: number = 0): number {
   if (!Number.isFinite(speedMps)) return 0;
-  const cfg = PELOTON_POSITIONING_CONFIG.speedElongation;
   const rampStart = PACK_TUNING.elongationRampStartMps;
-  const rampSpan = Math.max(0.5, cfg.rampFullSpeedMps - cfg.rampStartSpeedMps);
-  const t = clamp01((speedMps - rampStart) / rampSpan);
+  const rampFull = Math.max(rampStart + 0.5, PACK_TUNING.elongationRampFullMps);
+  const t = clamp01((speedMps - rampStart) / (rampFull - rampStart));
   const smooth = t * t * (3 - 2 * t);
   // Steep uphill grades rarely string out like flat 52 km/h ribbons even if briefly surged
   if (Number.isFinite(gradient) && gradient > 0.04) {

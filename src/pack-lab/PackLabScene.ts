@@ -31,8 +31,10 @@ export interface DebugOverlayFlags {
   ridingMode: boolean;
   racingLine: boolean;
   wheelFollowed: boolean;
+  placeAimedFor: boolean;
   braking: boolean;
   draft: boolean;
+  whatHappened: boolean;
   names: boolean;
 }
 
@@ -49,6 +51,8 @@ export interface ProjectedRiderLabel {
   isBraking: boolean;
   isBlocked: boolean;
   isFeatured: boolean;
+  eventText: string | null;
+  eventColor: string;
 }
 
 export interface PackLabHudSnapshot {
@@ -59,6 +63,12 @@ export interface PackLabHudSnapshot {
   avgDraftPct: number;
   roadWidthM: number;
   curveRadiusM: number | null;
+}
+
+export interface RiderDragCallbacks {
+  onDragStart?: (riderId: string, riderIndex: number) => void;
+  onDragMove?: (riderId: string, riderIndex: number, distM: number, laneM: number) => void;
+  onDragEnd?: (riderId: string, riderIndex: number, distM: number, laneM: number) => void;
 }
 
 export const RIDING_MODE_COLORS: Record<ResolvedRidingMode, string> = {
@@ -204,6 +214,30 @@ export class PackLabScene {
   private readonly tetherPositions: Float32Array;
   private readonly tetherColors: Float32Array;
 
+  // "Place aimed for" overlay (targetLaneM markers + aim vectors)
+  private readonly aimMarkerMesh: THREE.InstancedMesh;
+  private readonly aimLines: THREE.LineSegments;
+  private readonly aimLinePositions: Float32Array;
+
+  // Baseline Ghost comparison overlay (translucent rider silhouettes + rings)
+  private readonly ghostBodyMesh: THREE.InstancedMesh;
+  private readonly ghostRingMesh: THREE.InstancedMesh;
+
+  // Interactive "Place riders" drag state
+  private placeRidersMode = false;
+  private dragCallbacks: RiderDragCallbacks = {};
+  private activeSimRef: PackLabSimulation | null = null;
+  private draggingRider: {
+    id: string;
+    index: number;
+    distM: number;
+    laneM: number;
+  } | null = null;
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
+  private readonly dragPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -ROAD_SURFACE_ELEV_M);
+  private readonly dragHitPoint = new THREE.Vector3();
+
   private cameraMode: PackLabCameraMode = 'overhead';
   private overheadZoom = 1.0;
   private chaseZoom = 1.0;
@@ -228,15 +262,20 @@ export class PackLabScene {
     new THREE.Vector3(1, 0, 0),
     -Math.PI / 2
   );
-  private readonly riderPosMap = new Map<string, { x: number; y: number; z: number; tx: number; tz: number }>();
+  private readonly riderPosMap = new Map<
+    string,
+    { index: number; distM: number; laneM: number; x: number; y: number; z: number; tx: number; tz: number }
+  >();
   private readonly labelPool: ProjectedRiderLabel[] = [];
 
   private flags: DebugOverlayFlags = {
     ridingMode: true,
     racingLine: true,
     wheelFollowed: true,
+    placeAimedFor: false,
     braking: true,
     draft: true,
+    whatHappened: true,
     names: false,
   };
 
@@ -292,6 +331,9 @@ export class PackLabScene {
 
     renderer.domElement.addEventListener('wheel', this.onWheel, { passive: true });
     renderer.domElement.addEventListener('webglcontextlost', this.onContextLost, false);
+    renderer.domElement.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
 
     const hemi = new THREE.HemisphereLight(0xdcebff, 0x3b4454, 0.95);
     this.scene.add(hemi);
@@ -398,6 +440,76 @@ export class PackLabScene {
     this.tetherLines.renderOrder = 6;
     this.scene.add(this.tetherLines);
 
+    // Place aimed for: target rings + aim lines
+    const aimMarkerGeo = new THREE.RingGeometry(0.14, 0.28, 16);
+    const aimMarkerMat = new THREE.MeshBasicMaterial({
+      color: 0xf472b6,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.aimMarkerMesh = new THREE.InstancedMesh(aimMarkerGeo, aimMarkerMat, MAX_LAB_RIDERS);
+    this.aimMarkerMesh.frustumCulled = false;
+    this.aimMarkerMesh.count = 0;
+    this.aimMarkerMesh.visible = false;
+    this.aimMarkerMesh.renderOrder = 6;
+    this.scene.add(this.aimMarkerMesh);
+
+    this.aimLinePositions = new Float32Array(MAX_LAB_RIDERS * 2 * 3);
+    const aimLineGeo = new THREE.BufferGeometry();
+    const aimPosAttr = new THREE.BufferAttribute(this.aimLinePositions, 3);
+    aimPosAttr.setUsage(THREE.DynamicDrawUsage);
+    aimLineGeo.setAttribute('position', aimPosAttr);
+    aimLineGeo.setDrawRange(0, 0);
+    const aimLineMat = new THREE.LineBasicMaterial({
+      color: 0xf472b6,
+      transparent: true,
+      opacity: 0.85,
+    });
+    this.aimLines = new THREE.LineSegments(aimLineGeo, aimLineMat);
+    this.aimLines.frustumCulled = false;
+    this.aimLines.visible = false;
+    this.aimLines.renderOrder = 6;
+    this.scene.add(this.aimLines);
+
+    // Ghost overlay: translucent capsule silhouettes + rings
+    const ghostBodyGeo = new THREE.CapsuleGeometry(0.24, 0.82, 6, 10);
+    const ghostBodyMat = new THREE.MeshStandardMaterial({
+      color: 0xe0f2fe,
+      emissive: 0x38bdf8,
+      emissiveIntensity: 0.35,
+      transparent: true,
+      opacity: 0.34,
+      roughness: 0.4,
+      depthWrite: false,
+    });
+    this.ghostBodyMesh = new THREE.InstancedMesh(ghostBodyGeo, ghostBodyMat, MAX_LAB_RIDERS);
+    this.ghostBodyMesh.frustumCulled = false;
+    this.ghostBodyMesh.count = 0;
+    this.ghostBodyMesh.renderOrder = 5;
+    this.scene.add(this.ghostBodyMesh);
+
+    const ghostRingGeo = new THREE.RingGeometry(0.56, 0.72, 24);
+    const ghostRingMat = new THREE.MeshBasicMaterial({
+      color: 0xbae6fd,
+      transparent: true,
+      opacity: 0.55,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    this.ghostRingMesh = new THREE.InstancedMesh(ghostRingGeo, ghostRingMat, MAX_LAB_RIDERS);
+    this.ghostRingMesh.frustumCulled = false;
+    this.ghostRingMesh.count = 0;
+    this.ghostRingMesh.renderOrder = 2;
+    this.scene.add(this.ghostRingMesh);
+
     for (let i = 0; i < MAX_LAB_RIDERS; i++) {
       this.labelPool.push({
         id: '',
@@ -412,6 +524,8 @@ export class PackLabScene {
         isBraking: false,
         isBlocked: false,
         isFeatured: false,
+        eventText: null,
+        eventColor: '#38bdf8',
       });
     }
 
@@ -423,6 +537,19 @@ export class PackLabScene {
     return this.isSoftwareGl;
   }
 
+  public setDragCallbacks(callbacks: RiderDragCallbacks): void {
+    this.dragCallbacks = callbacks;
+  }
+
+  public setPlaceRidersMode(enabled: boolean): void {
+    this.placeRidersMode = enabled;
+    if (!enabled) {
+      this.draggingRider = null;
+      this.controls.enabled = this.cameraMode === 'free';
+    }
+    this.renderer.domElement.style.cursor = enabled ? 'grab' : '';
+  }
+
   public setDebugFlags(next: DebugOverlayFlags): void {
     this.flags = { ...next };
     if (this.racingLineMesh) {
@@ -432,12 +559,14 @@ export class PackLabScene {
     this.brakeRingMesh.visible = this.flags.braking;
     this.brakeBeaconMesh.visible = this.flags.braking;
     this.tetherLines.visible = this.flags.wheelFollowed;
+    this.aimMarkerMesh.visible = this.flags.placeAimedFor;
+    this.aimLines.visible = this.flags.placeAimedFor;
   }
 
   public setCameraMode(mode: PackLabCameraMode): void {
     if (this.cameraMode === mode) return;
     this.cameraMode = mode;
-    this.controls.enabled = mode === 'free';
+    this.controls.enabled = mode === 'free' && !this.draggingRider;
     if (mode === 'free' && this.cameraInitialized) {
       this.controls.target.copy(this.smoothPackCenter);
       this.controls.target.y += 1.0;
@@ -450,7 +579,7 @@ export class PackLabScene {
     this.cameraInitialized = false;
   }
 
-  public buildCourseGeometry(spline: CourseSpline3D, course: CourseRoute): void {
+  public buildCourseGeometry(spline: CourseSpline3D, course: CourseRoute, isWet = false): void {
     this.disposeRoadGroup();
 
     const group = new THREE.Group();
@@ -516,10 +645,12 @@ export class PackLabScene {
       const rightHalfW = this.tmpLimits.rightRoadHalfW;
       const crownH = this.tmpProfile.crownHeightM;
 
-      const narrowWeight = Math.max(this.tmpProfile.cobbleWeight, this.tmpProfile.ribinouWeight);
-      const baseR = 0.31 - narrowWeight * 0.05;
-      const baseG = 0.33 - narrowWeight * 0.06;
-      const baseB = 0.36 - narrowWeight * 0.09;
+      const cobbleW = Math.max(this.tmpProfile.cobbleWeight, this.tmpProfile.ribinouWeight);
+      const dirtW = this.tmpProfile.dirtWeight;
+      const wetDarken = isWet ? 0.72 : 1.0;
+      const baseR = (0.31 - cobbleW * 0.04 + dirtW * 0.22) * wetDarken;
+      const baseG = (0.33 - cobbleW * 0.05 + dirtW * 0.16) * wetDarken;
+      const baseB = (0.36 - cobbleW * 0.08 + dirtW * 0.04) * wetDarken;
 
       for (let c = 0; c < cols; c++) {
         const frac = crossFracs[c];
@@ -646,8 +777,8 @@ export class PackLabScene {
     asphaltGeo.computeVertexNormals();
     const asphaltMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.9,
-      metalness: 0.02,
+      roughness: isWet ? 0.32 : 0.9,
+      metalness: isWet ? 0.12 : 0.02,
       side: THREE.DoubleSide,
     });
     const asphaltMesh = new THREE.Mesh(asphaltGeo, asphaltMat);
@@ -709,6 +840,7 @@ export class PackLabScene {
     visualDtSec: number,
     realDtSec: number
   ): { hud: PackLabHudSnapshot; labels: readonly ProjectedRiderLabel[]; labelCount: number } {
+    this.activeSimRef = sim;
     const courseLengthM = sim.course.totalDistanceKm * 1000;
 
     this.pelotonRenderer.update(
@@ -724,7 +856,8 @@ export class PackLabScene {
       sim.course,
       null,
       undefined,
-      0
+      0,
+      sim.positioning
     );
 
     const riders = sim.riders;
@@ -743,6 +876,8 @@ export class PackLabScene {
 
     let modeRingCount = 0;
     let brakeCountVisual = 0;
+    let aimCount = 0;
+    let aimLineVerts = 0;
 
     for (let i = 0; i < n; i++) {
       const r = riders[i];
@@ -750,6 +885,10 @@ export class PackLabScene {
       const spatial = this.pelotonRenderer.getRiderSpatialState(r.id);
       const distM = vis ? vis.smoothDistM : Number.isFinite(r.dist3dM) ? r.dist3dM! : r.distance;
       const laneM = vis ? vis.smoothLaneM : Number.isFinite(r.lane3dM) ? r.lane3dM! : 0;
+
+      if (spatial) {
+        sim.recordSpatialYieldEvent(r.id, Boolean(spatial.isYieldingCorridor));
+      }
 
       sim.spline.sampleRoadFrame(distM, laneM, this.tmpFrame);
       sampleRoadProfileAtDistance(distM, sim.course, this.tmpProfile);
@@ -764,7 +903,7 @@ export class PackLabScene {
       const tx = this.tmpFrame.tangent.x;
       const tz = this.tmpFrame.tangent.z;
 
-      this.riderPosMap.set(r.id, { x: wx, y: wy, z: wz, tx, tz });
+      this.riderPosMap.set(r.id, { index: i, distM, laneM, x: wx, y: wy, z: wz, tx, tz });
 
       sumX += wx;
       sumY += wy;
@@ -775,19 +914,23 @@ export class PackLabScene {
       sumDraft += r.draftBenefit;
 
       const isActivelyBraking = Boolean(r.isBraking) || (r.brakeIntensity ?? 0) > 0.05;
-      const isBlockedGov = Boolean(r.isBlockedPowerGoverned);
+      const desiredW = r.desiredPowerWatts ?? r.targetPower;
+      const isBlockedGov =
+        Boolean(r.isBoxedIn) || (Boolean(r.isBlockedPowerGoverned) && desiredW - r.power > 25);
       if (isActivelyBraking) brakingCount++;
       if (r.isBoxedIn || isBlockedGov) boxedCount++;
 
       if (this.flags.ridingMode) {
         const mode = resolveRiderMode(r, spatial?.passTargetId);
-        const isFeatured = sim.featuredRiderId === r.id;
-        const ringScale = isFeatured ? 1.18 : 1.0;
+        const isFeatured = sim.featuredRiderId === r.id || this.draggingRider?.id === r.id;
+        const ringScale = isFeatured ? 1.22 : 1.0;
         this.tmpVec3.set(wx, wy + 0.035, wz);
         this.tmpScale.set(ringScale, ringScale, 1);
         this.tmpMat4.compose(this.tmpVec3, this.flatRingQuat, this.tmpScale);
         this.modeRingMesh.setMatrixAt(modeRingCount, this.tmpMat4);
-        this.tmpColor.set(RIDING_MODE_COLORS[mode]);
+        this.tmpColor.set(
+          this.draggingRider?.id === r.id ? '#facc15' : RIDING_MODE_COLORS[mode]
+        );
         this.modeRingMesh.setColorAt(modeRingCount, this.tmpColor);
         modeRingCount++;
       }
@@ -812,6 +955,36 @@ export class PackLabScene {
 
         brakeCountVisual++;
       }
+
+      // Place aimed for: show targetLaneM + short lookahead marker & vector
+      if (this.flags.placeAimedFor && spatial && Number.isFinite(spatial.targetLaneM)) {
+        const targetLane = spatial.targetLaneM;
+        const aimAheadDist = distM + 2.2;
+        sim.spline.sampleRoadFrame(aimAheadDist, targetLane, this.tmpFrameB);
+        const aimCrownY = sampleRoadCrownElevationOffset(
+          targetLane,
+          this.tmpProfile.halfWidthM,
+          this.tmpProfile.crownHeightM
+        );
+        const ax = this.tmpFrameB.position.x;
+        const ay = this.tmpFrameB.position.y + ROAD_SURFACE_ELEV_M + aimCrownY + 0.045;
+        const az = this.tmpFrameB.position.z;
+
+        this.tmpVec3.set(ax, ay, az);
+        this.tmpScale.set(1, 1, 1);
+        this.tmpMat4.compose(this.tmpVec3, this.flatRingQuat, this.tmpScale);
+        this.aimMarkerMesh.setMatrixAt(aimCount, this.tmpMat4);
+        aimCount++;
+
+        const pOff = aimLineVerts * 3;
+        this.aimLinePositions[pOff] = wx;
+        this.aimLinePositions[pOff + 1] = wy + 0.055;
+        this.aimLinePositions[pOff + 2] = wz;
+        this.aimLinePositions[pOff + 3] = ax;
+        this.aimLinePositions[pOff + 4] = ay;
+        this.aimLinePositions[pOff + 5] = az;
+        aimLineVerts += 2;
+      }
     }
 
     this.modeRingMesh.count = modeRingCount;
@@ -829,6 +1002,54 @@ export class PackLabScene {
       if (this.brakeBeaconMesh.instanceColor) this.brakeBeaconMesh.instanceColor.needsUpdate = true;
     }
 
+    this.aimMarkerMesh.count = aimCount;
+    if (aimCount > 0) {
+      this.aimMarkerMesh.instanceMatrix.needsUpdate = true;
+    }
+    const aimPosAttr = this.aimLines.geometry.getAttribute('position') as THREE.BufferAttribute;
+    aimPosAttr.needsUpdate = true;
+    this.aimLines.geometry.setDrawRange(0, aimLineVerts);
+
+    // Baseline Ghosts overlay
+    const ghosts = sim.ghostRiders;
+    let ghostCount = 0;
+    if (ghosts && ghosts.length > 0) {
+      const gn = Math.min(ghosts.length, MAX_LAB_RIDERS);
+      for (let i = 0; i < gn; i++) {
+        const gr = ghosts[i];
+        const gDist = Number.isFinite(gr.dist3dM) ? gr.dist3dM! : gr.distance;
+        const gLane = Number.isFinite(gr.lane3dM) ? gr.lane3dM! : 0;
+        sim.spline.sampleRoadFrame(gDist, gLane, this.tmpFrameB);
+        sampleRoadProfileAtDistance(gDist, sim.course, this.tmpProfile);
+        const gCrown = sampleRoadCrownElevationOffset(
+          gLane,
+          this.tmpProfile.halfWidthM,
+          this.tmpProfile.crownHeightM
+        );
+        const gx = this.tmpFrameB.position.x;
+        const gy = this.tmpFrameB.position.y + ROAD_SURFACE_ELEV_M + gCrown;
+        const gz = this.tmpFrameB.position.z;
+
+        this.tmpVec3.set(gx, gy + 0.88, gz);
+        this.tmpQuat.identity();
+        this.tmpScale.set(1, 1, 1);
+        this.tmpMat4.compose(this.tmpVec3, this.tmpQuat, this.tmpScale);
+        this.ghostBodyMesh.setMatrixAt(ghostCount, this.tmpMat4);
+
+        this.tmpVec3.set(gx, gy + 0.028, gz);
+        this.tmpMat4.compose(this.tmpVec3, this.flatRingQuat, this.tmpScale);
+        this.ghostRingMesh.setMatrixAt(ghostCount, this.tmpMat4);
+        ghostCount++;
+      }
+    }
+    this.ghostBodyMesh.count = ghostCount;
+    this.ghostRingMesh.count = ghostCount;
+    if (ghostCount > 0) {
+      this.ghostBodyMesh.instanceMatrix.needsUpdate = true;
+      this.ghostRingMesh.instanceMatrix.needsUpdate = true;
+    }
+
+    // Wheel-followed tether lines
     let tetherVerts = 0;
     if (this.flags.wheelFollowed) {
       for (let i = 0; i < n; i++) {
@@ -902,7 +1123,7 @@ export class PackLabScene {
       this.smoothPackCenter.set(packX, packY, packZ);
       this.smoothPackForward.set(packFx, 0, packFz);
       this.cameraInitialized = true;
-    } else {
+    } else if (!this.draggingRider) {
       this.smoothPackCenter.x = THREE.MathUtils.damp(this.smoothPackCenter.x, packX, 7.5, camDt);
       this.smoothPackCenter.y = THREE.MathUtils.damp(this.smoothPackCenter.y, packY, 7.5, camDt);
       this.smoothPackCenter.z = THREE.MathUtils.damp(this.smoothPackCenter.z, packZ, 7.5, camDt);
@@ -916,6 +1137,8 @@ export class PackLabScene {
     }
 
     this.groundMesh.position.x = Math.round(this.smoothPackCenter.x / 10) * 10;
+    this.groundMesh.position.y =
+      this.smoothPackCenter.y < -0.5 ? this.smoothPackCenter.y - 24 : -0.02;
     this.groundMesh.position.z = Math.round(this.smoothPackCenter.z / 10) * 10;
 
     this.sunLight.position.set(
@@ -962,7 +1185,8 @@ export class PackLabScene {
     this.renderer.render(this.scene, this.camera);
 
     let labelCount = 0;
-    if (this.flags.draft || this.flags.names) {
+    const needLabels = this.flags.draft || this.flags.names || this.flags.whatHappened;
+    if (needLabels) {
       const rectW = this.container.clientWidth;
       const rectH = this.container.clientHeight;
       for (let i = 0; i < n; i++) {
@@ -970,6 +1194,9 @@ export class PackLabScene {
         const pos = this.riderPosMap.get(r.id);
         if (!pos) continue;
         const spatial = this.pelotonRenderer.getRiderSpatialState(r.id);
+        const callout = this.flags.whatHappened ? sim.getRiderEventCallout(r.id) : null;
+        if (!this.flags.draft && !this.flags.names && !callout) continue;
+
         this.tmpVec3.set(pos.x, pos.y + 1.92, pos.z);
         this.tmpVec3.project(this.camera);
 
@@ -991,6 +1218,8 @@ export class PackLabScene {
         slot.isBraking = Boolean(r.isBraking) || (r.brakeIntensity ?? 0) > 0.05;
         slot.isBlocked = Boolean(r.isBlockedPowerGoverned);
         slot.isFeatured = sim.featuredRiderId === r.id;
+        slot.eventText = callout ? callout.text : null;
+        slot.eventColor = callout ? callout.color : '#38bdf8';
       }
     }
 
@@ -1014,6 +1243,118 @@ export class PackLabScene {
       labelCount,
     };
   }
+
+  private raycastRoadPlane(clientX: number, clientY: number): THREE.Vector3 | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const hit = this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPoint);
+    return hit ? this.dragHitPoint : null;
+  }
+
+  private projectWorldToSplineDistLane(
+    worldPt: THREE.Vector3,
+    hintDistM: number,
+    sim: PackLabSimulation
+  ): { distM: number; laneM: number } {
+    const minD = Math.max(4, hintDistM - 28);
+    const maxD = Math.min(sim.course.totalDistanceKm * 1000 - 20, hintDistM + 28);
+    let bestD = hintDistM;
+    let bestSq = Infinity;
+
+    for (let d = minD; d <= maxD; d += 0.5) {
+      sim.spline.sampleRoadFrame(d, 0, this.tmpFrameB);
+      const dx = worldPt.x - this.tmpFrameB.position.x;
+      const dz = worldPt.z - this.tmpFrameB.position.z;
+      const sq = dx * dx + dz * dz;
+      if (sq < bestSq) {
+        bestSq = sq;
+        bestD = d;
+      }
+    }
+
+    // Fine 0.1m refinement around bestD
+    const fineMin = Math.max(4, bestD - 0.6);
+    const fineMax = Math.min(sim.course.totalDistanceKm * 1000 - 20, bestD + 0.6);
+    for (let d = fineMin; d <= fineMax; d += 0.1) {
+      sim.spline.sampleRoadFrame(d, 0, this.tmpFrameB);
+      const dx = worldPt.x - this.tmpFrameB.position.x;
+      const dz = worldPt.z - this.tmpFrameB.position.z;
+      const sq = dx * dx + dz * dz;
+      if (sq < bestSq) {
+        bestSq = sq;
+        bestD = d;
+      }
+    }
+
+    sim.spline.sampleRoadFrame(bestD, 0, this.tmpFrameB);
+    const dx = worldPt.x - this.tmpFrameB.position.x;
+    const dz = worldPt.z - this.tmpFrameB.position.z;
+    const rawLane = dx * this.tmpFrameB.right.x + dz * this.tmpFrameB.right.z;
+    sampleRoadProfileAtDistance(bestD, sim.course, this.tmpProfile);
+    const maxLat = Math.max(1.0, this.tmpProfile.halfWidthM - 0.35);
+    const clampedLane = Math.max(-maxLat, Math.min(maxLat, rawLane));
+    return { distM: bestD, laneM: clampedLane };
+  }
+
+  private readonly onPointerDown = (e: PointerEvent): void => {
+    if (!this.placeRidersMode || e.button !== 0 || !this.activeSimRef) return;
+    const hit = this.raycastRoadPlane(e.clientX, e.clientY);
+    if (!hit) return;
+
+    let closestId: string | null = null;
+    let closestEntry: { index: number; distM: number; laneM: number } | null = null;
+    let bestDistSq = 1.65 * 1.65;
+
+    for (const [id, entry] of this.riderPosMap.entries()) {
+      const dx = hit.x - entry.x;
+      const dz = hit.z - entry.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        closestId = id;
+        closestEntry = entry;
+      }
+    }
+
+    if (closestId && closestEntry) {
+      this.draggingRider = {
+        id: closestId,
+        index: closestEntry.index,
+        distM: closestEntry.distM,
+        laneM: closestEntry.laneM,
+      };
+      this.controls.enabled = false;
+      this.renderer.domElement.style.cursor = 'grabbing';
+      this.dragCallbacks.onDragStart?.(closestId, closestEntry.index);
+    }
+  };
+
+  private readonly onPointerMove = (e: PointerEvent): void => {
+    if (!this.draggingRider || !this.activeSimRef) return;
+    const hit = this.raycastRoadPlane(e.clientX, e.clientY);
+    if (!hit) return;
+    const proj = this.projectWorldToSplineDistLane(hit, this.draggingRider.distM, this.activeSimRef);
+    this.draggingRider.distM = proj.distM;
+    this.draggingRider.laneM = proj.laneM;
+    this.dragCallbacks.onDragMove?.(
+      this.draggingRider.id,
+      this.draggingRider.index,
+      proj.distM,
+      proj.laneM
+    );
+  };
+
+  private readonly onPointerUp = (): void => {
+    if (!this.draggingRider) return;
+    const finished = this.draggingRider;
+    this.draggingRider = null;
+    this.controls.enabled = this.cameraMode === 'free';
+    this.renderer.domElement.style.cursor = this.placeRidersMode ? 'grab' : '';
+    this.dragCallbacks.onDragEnd?.(finished.id, finished.index, finished.distM, finished.laneM);
+  };
 
   private readonly onWheel = (e: WheelEvent): void => {
     if (this.cameraMode === 'free') return;
@@ -1061,6 +1402,9 @@ export class PackLabScene {
     this.resizeObserver.disconnect();
     this.renderer.domElement.removeEventListener('wheel', this.onWheel);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
     this.controls.dispose();
     this.disposeRoadGroup();
     this.pelotonRenderer.dispose();
@@ -1073,6 +1417,14 @@ export class PackLabScene {
     (this.brakeBeaconMesh.material as THREE.Material).dispose();
     this.tetherLines.geometry.dispose();
     (this.tetherLines.material as THREE.Material).dispose();
+    this.aimMarkerMesh.geometry.dispose();
+    (this.aimMarkerMesh.material as THREE.Material).dispose();
+    this.aimLines.geometry.dispose();
+    (this.aimLines.material as THREE.Material).dispose();
+    this.ghostBodyMesh.geometry.dispose();
+    (this.ghostBodyMesh.material as THREE.Material).dispose();
+    this.ghostRingMesh.geometry.dispose();
+    (this.ghostRingMesh.material as THREE.Material).dispose();
 
     this.groundMesh.geometry.dispose();
     (this.groundMesh.material as THREE.Material).dispose();

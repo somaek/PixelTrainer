@@ -12,12 +12,14 @@ import {
   ChevronRight,
   Copy,
   Eye,
+  Move,
   Pause,
   Play,
   RotateCcw,
   SkipBack,
   SlidersHorizontal,
   StepForward,
+  Undo2,
 } from 'lucide-react';
 import {
   DEFAULT_PACK_TUNING,
@@ -28,11 +30,19 @@ import {
   type PackTuningConfig,
 } from '../game/packTuningConfig.ts';
 import {
+  DEFAULT_PACK_LAB_ROAD_CONFIG,
   PACK_LAB_SITUATIONS,
   getSituationMeta,
+  type PackLabRoadConfig,
   type PackLabSituationId,
+  type PackLabSurfaceOverride,
+  type PlacedRiderOverride,
 } from './scenarios.ts';
-import { PACK_LAB_FIXED_DT, PackLabSimulation } from './simulationEngine.ts';
+import {
+  PACK_LAB_FIXED_DT,
+  PackLabSimulation,
+  type PackLabGhostMode,
+} from './simulationEngine.ts';
 import {
   PackLabScene,
   RIDING_MODE_COLORS,
@@ -64,24 +74,104 @@ function formatElapsedTime(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${tenths}`;
 }
 
-export function PackLabApp(): React.JSX.Element {
-  const [situation, setSituation] = useState<PackLabSituationId>('tight-bend');
-  const [seed, setSeed] = useState<number>(42);
-  const [riderCount, setRiderCount] = useState<number>(16);
+function parseInitialUrlState(): {
+  situation: PackLabSituationId;
+  seed: number;
+  riderCount: number;
+  placed: PlacedRiderOverride[];
+} {
+  const defaults = {
+    situation: 'descent-hairpin' as PackLabSituationId,
+    seed: 42,
+    riderCount: 16,
+    placed: [] as PlacedRiderOverride[],
+  };
+  if (typeof window === 'undefined') return defaults;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const rawSit = params.get('situation');
+    const validSit = PACK_LAB_SITUATIONS.find((s) => s.id === rawSit)?.id;
+    const rawSeed = parseInt(params.get('seed') ?? '', 10);
+    const rawRiders = parseInt(params.get('riders') ?? '', 10);
+    const rawPlaced = params.get('placed');
 
+    const placed: PlacedRiderOverride[] = [];
+    if (rawPlaced) {
+      for (const token of rawPlaced.split('_')) {
+        const parts = token.split('~');
+        if (parts.length !== 3) continue;
+        const index = parseInt(parts[0], 10);
+        const distOffsetM = parseFloat(parts[1]);
+        const laneM = parseFloat(parts[2]);
+        if (
+          Number.isFinite(index) &&
+          index >= 0 &&
+          Number.isFinite(distOffsetM) &&
+          Number.isFinite(laneM)
+        ) {
+          placed.push({ index, distOffsetM, laneM });
+        }
+      }
+    }
+
+    return {
+      situation: validSit ?? defaults.situation,
+      seed: Number.isFinite(rawSeed) && rawSeed >= 1 ? rawSeed : defaults.seed,
+      riderCount:
+        Number.isFinite(rawRiders) && rawRiders >= 4 && rawRiders <= 80
+          ? rawRiders
+          : defaults.riderCount,
+      placed,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function serializePlacedOverrides(placed: readonly PlacedRiderOverride[]): string {
+  return placed
+    .map((p) => `${p.index}~${p.distOffsetM.toFixed(2)}~${p.laneM.toFixed(2)}`)
+    .join('_');
+}
+
+export function PackLabApp(): React.JSX.Element {
+  const initialUrl = useMemo(() => parseInitialUrlState(), []);
+
+  // Scenario controls
+  const [situation, setSituation] = useState<PackLabSituationId>(initialUrl.situation);
+  const [seed, setSeed] = useState<number>(initialUrl.seed);
+  const [riderCount, setRiderCount] = useState<number>(initialUrl.riderCount);
+  const [ghostMode, setGhostMode] = useState<PackLabGhostMode>('none');
+
+  // Road controls
+  const [roadOpen, setRoadOpen] = useState<boolean>(false);
+  const [roadConfig, setRoadConfig] = useState<PackLabRoadConfig>({
+    ...DEFAULT_PACK_LAB_ROAD_CONFIG,
+  });
+
+  // Place riders tool & undo stack
+  const [placeMode, setPlaceMode] = useState<boolean>(false);
+  const [placedOverrides, setPlacedOverrides] = useState<PlacedRiderOverride[]>(initialUrl.placed);
+  const [placedHistory, setPlacedHistory] = useState<PlacedRiderOverride[][]>([]);
+
+  // Debug overlay toggles
   const [debugFlags, setDebugFlags] = useState<DebugOverlayFlags>({
     ridingMode: true,
     racingLine: true,
     wheelFollowed: true,
+    placeAimedFor: false,
     braking: true,
     draft: true,
+    whatHappened: true,
     names: false,
   });
 
+  // Camera & playback controls
   const [cameraMode, setCameraMode] = useState<PackLabCameraMode>('overhead');
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [speedMult, setSpeedMult] = useState<number>(1);
 
+  // Panel collapse state
   const [leftOpen, setLeftOpen] = useState<boolean>(true);
   const [rightOpen, setRightOpen] = useState<boolean>(true);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
@@ -90,9 +180,11 @@ export function PackLabApp(): React.JSX.Element {
     drafting: true,
   });
 
+  // Tuning config state
   const [tuning, setTuning] = useState<PackTuningConfig>(() => getPackTuningSnapshot());
   const [copiedState, setCopiedState] = useState<'idle' | 'copied'>('idle');
 
+  // Throttled HUD metrics
   const [hud, setHud] = useState<PackLabHudSnapshot>({
     elapsedSec: 0,
     avgSpeedKmh: 0,
@@ -112,20 +204,45 @@ export function PackLabApp(): React.JSX.Element {
   const isPausedRef = useRef<boolean>(isPaused);
   const speedMultRef = useRef<number>(speedMult);
   const debugFlagsRef = useRef<DebugOverlayFlags>(debugFlags);
+  const placedOverridesRef = useRef<PlacedRiderOverride[]>(placedOverrides);
+  const situationRef = useRef<PackLabSituationId>(situation);
   const pendingStepTicksRef = useRef<number>(0);
 
   isPausedRef.current = isPaused;
   speedMultRef.current = speedMult;
   debugFlagsRef.current = debugFlags;
+  placedOverridesRef.current = placedOverrides;
+  situationRef.current = situation;
 
-  const modifiedEntries = useMemo(() => getModifiedPackTuning(tuning), [tuning]);
+  const modifiedEntries = useMemo(() => {
+    const diff = getModifiedPackTuning(tuning);
+    delete diff.roadWidthScale;
+    return diff;
+  }, [tuning]);
   const modifiedCount = Object.keys(modifiedEntries).length;
   const situationMeta = useMemo(() => getSituationMeta(situation), [situation]);
+
+  // Sync URL query params for shareable reproductions
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams();
+      params.set('situation', situation);
+      params.set('seed', String(seed));
+      params.set('riders', String(riderCount));
+      if (placedOverrides.length > 0) {
+        params.set('placed', serializePlacedOverrides(placedOverrides));
+      }
+      const nextUrl = `${window.location.pathname}?${params.toString()}`;
+      window.history.replaceState(null, '', nextUrl);
+    } catch {
+      // Ignore history restrictions inside sandboxed frames
+    }
+  }, [situation, seed, riderCount, placedOverrides]);
 
   const syncDomLabels = useCallback(
     (labels: readonly ProjectedRiderLabel[], count: number, flags: DebugOverlayFlags) => {
       const nodes = labelNodesRef.current;
-      const showAny = flags.draft || flags.names;
+      const showAny = flags.draft || flags.names || flags.whatHappened;
       for (let i = 0; i < nodes.length; i++) {
         const node = nodes[i];
         if (!node) continue;
@@ -136,22 +253,33 @@ export function PackLabApp(): React.JSX.Element {
           continue;
         }
         const item = labels[i];
-        node.style.display = 'flex';
-        node.style.transform = `translate3d(${item.screenX.toFixed(1)}px, ${item.screenY.toFixed(1)}px, 0) translate(-50%, -100%)`;
-
         const parts: string[] = [];
         if (flags.names) parts.push(item.shortLabel);
         if (flags.draft) parts.push(`${item.draftPct}%`);
+        if (flags.whatHappened && item.eventText) parts.push(item.eventText);
+        if (parts.length === 0) {
+          if (node.style.display !== 'none') {
+            node.style.display = 'none';
+          }
+          continue;
+        }
+
+        node.style.display = 'flex';
+        node.style.transform = `translate3d(${item.screenX.toFixed(1)}px, ${item.screenY.toFixed(1)}px, 0) translate(-50%, -100%)`;
+
         const nextText = parts.join(' · ');
         if (node.textContent !== nextText) {
           node.textContent = nextText;
         }
 
-        const borderColor = item.isFeatured
-          ? '#facc15'
-          : item.isBraking
-          ? '#ef4444'
-          : RIDING_MODE_COLORS[item.mode];
+        const borderColor =
+          flags.whatHappened && item.eventText
+            ? item.eventColor
+            : item.isFeatured
+            ? '#facc15'
+            : item.isBraking
+            ? '#ef4444'
+            : RIDING_MODE_COLORS[item.mode];
         if (node.style.borderColor !== borderColor) {
           node.style.borderColor = borderColor;
         }
@@ -160,15 +288,40 @@ export function PackLabApp(): React.JSX.Element {
     []
   );
 
+  // Mount Three.js scene + simulation + RAF/afterDraw loop
   useEffect(() => {
     const host = canvasHostRef.current;
     if (!host) return;
 
-    const sim = new PackLabSimulation(situation, riderCount, seed);
+    const sim = new PackLabSimulation(situation, riderCount, seed, roadConfig, placedOverrides);
     const labScene = new PackLabScene(host);
-    labScene.buildCourseGeometry(sim.spline, sim.course);
+    labScene.buildCourseGeometry(sim.spline, sim.course, roadConfig.isWet);
     labScene.setDebugFlags(debugFlagsRef.current);
     labScene.setCameraMode(cameraMode);
+
+    labScene.setDragCallbacks({
+      onDragStart: () => {
+        setIsPaused(true);
+      },
+      onDragMove: (riderId, _riderIndex, distM, laneM) => {
+        sim.moveRiderTo(riderId, distM, laneM);
+      },
+      onDragEnd: (riderId, riderIndex, distM, laneM) => {
+        sim.moveRiderTo(riderId, distM, laneM);
+        const startDist = getSituationMeta(situationRef.current).startDistanceM;
+        const nextOverride: PlacedRiderOverride = {
+          index: riderIndex,
+          distOffsetM: distM - startDist,
+          laneM,
+        };
+        const prevList = placedOverridesRef.current;
+        setPlacedHistory((h) => [...h.slice(-24), prevList]);
+        const filtered = prevList.filter((p) => p.index !== riderIndex);
+        const updated = [...filtered, nextOverride].sort((a, b) => a.index - b.index);
+        setPlacedOverrides(updated);
+        sim.placedOverrides = updated.map((p) => ({ ...p }));
+      },
+    });
 
     simRef.current = sim;
     sceneRef.current = labScene;
@@ -245,6 +398,7 @@ export function PackLabApp(): React.JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Re-initialize scenario whenever situation, seed, riderCount, or road geometry/surface changes
   const firstScenarioEffectRef = useRef(true);
   useEffect(() => {
     if (firstScenarioEffectRef.current) {
@@ -254,24 +408,46 @@ export function PackLabApp(): React.JSX.Element {
     const sim = simRef.current;
     const labScene = sceneRef.current;
     if (!sim || !labScene) return;
-    const prevSituation = sim.situation;
-    sim.reset(situation, riderCount, seed);
-    if (prevSituation !== situation) {
-      labScene.buildCourseGeometry(sim.spline, sim.course);
+
+    applyPackTuningOverrides({ roadWidthScale: roadConfig.roadWidthScale });
+    const courseChanged = sim.reset(
+      situation,
+      riderCount,
+      seed,
+      roadConfig,
+      placedOverridesRef.current
+    );
+    if (courseChanged || true) {
+      labScene.buildCourseGeometry(sim.spline, sim.course, roadConfig.isWet);
     }
     labScene.resetPelotonVisuals();
     const res = labScene.renderFrame(sim, 0, PACK_LAB_FIXED_DT);
     syncDomLabels(res.labels, res.labelCount, debugFlagsRef.current);
     setHud(res.hud);
-  }, [situation, seed, riderCount, syncDomLabels]);
+  }, [situation, seed, riderCount, roadConfig, syncDomLabels]);
 
+  // Sync Ghosts mode
+  useEffect(() => {
+    simRef.current?.setGhostMode(ghostMode);
+  }, [ghostMode]);
+
+  // Sync Place riders mode
+  useEffect(() => {
+    sceneRef.current?.setPlaceRidersMode(placeMode);
+    if (placeMode) {
+      setIsPaused(true);
+    }
+  }, [placeMode]);
+
+  // Sync debug overlay flags
   useEffect(() => {
     sceneRef.current?.setDebugFlags(debugFlags);
-    if (!debugFlags.draft && !debugFlags.names) {
+    if (!debugFlags.draft && !debugFlags.names && !debugFlags.whatHappened) {
       syncDomLabels([], 0, debugFlags);
     }
   }, [debugFlags, syncDomLabels]);
 
+  // Sync camera mode
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
@@ -280,12 +456,32 @@ export function PackLabApp(): React.JSX.Element {
     const sim = simRef.current;
     const labScene = sceneRef.current;
     if (!sim || !labScene) return;
-    sim.reset(sim.situation, sim.riderCount, sim.seed);
+    sim.reset(sim.situation, sim.riderCount, sim.seed, sim.roadConfig, placedOverridesRef.current);
     labScene.resetPelotonVisuals();
     const res = labScene.renderFrame(sim, 0, PACK_LAB_FIXED_DT);
     syncDomLabels(res.labels, res.labelCount, debugFlagsRef.current);
     setHud(res.hud);
   }, [syncDomLabels]);
+
+  const handleUndoPlacement = useCallback(() => {
+    const sim = simRef.current;
+    const labScene = sceneRef.current;
+    let nextPlaced: PlacedRiderOverride[] = [];
+    if (placedHistory.length > 0) {
+      nextPlaced = placedHistory[placedHistory.length - 1];
+      setPlacedHistory((h) => h.slice(0, -1));
+    } else {
+      nextPlaced = [];
+    }
+    setPlacedOverrides(nextPlaced);
+    if (sim && labScene) {
+      sim.reset(sim.situation, sim.riderCount, sim.seed, sim.roadConfig, nextPlaced);
+      labScene.resetPelotonVisuals();
+      const res = labScene.renderFrame(sim, 0, PACK_LAB_FIXED_DT);
+      syncDomLabels(res.labels, res.labelCount, debugFlagsRef.current);
+      setHud(res.hud);
+    }
+  }, [placedHistory, syncDomLabels]);
 
   const handleRewind5s = useCallback(() => {
     const sim = simRef.current;
@@ -299,8 +495,11 @@ export function PackLabApp(): React.JSX.Element {
   }, [syncDomLabels]);
 
   const handleTogglePause = useCallback(() => {
-    setIsPaused((prev) => !prev);
-  }, []);
+    setIsPaused((prev) => {
+      if (prev && placeMode) setPlaceMode(false);
+      return !prev;
+    });
+  }, [placeMode]);
 
   const handleSingleStep = useCallback(() => {
     setIsPaused(true);
@@ -344,13 +543,23 @@ export function PackLabApp(): React.JSX.Element {
   }, []);
 
   const handleResetTuning = useCallback(() => {
+    const currentRoadScale = roadConfig.roadWidthScale;
     resetPackTuning();
+    applyPackTuningOverrides({ roadWidthScale: currentRoadScale });
     setTuning(getPackTuningSnapshot());
-  }, []);
+  }, [roadConfig.roadWidthScale]);
 
   const handleCopySettings = useCallback(async () => {
     const diff = getModifiedPackTuning(tuning);
-    const payload = Object.keys(diff).length > 0 ? diff : tuning;
+    delete diff.roadWidthScale;
+    const payload =
+      Object.keys(diff).length > 0
+        ? diff
+        : (() => {
+            const full = { ...tuning } as Partial<PackTuningConfig>;
+            delete full.roadWidthScale;
+            return full;
+          })();
     const formatted = JSON.stringify(payload, null, 2);
     try {
       await navigator.clipboard.writeText(formatted);
@@ -376,10 +585,23 @@ export function PackLabApp(): React.JSX.Element {
     setOpenGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
   }, []);
 
+  const handleSituationChange = useCallback((nextSit: PackLabSituationId) => {
+    setPlacedOverrides([]);
+    setPlacedHistory([]);
+    setSituation(nextSit);
+  }, []);
+
+  const roadModified =
+    Math.abs(roadConfig.roadWidthScale - 1.0) > 1e-4 ||
+    Math.abs(roadConfig.bendRadiusScale - 1.0) > 1e-4 ||
+    roadConfig.surface !== 'preset' ||
+    roadConfig.isWet;
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#1e2633] font-sans text-slate-100 select-none">
       <div ref={canvasHostRef} className="absolute inset-0 h-full w-full" />
 
+      {/* Projected 2D Rider Labels Layer */}
       <div
         ref={labelLayerRef}
         className="pointer-events-none absolute inset-0 overflow-hidden"
@@ -396,6 +618,13 @@ export function PackLabApp(): React.JSX.Element {
           />
         ))}
       </div>
+
+      {/* Place riders active hint banner */}
+      {placeMode && (
+        <div className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded border border-amber-400/60 bg-[#0d131f]/95 px-3 py-1.5 text-xs font-medium text-amber-200 shadow-lg">
+          Drag any rider on the road to reposition · Press Space or Play when ready
+        </div>
+      )}
 
       {/* LEFT PANEL */}
       <aside className="pointer-events-auto absolute top-3 left-3 z-20 flex items-start gap-1.5">
@@ -418,6 +647,7 @@ export function PackLabApp(): React.JSX.Element {
               </button>
             </div>
 
+            {/* Scenario Setup + Ghosts + Place riders */}
             <div className="space-y-2.5 border-b border-slate-800 px-3 py-3">
               <div>
                 <label
@@ -429,7 +659,7 @@ export function PackLabApp(): React.JSX.Element {
                 <select
                   id="pack-lab-situation"
                   value={situation}
-                  onChange={(e) => setSituation(e.target.value as PackLabSituationId)}
+                  onChange={(e) => handleSituationChange(e.target.value as PackLabSituationId)}
                   className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-sky-500"
                 >
                   {PACK_LAB_SITUATIONS.map((opt) => (
@@ -487,15 +717,175 @@ export function PackLabApp(): React.JSX.Element {
                   />
                 </div>
               </div>
+
+              <div>
+                <label
+                  htmlFor="pack-lab-ghosts"
+                  className="mb-1 block text-[11px] font-medium text-slate-300"
+                >
+                  Ghosts
+                </label>
+                <select
+                  id="pack-lab-ghosts"
+                  value={ghostMode}
+                  onChange={(e) => setGhostMode(e.target.value as PackLabGhostMode)}
+                  className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 outline-none focus:border-sky-500"
+                >
+                  <option value="none">None</option>
+                  <option value="baseline">Baseline (defaults)</option>
+                </select>
+              </div>
+
+              {/* Place riders + Undo changes */}
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPlaceMode((p) => !p)}
+                  className={`flex flex-1 items-center justify-center gap-1 rounded border px-2 py-1.5 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                    placeMode
+                      ? 'border-amber-400 bg-amber-400 text-slate-950'
+                      : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <Move className="h-3 w-3" />
+                  <span>Place riders</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleUndoPlacement}
+                  disabled={placedOverrides.length === 0 && placedHistory.length === 0}
+                  title="Undo last rider placement"
+                  className="flex items-center justify-center gap-1 rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-[11px] font-medium whitespace-nowrap text-slate-200 transition-colors hover:bg-slate-800 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  <span>Undo</span>
+                </button>
+              </div>
             </div>
 
+            {/* Collapsible Road Controls */}
+            <div className="border-b border-slate-800 px-3 py-2">
+              <button
+                type="button"
+                onClick={() => setRoadOpen((o) => !o)}
+                className="flex w-full items-center justify-between py-0.5 text-left text-[11px] font-semibold tracking-wide text-slate-300 uppercase hover:text-white"
+              >
+                <span className="flex items-center gap-1.5">
+                  Road
+                  {roadModified && (
+                    <span className="font-mono text-[10px] font-normal text-amber-300 normal-case">
+                      (custom)
+                    </span>
+                  )}
+                </span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 text-slate-400 transition-transform ${
+                    roadOpen ? '' : '-rotate-90'
+                  }`}
+                />
+              </button>
+
+              {roadOpen && (
+                <div className="mt-2 space-y-2.5 pb-1">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-300">Road width</span>
+                      <span className="font-mono text-slate-400 tabular-nums">
+                        {(7.5 * roadConfig.roadWidthScale).toFixed(1)} m
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={1.4}
+                      step={0.05}
+                      value={roadConfig.roadWidthScale}
+                      onChange={(e) => {
+                        const scale = parseFloat(e.target.value);
+                        setRoadConfig((prev) => ({ ...prev, roadWidthScale: scale }));
+                      }}
+                      className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 accent-sky-400"
+                    />
+                  </div>
+
+                  {situationMeta.hasBends && (
+                    <div className="space-y-0.5">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-300">Bend radius</span>
+                        <span className="font-mono text-slate-400 tabular-nums">
+                          {Math.round(roadConfig.bendRadiusScale * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.6}
+                        max={1.8}
+                        step={0.05}
+                        value={roadConfig.bendRadiusScale}
+                        onChange={(e) => {
+                          const scale = parseFloat(e.target.value);
+                          setRoadConfig((prev) => ({ ...prev, bendRadiusScale: scale }));
+                        }}
+                        className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-slate-800 accent-sky-400"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="pack-lab-surface" className="text-[11px] text-slate-300">
+                      Surface
+                    </label>
+                    <select
+                      id="pack-lab-surface"
+                      value={roadConfig.surface}
+                      onChange={(e) =>
+                        setRoadConfig((prev) => ({
+                          ...prev,
+                          surface: e.target.value as PackLabSurfaceOverride,
+                        }))
+                      }
+                      className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-100 outline-none focus:border-sky-500"
+                    >
+                      <option value="preset">Preset</option>
+                      <option value="tarmac">Tarmac</option>
+                      <option value="cobbles">Cobbles</option>
+                      <option value="sterrato">Gravel</option>
+                    </select>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between rounded px-1 py-0.5 hover:bg-slate-800/70">
+                    <span className="text-[11px] text-slate-300">Wet road</span>
+                    <input
+                      type="checkbox"
+                      checked={roadConfig.isWet}
+                      onChange={(e) =>
+                        setRoadConfig((prev) => ({ ...prev, isWet: e.target.checked }))
+                      }
+                      className="h-3.5 w-3.5 accent-sky-400"
+                    />
+                  </label>
+
+                  {roadModified && (
+                    <button
+                      type="button"
+                      onClick={() => setRoadConfig({ ...DEFAULT_PACK_LAB_ROAD_CONFIG })}
+                      className="w-full rounded border border-slate-700 bg-slate-900 py-1 text-[11px] text-slate-300 hover:bg-slate-800 hover:text-white"
+                    >
+                      Reset road
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Visual Debug Overlays */}
             <div className="space-y-2 border-b border-slate-800 px-3 py-3">
               <div className="flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-slate-300 uppercase">
                 <Eye className="h-3.5 w-3.5 text-sky-400" />
                 Show
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1">
                 <label className="flex cursor-pointer items-center justify-between rounded px-1.5 py-1 hover:bg-slate-800/70">
                   <span className="text-xs text-slate-200">Riding mode</span>
                   <input
@@ -522,19 +912,6 @@ export function PackLabApp(): React.JSX.Element {
 
                 <label className="flex cursor-pointer items-center justify-between rounded px-1.5 py-1 hover:bg-slate-800/70">
                   <span className="flex items-center gap-2 text-xs text-slate-200">
-                    <span className="h-0.5 w-3 rounded bg-yellow-400" />
-                    Racing line
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={debugFlags.racingLine}
-                    onChange={() => toggleFlag('racingLine')}
-                    className="h-3.5 w-3.5 accent-yellow-400"
-                  />
-                </label>
-
-                <label className="flex cursor-pointer items-center justify-between rounded px-1.5 py-1 hover:bg-slate-800/70">
-                  <span className="flex items-center gap-2 text-xs text-slate-200">
                     <span className="h-0.5 w-3 rounded bg-sky-400" />
                     Wheel followed
                   </span>
@@ -543,6 +920,19 @@ export function PackLabApp(): React.JSX.Element {
                     checked={debugFlags.wheelFollowed}
                     onChange={() => toggleFlag('wheelFollowed')}
                     className="h-3.5 w-3.5 accent-sky-400"
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-center justify-between rounded px-1.5 py-1 hover:bg-slate-800/70">
+                  <span className="flex items-center gap-2 text-xs text-slate-200">
+                    <span className="h-2 w-2 rounded-full bg-pink-400" />
+                    Place aimed for
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={debugFlags.placeAimedFor}
+                    onChange={() => toggleFlag('placeAimedFor')}
+                    className="h-3.5 w-3.5 accent-pink-400"
                   />
                 </label>
 
@@ -570,6 +960,29 @@ export function PackLabApp(): React.JSX.Element {
                 </label>
 
                 <label className="flex cursor-pointer items-center justify-between rounded px-1.5 py-1 hover:bg-slate-800/70">
+                  <span className="flex items-center gap-2 text-xs text-slate-200">
+                    <span className="h-0.5 w-3 rounded bg-yellow-400" />
+                    Racing line
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={debugFlags.racingLine}
+                    onChange={() => toggleFlag('racingLine')}
+                    className="h-3.5 w-3.5 accent-yellow-400"
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-center justify-between rounded px-1.5 py-1 hover:bg-slate-800/70">
+                  <span className="text-xs text-slate-200">What happened</span>
+                  <input
+                    type="checkbox"
+                    checked={debugFlags.whatHappened}
+                    onChange={() => toggleFlag('whatHappened')}
+                    className="h-3.5 w-3.5 accent-amber-400"
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-center justify-between rounded px-1.5 py-1 hover:bg-slate-800/70">
                   <span className="text-xs text-slate-200">Names / IDs</span>
                   <input
                     type="checkbox"
@@ -581,6 +994,7 @@ export function PackLabApp(): React.JSX.Element {
               </div>
             </div>
 
+            {/* Compact Pack Telemetry */}
             <div className="grid grid-cols-2 gap-2 px-3 py-2.5 text-[11px] tabular-nums">
               <div className="rounded bg-slate-900/90 px-2 py-1.5">
                 <div className="text-[10px] text-slate-400">Pack speed</div>

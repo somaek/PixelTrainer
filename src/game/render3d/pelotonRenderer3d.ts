@@ -1724,6 +1724,7 @@ export class PelotonRenderer3D {
   // Per-rider smoothed visual kinematics & spatial positioning solver (zero per-frame allocations)
   private readonly riderStateMap = new Map<string, RiderVisualState>();
   private readonly packPositioning = new PackPositioning3D();
+  private externalPackPositioningRef: PackPositioning3D | null = null;
   private readonly tmpCullSphere = new THREE.Sphere();
   private readonly tmpCrankInput: CrankCaptureInput = {
     dtSec: 0,
@@ -2120,11 +2121,11 @@ export class PelotonRenderer3D {
   }
 
   public getRiderPlacement(riderId: string): Readonly<PackRiderPlacement3D> | undefined {
-    return this.packPositioning.getPlacement(riderId);
+    return (this.externalPackPositioningRef ?? this.packPositioning).getPlacement(riderId);
   }
 
   public getRiderSpatialState(riderId: string) {
-    return this.packPositioning.getRiderSpatialState(riderId);
+    return (this.externalPackPositioningRef ?? this.packPositioning).getRiderSpatialState(riderId);
   }
 
   public getHeadAnchors(): { anchors: readonly RiderHeadAnchor3D[]; count: number } {
@@ -2194,7 +2195,8 @@ export class PelotonRenderer3D {
     course?: CourseRoute | null,
     cameraCulling?: PelotonCameraCullingInfo3D | null,
     timingsOut?: PelotonUpdateTimings3D | null,
-    crosswindSkew?: number
+    crosswindSkew?: number,
+    externalPackPositioning?: PackPositioning3D | null
   ): void {
     const rawDtFinite = Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60;
     const isPaused = rawDtFinite <= 0;
@@ -2210,25 +2212,29 @@ export class PelotonRenderer3D {
     const alphaSpeed = safeDt > 0 ? 1 - Math.exp(-SPEED_SMOOTH_RATE * safeDt) : 0;
     const neutralEndMeters = Math.min(2500, spline.totalDistanceM * 0.05);
     this.activeCourse = course ?? null;
+    this.externalPackPositioningRef = externalPackPositioning ?? null;
+    const activePackPos = this.externalPackPositioningRef ?? this.packPositioning;
 
     const tPackStart = timingsOut ? performance.now() : 0;
-    this.packPositioning.update(
-      riders,
-      spline,
-      safeDt,
-      courseLengthM ?? spline.totalDistanceM,
-      isNeutralized,
-      bannerDistsM,
-      hideRiderId,
-      syncedDistancesM,
-      this.activeCourse ? this.boundUsableHalfWidthSampler : null,
-      crosswindSkew ?? 0,
-      this.activeCourse
-    );
+    if (!this.externalPackPositioningRef) {
+      this.packPositioning.update(
+        riders,
+        spline,
+        safeDt,
+        courseLengthM ?? spline.totalDistanceM,
+        isNeutralized,
+        bannerDistsM,
+        hideRiderId,
+        syncedDistancesM,
+        this.activeCourse ? this.boundUsableHalfWidthSampler : null,
+        crosswindSkew ?? 0,
+        this.activeCourse
+      );
+    }
     const tPelotonStart = timingsOut ? performance.now() : 0;
     if (timingsOut) {
       timingsOut.packMs = tPelotonStart - tPackStart;
-      const pStats = this.packPositioning.getDebugStats();
+      const pStats = activePackPos.getDebugStats();
       timingsOut.pass3Overlaps = pStats.pass3Overlaps;
       timingsOut.pass4bCorrections = pStats.pass4bCorrections;
       timingsOut.pass4bCapHits = pStats.pass4bCapHits;
@@ -2301,7 +2307,7 @@ export class PelotonRenderer3D {
           : 0;
       const fallbackLaneM =
         typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM) ? rider.lane3dM : 0;
-      const placement = this.packPositioning.getPlacementByIndex(i);
+      const placement = activePackPos.getPlacementByIndex(i);
       const targetLaneM = placement ? placement.laneM : fallbackLaneM;
       const visualDistM = placement ? placement.visualDistM : rawDistM;
       const state = this.getOrInitRiderState(rider, riderKey, visualDistM, targetLaneM);

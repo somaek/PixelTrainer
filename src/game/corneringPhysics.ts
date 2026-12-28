@@ -125,8 +125,8 @@ export function resolveCornerGripMu(
     muBase = isWet ? CORNER_GRIP_WET_TARMAC : PACK_TUNING.cornerGripDryTarmac;
   }
   const clampedTraffic = clamp(trafficDensity, 0, 1);
-  // 5–8% grip reduction when tightly packed in heavy traffic for cautious pack cornering
-  const trafficCautionMult = 1 - 0.075 * clampedTraffic;
+  // Grip reduction when tightly packed in heavy traffic for cautious pack cornering
+  const trafficCautionMult = 1 - PACK_TUNING.cornerTrafficCautionPenalty * clampedTraffic;
   return muBase * clamp(handlingMult, 0.94, 1.06) * trafficCautionMult;
 }
 
@@ -236,6 +236,8 @@ export interface CorneringEvaluationParams {
   lowQuality?: boolean;
   /** Riders beyond this distance from focusDistM use coarser ~9m lookahead steps (default 200m). */
   coarseHorizonDistM?: number;
+  /** Simulation step duration in seconds (default 1/60) for corner-exit tracking. */
+  dtSeconds?: number;
 }
 
 /**
@@ -318,6 +320,11 @@ export class CorneringPhysicsSolver {
       r.effectiveCurvatureRadPerM = undefined;
       r.effectiveCurvatureAheadRadPerM = undefined;
       r.cornerLineQuality = 1;
+      r.cornerInTurnArmed = false;
+      r.cornerMinSpeedMps = undefined;
+      r.cornerPeakLatAccelMps2 = undefined;
+      r.cornerExitSurgeTimerSec = 0;
+      r.cornerExitTargetSpeedMps = undefined;
       this.brakeDecelOut[i] = 0;
       this.safeLimitOut[i] = 99;
       this.cornerLimitOut[i] = 99;
@@ -339,7 +346,9 @@ export class CorneringPhysicsSolver {
       focusDistM,
       lowQuality = false,
       coarseHorizonDistM = 200.0,
+      dtSeconds = 1 / 60,
     } = params;
+    const evalDt = Math.max(1 / 240, Math.min(0.25, Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60));
     const count = riders.length;
     if (count === 0) return;
 
@@ -458,11 +467,12 @@ export class CorneringPhysicsSolver {
       let vStraightFollowLimit = 99.0;
       let anyStraightAheadBrakingInCorridor = false;
 
-      // Scan behind within 4.5m for lateral peers & traffic density
+      const trafficScanDistM = PACK_TUNING.cornerTrafficScanDistM;
+      // Scan behind within trafficScanDistM for lateral peers & traffic density
       for (let pr = rank - 1; pr >= 0; pr--) {
         const oIdx = this.sortedIdx[pr];
         const ds = this.riderDist[oIdx] - dist; // <= 0
-        if (ds < -4.5) break;
+        if (ds < -trafficScanDistM) break;
         const behindRider = riders[oIdx];
         if (behindRider.hasFinished) continue;
         const dx = this.riderLane[oIdx] - lane;
@@ -515,7 +525,7 @@ export class CorneringPhysicsSolver {
           }
         }
 
-        if (ds <= 4.5 && absDx < 2.2) {
+        if (ds <= trafficScanDistM && absDx < 2.2) {
           nearbyTrafficCount++;
           if (ds < 2.25 && absDx >= 0.30 && absDx <= 1.40) {
             const blockW = clamp(1 - (absDx - 0.85) / 0.55, 0.35, 1.0);
@@ -530,10 +540,22 @@ export class CorneringPhysicsSolver {
         // Longitudinal Pack Braking (Accordion Effect): same lateral corridor (|dx| < 0.65m, 0 < ds < 14m)
         if (ds > 0.05 && absDx < PACK_TUNING.cornerCorridorLateralM) {
           const vAhead = this.riderSpeed[oIdx];
-          const availGap = Math.max(0, ds - CORNER_CORRIDOR_MIN_GAP_M);
-          const candidateFollowLimit = Math.sqrt(
-            Math.max(0, vAhead * vAhead + 2.0 * PACK_TUNING.cornerFollowDecelMps2 * availGap)
+          const selfGradeFollow = Number.isFinite(rider.currentGradient) ? rider.currentGradient : 0;
+          const targetGapM =
+            selfGradeFollow < -0.025
+              ? CORNER_CORRIDOR_MIN_GAP_M + 0.35
+              : CORNER_CORRIDOR_MIN_GAP_M;
+          const availGap = ds - targetGapM;
+          const downhillFollowPenalty =
+            selfGradeFollow < 0 ? -selfGradeFollow * CORNER_GRAVITY_MPS2 * 0.72 : 0;
+          const effFollowDecel = Math.max(
+            1.4,
+            PACK_TUNING.cornerFollowDecelMps2 - downhillFollowPenalty
           );
+          const candidateFollowLimit =
+            availGap < 0
+              ? Math.max(0, vAhead - Math.min(2.2, -availGap * 1.45))
+              : Math.sqrt(Math.max(0, vAhead * vAhead + 2.0 * effFollowDecel * availGap));
           if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
             anyCornerAheadBrakingInCorridor = true;
           }
@@ -637,7 +659,16 @@ export class CorneringPhysicsSolver {
       rider.cornerLineQuality = Math.min(currentLineQuality, entryAlignQuality);
 
       // 2C. Lookahead Corner Braking Envelope: d = 5m .. lookaheadDist
-      const lookaheadDist = clamp((speed * speed) / 3.5, CORNER_LOOKAHEAD_MIN_M, CORNER_LOOKAHEAD_MAX_M);
+      const riderGrade = Number.isFinite(rider.currentGradient) ? rider.currentGradient : 0;
+      const downhillDecelPenalty =
+        riderGrade < 0 ? -riderGrade * CORNER_GRAVITY_MPS2 * 0.45 : 0;
+      const effComfortDecel = Math.max(
+        1.35,
+        PACK_TUNING.cornerComfortDecelMps2 - downhillDecelPenalty
+      );
+      const lookaheadMaxM = riderGrade < -0.02 ? 150.0 : CORNER_LOOKAHEAD_MAX_M;
+      const lookaheadDiv = riderGrade < -0.02 ? 2.9 : 3.5;
+      const lookaheadDist = clamp((speed * speed) / lookaheadDiv, CORNER_LOOKAHEAD_MIN_M, lookaheadMaxM);
       const isFarFromCamera = hasFocus && Math.abs(dist - focusDistM!) > coarseHorizonDistM;
       const scanStepM = lowQuality || isFarFromCamera ? CORNER_STEP_COARSE_M : CORNER_STEP_FINE_M;
 
@@ -678,7 +709,7 @@ export class CorneringPhysicsSolver {
         const stMu = resolveCornerGripMu(stRoadType, isWetRoad, handlingMult, trafficDensity);
         const vMaxStation = computeMaxCornerSpeedMps(stationEffKappa, stMu);
         const vAllowable = Math.sqrt(
-          vMaxStation * vMaxStation + 2.0 * PACK_TUNING.cornerComfortDecelMps2 * effD
+          vMaxStation * vMaxStation + 2.0 * effComfortDecel * effD
         );
         if (vAllowable < vCornerLimit) {
           vCornerLimit = vAllowable;
@@ -734,6 +765,99 @@ export class CorneringPhysicsSolver {
       this.brakeDecelOut[idx] = brakeDecel;
       rider.brakeIntensity = brakeIntensity;
       rider.isBraking = brakeIntensity > 0.05;
+
+      // 2E. Corner-Exit Surge State Machine (works identically in headless eval and 3D render):
+      //     Arm while braking, coasting, or pulling significant lateral cornering load;
+      //     trigger an out-of-the-corner acceleration surge once unwinding onto an open exit.
+      if (rider.hasFinished) {
+        rider.cornerInTurnArmed = false;
+        rider.cornerExitSurgeTimerSec = 0;
+        continue;
+      }
+
+      const absNowK = Math.abs(nowEffKappa);
+      const absAheadK = Math.abs(aheadEffKappa);
+      const latAccelNow = absNowK * speed * speed;
+      const isActivelyCornerBraking = rider.isBraking && brakeIntensity > 0.10;
+      const isInCornerLoad =
+        Boolean(rider.isCornerCoasting) || isActivelyCornerBraking || latAccelNow >= 3.0;
+
+      if (!rider.cornerInTurnArmed) {
+        if (!Number.isFinite(rider.cornerPreEntrySpeedMps)) {
+          rider.cornerPreEntrySpeedMps = speed;
+        } else if (!isInCornerLoad && vCornerLimit > speed + 2.0) {
+          const pre = rider.cornerPreEntrySpeedMps!;
+          const tau = speed > pre ? 0.85 : 2.6;
+          rider.cornerPreEntrySpeedMps = pre + (speed - pre) * (1 - Math.exp(-evalDt / tau));
+        }
+      }
+
+      if (isInCornerLoad) {
+        if (!rider.cornerInTurnArmed) {
+          rider.cornerInTurnArmed = true;
+          rider.cornerPreEntrySpeedMps = Math.max(rider.cornerPreEntrySpeedMps ?? speed, speed);
+          rider.cornerMinSpeedMps = speed;
+          rider.cornerPeakLatAccelMps2 = latAccelNow;
+        } else {
+          rider.cornerMinSpeedMps = Math.min(rider.cornerMinSpeedMps ?? speed, speed);
+          rider.cornerPeakLatAccelMps2 = Math.max(rider.cornerPeakLatAccelMps2 ?? 0, latAccelNow);
+        }
+        if (isActivelyCornerBraking || rider.isCornerCoasting || vSafeLimit <= speed + 0.9) {
+          rider.cornerExitSurgeTimerSec = 0;
+        }
+      } else if (rider.cornerInTurnArmed) {
+        const isUnwinding = absAheadK <= absNowK * 0.88 + 0.004 && latAccelNow < 3.6;
+        const hasExitRunway = vSafeLimit > speed + 1.35;
+
+        if (isUnwinding && hasExitRunway) {
+          const entrySpeed = rider.cornerPreEntrySpeedMps ?? speed;
+          const minSpeed = Math.min(rider.cornerMinSpeedMps ?? speed, speed);
+          const speedLost = Math.max(0, entrySpeed - minSpeed);
+          const speedDeficit = Math.max(0, entrySpeed - speed);
+          const peakLatAccel = rider.cornerPeakLatAccelMps2 ?? 0;
+
+          if (
+            speedLost >= 0.90 ||
+            (speedDeficit >= 0.80 && minSpeed < 13.5) ||
+            peakLatAccel >= 3.8
+          ) {
+            const targetExitSpeed =
+              riderGrade < -0.025
+                ? Math.max(speed + 1.6, Math.min(Math.max(entrySpeed, 14.5), 16.0))
+                : Math.max(speed + 1.2, Math.min(Math.max(entrySpeed + 0.5, 11.8), 14.2));
+            const effectiveIntensityScale = Math.max(speedLost, peakLatAccel * 0.22);
+            const surgeDur = clamp(1.25 + effectiveIntensityScale * 0.24, 1.35, 3.4);
+            rider.cornerExitTargetSpeedMps = targetExitSpeed;
+            rider.cornerExitSurgeTimerSec = surgeDur;
+            rider.cornerExitBoostTimerSec = Math.max(rider.cornerExitBoostTimerSec ?? 0, surgeDur);
+          }
+
+          rider.cornerInTurnArmed = false;
+          rider.cornerMinSpeedMps = undefined;
+          rider.cornerPeakLatAccelMps2 = undefined;
+        } else if (!hasExitRunway) {
+          rider.cornerMinSpeedMps = Math.min(rider.cornerMinSpeedMps ?? speed, speed);
+          rider.cornerPeakLatAccelMps2 = Math.max(rider.cornerPeakLatAccelMps2 ?? 0, latAccelNow);
+        }
+      }
+
+      if ((rider.cornerExitSurgeTimerSec ?? 0) > 0) {
+        const nextRem = Math.max(0, (rider.cornerExitSurgeTimerSec ?? 0) - evalDt);
+        const targetExit = rider.cornerExitTargetSpeedMps ?? 99;
+        if (
+          rider.isCornerCoasting ||
+          isActivelyCornerBraking ||
+          vSafeLimit < speed + 0.55 ||
+          speed >= targetExit - 0.20
+        ) {
+          rider.cornerExitSurgeTimerSec = 0;
+          if (speed >= targetExit - 0.20) {
+            rider.cornerPreEntrySpeedMps = speed;
+          }
+        } else {
+          rider.cornerExitSurgeTimerSec = nextRem;
+        }
+      }
     }
   }
 }

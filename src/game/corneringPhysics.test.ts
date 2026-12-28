@@ -6,8 +6,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import type { CourseRoute, GpxTrackPoint, RiderState } from './types.ts';
+import type { CourseRoute, GpxTrackPoint, PelotonGroup, RiderState } from './types.ts';
 import { stepPhysics } from './physics.ts';
+import { updateAiRiderDecisions, stepAiPowerRamp } from './ai.ts';
+import { apply3DSoftWheelLockAndBlocking, applyBlockedPowerGovernor } from './drafting.ts';
+import { setActiveRoute } from './track.ts';
 import { CourseSpline3D } from './render3d/courseSpline3d.ts';
 import { PackPositioning3D } from './render3d/packPositioning3d.ts';
 import {
@@ -1434,3 +1437,165 @@ test('Dense 72-rider flat/rolling 47 km/h peloton keeps passive riders free of s
     `Pass 4b must not snap passive riders sideways in one frame (maxPassivePass4bStep=${maxPassivePass4bStepCm.toFixed(2)} cm)`
   );
 });
+
+test('CorneringPhysicsSolver + AI trigger crisp out-of-corner acceleration surges without super-tucking at slow exit speeds', () => {
+  const descentHairpin = buildBendCourse({
+    id: 'corner-exit-hairpin-test',
+    radiusM: 12,
+    arcAngleRad: Math.PI,
+    roadType: 'tarmac',
+    grade: -0.09,
+  });
+  setActiveRoute(descentHairpin);
+  const spline = new CourseSpline3D(descentHairpin, {
+    stepMeters: 2.0,
+    leadInMeters: 40,
+    leadOutMeters: 80,
+  });
+  const solver = new CorneringPhysicsSolver();
+  const dt = 1 / 60;
+
+  const lead = makeCornerTestRider({
+    id: 'exit-lead',
+    bib: 1,
+    distance: 150,
+    speed: 19.5,
+    criticalPower: 360,
+    maxSprintPower: 1100,
+    currentGradient: -0.09,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+    lane3dM: 0,
+  });
+  const follow = makeCornerTestRider({
+    id: 'exit-follow',
+    bib: 2,
+    distance: 147.6,
+    speed: 19.5,
+    criticalPower: 340,
+    maxSprintPower: 1050,
+    currentGradient: -0.09,
+    targetRole: 'draft',
+    pacelinePhase: 'following',
+    lane3dM: 0,
+    draftBenefit: 0.38,
+  });
+  const riders = [lead, follow];
+  const groups: PelotonGroup[] = [
+    {
+      id: 'g1',
+      name: 'Lead Group',
+      riderIds: ['exit-lead', 'exit-follow'],
+      leadDistance: lead.distance,
+      avgSpeed: lead.speed,
+      leaderId: lead.id,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+      chaseState: 'CONTROLLED',
+      harmony: 100,
+    },
+  ];
+
+  let sawArmedInCorner = false;
+  let peakLeadExitWatts = 0;
+  let sawLeadNonSuperTuckExit = false;
+  let sawLeadStandingKick = false;
+  let peakFollowExitWatts = 0;
+  let minCenterGap = Infinity;
+
+  for (let f = 0; f < 26 * 60; f++) {
+    groups[0].leadDistance = Math.max(lead.distance, follow.distance);
+    groups[0].avgSpeed = (lead.speed + follow.speed) * 0.5;
+
+    solver.evaluateRiders({
+      riders,
+      spline,
+      getRoadTypeAtDistance: () => 'tarmac',
+      isWetRoad: false,
+      dtSeconds: dt,
+    });
+
+    if (lead.cornerInTurnArmed) sawArmedInCorner = true;
+
+    for (let i = 0; i < riders.length; i++) {
+      const r = riders[i];
+      const dec = updateAiRiderDecisions(r, riders, groups, dt, undefined, undefined, undefined, 1.0);
+      r.targetRole = dec.role;
+      r.posture = dec.posture;
+      r.targetPower = dec.targetPower;
+      r.power = stepAiPowerRamp({
+        currentPowerWatts: r.power,
+        targetPowerWatts: r.targetPower,
+        dtSeconds: dt,
+        criticalPowerWatts: r.criticalPower,
+        maxSprintPowerWatts: r.maxSprintPower,
+        targetRole: r.targetRole,
+        posture: r.posture,
+        isCornerExit: (r.cornerExitBoostTimerSec ?? 0) > 0 || (r.cornerExitSurgeTimerSec ?? 0) > 0,
+      });
+      if (r.isBraking && (r.brakeIntensity ?? 0) > 0.15) {
+        r.targetPower = 0;
+        r.power = 0;
+      }
+      r.desiredPowerWatts = r.targetPower;
+    }
+
+    applyBlockedPowerGovernor(riders, { dtSeconds: dt });
+
+    for (let i = 0; i < riders.length; i++) {
+      const r = riders[i];
+      const brakeDecel = Math.max(solver.getBrakeDecelAt(i), r.packFeatherBrakeDecelMps2 ?? 0);
+      const phys = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: r.power,
+        totalMassKg: 78,
+        gradient: -0.09,
+        cdaBase: r.cdaBase,
+        draftReduction: i === 1 ? 0.35 : 0,
+        posture: r.posture,
+        dtSeconds: dt,
+        brakeDecelMps2: brakeDecel,
+      });
+      r.lastAccelMps2 = phys.acceleration;
+      r.speed = phys.nextSpeedMps;
+      r.distance += phys.distanceTraveledMeters;
+    }
+
+    apply3DSoftWheelLockAndBlocking(riders, dt);
+
+    if ((lead.cornerExitSurgeTimerSec ?? 0) > 0) {
+      if (lead.power > peakLeadExitWatts) peakLeadExitWatts = lead.power;
+      if (lead.posture !== 'super-tuck') sawLeadNonSuperTuckExit = true;
+      if (lead.posture === 'standing') sawLeadStandingKick = true;
+    }
+    if ((follow.cornerExitSurgeTimerSec ?? 0) > 0) {
+      if (follow.power > peakFollowExitWatts) peakFollowExitWatts = follow.power;
+    }
+    minCenterGap = Math.min(minCenterGap, Math.abs(lead.distance - follow.distance));
+  }
+
+  assert.equal(sawArmedInCorner, true, 'rider must arm corner-exit state while braking/turning');
+  assert.ok(
+    peakLeadExitWatts >= lead.criticalPower * 1.45,
+    `lead rider must surge strongly out of the hairpin (peakLeadExitWatts=${Math.round(peakLeadExitWatts)}W vs CP=${lead.criticalPower}W)`
+  );
+  assert.equal(
+    sawLeadNonSuperTuckExit,
+    true,
+    'lead rider must exit super-tuck to pedal hard out of the corner'
+  );
+  assert.equal(
+    sawLeadStandingKick,
+    true,
+    'lead rider must stand out of the saddle briefly when kicking out of a slow hairpin exit'
+  );
+  assert.ok(
+    peakFollowExitWatts >= follow.criticalPower * 1.05,
+    `drafting follower must also pedal decisively out of the corner (peakFollowExitWatts=${Math.round(peakFollowExitWatts)}W)`
+  );
+  assert.ok(
+    minCenterGap >= 1.5,
+    `follower must keep safe spacing during corner braking and exit surge (minCenterGap=${minCenterGap.toFixed(2)}m)`
+  );
+});
+

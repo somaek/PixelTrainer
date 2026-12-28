@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "tsx server.ts",
     "pack": "vite --open /pack.html",
+    "pack:eval": "tsx scripts/pack-lab-sweep.ts --mode eval",
+    "pack:sweep": "tsx scripts/pack-lab-sweep.ts --mode sweep",
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",

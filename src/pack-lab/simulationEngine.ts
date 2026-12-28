@@ -12,6 +12,7 @@ import {
   updatePelotonGroupChaseStates,
   updatePelotonAccordionTax,
   applyBlockedPowerGovernor,
+  apply3DSoftWheelLockAndBlocking,
 } from '../game/drafting.ts';
 import {
   updateAiRiderDecisions,
@@ -25,17 +26,47 @@ import {
   type RaceTimingState,
 } from '../game/raceTiming.ts';
 import { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
+import { PackPositioning3D } from '../game/render3d/packPositioning3d.ts';
 import {
+  createRoadProfileSample3D,
+  sampleRoadProfileAtDistance,
+} from '../game/render3d/roadMeshBuilder.ts';
+import {
+  DEFAULT_PACK_TUNING,
+  PACK_TUNING,
+  type PackTuningConfig,
+} from '../game/packTuningConfig.ts';
+import {
+  DEFAULT_PACK_LAB_ROAD_CONFIG,
   buildSyntheticCourse,
   createScenarioRiders,
   createSeededRng,
+  type PackLabRoadConfig,
   type PackLabSituationId,
+  type PlacedRiderOverride,
   type SeededRng,
 } from './scenarios.ts';
 
 export const PACK_LAB_FIXED_DT = 1 / 60;
 const SNAPSHOT_INTERVAL_SEC = 1.0;
 const MAX_SNAPSHOTS = 120;
+
+export type PackLabGhostMode = 'none' | 'baseline';
+
+export interface RiderEventCallout {
+  text: string;
+  color: string;
+  expiresAtSec: number;
+}
+
+interface RiderPrevFlags {
+  isBraking: boolean;
+  isBlocked: boolean;
+  isSurgeSlip: boolean;
+  isWheelLocked: boolean;
+  isAttacking: boolean;
+  isYielding: boolean;
+}
 
 interface SimSnapshot {
   elapsedSec: number;
@@ -53,10 +84,16 @@ function deepClone<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
 
+function roadConfigKey(cfg: PackLabRoadConfig): string {
+  return `${cfg.bendRadiusScale.toFixed(3)}|${cfg.surface}|${cfg.isWet ? 1 : 0}`;
+}
+
 export class PackLabSimulation {
   public situation: PackLabSituationId;
   public seed: number;
   public riderCount: number;
+  public roadConfig: PackLabRoadConfig;
+  public placedOverrides: PlacedRiderOverride[];
 
   public course: CourseRoute;
   public spline: CourseSpline3D;
@@ -66,45 +103,131 @@ export class PackLabSimulation {
   public elapsedSec = 0;
   public tickCount = 0;
 
+  /** Parallel shadow baseline simulation (runs under DEFAULT_PACK_TUNING when Ghost mode = 'baseline') */
+  public ghostRiders: RiderState[] | null = null;
+  public readonly positioning = new PackPositioning3D();
+  private ghostSim: PackLabSimulation | null = null;
+  private ghostMode: PackLabGhostMode = 'none';
+  private readonly isShadowGhost: boolean;
+  private readonly tmpProfile = createRoadProfileSample3D();
+
+  /** Per-rider transient "What happened" event callouts */
+  private readonly eventCallouts = new Map<string, RiderEventCallout>();
+  private readonly prevRiderFlags = new Map<string, RiderPrevFlags>();
+
   private rng: SeededRng;
   private timingState: RaceTimingState;
   private readonly corneringSolver = new CorneringPhysicsSolver();
   private snapshots: SimSnapshot[] = [];
   private nextSnapshotSec = 0;
+  private lastCourseKey = '';
 
-  constructor(situation: PackLabSituationId, riderCount: number, seed: number) {
+  constructor(
+    situation: PackLabSituationId,
+    riderCount: number,
+    seed: number,
+    roadConfig: PackLabRoadConfig = DEFAULT_PACK_LAB_ROAD_CONFIG,
+    placedOverrides: readonly PlacedRiderOverride[] = [],
+    isShadowGhost = false,
+    sharedCourse?: { course: CourseRoute; spline: CourseSpline3D }
+  ) {
     this.situation = situation;
     this.riderCount = riderCount;
     this.seed = seed;
+    this.roadConfig = { ...roadConfig };
+    this.placedOverrides = placedOverrides.map((p) => ({ ...p }));
+    this.isShadowGhost = isShadowGhost;
     this.rng = createSeededRng(seed);
-    this.course = buildSyntheticCourse(situation);
-    setActiveRoute(this.course);
-    this.spline = new CourseSpline3D(this.course, {
-      stepMeters: 2.0,
-      leadInMeters: 40,
-      leadOutMeters: 80,
-    });
-    this.timingState = createRaceTimingState(0, 0);
-    this.reset(situation, riderCount, seed);
-  }
 
-  public reset(
-    situation: PackLabSituationId = this.situation,
-    riderCount: number = this.riderCount,
-    seed: number = this.seed
-  ): void {
-    const courseChanged = situation !== this.situation;
-    this.situation = situation;
-    this.riderCount = Math.max(4, Math.min(80, Math.round(riderCount)));
-    this.seed = Math.floor(Number.isFinite(seed) ? seed : 1);
-
-    if (courseChanged) {
-      this.course = buildSyntheticCourse(this.situation);
+    if (sharedCourse) {
+      this.course = sharedCourse.course;
+      this.spline = sharedCourse.spline;
+    } else {
+      this.course = buildSyntheticCourse(situation, this.roadConfig);
       this.spline = new CourseSpline3D(this.course, {
         stepMeters: 2.0,
         leadInMeters: 40,
         leadOutMeters: 80,
       });
+    }
+    this.lastCourseKey = `${situation}|${roadConfigKey(this.roadConfig)}`;
+    setActiveRoute(this.course);
+    this.timingState = createRaceTimingState(0, 0);
+    this.reset(situation, riderCount, seed, this.roadConfig, this.placedOverrides);
+  }
+
+  public setGhostMode(mode: PackLabGhostMode): void {
+    if (this.isShadowGhost || this.ghostMode === mode) return;
+    this.ghostMode = mode;
+    if (mode === 'none') {
+      this.ghostSim = null;
+      this.ghostRiders = null;
+    } else {
+      this.rebuildGhostToCurrentTime();
+    }
+  }
+
+  private runWithDefaultTuning<T>(fn: () => T): T {
+    const saved: PackTuningConfig = { ...PACK_TUNING };
+    const roadScale = saved.roadWidthScale;
+    Object.assign(PACK_TUNING, DEFAULT_PACK_TUNING);
+    // Keep same synthetic road width scale as current road panel so ghost stays on the same road
+    PACK_TUNING.roadWidthScale = roadScale;
+    try {
+      return fn();
+    } finally {
+      Object.assign(PACK_TUNING, saved);
+    }
+  }
+
+  private rebuildGhostToCurrentTime(): void {
+    if (this.isShadowGhost || this.ghostMode !== 'baseline') {
+      this.ghostSim = null;
+      this.ghostRiders = null;
+      return;
+    }
+    this.runWithDefaultTuning(() => {
+      const ghost = new PackLabSimulation(
+        this.situation,
+        this.riderCount,
+        this.seed,
+        this.roadConfig,
+        this.placedOverrides,
+        true,
+        { course: this.course, spline: this.spline }
+      );
+      const ticks = Math.min(this.tickCount, 3600);
+      for (let t = 0; t < ticks; t++) {
+        ghost.step(PACK_LAB_FIXED_DT);
+      }
+      this.ghostSim = ghost;
+      this.ghostRiders = ghost.riders;
+    });
+  }
+
+  public reset(
+    situation: PackLabSituationId = this.situation,
+    riderCount: number = this.riderCount,
+    seed: number = this.seed,
+    roadConfig: PackLabRoadConfig = this.roadConfig,
+    placedOverrides: readonly PlacedRiderOverride[] = this.placedOverrides
+  ): boolean {
+    const nextKey = `${situation}|${roadConfigKey(roadConfig)}`;
+    const courseChanged = nextKey !== this.lastCourseKey;
+    this.situation = situation;
+    this.riderCount = Math.max(4, Math.min(80, Math.round(riderCount)));
+    this.seed = Math.floor(Number.isFinite(seed) ? seed : 1);
+    this.roadConfig = { ...roadConfig };
+    this.placedOverrides = placedOverrides.map((p) => ({ ...p }));
+
+    if (courseChanged && !this.isShadowGhost) {
+      this.course = buildSyntheticCourse(this.situation, this.roadConfig);
+      this.spline = new CourseSpline3D(this.course, {
+        stepMeters: 2.0,
+        leadInMeters: 40,
+        leadOutMeters: 80,
+      });
+      this.lastCourseKey = nextKey;
     }
     setActiveRoute(this.course);
 
@@ -114,7 +237,8 @@ export class PackLabSimulation {
       this.riderCount,
       this.seed,
       this.course,
-      this.spline
+      this.spline,
+      this.placedOverrides
     );
     this.riders = spawned.riders;
     this.featuredRiderId = spawned.featuredRiderId;
@@ -126,11 +250,79 @@ export class PackLabSimulation {
     this.groups = [];
     this.snapshots = [];
     this.nextSnapshotSec = 0;
+    this.eventCallouts.clear();
+    this.prevRiderFlags.clear();
+    this.positioning.reset();
 
     updateAllRidersDraft(this.riders, { instant: true, crosswindSkew: 0 });
     this.groups = clusterGroupsWithHysteresis(this.timingState, this.riders, [], 0, null);
+    this.positioning.update(
+      this.riders,
+      this.spline,
+      0,
+      this.course.totalDistanceKm * 1000,
+      false,
+      [],
+      null,
+      null,
+      (dM) => sampleRoadProfileAtDistance(dM, this.course, this.tmpProfile).usableHalfWidthM,
+      0,
+      this.course
+    );
     this.captureSnapshot();
     this.nextSnapshotSec = SNAPSHOT_INTERVAL_SEC;
+
+    if (!this.isShadowGhost && this.ghostMode === 'baseline') {
+      this.rebuildGhostToCurrentTime();
+    } else if (!this.isShadowGhost) {
+      this.ghostSim = null;
+      this.ghostRiders = null;
+    }
+
+    return courseChanged;
+  }
+
+  /**
+   * Moves a rider interactively (used by the Place riders drag tool).
+   */
+  public moveRiderTo(riderId: string, distM: number, laneM: number): number {
+    const idx = this.riders.findIndex((r) => r.id === riderId);
+    if (idx === -1) return -1;
+    const r = this.riders[idx];
+    const safeDist = Math.max(4, Math.min(this.course.totalDistanceKm * 1000 - 20, distM));
+    r.distance = safeDist;
+    r.dist3dM = safeDist;
+    r.lane3dM = laneM;
+    r.laneVel3dMps = 0;
+    updateAllRidersDraft(this.riders, { instant: true, crosswindSkew: 0 });
+    return idx;
+  }
+
+  public getRiderEventCallout(riderId: string): RiderEventCallout | null {
+    const ev = this.eventCallouts.get(riderId);
+    if (!ev) return null;
+    if (this.elapsedSec > ev.expiresAtSec) {
+      this.eventCallouts.delete(riderId);
+      return null;
+    }
+    return ev;
+  }
+
+  public recordSpatialYieldEvent(riderId: string, isYielding: boolean): void {
+    const prev = this.prevRiderFlags.get(riderId);
+    if (!prev) return;
+    if (isYielding && !prev.isYielding) {
+      this.setCallout(riderId, 'Yield', '#c084fc', 1.4);
+    }
+    prev.isYielding = isYielding;
+  }
+
+  private setCallout(riderId: string, text: string, color: string, durationSec: number): void {
+    this.eventCallouts.set(riderId, {
+      text,
+      color,
+      expiresAtSec: this.elapsedSec + durationSec,
+    });
   }
 
   private captureSnapshot(): void {
@@ -183,9 +375,10 @@ export class PackLabSimulation {
         riders,
         spline: this.spline,
         getRoadTypeAtDistance: (dM) => getSectorAtDistance(dM, this.course).roadType,
-        isWetRoad: false,
+        isWetRoad: this.roadConfig.isWet,
         focusDistM: packCenterDist,
         lowQuality: false,
+        dtSeconds: simDt,
       });
 
       updatePelotonAccordionTax(riders, simDt);
@@ -248,7 +441,9 @@ export class PackLabSimulation {
           posture: rider.posture,
           isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0,
           isBonked: rider.isBonked,
-          isCornerExit: (rider.cornerExitBoostTimerSec ?? 0) > 0,
+          isCornerExit:
+            (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
+            (rider.cornerExitSurgeTimerSec ?? 0) > 0,
         });
 
         rider.desiredPowerWatts = rider.targetPower;
@@ -345,7 +540,72 @@ export class PackLabSimulation {
           rider.cadence = Math.min(120, Math.max(68, (rider.speed / 10.0) * 86));
           rider.pedalAngle = (rider.pedalAngle + (rider.cadence / 60) * Math.PI * 2 * simDt) % (Math.PI * 2);
         }
+
+        // Track state transitions for "What happened" callouts
+        if (!this.isShadowGhost) {
+          const isBraking = Boolean(rider.isBraking) || (rider.brakeIntensity ?? 0) > 0.12;
+          const isBlocked = Boolean(rider.isBlockedPowerGoverned || rider.isBoxedIn);
+          const isSurgeSlip = (rider.surgeSlipTimerSec ?? 0) > 0.05;
+          const isWheelLocked = Boolean(rider.wheelLockLeaderId);
+          const isAttacking =
+            rider.targetRole === 'attack' ||
+            rider.targetRole === 'bridge' ||
+            (rider.sprintElapsedSeconds ?? 0) > 0.1;
+
+          const prev = this.prevRiderFlags.get(rider.id);
+          if (!prev) {
+            this.prevRiderFlags.set(rider.id, {
+              isBraking,
+              isBlocked,
+              isSurgeSlip,
+              isWheelLocked,
+              isAttacking,
+              isYielding: false,
+            });
+          } else {
+            if (isBraking && !prev.isBraking) {
+              this.setCallout(
+                rider.id,
+                cornerBrakeDecel > 0.2 ? 'Corner brake' : 'Pack brake',
+                '#ef4444',
+                1.6
+              );
+            } else if (isSurgeSlip && !prev.isSurgeSlip) {
+              this.setCallout(rider.id, 'Surge-slip', '#10b981', 1.6);
+            } else if (isBlocked && !prev.isBlocked) {
+              this.setCallout(rider.id, 'Blocked', '#f97316', 1.6);
+            } else if (isAttacking && !prev.isAttacking) {
+              this.setCallout(rider.id, 'Attack', '#f43f5e', 1.6);
+            } else if (isWheelLocked && !prev.isWheelLocked) {
+              this.setCallout(rider.id, 'Wheel lock', '#38bdf8', 1.2);
+            }
+            prev.isBraking = isBraking;
+            prev.isBlocked = isBlocked;
+            prev.isSurgeSlip = isSurgeSlip;
+            prev.isWheelLocked = isWheelLocked;
+            prev.isAttacking = isAttacking;
+          }
+        }
       }
+
+      apply3DSoftWheelLockAndBlocking(riders, simDt, {
+        raceTension: 0.3,
+        getCrrAtDistance: (dM) => getCrrForRoadType(getSectorAtDistance(dM, this.course).roadType),
+      });
+
+      this.positioning.update(
+        riders,
+        this.spline,
+        simDt,
+        routeFinishMeters,
+        false,
+        [],
+        null,
+        null,
+        (dM) => sampleRoadProfileAtDistance(dM, this.course, this.tmpProfile).usableHalfWidthM,
+        0,
+        this.course
+      );
 
       if (this.elapsedSec >= this.nextSnapshotSec) {
         this.captureSnapshot();
@@ -353,6 +613,14 @@ export class PackLabSimulation {
       }
     } finally {
       Math.random = origRandom;
+    }
+
+    // Advance shadow baseline ghost simulation step-for-step with DEFAULT_PACK_TUNING
+    if (!this.isShadowGhost && this.ghostMode === 'baseline' && this.ghostSim) {
+      this.runWithDefaultTuning(() => {
+        this.ghostSim!.step(simDt);
+      });
+      this.ghostRiders = this.ghostSim.riders;
     }
   }
 
@@ -378,6 +646,22 @@ export class PackLabSimulation {
     this.elapsedSec = snap.elapsedSec;
     this.tickCount = snap.tickCount;
     this.rng.setState(snap.rngState);
+    this.positioning.reset();
+    this.positioning.update(
+      this.riders,
+      this.spline,
+      0,
+      this.course.totalDistanceKm * 1000,
+      false,
+      [],
+      null,
+      null,
+      (dM) => sampleRoadProfileAtDistance(dM, this.course, this.tmpProfile).usableHalfWidthM,
+      0,
+      this.course
+    );
+    this.eventCallouts.clear();
+    this.prevRiderFlags.clear();
 
     this.snapshots = this.snapshots.slice(0, chosenIdx + 1);
     this.nextSnapshotSec = Math.floor(this.elapsedSec / SNAPSHOT_INTERVAL_SEC + 1) * SNAPSHOT_INTERVAL_SEC;
@@ -386,6 +670,14 @@ export class PackLabSimulation {
     for (let t = 0; t < remainingTicks; t++) {
       this.step(PACK_LAB_FIXED_DT);
     }
+
+    if (!this.isShadowGhost && this.ghostMode === 'baseline' && this.ghostSim) {
+      this.runWithDefaultTuning(() => {
+        this.ghostSim!.rewindSeconds(seconds);
+      });
+      this.ghostRiders = this.ghostSim.riders;
+    }
+
     return true;
   }
 

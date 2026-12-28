@@ -11488,6 +11488,7 @@ export default function App() {
               isWetRoad: active3DRenderer.isRoadWet(),
               focusDistM: focusRiderForCorner?.distance,
               lowQuality: active3DRenderer.getGraphicsPreset() === 'low',
+              dtSeconds: simDt,
             });
           } else {
             corneringSolver.clearRiders(riders);
@@ -11821,7 +11822,9 @@ export default function App() {
                 });
               }
 
-              const isExitBoost = (rider.cornerExitBoostTimerSec ?? 0) > 0;
+              const isExitBoost =
+                (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
+                (rider.cornerExitSurgeTimerSec ?? 0) > 0;
               const manualPowerStep =
                 (effectiveManualWatts - rider.power) * Math.min(1.0, (isExitBoost ? 14.0 : 9.0) * simDt);
               rider.power =
@@ -11977,7 +11980,9 @@ export default function App() {
                   posture: rider.posture,
                   isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0 || Boolean(rider.contestingBannerId),
                   isBonked: rider.isBonked,
-                  isCornerExit: (rider.cornerExitBoostTimerSec ?? 0) > 0,
+                  isCornerExit:
+                    (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
+                    (rider.cornerExitSurgeTimerSec ?? 0) > 0,
                 });
               }
             }

@@ -1095,8 +1095,8 @@ export function sampleRacingLineGuidance(
 
   // 1. Three speed-scaled lookahead horizons
   const lSteer = clamp(1.1 * v, 6.0, 28.0);
-  const lBrake = clamp((v * v) / 9.0 + 0.4 * v, 8.0, 85.0);
-  const lLink = clamp(3.5 * v, 25.0, 85.0);
+  const lBrake = clamp((v * v) / 7.5 + 0.45 * v, 8.0, 130.0);
+  const lLink = clamp(5.5 * v, 68.0, 110.0);
 
   const iStartRaw = Math.floor(sClamped * invDs);
   const iStart = iStartRaw < 0 ? 0 : iStartRaw > maxIdx ? maxIdx : iStartRaw;
@@ -1110,15 +1110,24 @@ export function sampleRacingLineGuidance(
   //    dFast past the apex instead of snapping back to dShort right as the road straightens.
   const curvArr = lut.curvature;
   let peakAbsKappa = 0;
+  let peakAbsKappaForBlend = 0;
   let firstSign = 0;
   let firstSignLastIdx = -1;
   let isSCurveLinked = false;
   const maxLinkGapSteps = Math.ceil((3.0 * v) * invDs);
+  const blendRampDistM = Math.min(22.0, lLink * 0.32);
 
   for (let i = iStart; i <= iLinkEnd; i++) {
     const k = curvArr[i];
     const ak = k < 0 ? -k : k;
     if (ak > peakAbsKappa) peakAbsKappa = ak;
+    const distAhead = i * ds - sClamped;
+    const farWeight =
+      distAhead > lLink - blendRampDistM
+        ? clamp((lLink - distAhead) / Math.max(1e-3, blendRampDistM), 0, 1)
+        : 1.0;
+    const weightedAk = ak * farWeight;
+    if (weightedAk > peakAbsKappaForBlend) peakAbsKappaForBlend = weightedAk;
     if (ak > 0.008) {
       const sgn = k > 0 ? 1 : -1;
       if (firstSign === 0) {
@@ -1132,14 +1141,20 @@ export function sampleRacingLineGuidance(
     }
   }
 
-  let peakAbsKappaForBlend = peakAbsKappa;
-  const lExitTrail = clamp(1.5 * v, 10.0, 32.0);
+  const lExitTrail = clamp(2.8 * v, 28.0, 52.0);
+  const exitRampDistM = Math.min(18.0, lExitTrail * 0.42);
   const iTrailStartRaw = Math.floor((sClamped - lExitTrail) * invDs);
   const iTrailStart = iTrailStartRaw < 0 ? 0 : iTrailStartRaw > iStart ? iStart : iTrailStartRaw;
   for (let i = iTrailStart; i < iStart; i++) {
     const k = curvArr[i];
     const ak = k < 0 ? -k : k;
-    if (ak > peakAbsKappaForBlend) peakAbsKappaForBlend = ak;
+    const distBehind = sClamped - i * ds;
+    const trailWeight =
+      distBehind > lExitTrail - exitRampDistM
+        ? clamp((lExitTrail - distBehind) / Math.max(1e-3, exitRampDistM), 0, 1)
+        : 1.0;
+    const weightedTrailAk = ak * trailWeight;
+    if (weightedTrailAk > peakAbsKappaForBlend) peakAbsKappaForBlend = weightedTrailAk;
   }
 
   // 3. Speed-dependent blend between shortest-path (dShort) and minimum-curvature (dFast)

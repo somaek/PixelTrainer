@@ -2905,12 +2905,17 @@ export function apply3DSoftWheelLockAndBlocking(
         continue;
       }
 
+      const isSelfFastDescent = (self.currentGradient ?? 0) < -0.025 && self.speed > 13.0;
       const maxGap = isPilotTarget
         ? PELOTON_POSITIONING_CONFIG.domestiquePilot.releaseMaxLongM
         : isProtectPreferred
         ? WHEEL_LOCK_3D_RETAIN_GAP_M + 1.5
         : isExistingLeader
-        ? WHEEL_LOCK_3D_RETAIN_GAP_M
+        ? isSelfFastDescent
+          ? Math.max(WHEEL_LOCK_3D_RETAIN_GAP_M, 3.2)
+          : WHEEL_LOCK_3D_RETAIN_GAP_M
+        : isSelfFastDescent
+        ? Math.max(WHEEL_LOCK_3D_SOFT_TETHER_MAX_GAP_M, 2.8)
         : WHEEL_LOCK_3D_SOFT_TETHER_MAX_GAP_M;
       if (wheelGap > maxGap) continue;
 
@@ -2920,6 +2925,8 @@ export function apply3DSoftWheelLockAndBlocking(
         ? Math.max(WHEEL_LOCK_3D_LATERAL_RETAIN_M * 2.2, 1.25)
         : isExistingLeader
         ? WHEEL_LOCK_3D_LATERAL_RETAIN_M
+        : isSelfFastDescent
+        ? Math.max(PACK_TUNING.wheelLockLateralM, 0.72)
         : PACK_TUNING.wheelLockLateralM;
       if (latDiff > maxLat) continue;
 
@@ -3020,7 +3027,9 @@ export function apply3DSoftWheelLockAndBlocking(
     const isCalmPelotonDraftFollower = Boolean(
       !self.isPlayer &&
         !isCalmBotErgFollower &&
-        self.targetRole === 'draft' &&
+        (self.targetRole === 'draft' ||
+          self.targetRole === 'super-tuck' ||
+          self.targetRole === 'recover') &&
         !self.isMovingUp &&
         !isActiveTrainSlot &&
         self.chaseStatus !== 'PACELINE_DRAFTING' &&
@@ -3037,10 +3046,11 @@ export function apply3DSoftWheelLockAndBlocking(
         : isCalmBotErgFollower
         ? Math.max(WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2, 0.36)
         : WHEEL_LOCK_3D_BREAKOUT_ACCEL_DELTA_MPS2;
+    const isFastDescentLock = (self.currentGradient ?? 0) < -0.025 && self.speed > 13.0;
     const breakoutSpeedThreshold = isCalmBotErgFollower
       ? wdCfg.botErgPassSpeedDeltaMps
       : isCalmPelotonDraftFollower
-      ? Math.max(WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS, 1.20)
+      ? Math.max(WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS, isFastDescentLock ? 2.60 : 1.20)
       : WHEEL_LOCK_3D_BREAKOUT_SPEED_DELTA_MPS;
     const surgeHoldRequiredSec = isCalmBotErgFollower
       ? wdCfg.botErgPassSustainSec
@@ -3052,8 +3062,19 @@ export function apply3DSoftWheelLockAndBlocking(
       self.wheelLockSurgeTimer = Math.max(0, (self.wheelLockSurgeTimer ?? 0) - dt * 2.5);
     }
 
+    const calmDescentHold = isCalmPelotonDraftFollower && isFastDescentLock && !bestLeader.isBonked;
+    const calmCornerExitHold =
+      isCalmPelotonDraftFollower &&
+      (self.cornerExitSurgeTimerSec ?? 0) > 0 &&
+      (bestLeader.cornerExitSurgeTimerSec ?? 0) > 0 &&
+      wheelGap < 1.85 &&
+      !bestLeader.isBonked &&
+      accelDelta < 0.65 &&
+      closingSpeed < 1.8;
     const brokeOut =
       !isProtectedLeaderOnDomestique &&
+      !calmDescentHold &&
+      !calmCornerExitHold &&
       (playerDirectWattBreakout ||
         (!isCalmBotErgFollower && accelDelta >= WHEEL_LOCK_3D_INSTANT_BREAKOUT_ACCEL_MPS2) ||
         (isCalmBotErgFollower && accelDelta >= 0.72) ||
@@ -3103,7 +3124,9 @@ export function apply3DSoftWheelLockAndBlocking(
         const blend = 1 - Math.exp(-blockRate * dt);
         const desiredDrop = (self.speed - maxAllowedSpeed) * blend;
         const maxSmoothDrop =
-          magneticCfg.maxSmoothBlockDecelMps2 * (wheelGap < 0.12 ? 1.35 : 1.0) * dt;
+          magneticCfg.maxSmoothBlockDecelMps2 *
+          (isFastDescentLock ? 1.55 : wheelGap < 0.12 ? 1.35 : 1.0) *
+          dt;
         const appliedDrop = Math.min(desiredDrop, maxSmoothDrop);
         const softFloor = Math.max(0, bestLeader.speed - 0.12);
         self.speed = Math.max(softFloor, self.speed - appliedDrop);
@@ -3136,15 +3159,20 @@ export function apply3DSoftWheelLockAndBlocking(
       self.targetRole !== 'bridge' &&
       self.targetRole !== 'follow-attack' &&
       (self.sprintElapsedSeconds ?? 0) <= 0;
+    const featherMaxGapM = isFastDescentLock ? 2.45 : 1.65;
+    const featherMaxDecelMps2 = isFastDescentLock ? 1.85 : 0.80;
     if (
       isCalmInLane &&
-      wheelGap <= 1.65 &&
-      closingSpeed > 0.12 &&
-      self.speed > Math.max(2.0, bestLeader.speed + 0.08)
+      wheelGap <= featherMaxGapM &&
+      closingSpeed > 0.08 &&
+      self.speed > Math.max(2.0, bestLeader.speed + 0.05)
     ) {
-      const prox = Math.max(0, Math.min(1, (1.65 - Math.max(0, wheelGap)) / 1.45));
-      const targetFeather = Math.min(0.80, closingSpeed * (0.28 + 0.55 * prox));
-      const blend = 1 - Math.exp(-dt / 0.18);
+      const prox = Math.max(0, Math.min(1, (featherMaxGapM - Math.max(0, wheelGap)) / (featherMaxGapM - 0.2)));
+      const targetFeather = Math.min(
+        featherMaxDecelMps2,
+        closingSpeed * (isFastDescentLock ? 0.55 + 0.95 * prox : 0.28 + 0.55 * prox)
+      );
+      const blend = 1 - Math.exp(-dt / 0.16);
       self.packFeatherBrakeDecelMps2 = prevFeatherBrake + (targetFeather - prevFeatherBrake) * blend;
     } else if (prevFeatherBrake > 0.01) {
       const decayed = prevFeatherBrake * Math.exp(-dt / 0.14);
@@ -3153,7 +3181,6 @@ export function apply3DSoftWheelLockAndBlocking(
 
     // 2. Gentle aft draft-pocket hold to cushion minor wattage ripples without towing dropped riders.
     //    Phase-scaled for smart trainers: forgiving in calm early/mid-race (1.25x), tighter at choke points / final 5km (0.85x).
-    const isFastDescentLock = (self.currentGradient ?? 0) < -0.025 && self.speed > 13.0;
     const riderTension = Number.isFinite(options?.raceTension)
       ? options!.raceTension!
       : Number.isFinite(self.racePhaseTension)

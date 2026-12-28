@@ -9,11 +9,40 @@ import { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
 import { sampleRoadProfileAtDistance } from '../game/render3d/roadMeshBuilder.ts';
 
 export type PackLabSituationId =
+  | 'descent-hairpin'
   | 'straight-flat'
   | 'tight-bend'
   | 's-curve'
   | 'road-narrowing'
   | 'boxed-in-sprint';
+
+export type PackLabSurfaceOverride = 'preset' | 'tarmac' | 'cobbles' | 'sterrato';
+
+export interface PackLabRoadConfig {
+  /** Multiplier on road width (1.0 = preset default 7.5m tarmac) */
+  roadWidthScale: number;
+  /** Multiplier on bend radii (1.0 = preset default; <1 tighter, >1 wider) */
+  bendRadiusScale: number;
+  /** Road surface override ('preset' preserves scenario sectors) */
+  surface: PackLabSurfaceOverride;
+  /** Wet road toggle (reduces tire grip and max braking decel) */
+  isWet: boolean;
+}
+
+export const DEFAULT_PACK_LAB_ROAD_CONFIG: Readonly<PackLabRoadConfig> = Object.freeze({
+  roadWidthScale: 1.0,
+  bendRadiusScale: 1.0,
+  surface: 'preset',
+  isWet: false,
+});
+
+export interface PlacedRiderOverride {
+  index: number;
+  /** Offset relative to scenario startDistanceM (m) */
+  distOffsetM: number;
+  /** Lateral lane coordinate (m) */
+  laneM: number;
+}
 
 export interface PackLabSituationMeta {
   id: PackLabSituationId;
@@ -21,15 +50,25 @@ export interface PackLabSituationMeta {
   description: string;
   initialSpeedMps: number;
   startDistanceM: number;
+  hasBends: boolean;
 }
 
 export const PACK_LAB_SITUATIONS: readonly PackLabSituationMeta[] = [
+  {
+    id: 'descent-hairpin',
+    label: 'Descent, hairpin',
+    description: 'Fast -10% alpine descent (~80 km/h) into a sharp 180° hairpin (R=13 m) to test straight-line braking, parallel corner arcs, and clean exit stretch.',
+    initialSpeedMps: 19.5,
+    startDistanceM: 45,
+    hasBends: true,
+  },
   {
     id: 'straight-flat',
     label: 'Straight flat',
     description: 'Flat 4.5 km boulevard for steady drafting, wheel-locks, and pack envelope stability.',
     initialSpeedMps: 12.4,
     startDistanceM: 45,
+    hasBends: false,
   },
   {
     id: 'tight-bend',
@@ -37,6 +76,7 @@ export const PACK_LAB_SITUATIONS: readonly PackLabSituationMeta[] = [
     description: 'Fast approach into sharp 100°/115° hairpins (R=16–18 m) to test braking, racing lines, and stringing out.',
     initialSpeedMps: 13.2,
     startDistanceM: 45,
+    hasBends: true,
   },
   {
     id: 's-curve',
@@ -44,6 +84,7 @@ export const PACK_LAB_SITUATIONS: readonly PackLabSituationMeta[] = [
     description: 'Linked right-left-right-left sweeping chicanes (R=26–34 m) for apex-to-apex transitions.',
     initialSpeedMps: 12.8,
     startDistanceM: 35,
+    hasBends: true,
   },
   {
     id: 'road-narrowing',
@@ -51,6 +92,7 @@ export const PACK_LAB_SITUATIONS: readonly PackLabSituationMeta[] = [
     description: 'Wide 7.5 m tarmac pinching into a 4.4 m cobble funnel and 3.8 m choke corridor.',
     initialSpeedMps: 12.2,
     startDistanceM: 35,
+    hasBends: true,
   },
   {
     id: 'boxed-in-sprint',
@@ -58,6 +100,7 @@ export const PACK_LAB_SITUATIONS: readonly PackLabSituationMeta[] = [
     description: 'Faster sprinter starts boxed mid-pack inside the finale to test blocked governor and Surge-to-Slip.',
     initialSpeedMps: 13.4,
     startDistanceM: 520,
+    hasBends: false,
   },
 ] as const;
 
@@ -96,9 +139,15 @@ interface PathSegment {
   lengthM: number;
   /** Signed radius in meters for 'arc': +R = right turn, -R = left turn */
   signedRadiusM?: number;
+  /** Optional fractional road gradient (e.g. -0.10 for a -10% descent) */
+  grade?: number;
 }
 
-function buildGpxTrackFromSegments(segments: readonly PathSegment[], stepM = 4.0): {
+function buildGpxTrackFromSegments(
+  segments: readonly PathSegment[],
+  stepM = 4.0,
+  startEleM = 600
+): {
   trackPoints: GpxTrackPoint[];
   totalLengthM: number;
 } {
@@ -107,12 +156,13 @@ function buildGpxTrackFromSegments(segments: readonly PathSegment[], stepM = 4.0
   let z = 0;
   let heading = 0;
   let cumDist = 0;
+  let ele = startEleM;
 
   const pushPoint = () => {
     trackPoints.push({
       lat: -z / METERS_PER_DEGREE_LAT,
       lon: x / METERS_PER_DEGREE_LAT,
-      ele: 100,
+      ele,
       cumulativeDistanceMeters: cumDist,
     });
   };
@@ -122,6 +172,7 @@ function buildGpxTrackFromSegments(segments: readonly PathSegment[], stepM = 4.0
   for (const seg of segments) {
     const steps = Math.max(2, Math.ceil(seg.lengthM / stepM));
     const ds = seg.lengthM / steps;
+    const segGrade = seg.grade ?? 0;
     if (seg.kind === 'straight' || !seg.signedRadiusM || Math.abs(seg.signedRadiusM) < 1e-3) {
       const dx = Math.sin(heading) * ds;
       const dz = -Math.cos(heading) * ds;
@@ -129,6 +180,7 @@ function buildGpxTrackFromSegments(segments: readonly PathSegment[], stepM = 4.0
         x += dx;
         z += dz;
         cumDist += ds;
+        ele += ds * segGrade;
         pushPoint();
       }
     } else {
@@ -140,6 +192,7 @@ function buildGpxTrackFromSegments(segments: readonly PathSegment[], stepM = 4.0
         z -= Math.cos(midHeading) * ds;
         heading += dTheta;
         cumDist += ds;
+        ele += ds * segGrade;
         pushPoint();
       }
     }
@@ -148,21 +201,60 @@ function buildGpxTrackFromSegments(segments: readonly PathSegment[], stepM = 4.0
   return { trackPoints, totalLengthM: cumDist };
 }
 
-export function buildSyntheticCourse(situation: PackLabSituationId): CourseRoute {
+export function buildSyntheticCourse(
+  situation: PackLabSituationId,
+  roadConfig: PackLabRoadConfig = DEFAULT_PACK_LAB_ROAD_CONFIG
+): CourseRoute {
+  const rScale = Math.max(0.55, Math.min(2.2, roadConfig.bendRadiusScale || 1.0));
+  const arcSeg = (deg: number, baseSignedR: number): PathSegment => {
+    const signedR = baseSignedR * rScale;
+    return {
+      kind: 'arc',
+      lengthM: (deg * Math.PI / 180) * Math.abs(signedR),
+      signedRadiusM: signedR,
+    };
+  };
+
   let segments: PathSegment[];
   let sectors: CourseSector[];
   let name: string;
 
   switch (situation) {
+    case 'descent-hairpin': {
+      const descentGrade = -0.10;
+      const hairpinArc = arcSeg(180, -13);
+      hairpinArc.grade = descentGrade;
+      segments = [
+        { kind: 'straight', lengthM: 540, grade: descentGrade },
+        hairpinArc,
+        { kind: 'straight', lengthM: 3600, grade: descentGrade },
+      ];
+      name = 'Pack Lab — Descent, hairpin';
+      sectors = [
+        {
+          id: 'pl-descent-hairpin',
+          name: 'Alpine Descent (-10%)',
+          startKm: 0,
+          endKm: 4.5,
+          description: 'Steep -10% alpine descent into a tight 180° hairpin.',
+          avgGradient: descentGrade,
+          maxGradient: descentGrade,
+          terrainStyle: 'steady',
+          roadType: 'tarmac',
+        },
+      ];
+      break;
+    }
+
     case 'tight-bend': {
       segments = [
         { kind: 'straight', lengthM: 185 },
-        { kind: 'arc', lengthM: (100 * Math.PI / 180) * 18, signedRadiusM: 18 },
+        arcSeg(100, 18),
         { kind: 'straight', lengthM: 125 },
-        { kind: 'arc', lengthM: (115 * Math.PI / 180) * 16, signedRadiusM: -16 },
+        arcSeg(115, -16),
         { kind: 'straight', lengthM: 135 },
-        { kind: 'arc', lengthM: (85 * Math.PI / 180) * 24, signedRadiusM: 24 },
-        { kind: 'straight', lengthM: 1800 },
+        arcSeg(85, 24),
+        { kind: 'straight', lengthM: 3600 },
       ];
       name = 'Pack Lab — Tight Bend';
       sectors = [];
@@ -172,16 +264,16 @@ export function buildSyntheticCourse(situation: PackLabSituationId): CourseRoute
     case 's-curve': {
       segments = [
         { kind: 'straight', lengthM: 145 },
-        { kind: 'arc', lengthM: (75 * Math.PI / 180) * 30, signedRadiusM: 30 },
+        arcSeg(75, 30),
         { kind: 'straight', lengthM: 18 },
-        { kind: 'arc', lengthM: (115 * Math.PI / 180) * 26, signedRadiusM: -26 },
+        arcSeg(115, -26),
         { kind: 'straight', lengthM: 18 },
-        { kind: 'arc', lengthM: (110 * Math.PI / 180) * 26, signedRadiusM: 26 },
+        arcSeg(110, 26),
         { kind: 'straight', lengthM: 18 },
-        { kind: 'arc', lengthM: (95 * Math.PI / 180) * 28, signedRadiusM: -28 },
+        arcSeg(95, -28),
         { kind: 'straight', lengthM: 22 },
-        { kind: 'arc', lengthM: (65 * Math.PI / 180) * 34, signedRadiusM: 34 },
-        { kind: 'straight', lengthM: 1800 },
+        arcSeg(65, 34),
+        { kind: 'straight', lengthM: 3600 },
       ];
       name = 'Pack Lab — S-Curve';
       sectors = [];
@@ -191,9 +283,9 @@ export function buildSyntheticCourse(situation: PackLabSituationId): CourseRoute
     case 'road-narrowing': {
       segments = [
         { kind: 'straight', lengthM: 260 },
-        { kind: 'arc', lengthM: (22 * Math.PI / 180) * 85, signedRadiusM: 85 },
+        arcSeg(22, 85),
         { kind: 'straight', lengthM: 420 },
-        { kind: 'arc', lengthM: (22 * Math.PI / 180) * 85, signedRadiusM: -85 },
+        arcSeg(22, -85),
         { kind: 'straight', lengthM: 2400 },
       ];
       name = 'Pack Lab — Road Narrowing';
@@ -265,7 +357,9 @@ export function buildSyntheticCourse(situation: PackLabSituationId): CourseRoute
   const { trackPoints, totalLengthM } = buildGpxTrackFromSegments(segments, 3.5);
   const totalDistanceKm = Math.max(0.5, totalLengthM / 1000);
 
-  if (sectors.length === 0) {
+  const overrideSurface = roadConfig.surface !== 'preset' ? roadConfig.surface : null;
+
+  if (sectors.length === 0 || overrideSurface !== null) {
     sectors = [
       {
         id: 'pl-flat-main',
@@ -276,7 +370,7 @@ export function buildSyntheticCourse(situation: PackLabSituationId): CourseRoute
         avgGradient: 0,
         maxGradient: 0,
         terrainStyle: 'steady',
-        roadType: 'tarmac',
+        roadType: overrideSurface ?? 'tarmac',
       },
     ];
   } else {
@@ -307,7 +401,8 @@ export function createScenarioRiders(
   riderCount: number,
   seed: number,
   course: CourseRoute,
-  _spline: CourseSpline3D
+  _spline: CourseSpline3D,
+  placedOverrides?: readonly PlacedRiderOverride[]
 ): ScenarioSpawnResult {
   const safeCount = Math.max(4, Math.min(80, Math.round(riderCount)));
   const rng = createSeededRng(seed);
@@ -336,16 +431,23 @@ export function createScenarioRiders(
   const baseDistM = meta.startDistanceM;
   const baseSpeed = meta.initialSpeedMps;
   const roadProf = sampleRoadProfileAtDistance(baseDistM, course);
-  const usableHalfW = Math.min(2.65, roadProf.usableHalfWidthM - 0.35);
+  const usableHalfW = Math.min(2.65, Math.max(1.1, roadProf.usableHalfWidthM - 0.3));
 
   const cols =
-    situation === 'road-narrowing'
+    situation === 'descent-hairpin'
+      ? 2
+      : situation === 'road-narrowing'
       ? Math.min(5, Math.max(3, Math.ceil(Math.sqrt(safeCount) * 1.1)))
       : situation === 'boxed-in-sprint'
       ? 4
       : Math.min(4, Math.max(2, Math.round(Math.sqrt(safeCount) * 0.85)));
 
-  const rowSpacingM = situation === 'boxed-in-sprint' ? 2.25 : 2.55;
+  const rowSpacingM =
+    situation === 'descent-hairpin'
+      ? 2.75
+      : situation === 'boxed-in-sprint'
+      ? 2.25
+      : 2.55;
   let featuredRiderId: string | null = null;
 
   for (let i = 0; i < peloton.length; i++) {
@@ -370,14 +472,20 @@ export function createScenarioRiders(
     const jitterLat = (rng.next() - 0.5) * 0.18;
 
     const spanWidth =
-      situation === 'road-narrowing'
+      situation === 'descent-hairpin'
+        ? 1.15
+        : situation === 'road-narrowing'
         ? usableHalfW * 1.85
         : situation === 'boxed-in-sprint'
         ? Math.min(3.0, usableHalfW * 1.25)
         : Math.min(3.4, usableHalfW * 1.35);
 
+    const laneCenterBias = situation === 'descent-hairpin' ? 0.55 : 0;
     const dist = Math.max(8, baseDistM - row * rowSpacingM + jitterLong);
-    const lane = Math.max(-usableHalfW, Math.min(usableHalfW, colFrac * spanWidth + jitterLat));
+    const lane = Math.max(
+      -usableHalfW,
+      Math.min(usableHalfW, laneCenterBias + colFrac * spanWidth + jitterLat)
+    );
 
     r.distance = dist;
     r.dist3dM = dist;
@@ -449,6 +557,20 @@ export function createScenarioRiders(
     frontLeftWall.dist3dM = frontLeftWall.distance;
     frontLeftWall.lane3dM = -0.95;
     frontLeftWall.speed = baseSpeed - 0.2;
+  }
+
+  // Apply custom user drag placements (from Place riders tool or URL ?placed=...)
+  if (placedOverrides && placedOverrides.length > 0) {
+    for (const ov of placedOverrides) {
+      if (ov.index >= 0 && ov.index < peloton.length) {
+        const r = peloton[ov.index];
+        const nextDist = Math.max(4, baseDistM + ov.distOffsetM);
+        const nextLane = Math.max(-usableHalfW - 0.3, Math.min(usableHalfW + 0.3, ov.laneM));
+        r.distance = nextDist;
+        r.dist3dM = nextDist;
+        r.lane3dM = nextLane;
+      }
+    }
   }
 
   return { riders: peloton, featuredRiderId };

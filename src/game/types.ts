@@ -511,7 +511,13 @@ export interface RiderState {
   dist3dM?: number;       // Physical 3D longitudinal position in meters (smoothBaseDistM + visualDistOffsetM)
   lastAccelMps2?: number; // Instantaneous longitudinal acceleration from last physics step (m/s^2)
   isCornerCoasting?: boolean; // True while 3D tight-cornering animation has parked cranks and paused pedaling (0W cutoff)
-  cornerExitBoostTimerSec?: number; // Remaining seconds of post-corner acceleration surge to get back up to speed
+  cornerExitBoostTimerSec?: number; // Remaining seconds of fast neuromuscular ramp rate after corner exit
+  cornerInTurnArmed?: boolean; // True while braking/coasting/leaning inside a turn awaiting exit acceleration
+  cornerPreEntrySpeedMps?: number; // Rolling pre-corner entry speed (m/s) captured before corner slowdown
+  cornerMinSpeedMps?: number; // Minimum speed (m/s) reached inside the current armed turn
+  cornerPeakLatAccelMps2?: number; // Peak lateral cornering acceleration (m/s^2) in the current armed turn
+  cornerExitSurgeTimerSec?: number; // Remaining seconds of active post-corner acceleration surge
+  cornerExitTargetSpeedMps?: number; // Target exit speed (m/s) the rider accelerates back toward out of a turn
   isBraking?: boolean; // True when corner/traffic/manual braking envelope is actively decelerating the rider
   brakeIntensity?: number; // 0..1 progressive feathered braking intensity
   isManualBraking?: boolean; // True while player is holding B for manual feathered brakes

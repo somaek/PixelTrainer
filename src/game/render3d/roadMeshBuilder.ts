@@ -9,6 +9,7 @@ import { getSectorAtDistance } from '../track.ts';
 import { resolveRouteBanners } from '../stageRace.ts';
 import { resolveCourseSceneryConfig } from '../scenerySelector.ts';
 import { getImmediateRouteClimateProfile } from '../routeClimate.ts';
+import { PACK_TUNING } from '../packTuningConfig.ts';
 import {
   computeHairpinCrossSectionLimits,
   CourseSpline3D,
@@ -249,6 +250,13 @@ export function sampleRoadProfileAtDistance(
     cobbleWeight * COBBLE_USABLE_HALF_WIDTH_M +
     dirtWeight * STERRATO_USABLE_HALF_WIDTH_M +
     ribinouWeight * RIBINOU_USABLE_HALF_WIDTH_M;
+  if (
+    Math.abs(PACK_TUNING.roadWidthScale - 1.0) > 1e-5 ||
+    Math.abs(PACK_TUNING.roadEdgeMarginM - 0.6) > 1e-5
+  ) {
+    out.halfWidthM = Math.max(1.5, out.halfWidthM * PACK_TUNING.roadWidthScale);
+    out.usableHalfWidthM = Math.max(1.15, out.halfWidthM - PACK_TUNING.roadEdgeMarginM);
+  }
   return out;
 }
 

@@ -2200,6 +2200,194 @@ function computeRaceFormationGroupBaseSpeedMps(
   return Math.max(1.4, Number.isFinite(fallbackSpeed) ? fallbackSpeed : 8.0);
 }
 
+function applyCornerExitAccelerationDecision(
+  rider: RiderState,
+  allRiders: RiderState[],
+  groups: PelotonGroup[],
+  lookup: PelotonGroupLookup,
+  decision: {
+    targetPower: number;
+    posture: AeroPosture;
+    role: TacticalRole;
+    triggerEmoji?: string;
+    speech?: string;
+  },
+  neutralPaceCar?: NeutralPaceCarState
+): {
+  targetPower: number;
+  posture: AeroPosture;
+  role: TacticalRole;
+  triggerEmoji?: string;
+  speech?: string;
+} {
+  const surgeRem = rider.cornerExitSurgeTimerSec ?? 0;
+  if (surgeRem <= 0) return decision;
+  if (rider.hasFinished || rider.isBonked) return decision;
+  if (
+    neutralPaceCar?.active ||
+    rider.raceMode === 'group-ride' ||
+    rider.chaingangPhase !== undefined ||
+    rider.botErgRacePackMode
+  ) {
+    return decision;
+  }
+  if (rider.isCornerCoasting || (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.12)) {
+    return decision;
+  }
+  if (
+    rider.pacelinePhase === 'rotating-off' ||
+    decision.role === 'recover' ||
+    rider.isPullOrderRecovering
+  ) {
+    return decision;
+  }
+
+  const wPrimeRatio =
+    rider.wPrimeMax && rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 1.0;
+  if (wPrimeRatio < 0.16) return decision;
+
+  const cp = Math.max(150, rider.criticalPower || 300);
+  const maxSprint = Math.max(cp * 1.6, rider.maxSprintPower || cp * 2.3);
+  const speed = Math.max(0, rider.speed || 0);
+  const targetSpeedMps = rider.cornerExitTargetSpeedMps ?? speed + 2.0;
+  const deficitMps = Math.max(0, targetSpeedMps - speed);
+  if (deficitMps <= 0.20) return decision;
+
+  // Check whether the rider has clear air / front-edge track or is closely tucked behind a wheel ahead.
+  const myGroupIdx = lookup.groupIdxByRiderId.get(rider.id);
+  const pool =
+    myGroupIdx !== undefined && lookup.groupRidersByIdx[myGroupIdx]
+      ? lookup.groupRidersByIdx[myGroupIdx]
+      : allRiders;
+  const selfLane = typeof rider.lane3dM === 'number' ? rider.lane3dM : 0;
+  let closestAhead: RiderState | null = null;
+  let closestAheadGapM = Infinity;
+  for (let i = 0; i < pool.length; i++) {
+    const other = pool[i];
+    if (other.id === rider.id || other.hasFinished || other.isBonked) continue;
+    if (isRiderRotatingOff(other)) continue;
+    const dLong = other.distance - rider.distance;
+    if (dLong <= 0.4 || dLong > 4.2) continue;
+    const otherLane = typeof other.lane3dM === 'number' ? other.lane3dM : 0;
+    if (Math.abs(otherLane - selfLane) > 0.85) continue;
+    const wheelGap = dLong - BIKE_LENGTH;
+    if (wheelGap < closestAheadGapM) {
+      closestAheadGapM = wheelGap;
+      closestAhead = other;
+    }
+  }
+  if (
+    rider.wheelLockLeaderId &&
+    typeof rider.wheelLockGapM === 'number' &&
+    rider.wheelLockGapM < closestAheadGapM
+  ) {
+    const lockLeader = lookup.riderById.get(rider.wheelLockLeaderId);
+    if (lockLeader && !lockLeader.hasFinished && !lockLeader.isBonked) {
+      closestAhead = lockLeader;
+      closestAheadGapM = rider.wheelLockGapM;
+    }
+  }
+
+  const isFrontOrOpen =
+    decision.role === 'pull' ||
+    decision.role === 'attack' ||
+    decision.role === 'bridge' ||
+    decision.role === 'follow-attack' ||
+    Boolean(rider.isMovingUp) ||
+    (rider.groupPosition !== undefined && rider.groupPosition <= 3) ||
+    !closestAhead ||
+    closestAheadGapM >= 2.5 ||
+    closestAhead.speed > speed + 0.35;
+
+  const deficitFactor = Math.min(1.0, deficitMps / 4.2);
+  const taperScale = Math.min(1.0, 0.78 + 0.22 * Math.min(1.0, surgeRem / 1.35));
+  const wReserveScale = rider.isRecoveringWPrime
+    ? 0.65
+    : wPrimeRatio >= 0.38
+    ? 1.0
+    : Math.max(0.50, (wPrimeRatio - 0.16) / 0.22);
+
+  let surgeWatts: number;
+  if (isFrontOrOpen) {
+    // Lead & clear-lane riders kick decisively out of the apex (1.36–1.74x CP) to get back up to speed.
+    const baseRatio = 1.36 + 0.38 * deficitFactor;
+    const effRatio = Math.max(rider.isRecoveringWPrime ? 0.90 : 1.08, baseRatio * taperScale * wReserveScale);
+    const maxCap = rider.isRecoveringWPrime
+      ? Math.round(cp * 1.12)
+      : Math.round(Math.min(maxSprint * 0.86, cp * 1.76));
+    surgeWatts = Math.min(maxCap, Math.round(cp * effRatio));
+  } else {
+    // Closely tucked drafting followers accelerate crisply with the wheel ahead without bumping into it.
+    const leaderSpeed = Math.max(1.4, closestAhead!.speed);
+    const desiredMatchSpeed = Math.min(
+      targetSpeedMps,
+      leaderSpeed + Math.max(0, (closestAheadGapM - 1.95) * 0.65)
+    );
+    const physMatchWatts = calculateRequiredPowerForSpeed({
+      currentSpeedMps: Math.max(1.4, speed),
+      targetSpeedMps: desiredMatchSpeed,
+      totalMassKg: (rider.weightKg || 70) + (rider.bikeWeightKg || 8),
+      gradient: rider.currentGradient || 0,
+      cdaBase: rider.cdaBase || 0.30,
+      draftReduction: rider.draftBenefit || 0,
+      posture: 'drops',
+      crr: rider.currentCrr,
+      accelTimeConstantSec: 0.72,
+      maxAccelMps2: 1.55,
+    });
+    const aheadAccelerating =
+      (closestAhead!.lastAccelMps2 ?? 0) > 0.08 ||
+      (closestAhead!.cornerExitSurgeTimerSec ?? 0) > 0 ||
+      closestAheadGapM > 2.05;
+    const followFloor = aheadAccelerating
+      ? Math.round(cp * (1.10 + 0.28 * deficitFactor) * taperScale * wReserveScale)
+      : Math.round(cp * 0.85 * wReserveScale);
+    const followCap = Math.round(
+      Math.min(maxSprint * 0.78, cp * (rider.isRecoveringWPrime ? 1.08 : 1.52))
+    );
+    surgeWatts = Math.min(followCap, Math.max(followFloor, Math.round(physMatchWatts)));
+  }
+
+  if (surgeWatts <= decision.targetPower && decision.posture !== 'super-tuck') {
+    return decision;
+  }
+
+  const finalWatts = Math.max(decision.targetPower, surgeWatts);
+  const grad = Number.isFinite(rider.currentGradient) ? rider.currentGradient : 0;
+  const shouldStandKick =
+    finalWatts >= cp * 1.52 &&
+    deficitMps >= 1.9 &&
+    surgeRem >= 0.75 &&
+    grad > -0.14 &&
+    wPrimeRatio >= 0.24 &&
+    (isFrontOrOpen || closestAheadGapM >= 2.35);
+
+  let nextPosture: AeroPosture = decision.posture;
+  if (decision.posture !== 'standing') {
+    if (shouldStandKick) {
+      nextPosture = 'standing';
+    } else if (finalWatts >= cp * 0.95) {
+      nextPosture = 'drops';
+    } else if (decision.posture === 'super-tuck' && finalWatts > 25 && speed < 15.8) {
+      nextPosture = 'drops';
+    }
+  }
+
+  const nextRole: TacticalRole =
+    decision.role === 'super-tuck' && finalWatts > 25
+      ? isFrontOrOpen
+        ? 'pull'
+        : 'draft'
+      : decision.role;
+
+  return {
+    ...decision,
+    targetPower: finalWatts,
+    posture: nextPosture,
+    role: nextRole,
+  };
+}
+
 export function updateAiRiderDecisions(
   rider: RiderState,
   allRiders: RiderState[],
@@ -2227,6 +2415,8 @@ export function updateAiRiderDecisions(
     teamTacticsContext
   );
 
+  const lookup = getPelotonGroupLookup(allRiders, groups);
+
   if (
     neutralPaceCar?.active ||
     rider.raceMode === 'group-ride' ||
@@ -2235,7 +2425,14 @@ export function updateAiRiderDecisions(
     (rider.raceFormationMode !== 'RACE_PACELINE' && rider.raceFormationMode !== 'RACE_CHAINGANG') ||
     rider.raceFormationBucket === 'detached'
   ) {
-    return baseDecision;
+    return applyCornerExitAccelerationDecision(
+      rider,
+      allRiders,
+      groups,
+      lookup,
+      baseDecision,
+      neutralPaceCar
+    );
   }
 
   const isControlOrFullGasOverride =
@@ -2244,7 +2441,6 @@ export function updateAiRiderDecisions(
       playerTeamOrder === 'break' ||
       (Boolean(hasExplicitPlayerTeamOrder) && playerTeamOrder === 'chase'));
 
-  const lookup = getPelotonGroupLookup(allRiders, groups);
   const rawGroupIdx = lookup.groupIdxByRiderId.get(rider.id);
   const myGroup = rawGroupIdx !== undefined ? groups[rawGroupIdx] : undefined;
   const groupBaseSpeedMps = computeRaceFormationGroupBaseSpeedMps(myGroup, allRiders, rider.speed);
@@ -2258,7 +2454,14 @@ export function updateAiRiderDecisions(
   });
 
   if (!modulated.applied) {
-    return baseDecision;
+    return applyCornerExitAccelerationDecision(
+      rider,
+      allRiders,
+      groups,
+      lookup,
+      baseDecision,
+      neutralPaceCar
+    );
   }
 
   let posture: AeroPosture = baseDecision.posture;
@@ -2277,12 +2480,19 @@ export function updateAiRiderDecisions(
     }
   }
 
-  return {
-    ...baseDecision,
-    targetPower: modulated.targetPower,
-    role: modulated.role,
-    posture,
-  };
+  return applyCornerExitAccelerationDecision(
+    rider,
+    allRiders,
+    groups,
+    lookup,
+    {
+      ...baseDecision,
+      targetPower: modulated.targetPower,
+      role: modulated.role,
+      posture,
+    },
+    neutralPaceCar
+  );
 }
 
 function evaluateBaseAiRiderDecision(
