@@ -1310,6 +1310,8 @@ interface NearChunkRuntime {
   rgb: Uint8Array | null;
   /** Original pre-OSM vertex colors so urban concrete/park updates are idempotent */
   baseColors: Float32Array;
+  /** Parent vertex index pairs `[pA0, pB0, ...]` for conforming refined vertices (`>= NEAR_GRID_DIM * NEAR_GRID_DIM`) */
+  refinedParents?: Uint32Array;
 }
 
 interface FarChunkRuntime {
@@ -1797,6 +1799,27 @@ export class Terrain3D {
             outArr[pIdx + 1] = clamp(cg, 0, 1);
             outArr[pIdx + 2] = clamp(cb, 0, 1);
             dirty = true;
+          }
+        }
+      }
+      if (chunk.refinedParents && (dirty || farmDirty)) {
+        const baseVertCount = dim * dim;
+        const parents = chunk.refinedParents;
+        const refCount = parents.length >>> 1;
+        for (let k = 0; k < refCount; k++) {
+          const vi = baseVertCount + k;
+          const pA = parents[k * 2];
+          const pB = parents[k * 2 + 1];
+          if (dirty) {
+            const dst = vi * 3;
+            const aOff = pA * 3;
+            const bOff = pB * 3;
+            outArr[dst] = 0.5 * (outArr[aOff] + outArr[bOff]);
+            outArr[dst + 1] = 0.5 * (outArr[aOff + 1] + outArr[bOff + 1]);
+            outArr[dst + 2] = 0.5 * (outArr[aOff + 2] + outArr[bOff + 2]);
+          }
+          if (farmDirty && farmlandArr) {
+            farmlandArr[vi] = 0.5 * (farmlandArr[pA] + farmlandArr[pB]);
           }
         }
       }
@@ -2658,27 +2681,27 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
             {
               vec3 tnAtmoVec = vTerrainWorldPos - uDetailCamPos;
               float tnAtmoDist = length(tnAtmoVec);
-              float tnAirRamp = smoothstep(165.0, 920.0, tnAtmoDist) * clamp(uHazeStyle.y, 0.0, 1.0);
+              float tnAirRamp = smoothstep(320.0, 1450.0, tnAtmoDist) * clamp(uHazeStyle.y, 0.0, 1.0);
               if (tnAirRamp > 0.002) {
                 vec3 tnViewDir = tnAtmoVec / max(tnAtmoDist, 0.0001);
                 float tnFragLuma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
                 // Rayleigh airlight lifts dark distant cliff/forest shadows more than sunlit highlights
                 float tnShadowWeight = 1.0 - smoothstep(0.03, 0.30, tnFragLuma);
-                float tnDesat = tnAirRamp * clamp(uHazeStyle.x, 0.0, 0.85) * 0.16;
+                float tnDesat = tnAirRamp * clamp(uHazeStyle.x, 0.0, 0.85) * 0.11;
                 gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(tnFragLuma), tnDesat);
 
                 float tnSunDot = max(dot(tnViewDir, uSunDir), 0.0);
                 vec3 tnAirColor = mix(uHazeMidColor * 0.58, uHazeHorizonColor * 0.64, smoothstep(480.0, 2400.0, tnAtmoDist));
                 tnAirColor += uSunColor * (pow(tnSunDot, 4.0) * uHazeStyle.z * 0.35);
-                float tnAirMix = tnAirRamp * (0.08 + 0.22 * tnShadowWeight);
-                gl_FragColor.rgb = mix(gl_FragColor.rgb, tnAirColor, clamp(tnAirMix, 0.0, 0.36));
+                float tnAirMix = tnAirRamp * (0.05 + 0.14 * tnShadowWeight);
+                gl_FragColor.rgb = mix(gl_FragColor.rgb, tnAirColor, clamp(tnAirMix, 0.0, 0.22));
 
                 // Subtle valley-basin mist pooling below alpine ridges
                 float tnAboveValley = max(0.0, vTerrainWorldPos.y - uHazeParams.z);
                 float tnValleyElev = exp(-tnAboveValley / max(45.0, uHazeParams.w));
-                float tnValleyDist = smoothstep(240.0, 1600.0, tnAtmoDist);
-                float tnValleyStrength = clamp(uHazeParams.y * 1350.0, 0.0, 0.34);
-                float tnValleyMist = clamp(tnValleyElev * tnValleyDist * tnValleyStrength, 0.0, 0.32);
+                float tnValleyDist = smoothstep(420.0, 2100.0, tnAtmoDist);
+                float tnValleyStrength = clamp(uHazeParams.y * 900.0, 0.0, 0.22);
+                float tnValleyMist = clamp(tnValleyElev * tnValleyDist * tnValleyStrength, 0.0, 0.20);
                 gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, tnValleyMist);
               }
             }`
@@ -4482,12 +4505,18 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
               lowestCarveHit &&
                 Math.abs(lowestCarveHit.distAlongCourseM - roadHit.distAlongCourseM) > 45.0
             );
-            if (hasDistinctLowerLeg && lowestCarveHit) {
+            const isDirectlyUnderLowerRoad = Boolean(
+              lowestCarveHit &&
+                lowestCarveHit.distToCenterM <= 6.5 &&
+                Math.abs(lowestCarveHit.distAlongCourseM - roadHit.distAlongCourseM) > 35.0
+            );
+            if ((hasDistinctLowerLeg || isDirectlyUnderLowerRoad) && lowestCarveHit) {
               const lowestBedY = lowestCarveHit.roadY + ROAD_BED_OFFSET_M;
               const isParallelStackedLeg =
                 Math.abs(lowestCarveHit.distAlongCourseM - roadHit.distAlongCourseM) > 95.0 ||
                 roadHit.roadY - lowestCarveHit.roadY >= 10.0;
-              const minSafeY = isParallelStackedLeg ? -Infinity : roadHit.roadY - 3.0;
+              const minSafeY =
+                isParallelStackedLeg || isDirectlyUnderLowerRoad ? -Infinity : roadHit.roadY - 3.0;
               const clampedBedY = Math.max(lowestBedY, minSafeY);
               if (finalY > clampedBedY) {
                 finalY = clampedBedY;
@@ -4696,17 +4725,283 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
         }
       }
 
-      const finalIndices =
+      let finalIndices: Uint16Array | Uint32Array =
         keptCount < sharedIndices.length ? keptScratch.slice(0, keptCount) : sharedIndices;
+      let finalPositions: Float32Array = positions;
+      let finalNormals: Float32Array = normals;
+      let finalUvs: Float32Array = sharedUvs;
+      let finalColors: Float32Array = colors;
+      let finalRoadDists: Float32Array = roadDists;
+      let finalFarmland = new Float32Array(dim * dim);
+      let finalTopoRelief: Float32Array = topoRelief;
+      let refinedParents: Uint32Array | undefined;
+
+      // Pass 2b: Conforming 3-pass midpoint edge refinement on encroaching switchback/hairpin triangles.
+      // Leaves `chunk.heightsY` and single-leg straight courses untouched (0 extra vertices when clean).
+      if (hasRoadNearby && keptCount > 0) {
+        const baseVertCount = dim * dim;
+        const dynPos: number[] = Array.from(positions);
+        const dynNorm: number[] = Array.from(normals);
+        const dynUv: number[] = Array.from(sharedUvs);
+        const dynCol: number[] = Array.from(colors);
+        const dynRoadDists: number[] = Array.from(roadDists);
+        const dynFarm: number[] = new Array(baseVertCount).fill(0);
+        const dynTopo: number[] = Array.from(topoRelief);
+        const dynParents: number[] = [];
+
+        let activeTris: number[] = Array.from(finalIndices);
+        let anyRefined = false;
+
+        const edgeEncroachesRoad = (a: number, b: number): boolean => {
+          if (Math.min(dynRoadDists[a], dynRoadDists[b]) > 34.0) return false;
+          const ax = dynPos[a * 3];
+          const ay = dynPos[a * 3 + 1];
+          const az = dynPos[a * 3 + 2];
+          const bx = dynPos[b * 3];
+          const by = dynPos[b * 3 + 1];
+          const bz = dynPos[b * 3 + 2];
+          for (let s = 1; s <= 5; s++) {
+            const t = s / 6;
+            const px = ax + (bx - ax) * t;
+            const py = ay + (by - ay) * t;
+            const pz = az + (bz - az) * t;
+            const nearHit = spline.queryNearestRoad(px, pz, this.scratchRoadHit);
+            if (nearHit && nearHit.distToCenterM <= 9.5) {
+              const clearOff = nearHit.distToCenterM <= 6.2 ? 0.30 : 0.12;
+              if (py > nearHit.roadY - clearOff) return true;
+            }
+            const lowHit = spline.queryLowestCarveRoad(px, pz, 9.5, this.scratchLowRoadHit);
+            if (
+              lowHit &&
+              (!nearHit || Math.abs(lowHit.distAlongCourseM - nearHit.distAlongCourseM) > 32.0)
+            ) {
+              const clearOff = lowHit.distToCenterM <= 6.2 ? 0.30 : 0.12;
+              if (py > lowHit.roadY - clearOff) return true;
+            }
+          }
+          return false;
+        };
+
+        const clampMidpointY = (mx: number, mz: number, rawMidY: number): { y: number; distM: number } => {
+          let my = rawMidY;
+          const nearHit = spline.queryNearestRoad(mx, mz, this.scratchRoadHit);
+          const lowHit = spline.queryLowestCarveRoad(mx, mz, 13.5, this.scratchLowRoadHit);
+          let bestDistM = nearHit ? nearHit.distToCenterM : Infinity;
+
+          const applyHit = (hit: NearestRoadQueryResult): void => {
+            const d = hit.distToCenterM;
+            if (d < bestDistM) bestDistM = d;
+            if (d >= 13.5) return;
+            const bedY = hit.roadY + ROAD_BED_OFFSET_M;
+            let candCeil = bedY;
+            if (d > 7.8) {
+              const u = smoothstep01((d - 7.8) / (13.5 - 7.8));
+              candCeil = bedY * (1 - u) + rawMidY * u;
+            }
+            if (candCeil < my) my = candCeil;
+          };
+
+          if (nearHit) applyHit(nearHit);
+          if (
+            lowHit &&
+            (!nearHit || Math.abs(lowHit.distAlongCourseM - nearHit.distAlongCourseM) > 32.0)
+          ) {
+            applyHit(lowHit);
+          }
+
+          return { y: my, distM: bestDistM };
+        };
+
+        for (let pass = 0; pass < 3; pass++) {
+          const edgeMid = new Map<number, number>();
+          const getMidpoint = (a: number, b: number): number => {
+            const lo = a < b ? a : b;
+            const hi = a < b ? b : a;
+            const key = lo * 65536 + hi;
+            const existing = edgeMid.get(key);
+            if (existing !== undefined) return existing;
+
+            const newIdx = dynPos.length / 3;
+            const mx = 0.5 * (dynPos[a * 3] + dynPos[b * 3]);
+            const rawMidY = 0.5 * (dynPos[a * 3 + 1] + dynPos[b * 3 + 1]);
+            const mz = 0.5 * (dynPos[a * 3 + 2] + dynPos[b * 3 + 2]);
+            const clamped = clampMidpointY(mx, mz, rawMidY);
+            dynPos.push(mx, clamped.y, mz);
+
+            const nx = dynNorm[a * 3] + dynNorm[b * 3];
+            const ny = dynNorm[a * 3 + 1] + dynNorm[b * 3 + 1];
+            const nz = dynNorm[a * 3 + 2] + dynNorm[b * 3 + 2];
+            const nLen = Math.hypot(nx, ny, nz);
+            if (nLen > 1e-5) {
+              dynNorm.push(nx / nLen, ny / nLen, nz / nLen);
+            } else {
+              dynNorm.push(0, 1, 0);
+            }
+
+            dynUv.push(
+              0.5 * (dynUv[a * 2] + dynUv[b * 2]),
+              0.5 * (dynUv[a * 2 + 1] + dynUv[b * 2 + 1])
+            );
+            dynCol.push(
+              0.5 * (dynCol[a * 3] + dynCol[b * 3]),
+              0.5 * (dynCol[a * 3 + 1] + dynCol[b * 3 + 1]),
+              0.5 * (dynCol[a * 3 + 2] + dynCol[b * 3 + 2])
+            );
+            dynRoadDists.push(
+              Number.isFinite(clamped.distM)
+                ? clamped.distM
+                : 0.5 * (dynRoadDists[a] + dynRoadDists[b])
+            );
+            dynFarm.push(0.5 * (dynFarm[a] + dynFarm[b]));
+            dynTopo.push(
+              0.5 * (dynTopo[a * 2] + dynTopo[b * 2]),
+              0.5 * (dynTopo[a * 2 + 1] + dynTopo[b * 2 + 1])
+            );
+            dynParents.push(a, b);
+            edgeMid.set(key, newIdx);
+            return newIdx;
+          };
+
+          // Mark encroaching edges across all active triangles first so shared edges conform (zero T-junctions)
+          let splitEdgesInPass = 0;
+          for (let t = 0; t < activeTris.length; t += 3) {
+            const v0 = activeTris[t];
+            const v1 = activeTris[t + 1];
+            const v2 = activeTris[t + 2];
+            if (edgeEncroachesRoad(v0, v1)) {
+              getMidpoint(v0, v1);
+              splitEdgesInPass++;
+            }
+            if (edgeEncroachesRoad(v1, v2)) {
+              getMidpoint(v1, v2);
+              splitEdgesInPass++;
+            }
+            if (edgeEncroachesRoad(v2, v0)) {
+              getMidpoint(v2, v0);
+              splitEdgesInPass++;
+            }
+          }
+
+          if (splitEdgesInPass === 0 || edgeMid.size === 0) break;
+          anyRefined = true;
+
+          const nextTris: number[] = [];
+          const lookupMid = (a: number, b: number): number => {
+            const lo = a < b ? a : b;
+            const hi = a < b ? b : a;
+            const val = edgeMid.get(lo * 65536 + hi);
+            return val !== undefined ? val : -1;
+          };
+
+          for (let t = 0; t < activeTris.length; t += 3) {
+            let v0 = activeTris[t];
+            let v1 = activeTris[t + 1];
+            let v2 = activeTris[t + 2];
+            let m01 = lookupMid(v0, v1);
+            let m12 = lookupMid(v1, v2);
+            let m20 = lookupMid(v2, v0);
+            const splitCount = (m01 >= 0 ? 1 : 0) + (m12 >= 0 ? 1 : 0) + (m20 >= 0 ? 1 : 0);
+
+            if (splitCount === 0) {
+              nextTris.push(v0, v1, v2);
+            } else if (splitCount === 1) {
+              // Rotate so split edge is (v0, v1)
+              if (m12 >= 0) {
+                const tv = v0; v0 = v1; v1 = v2; v2 = tv;
+                m01 = m12;
+              } else if (m20 >= 0) {
+                const tv = v2; v2 = v1; v1 = v0; v0 = tv;
+                m01 = m20;
+              }
+              nextTris.push(v0, m01, v2, m01, v1, v2);
+            } else if (splitCount === 2) {
+              // Rotate so unsplit edge is (v2, v0)
+              if (m01 < 0) {
+                const tv = v0; v0 = v1; v1 = v2; v2 = tv;
+                m01 = m12; m12 = m20;
+              } else if (m12 < 0) {
+                const tv = v2; v2 = v1; v1 = v0; v0 = tv;
+                const oldM01 = m01;
+                m01 = m20;
+                m12 = oldM01;
+              }
+              nextTris.push(m01, v1, m12, v0, m01, m12, v0, m12, v2);
+            } else {
+              nextTris.push(v0, m01, m20, m01, v1, m12, m20, m12, v2, m01, m12, m20);
+            }
+          }
+
+          activeTris = nextTris;
+        }
+
+        if (anyRefined) {
+          const totalVerts = dynPos.length / 3;
+          // Recompute smooth area-weighted normals strictly for newly inserted vertices (>= baseVertCount)
+          const accNx = new Float32Array(totalVerts - baseVertCount);
+          const accNy = new Float32Array(totalVerts - baseVertCount);
+          const accNz = new Float32Array(totalVerts - baseVertCount);
+          for (let t = 0; t < activeTris.length; t += 3) {
+            const i0 = activeTris[t];
+            const i1 = activeTris[t + 1];
+            const i2 = activeTris[t + 2];
+            if (i0 < baseVertCount && i1 < baseVertCount && i2 < baseVertCount) continue;
+            const e1x = dynPos[i1 * 3] - dynPos[i0 * 3];
+            const e1y = dynPos[i1 * 3 + 1] - dynPos[i0 * 3 + 1];
+            const e1z = dynPos[i1 * 3 + 2] - dynPos[i0 * 3 + 2];
+            const e2x = dynPos[i2 * 3] - dynPos[i0 * 3];
+            const e2y = dynPos[i2 * 3 + 1] - dynPos[i0 * 3 + 1];
+            const e2z = dynPos[i2 * 3 + 2] - dynPos[i0 * 3 + 2];
+            const fnx = e1y * e2z - e1z * e2y;
+            const fny = e1z * e2x - e1x * e2z;
+            const fnz = e1x * e2y - e1y * e2x;
+            if (i0 >= baseVertCount) {
+              const li = i0 - baseVertCount;
+              accNx[li] += fnx; accNy[li] += fny; accNz[li] += fnz;
+            }
+            if (i1 >= baseVertCount) {
+              const li = i1 - baseVertCount;
+              accNx[li] += fnx; accNy[li] += fny; accNz[li] += fnz;
+            }
+            if (i2 >= baseVertCount) {
+              const li = i2 - baseVertCount;
+              accNx[li] += fnx; accNy[li] += fny; accNz[li] += fnz;
+            }
+          }
+          for (let k = 0; k < totalVerts - baseVertCount; k++) {
+            const len = Math.hypot(accNx[k], accNy[k], accNz[k]);
+            const dst = (baseVertCount + k) * 3;
+            if (len > 1e-6) {
+              dynNorm[dst] = accNx[k] / len;
+              dynNorm[dst + 1] = accNy[k] / len;
+              dynNorm[dst + 2] = accNz[k] / len;
+            } else {
+              dynNorm[dst] = 0;
+              dynNorm[dst + 1] = 1;
+              dynNorm[dst + 2] = 0;
+            }
+          }
+
+          finalPositions = new Float32Array(dynPos);
+          finalNormals = new Float32Array(dynNorm);
+          finalUvs = new Float32Array(dynUv);
+          finalColors = new Float32Array(dynCol);
+          finalRoadDists = new Float32Array(dynRoadDists);
+          finalFarmland = new Float32Array(dynFarm);
+          finalTopoRelief = new Float32Array(dynTopo);
+          finalIndices =
+            totalVerts > 65535 ? new Uint32Array(activeTris) : new Uint16Array(activeTris);
+          refinedParents = new Uint32Array(dynParents);
+        }
+      }
 
       const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
-      geom.setAttribute('uv', new THREE.BufferAttribute(sharedUvs, 2));
-      geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-      geom.setAttribute('aRoadDist', new THREE.BufferAttribute(roadDists, 1));
-      geom.setAttribute('aFarmland', new THREE.BufferAttribute(new Float32Array(dim * dim), 1));
-      geom.setAttribute('aTopoRelief', new THREE.BufferAttribute(topoRelief, 2));
+      geom.setAttribute('position', new THREE.BufferAttribute(finalPositions, 3));
+      geom.setAttribute('normal', new THREE.BufferAttribute(finalNormals, 3));
+      geom.setAttribute('uv', new THREE.BufferAttribute(finalUvs, 2));
+      geom.setAttribute('color', new THREE.BufferAttribute(finalColors, 3));
+      geom.setAttribute('aRoadDist', new THREE.BufferAttribute(finalRoadDists, 1));
+      geom.setAttribute('aFarmland', new THREE.BufferAttribute(finalFarmland, 1));
+      geom.setAttribute('aTopoRelief', new THREE.BufferAttribute(finalTopoRelief, 2));
       geom.setIndex(new THREE.BufferAttribute(finalIndices, 1));
       geom.computeBoundingSphere();
       this.geometries.push(geom);
@@ -4739,6 +5034,7 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
         covers,
         baseColors: new Float32Array(colors),
         rgb: sample.rgb ?? null,
+        ...(refinedParents ? { refinedParents } : {}),
       };
       this.nearChunksList.push(runtime);
       this.nearChunkMap.set(packChunkKey(sample.cx, sample.cz), runtime);

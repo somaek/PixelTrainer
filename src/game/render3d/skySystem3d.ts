@@ -221,13 +221,13 @@ const SCENERY_ATMO_HAZE_FRAG_APPLY = /* glsl */ `
 {
   vec3 shAtmoVec = vSceneryHazeWorldPos - cameraPosition;
   float shAtmoDist = length(shAtmoVec);
-  float shAirRamp = smoothstep(165.0, 920.0, shAtmoDist) * clamp(uHazeStyle.y, 0.0, 1.0);
+  float shAirRamp = smoothstep(320.0, 1450.0, shAtmoDist) * clamp(uHazeStyle.y, 0.0, 1.0);
   if (shAirRamp > 0.002) {
     vec3 shViewDir = shAtmoVec / max(shAtmoDist, 0.0001);
     float shFragLuma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
     // Rayleigh airlight lifts dark distant foliage/roof shadows more than sunlit highlights
     float shShadowWeight = 1.0 - smoothstep(0.03, 0.30, shFragLuma);
-    float shDesat = shAirRamp * clamp(uHazeStyle.x, 0.0, 0.85) * 0.24;
+    float shDesat = shAirRamp * clamp(uHazeStyle.x, 0.0, 0.85) * 0.15;
     gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(shFragLuma), shDesat);
 
     float shSunDot = max(dot(shViewDir, uSunDir), 0.0);
@@ -237,15 +237,15 @@ const SCENERY_ATMO_HAZE_FRAG_APPLY = /* glsl */ `
       smoothstep(480.0, 2400.0, shAtmoDist)
     );
     shAirColor += uSunColor * (pow(shSunDot, 4.0) * uHazeStyle.z * 0.35);
-    float shAirMix = shAirRamp * (0.12 + 0.28 * shShadowWeight);
-    gl_FragColor.rgb = mix(gl_FragColor.rgb, shAirColor, clamp(shAirMix, 0.0, 0.46));
+    float shAirMix = shAirRamp * (0.07 + 0.16 * shShadowWeight);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, shAirColor, clamp(shAirMix, 0.0, 0.26));
 
     // Low-lying valley-basin mist pooling around distant towns and forest floors
     float shAboveValley = max(0.0, vSceneryHazeWorldPos.y - uHazeParams.z);
     float shValleyElev = exp(-shAboveValley / max(45.0, uHazeParams.w));
-    float shValleyDist = smoothstep(240.0, 1600.0, shAtmoDist);
-    float shValleyStrength = clamp(uHazeParams.y * 1350.0, 0.0, 0.36);
-    float shValleyMist = clamp(shValleyElev * shValleyDist * shValleyStrength, 0.0, 0.35);
+    float shValleyDist = smoothstep(420.0, 2100.0, shAtmoDist);
+    float shValleyStrength = clamp(uHazeParams.y * 900.0, 0.0, 0.22);
+    float shValleyMist = clamp(shValleyElev * shValleyDist * shValleyStrength, 0.0, 0.20);
     gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, shValleyMist);
   }
 }

@@ -303,14 +303,19 @@ export function getOrCreateTerrainDetailTextures(
  */
 export const CLIFF_ROCK_ATLAS_TUNING = {
   textureSize: 512,
-  macroTileMeters: 29.0,
-  closeTileMeters: 7.8,
-  closeRotationDeg: 11.0,
+  macroTileMeters: 37.0,
+  macroRotationDeg: 7.0,
+  megaTileMeters: 113.0,
+  megaRotationDeg: -17.0,
+  closeTileMeters: 8.3,
+  closeRotationDeg: 13.0,
   closeFadeStart: 190.0,
   closeFadeEnd: 340.0,
-  farCliffTileMeters: 38.0,
-  farCliffFadeStart: 900.0,
-  farCliffFadeEnd: 1380.0,
+  farCliffTileMeters: 59.0,
+  farMegaTileMeters: 167.0,
+  farMegaRotationDeg: -14.0,
+  farCliffFadeStart: 920.0,
+  farCliffFadeEnd: 1480.0,
   anisotropy: 4,
 } as const;
 

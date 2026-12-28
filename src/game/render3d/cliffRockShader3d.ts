@@ -452,12 +452,20 @@ const float TD_RIDGE_SCREE_BOOST = ${TERRAIN_DETAIL_TUNING.ridgeScreeBoost.toFix
 const float TD_MATTE_ROUGHNESS = ${TERRAIN_DETAIL_TUNING.roughness.toFixed(3)};
 
 const float CR_MACRO_INV = ${(1.0 / CLIFF_ROCK_ATLAS_TUNING.macroTileMeters).toFixed(6)};
+const float CR_MACRO_COS = ${Math.cos((CLIFF_ROCK_ATLAS_TUNING.macroRotationDeg * Math.PI) / 180).toFixed(6)};
+const float CR_MACRO_SIN = ${Math.sin((CLIFF_ROCK_ATLAS_TUNING.macroRotationDeg * Math.PI) / 180).toFixed(6)};
+const float CR_MEGA_INV = ${(1.0 / CLIFF_ROCK_ATLAS_TUNING.megaTileMeters).toFixed(6)};
+const float CR_MEGA_COS = ${Math.cos((CLIFF_ROCK_ATLAS_TUNING.megaRotationDeg * Math.PI) / 180).toFixed(6)};
+const float CR_MEGA_SIN = ${Math.sin((CLIFF_ROCK_ATLAS_TUNING.megaRotationDeg * Math.PI) / 180).toFixed(6)};
 const float CR_CLOSE_INV = ${(1.0 / CLIFF_ROCK_ATLAS_TUNING.closeTileMeters).toFixed(6)};
 const float CR_CLOSE_COS = ${Math.cos((CLIFF_ROCK_ATLAS_TUNING.closeRotationDeg * Math.PI) / 180).toFixed(6)};
 const float CR_CLOSE_SIN = ${Math.sin((CLIFF_ROCK_ATLAS_TUNING.closeRotationDeg * Math.PI) / 180).toFixed(6)};
 const float CR_CLOSE_FADE_START = ${CLIFF_ROCK_ATLAS_TUNING.closeFadeStart.toFixed(1)};
 const float CR_CLOSE_FADE_END = ${CLIFF_ROCK_ATLAS_TUNING.closeFadeEnd.toFixed(1)};
 const float CR_FAR_INV = ${(1.0 / CLIFF_ROCK_ATLAS_TUNING.farCliffTileMeters).toFixed(6)};
+const float CR_FAR_MEGA_INV = ${(1.0 / CLIFF_ROCK_ATLAS_TUNING.farMegaTileMeters).toFixed(6)};
+const float CR_FAR_MEGA_COS = ${Math.cos((CLIFF_ROCK_ATLAS_TUNING.farMegaRotationDeg * Math.PI) / 180).toFixed(6)};
+const float CR_FAR_MEGA_SIN = ${Math.sin((CLIFF_ROCK_ATLAS_TUNING.farMegaRotationDeg * Math.PI) / 180).toFixed(6)};
 const float CR_FAR_FADE_START = ${CLIFF_ROCK_ATLAS_TUNING.farCliffFadeStart.toFixed(1)};
 const float CR_FAR_FADE_END = ${CLIFF_ROCK_ATLAS_TUNING.farCliffFadeEnd.toFixed(1)};
 const float RK_SCREE_BAND_W = ${STYLIZED_ROCK_TUNING.screeBandWidth.toFixed(3)};
@@ -762,15 +770,63 @@ struct CliffRockSample {
   vec3 perturbedWorldNormal;
 };
 
+vec2 rkWarpCliffPlaneUV(vec2 wallUV) {
+  vec2 lowWarp = vec2(
+    rkNoise2(wallUV * 0.0087 + vec2(3.7, 9.1)) - 0.5,
+    rkNoise2(wallUV * 0.0079 + vec2(14.3, 2.8)) - 0.5
+  ) * 26.0;
+  vec2 midWarp = vec2(
+    rkNoise2(wallUV * 0.023 + vec2(7.9, 5.2)) - 0.5,
+    rkNoise2(wallUV * 0.020 + vec2(1.4, 11.6)) - 0.5
+  ) * 9.0;
+  return wallUV + lowWarp + midWarp;
+}
+
 void sampleCliffAtlasPlane(
   vec2 wallUV,
   float closeWeight,
   out vec4 outPack,
   out vec2 outNormalXY
 ) {
-  vec2 macroUv = wallUV * CR_MACRO_INV;
+  vec2 warpedUV = rkWarpCliffPlaneUV(wallUV);
+
+  vec2 macroRotUV = vec2(
+    warpedUV.x * CR_MACRO_COS - warpedUV.y * CR_MACRO_SIN,
+    warpedUV.x * CR_MACRO_SIN + warpedUV.y * CR_MACRO_COS
+  );
+  vec2 macroUv = macroRotUV * CR_MACRO_INV;
   vec4 mPack = texture2D(uCliffRockPack, macroUv);
   vec2 mN = texture2D(uCliffRockNormal, macroUv).xy * 2.0 - 1.0;
+  vec2 mRotN = vec2(
+    mN.x * CR_MACRO_COS + mN.y * CR_MACRO_SIN,
+    -mN.x * CR_MACRO_SIN + mN.y * CR_MACRO_COS
+  );
+
+  vec2 megaSrc = warpedUV + vec2(31.7, 19.3);
+  vec2 megaRotUV = vec2(
+    megaSrc.x * CR_MEGA_COS - megaSrc.y * CR_MEGA_SIN,
+    megaSrc.x * CR_MEGA_SIN + megaSrc.y * CR_MEGA_COS
+  );
+  vec2 megaUv = megaRotUV * CR_MEGA_INV;
+  vec4 gPack = texture2D(uCliffRockPack, megaUv);
+  vec2 gN = texture2D(uCliffRockNormal, megaUv).xy * 2.0 - 1.0;
+  vec2 gRotN = vec2(
+    gN.x * CR_MEGA_COS + gN.y * CR_MEGA_SIN,
+    -gN.x * CR_MEGA_SIN + gN.y * CR_MEGA_COS
+  );
+
+  float megaMix = mix(
+    0.28,
+    0.74,
+    smoothstep(0.20, 0.80, rkNoise2(wallUV * 0.0135 + vec2(6.1, 3.4)))
+  );
+  float hComb = mix(mPack.r, gPack.r, megaMix);
+  float crevLinear = mix(mPack.g, gPack.g, megaMix * 0.65);
+  float crevMaster = mix(crevLinear, clamp(mPack.g * (0.58 + 0.62 * gPack.g), 0.0, 1.0), 0.48);
+  float shelfComb = clamp(mPack.b * mix(0.62, 1.24, gPack.r), 0.0, 1.0);
+  float minComb = mix(mPack.a, gPack.a, megaMix * 0.55);
+  vec4 basePack = vec4(hComb, crevMaster, shelfComb, minComb);
+  vec2 baseN2 = normalize(vec3(mix(mRotN, gRotN, megaMix * 0.72), 1.0)).xy;
 
   if (closeWeight > 0.01) {
     vec2 rotUV = vec2(
@@ -785,11 +841,11 @@ void sampleCliffAtlasPlane(
       cN.x * CR_CLOSE_COS + cN.y * CR_CLOSE_SIN,
       -cN.x * CR_CLOSE_SIN + cN.y * CR_CLOSE_COS
     );
-    outPack = mix(mPack, mPack * 0.56 + cPack * 0.44, closeWeight);
-    outNormalXY = normalize(vec3(mN * 0.72 + cRotN * (0.68 * closeWeight), 1.0)).xy;
+    outPack = mix(basePack, basePack * 0.56 + cPack * 0.44, closeWeight);
+    outNormalXY = normalize(vec3(baseN2 * 0.72 + cRotN * (0.68 * closeWeight), 1.0)).xy;
   } else {
-    outPack = mPack;
-    outNormalXY = mN;
+    outPack = basePack;
+    outNormalXY = baseN2;
   }
 }
 
@@ -856,6 +912,13 @@ CliffRockSample evalStylizedTriplanarRock(
   vec3 coolSlate = rockCol * vec3(0.95, 0.98, 1.04);
   rockCol = mix(coolSlate, warmSlate, smoothstep(0.32, 0.78, macroWeather));
 
+  // Large-scale (~80-130m) buttress/couloir relief breaks up huge uniform cliff faces
+  float macroButtress = rkFbm2(
+    vec2((worldPos.x * 0.68 - worldPos.z * 0.73) * 0.013, worldPos.y * 0.0075 + 2.7)
+  );
+  rockCol *= mix(0.89, 1.10, smoothstep(0.22, 0.80, macroButtress));
+  creviceVis = clamp(creviceVis + smoothstep(0.58, 0.88, macroButtress) * 0.18, 0.0, 1.0);
+
   // Crisp dihedral fracture & couloir darkening
   float creviceSmooth = smoothstep(0.18, 0.82, creviceVis);
   float fissureAO = mix(1.0 - RK_CREVICE_AO * 1.45, 1.0, creviceSmooth);
@@ -896,8 +959,8 @@ CliffRockSample evalStylizedTriplanarRock(
 }
 
 /**
- * Cheap 1-tap far-mountain cliff buttress & couloir relief (460m..1380m)
- * so huge alpine faces keep sunlit structure beyond the near rock cutoff.
+ * Dual-scale warped far-mountain cliff buttress & couloir relief (460m..1480m)
+ * so huge alpine faces keep non-repeating sunlit structure beyond the near rock cutoff.
  */
 void evalFarMountainCliffRelief(
   vec3 worldPos,
@@ -914,14 +977,50 @@ void evalFarMountainCliffRelief(
   float w = distFade * steepMask;
   if (w <= 0.01) return;
   bool useZY = abs(baseN.x) >= abs(baseN.z);
-  vec2 uv = (useZY ? worldPos.zy : worldPos.xy) * CR_FAR_INV;
-  vec4 pk = texture2D(uCliffRockPack, uv);
-  vec2 nm = texture2D(uCliffRockNormal, uv).xy * 2.0 - 1.0;
+  vec2 planeUV = useZY ? worldPos.zy : worldPos.xy;
+  vec2 warpedFarUV = rkWarpCliffPlaneUV(planeUV);
+
+  vec2 uv1 = vec2(
+    warpedFarUV.x * CR_MACRO_COS - warpedFarUV.y * CR_MACRO_SIN,
+    warpedFarUV.x * CR_MACRO_SIN + warpedFarUV.y * CR_MACRO_COS
+  ) * CR_FAR_INV;
+  vec4 pk1 = texture2D(uCliffRockPack, uv1);
+  vec2 nm1 = texture2D(uCliffRockNormal, uv1).xy * 2.0 - 1.0;
+  vec2 nm1Rot = vec2(
+    nm1.x * CR_MACRO_COS + nm1.y * CR_MACRO_SIN,
+    -nm1.x * CR_MACRO_SIN + nm1.y * CR_MACRO_COS
+  );
+
+  vec2 farMegaSrc = warpedFarUV + vec2(47.3, 23.1);
+  vec2 uv2 = vec2(
+    farMegaSrc.x * CR_FAR_MEGA_COS - farMegaSrc.y * CR_FAR_MEGA_SIN,
+    farMegaSrc.x * CR_FAR_MEGA_SIN + farMegaSrc.y * CR_FAR_MEGA_COS
+  ) * CR_FAR_MEGA_INV;
+  vec4 pk2 = texture2D(uCliffRockPack, uv2);
+  vec2 nm2 = texture2D(uCliffRockNormal, uv2).xy * 2.0 - 1.0;
+  vec2 nm2Rot = vec2(
+    nm2.x * CR_FAR_MEGA_COS + nm2.y * CR_FAR_MEGA_SIN,
+    -nm2.x * CR_FAR_MEGA_SIN + nm2.y * CR_FAR_MEGA_COS
+  );
+
+  float farMegaMix = mix(
+    0.32,
+    0.76,
+    smoothstep(0.20, 0.80, rkNoise2(planeUV * 0.0095 + vec2(4.2, 8.7)))
+  );
+  vec2 nm = normalize(vec3(mix(nm1Rot, nm2Rot, farMegaMix * 0.75), 1.0)).xy;
   vec3 wp = useZY ? vec3(0.0, nm.y, nm.x) : vec3(nm.x, nm.y, 0.0);
   vec3 tg = wp - baseN * dot(wp, baseN);
   inoutPertN = normalize(baseN + tg * (RK_BUMP_STRENGTH * 1.35));
   inoutRockNormalW = max(inoutRockNormalW, w * 0.82);
-  float farCrevice = mix(0.76, 1.06, smoothstep(0.20, 0.82, pk.g));
+
+  float crev = mix(mix(pk1.g, pk2.g, farMegaMix * 0.65), clamp(pk1.g * (0.60 + 0.60 * pk2.g), 0.0, 1.0), 0.45);
+  float farButtress = mix(
+    0.91,
+    1.08,
+    smoothstep(0.25, 0.78, rkNoise2(vec2(planeUV.x * 0.0085, planeUV.y * 0.0055) + vec2(9.1, 3.3)))
+  );
+  float farCrevice = mix(0.76, 1.06, smoothstep(0.20, 0.82, crev)) * farButtress;
   inoutCreviceLightAO = mix(inoutCreviceLightAO, clamp(farCrevice, 0.72, 1.0), w);
   inoutDiffuseRgb *= mix(1.0, farCrevice, w * 0.65);
 }

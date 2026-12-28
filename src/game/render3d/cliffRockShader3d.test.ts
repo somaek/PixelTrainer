@@ -177,6 +177,9 @@ test('Shared GLSL helpers stay balanced; 3D ridged crags, scree transition, and 
   assert.ok(terrainCombined.includes('tnLipShadowMul'));
   assert.ok(terrainCombined.includes('RK_ROCK_THRESH'));
   assert.ok(terrainCombined.includes('viewMatrix'));
+  assert.ok(terrainCombined.includes('rkWarpCliffPlaneUV'));
+  assert.ok(terrainCombined.includes('CR_MEGA_INV'));
+  assert.ok(terrainCombined.includes('CR_FAR_MEGA_INV'));
 
   const skirtFacet = buildFacetedSkirtNormalGlsl('vPos', 'vNorm', 'rkStr');
   assertBalancedBraces(skirtFacet, 'skirt faceted GLSL');
