@@ -1,4 +1,5 @@
 import type { CourseRoute } from './types.ts';
+import { PACK_TUNING } from './packTuningConfig.ts';
 
 /**
  * Centralized configuration for tactical peloton positioning, blocked-rider
@@ -825,7 +826,8 @@ export function getPhasePackEnvelopeRatio(tension: number, isFlatSprintFinale = 
   const cfg = PELOTON_POSITIONING_CONFIG.phaseScaling;
   const t = clamp01(tension);
   const targetRatio = isFlatSprintFinale ? cfg.flatSprintEnvelopeRatio : cfg.chokeEnvelopeRatio;
-  return cfg.earlyEnvelopeRatio + (targetRatio - cfg.earlyEnvelopeRatio) * t;
+  const earlyRatio = PACK_TUNING.earlyEnvelopeRatio;
+  return earlyRatio + (targetRatio - earlyRatio) * t;
 }
 
 export function getPhaseTrainerAssistScale(tension: number): number {
@@ -848,10 +850,9 @@ export function getPhaseBumpToleranceScale(tension: number): number {
 export function getSpeedElongationFactor(speedMps: number, gradient: number = 0): number {
   if (!Number.isFinite(speedMps)) return 0;
   const cfg = PELOTON_POSITIONING_CONFIG.speedElongation;
-  const t = clamp01(
-    (speedMps - cfg.rampStartSpeedMps) /
-      Math.max(1e-4, cfg.rampFullSpeedMps - cfg.rampStartSpeedMps)
-  );
+  const rampStart = PACK_TUNING.elongationRampStartMps;
+  const rampSpan = Math.max(0.5, cfg.rampFullSpeedMps - cfg.rampStartSpeedMps);
+  const t = clamp01((speedMps - rampStart) / rampSpan);
   const smooth = t * t * (3 - 2 * t);
   // Steep uphill grades rarely string out like flat 52 km/h ribbons even if briefly surged
   if (Number.isFinite(gradient) && gradient > 0.04) {

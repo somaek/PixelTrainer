@@ -1,0 +1,112 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Live-overrideable simulation & pack-dynamics tuning parameters.
+ *
+ * Defaults match production constants 1:1 so gameplay behavior is completely
+ * unchanged unless overridden at runtime (e.g., from the dev-only /pack.html
+ * pack-dynamics testbench).
+ */
+export interface PackTuningConfig {
+  // Cornering
+  cornerGripDryTarmac: number;
+  cornerComfortDecelMps2: number;
+  cornerFollowDecelMps2: number;
+  cornerMaxBrakeDryMps2: number;
+  cornerCorridorLateralM: number;
+  cornerApexLeadBaseSec: number;
+  cornerExitSepLatM: number;
+
+  // Spacing & Passing
+  minLongM: number;
+  hardCoreLatM: number;
+  softBufferLatM: number;
+  maxLaneVelMps: number;
+  maxLatAccelMps2: number;
+  calmLaneVelMps: number;
+  calmSteerGain: number;
+  blockedConeAheadM: number;
+  surgeSlipMaxBiasM: number;
+
+  // Drafting & Files
+  wakePeak: number;
+  maxDraft: number;
+  wakeBaseHalfWidthM: number;
+  wakeSpreadPerM: number;
+  wakeStackWeight: number;
+  wheelLockLateralM: number;
+  wheelLockHoldGapM: number;
+  elongationRampStartMps: number;
+  earlyEnvelopeRatio: number;
+}
+
+export const DEFAULT_PACK_TUNING: Readonly<PackTuningConfig> = Object.freeze({
+  // Cornering
+  cornerGripDryTarmac: 0.78,
+  cornerComfortDecelMps2: 2.5,
+  cornerFollowDecelMps2: 3.2,
+  cornerMaxBrakeDryMps2: 5.5,
+  cornerCorridorLateralM: 0.65,
+  cornerApexLeadBaseSec: 0.65,
+  cornerExitSepLatM: 0.85,
+
+  // Spacing & Passing
+  minLongM: 2.0,
+  hardCoreLatM: 0.48,
+  softBufferLatM: 0.7,
+  maxLaneVelMps: 1.35,
+  maxLatAccelMps2: 2.2,
+  calmLaneVelMps: 0.34,
+  calmSteerGain: 0.95,
+  blockedConeAheadM: 1.8,
+  surgeSlipMaxBiasM: 1.15,
+
+  // Drafting & Files
+  wakePeak: 0.422,
+  maxDraft: 0.78,
+  wakeBaseHalfWidthM: 0.38,
+  wakeSpreadPerM: 0.036,
+  wakeStackWeight: 0.58,
+  wheelLockLateralM: 0.5,
+  wheelLockHoldGapM: 0.34,
+  elongationRampStartMps: 11.6,
+  earlyEnvelopeRatio: 0.54,
+});
+
+/**
+ * Active runtime tuning object read directly by corneringPhysics, drafting,
+ * pelotonPositioningConfig helpers, and PackPositioning3D.
+ */
+export const PACK_TUNING: PackTuningConfig = { ...DEFAULT_PACK_TUNING };
+
+export function applyPackTuningOverrides(partial: Partial<PackTuningConfig>): void {
+  for (const key of Object.keys(partial) as Array<keyof PackTuningConfig>) {
+    const val = partial[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      PACK_TUNING[key] = val;
+    }
+  }
+}
+
+export function resetPackTuning(): void {
+  Object.assign(PACK_TUNING, DEFAULT_PACK_TUNING);
+}
+
+export function getPackTuningSnapshot(): PackTuningConfig {
+  return { ...PACK_TUNING };
+}
+
+export function getModifiedPackTuning(
+  current: PackTuningConfig = PACK_TUNING
+): Partial<PackTuningConfig> {
+  const diff: Partial<PackTuningConfig> = {};
+  for (const key of Object.keys(DEFAULT_PACK_TUNING) as Array<keyof PackTuningConfig>) {
+    if (Math.abs(current[key] - DEFAULT_PACK_TUNING[key]) > 1e-6) {
+      diff[key] = current[key];
+    }
+  }
+  return diff;
+}

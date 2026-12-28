@@ -6,11 +6,13 @@
   "main": "electron/main.js",
   "scripts": {
     "dev": "tsx server.ts",
+    "pack": "vite --open /pack.html",
     "start": "node server.ts",
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "electron:preview": "npm run build && electron .",
     "dist:mac": "npm run build && electron-builder --mac",
     "dist:win": "npm run build && electron-builder --win"

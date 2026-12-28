@@ -2123,6 +2123,10 @@ export class PelotonRenderer3D {
     return this.packPositioning.getPlacement(riderId);
   }
 
+  public getRiderSpatialState(riderId: string) {
+    return this.packPositioning.getRiderSpatialState(riderId);
+  }
+
   public getHeadAnchors(): { anchors: readonly RiderHeadAnchor3D[]; count: number } {
     return this.headAnchorsView;
   }

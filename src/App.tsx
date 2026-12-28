@@ -348,6 +348,8 @@ import {
   loadCloudSyncLocalMeta,
   logout as googleSignOut,
   mergeCloudSaveBundles,
+  preloadGoogleIdentityServices,
+  reconnectDriveWithGis,
   saveCloudSyncLocalMeta,
   summarizeCloudSaveBundle,
   uploadCloudSaveToDrive,
@@ -2399,6 +2401,8 @@ export default function App() {
           };
           cloudUserRef.current = profile;
           setCloudUser(profile);
+          // Preload GIS silently (no popup) so clicking Reconnect Drive can skip account/consent screens
+          void preloadGoogleIdentityServices();
 
           setCloudSyncStatus('needs-token');
           setIsReconnectBannerDismissed(false);
@@ -2437,6 +2441,19 @@ export default function App() {
     setIsCloudBusy(true);
     setCloudStatusMessage(null);
     try {
+      const existingUser = cloudUserRef.current;
+      if (existingUser) {
+        const gisResult = await reconnectDriveWithGis(existingUser.email);
+        if (gisResult.accessToken) {
+          setIsReconnectBannerDismissed(false);
+          await reconcileWithGoogleDrive(gisResult.accessToken, { mode: 'interactive' });
+          return;
+        }
+        if (gisResult.cancelled) {
+          setCloudStatusMessage('Google Drive reconnect was cancelled.');
+          return;
+        }
+      }
       const res = await googleSignIn();
       if (res) {
         const profile: GoogleAccountProfile = {

@@ -43,6 +43,7 @@ import {
   isFinalSprintInternalMoveAllowed,
   isTenseInternalMoveUpAllowed,
 } from '../pelotonPositioningConfig.ts';
+import { PACK_TUNING } from '../packTuningConfig.ts';
 import { TEAM_TACTICS_CONFIG } from '../teamTacticsConfig.ts';
 import { CourseSpline3D } from './courseSpline3d.ts';
 import {
@@ -1296,7 +1297,7 @@ export class PackPositioning3D {
       );
       const tightHairpinLeadBoost = smoothstep01((localBendCurv - 0.020) / 0.045);
       const kinematicLeadSec =
-        CORNER_APEX_LEAD_BASE_SEC + tightHairpinLeadBoost * CORNER_APEX_LEAD_TIGHT_ADD_SEC;
+        PACK_TUNING.cornerApexLeadBaseSec + tightHairpinLeadBoost * CORNER_APEX_LEAD_TIGHT_ADD_SEC;
       const kinematicLeadM = clamp(
         speedMps * kinematicLeadSec,
         CORNER_APEX_LEAD_MIN_M,
@@ -3285,7 +3286,7 @@ export class PackPositioning3D {
                   : st.laneM;
               const slipLaneM = clamp(
                 clamp(
-                  refLane + st.surgeSlipSide * PELOTON_POSITIONING_CONFIG.blocked.surgeSlipMaxBiasM,
+                  refLane + st.surgeSlipSide * PACK_TUNING.surgeSlipMaxBiasM,
                   st.laneM - 0.95,
                   st.laneM + 0.95
                 ),
@@ -3846,7 +3847,7 @@ export class PackPositioning3D {
             : st.laneM;
         const slipLaneM = clamp(
           clamp(
-            refLane + st.surgeSlipSide * PELOTON_POSITIONING_CONFIG.blocked.surgeSlipMaxBiasM,
+            refLane + st.surgeSlipSide * PACK_TUNING.surgeSlipMaxBiasM,
             st.laneM - 0.95,
             st.laneM + 0.95
           ),
@@ -7186,7 +7187,7 @@ export class PackPositioning3D {
         ? wdCfg.deliberatePassLaneVelMps
         : isPlayerAutoWindSeek
         ? wdCfg.playerAutoSeekLaneVelMps
-        : MAX_LANE_VEL_MPS + (CALM_LANE_VEL_MPS - MAX_LANE_VEL_MPS) * calmBlend;
+        : PACK_TUNING.maxLaneVelMps + (PACK_TUNING.calmLaneVelMps - PACK_TUNING.maxLaneVelMps) * calmBlend;
       const speedScaledMaxVel = computeSpeedScaledMaxLatSpeedMps(st.speedMps);
       // Inside active corners, cutting outside -> apex -> outside means riding a straighter
       // world-space arc that naturally crosses the bending centerline at up to ~12.5° (vs 7° on
@@ -7221,7 +7222,7 @@ export class PackPositioning3D {
           : rawMaxVel;
       const envReturnBoost = isOutsideEnv ? clamp(envOvershoot / 0.85, 0, 1) : 0;
       const activeSteerGain = 2.25 + envReturnBoost * 0.65 + st.cornerSeverity * 0.78;
-      const calmSteerGain = CALM_STEER_GAIN + envReturnBoost * 0.35;
+      const calmSteerGain = PACK_TUNING.calmSteerGain + envReturnBoost * 0.35;
       const steerGain =
         st.isPilotedLeader
           ? 3.7
@@ -7255,24 +7256,25 @@ export class PackPositioning3D {
       const calmBaseAccel =
         NORMAL_MAX_LAT_ACCEL_MPS2 +
         (wdCfg.calmMaxLatAccelMps2 - NORMAL_MAX_LAT_ACCEL_MPS2) * calmBlend;
+      const tunedMaxLatAccel = PACK_TUNING.maxLatAccelMps2;
       const rawMaxAccel =
         st.isPilotedLeader
-          ? Math.max(MAX_LAT_ACCEL_MPS2, pilotPass2Cfg.maxLatAccelMps2)
+          ? Math.max(tunedMaxLatAccel, pilotPass2Cfg.maxLatAccelMps2)
           : isTrainOrSurfActive || st.isActivelyChasing || st.isProtectedLeaderGlued || isUrgent
-          ? MAX_LAT_ACCEL_MPS2
+          ? tunedMaxLatAccel
           : isPlayerManualSteer
-          ? Math.min(wdCfg.playerSteerMaxLatAccelMps2, MAX_LAT_ACCEL_MPS2)
+          ? Math.min(wdCfg.playerSteerMaxLatAccelMps2, tunedMaxLatAccel)
           : isDeliberatePass
-          ? Math.min(wdCfg.deliberatePassMaxLatAccelMps2, MAX_LAT_ACCEL_MPS2)
+          ? Math.min(wdCfg.deliberatePassMaxLatAccelMps2, tunedMaxLatAccel)
           : isPlayerAutoWindSeek
-          ? Math.min(wdCfg.playerAutoSeekAccelMps2, MAX_LAT_ACCEL_MPS2)
-          : Math.min(calmBaseAccel + envReturnBoost * 0.55, MAX_LAT_ACCEL_MPS2);
+          ? Math.min(wdCfg.playerAutoSeekAccelMps2, tunedMaxLatAccel)
+          : Math.min(calmBaseAccel + envReturnBoost * 0.55, tunedMaxLatAccel);
       const cornerAccelIntensity = clamp((1 - cornerCalmFactor) * Math.max(0.35, st.cornerSeverity), 0, 1);
       const cornerAccelFloor =
         NORMAL_MAX_LAT_ACCEL_MPS2 * (1 - cornerCalmFactor) +
-        (MAX_LAT_ACCEL_MPS2 - NORMAL_MAX_LAT_ACCEL_MPS2) * cornerAccelIntensity;
+        (tunedMaxLatAccel - NORMAL_MAX_LAT_ACCEL_MPS2) * cornerAccelIntensity;
       const blendedMaxAccel = Math.min(
-        MAX_LAT_ACCEL_MPS2,
+        tunedMaxLatAccel,
         Math.max(rawMaxAccel, cornerAccelFloor)
       );
       const calmRenderPackAccelCap =
@@ -7396,8 +7398,9 @@ export class PackPositioning3D {
         for (let bRank = aRank + 1; bRank < count; bRank++) {
           const b = this.activeStates[this.sortedIndices[bRank]]!;
           const dDist = b.visualDistM - a.visualDistM;
-          if (dDist >= MIN_LONG_M + DIST_TIE_EPS_M) break;
-          if (dDist >= MIN_LONG_M) continue;
+          const minLongM = PACK_TUNING.minLongM;
+          if (dDist >= minLongM + DIST_TIE_EPS_M) break;
+          if (dDist >= minLongM) continue;
 
           const isFpPair = a.isFirstPersonFocus || b.isFirstPersonFocus;
           const isNarrowSector =
@@ -7430,17 +7433,17 @@ export class PackPositioning3D {
               ? 0.64
               : isNarrowSector
               ? 0.66
-              : SOFT_BUFFER_LAT_M;
+              : PACK_TUNING.softBufferLatM;
           const reqSoftLat = isFpPair ? Math.max(baseSoftLat, FIRST_PERSON_MIN_LAT_M) : baseSoftLat;
 
-          const u = clamp(dDist / MIN_LONG_M, 0, 1);
+          const u = clamp(dDist / minLongM, 0, 1);
           let longWeight = 1.0;
           if (u > 0.72) {
             const t = (u - 0.72) / 0.28;
             longWeight = 1.0 - t * t * (3.0 - 2.0 * t);
           }
 
-          const hardCoreLat = HARD_CORE_LAT_M * (0.88 + 0.12 * longWeight);
+          const hardCoreLat = PACK_TUNING.hardCoreLatM * (0.88 + 0.12 * longWeight);
           let softBufferLat = reqSoftLat * (0.72 + 0.28 * longWeight);
           if (isFpPair && dDist < 1.35) {
             softBufferLat = Math.max(softBufferLat, FIRST_PERSON_MIN_LAT_M);
@@ -8686,7 +8689,8 @@ export class PackPositioning3D {
           const absDRLane = Math.abs(dRLane);
           const crossedExitLines =
             iter === 0 && Math.abs(prevDRLane) >= 0.14 && prevDRLane * dRLane <= 0;
-          if (!crossedExitLines && absDRLane >= CORNER_EXIT_SEP_LAT_M - 0.002) continue;
+          const tunedExitSepLatM = PACK_TUNING.cornerExitSepLatM;
+          if (!crossedExitLines && absDRLane >= tunedExitSepLatM - 0.002) continue;
 
           const pairExiting = a.isCornerExiting || b.isCornerExiting;
           const latVelDiff = Math.abs(b.renderLaneVelMps - a.renderLaneVelMps);
@@ -8697,7 +8701,7 @@ export class PackPositioning3D {
             a.passTargetId === b.riderKey ||
             b.passTargetId === a.riderKey;
           const isSmallGroupCornerAbreast =
-            count <= 6 && dRenderDist < 0.80 && absDRLane < CORNER_EXIT_SEP_LAT_M;
+            count <= 6 && dRenderDist < 0.80 && absDRLane < tunedExitSepLatM;
           const isTightBendPair =
             Math.max(Math.abs(a.lookaheadCornerCurv), Math.abs(b.lookaheadCornerCurv)) >= 0.024 ||
             Math.max(a.cornerCompression, b.cornerCompression) >= 0.45;
@@ -8711,7 +8715,7 @@ export class PackPositioning3D {
             (!pairExiting && isOvertakingWheel);
           if (!useFullExitSep && !isTightCornerAbreastClip) continue;
 
-          const reqLatSep = useFullExitSep ? CORNER_EXIT_SEP_LAT_M : HARD_ANTI_OVERLAP_LAT_M;
+          const reqLatSep = useFullExitSep ? tunedExitSepLatM : HARD_ANTI_OVERLAP_LAT_M;
 
           // Preserve stable single-file nose-to-tail drafting inside corners when neither rider is
           // crossing lanes or overtaking across the wheel.

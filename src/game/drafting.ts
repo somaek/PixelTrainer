@@ -71,6 +71,7 @@ import {
   getHighSpeedMoveUpCpRatio,
   isTenseInternalMoveUpAllowed,
 } from './pelotonPositioningConfig.ts';
+import { PACK_TUNING } from './packTuningConfig.ts';
 import {
   HARMONY_HESITATION_THRESHOLD,
   createInitialRaceFormationState,
@@ -481,13 +482,13 @@ export function evalSingleRiderWake3D(
   const safeLatScale =
     Number.isFinite(lateralWidthScale) && lateralWidthScale > 0.25 ? lateralWidthScale : 1;
   const wakeHalfWidthM =
-    (REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M + REALISTIC_3D_WAKE_SPREAD_PER_M * clampedGap) *
+    (PACK_TUNING.wakeBaseHalfWidthM + PACK_TUNING.wakeSpreadPerM * clampedGap) *
     safeLatScale;
   if (absLat > wakeHalfWidthM * 2.6) return 0;
 
   const longGap = clampedGap / REALISTIC_3D_WAKE_LENGTH_SCALE;
   const rawLong =
-    REALISTIC_3D_WAKE_PEAK / (1 + 0.18 * longGap + 0.018 * longGap * longGap);
+    PACK_TUNING.wakePeak / (1 + 0.18 * longGap + 0.018 * longGap * longGap);
   const t =
     clampedGap <= REALISTIC_3D_TAPER_START_M
       ? 0
@@ -605,11 +606,11 @@ export function computeRealistic3DDraft(
       if (directWake > 1e-5) {
         if (directWake > maxDirectWake) {
           if (maxDirectWake > 0) {
-            restExposure *= 1 - maxDirectWake * REALISTIC_3D_STACK_WEIGHT;
+            restExposure *= 1 - maxDirectWake * PACK_TUNING.wakeStackWeight;
           }
           maxDirectWake = directWake;
         } else {
-          restExposure *= 1 - directWake * REALISTIC_3D_STACK_WEIGHT;
+          restExposure *= 1 - directWake * PACK_TUNING.wakeStackWeight;
         }
       }
 
@@ -723,7 +724,7 @@ export function computeRealistic3DDraft(
       }
     }
 
-    if (rawTarget > REALISTIC_3D_MAX_DRAFT) rawTarget = REALISTIC_3D_MAX_DRAFT;
+    if (rawTarget > PACK_TUNING.maxDraft) rawTarget = PACK_TUNING.maxDraft;
     if (rawTarget < 0) rawTarget = 0;
 
     self.draftBenefit = useSmoothing
@@ -1551,7 +1552,7 @@ export function applyBlockedPowerGovernor(
     1 / 240,
     Math.min(0.25, Number.isFinite(options?.dtSeconds) ? options!.dtSeconds! : 1 / 60)
   );
-  const forwardConeAheadM = options?.forwardConeAheadM ?? BLOCKED_POWER_CONE_AHEAD_M;
+  const forwardConeAheadM = options?.forwardConeAheadM ?? PACK_TUNING.blockedConeAheadM;
   const lateralHitboxM = options?.lateralHitboxM ?? BLOCKED_POWER_LATERAL_HITBOX_M;
   const blockedCfg = PELOTON_POSITIONING_CONFIG.blocked;
   const dutyCfg = PELOTON_POSITIONING_CONFIG.activeDuty;
@@ -2919,7 +2920,7 @@ export function apply3DSoftWheelLockAndBlocking(
         ? Math.max(WHEEL_LOCK_3D_LATERAL_RETAIN_M * 2.2, 1.25)
         : isExistingLeader
         ? WHEEL_LOCK_3D_LATERAL_RETAIN_M
-        : WHEEL_LOCK_3D_LATERAL_M;
+        : PACK_TUNING.wheelLockLateralM;
       if (latDiff > maxLat) continue;
 
       const effectiveGap =
@@ -3087,7 +3088,7 @@ export function apply3DSoftWheelLockAndBlocking(
         !isManuallyPacedPlayer(self)
     );
     const effectiveBlockGapM = isAiChaingangRailRider ? 0.44 : WHEEL_LOCK_3D_BLOCK_GAP_M;
-    const effectiveHoldGapM = isAiChaingangRailRider ? 0.44 : WHEEL_LOCK_3D_HOLD_GAP_M;
+    const effectiveHoldGapM = isAiChaingangRailRider ? 0.44 : PACK_TUNING.wheelLockHoldGapM;
     if (wheelGap <= effectiveBlockGapM) {
       const gapErr = wheelGap - effectiveHoldGapM;
       const speedMargin = Math.max(-0.55, Math.min(0.45, gapErr * 1.15));

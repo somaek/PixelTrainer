@@ -264,6 +264,186 @@ export const googleSignIn = async (): Promise<{
   }
 };
 
+// Minimal Google Identity Services (GIS) token client types (loaded lazily from accounts.google.com/gsi/client)
+interface GisTokenResponse {
+  access_token?: string;
+  expires_in?: number | string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisErrorCallbackResponse {
+  type?: string;
+  message?: string;
+}
+
+interface GisTokenClient {
+  requestAccessToken(overrideConfig?: {
+    prompt?: string;
+    hint?: string;
+  }): void;
+}
+
+interface GoogleIdentityGlobal {
+  accounts?: {
+    oauth2?: {
+      initTokenClient(config: {
+        client_id: string;
+        scope: string;
+        hint?: string;
+        callback: (response: GisTokenResponse) => void;
+        error_callback?: (error: GisErrorCallbackResponse) => void;
+      }): GisTokenClient;
+    };
+  };
+}
+
+const GIS_SCRIPT_SRC = 'https://accounts.google.com/gsi/client';
+const GIS_RECONNECT_TIMEOUT_MS = 15000;
+let gisLoadPromise: Promise<boolean> | null = null;
+
+function getGisGlobal(): GoogleIdentityGlobal | null {
+  if (typeof window === 'undefined') return null;
+  return (window as unknown as { google?: GoogleIdentityGlobal }).google ?? null;
+}
+
+function getConfiguredOAuthClientId(): string | null {
+  const raw = (firebaseConfig as { oAuthClientId?: unknown }).oAuthClientId;
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+}
+
+/**
+ * Preloads the Google Identity Services script without opening any popup so that
+ * a returning user's click on "Reconnect Drive" can call requestAccessToken synchronously.
+ */
+export function preloadGoogleIdentityServices(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof document === 'undefined' || isOfflineFileProtocol()) {
+    return Promise.resolve(false);
+  }
+  if (!getConfiguredOAuthClientId()) {
+    return Promise.resolve(false);
+  }
+  if (getGisGlobal()?.accounts?.oauth2?.initTokenClient) {
+    return Promise.resolve(true);
+  }
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise<boolean>((resolve) => {
+    const existing = document.querySelector<HTMLScriptElement>(
+      `script[src="${GIS_SCRIPT_SRC}"]`
+    );
+    if (existing) {
+      if (getGisGlobal()?.accounts?.oauth2?.initTokenClient) {
+        resolve(true);
+        return;
+      }
+      const timer = window.setTimeout(() => resolve(false), 5000);
+      existing.addEventListener(
+        'load',
+        () => {
+          window.clearTimeout(timer);
+          resolve(Boolean(getGisGlobal()?.accounts?.oauth2?.initTokenClient));
+        },
+        { once: true }
+      );
+      existing.addEventListener(
+        'error',
+        () => {
+          window.clearTimeout(timer);
+          gisLoadPromise = null;
+          resolve(false);
+        },
+        { once: true }
+      );
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = GIS_SCRIPT_SRC;
+    script.async = true;
+    script.defer = true;
+    const timer = window.setTimeout(() => resolve(false), 5000);
+    script.onload = () => {
+      window.clearTimeout(timer);
+      resolve(Boolean(getGisGlobal()?.accounts?.oauth2?.initTokenClient));
+    };
+    script.onerror = () => {
+      window.clearTimeout(timer);
+      gisLoadPromise = null;
+      resolve(false);
+    };
+    document.head.appendChild(script);
+  });
+
+  return gisLoadPromise;
+}
+
+export interface GisReconnectResult {
+  accessToken: string | null;
+  cancelled: boolean;
+}
+
+/**
+ * Attempts a fast GIS Drive token reconnect for an already-signed-in Firebase user
+ * using prompt: '' (skips account chooser / consent dialog when session is valid).
+ * Must be called synchronously inside a user click gesture so browsers allow the handshake.
+ * Falls back to caller's signInWithPopup when GIS isn't ready or fails, unless the user explicitly closed the popup.
+ */
+export function reconnectDriveWithGis(loginHint?: string | null): Promise<GisReconnectResult> {
+  const clientId = getConfiguredOAuthClientId();
+  const initTokenClient = getGisGlobal()?.accounts?.oauth2?.initTokenClient;
+  if (!clientId || !initTokenClient || isOfflineFileProtocol()) {
+    return Promise.resolve({ accessToken: null, cancelled: false });
+  }
+
+  return new Promise<GisReconnectResult>((resolve) => {
+    let settled = false;
+    const finish = (accessToken: string | null, cancelled = false) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve({ accessToken, cancelled });
+    };
+
+    const timer = window.setTimeout(() => finish(null, false), GIS_RECONNECT_TIMEOUT_MS);
+
+    try {
+      const hint =
+        typeof loginHint === 'string' && loginHint.trim().length > 0
+          ? loginHint.trim()
+          : undefined;
+      const client = initTokenClient({
+        client_id: clientId,
+        scope: SCOPES.join(' '),
+        ...(hint ? { hint } : {}),
+        callback: (resp: GisTokenResponse) => {
+          if (resp.error || !resp.access_token) {
+            finish(null, false);
+            return;
+          }
+          const expiresIn =
+            typeof resp.expires_in === 'number'
+              ? resp.expires_in
+              : typeof resp.expires_in === 'string'
+                ? Number(resp.expires_in)
+                : undefined;
+          setCachedAccessToken(resp.access_token, expiresIn);
+          finish(resp.access_token, false);
+        },
+        error_callback: (err: GisErrorCallbackResponse) => {
+          finish(null, err?.type === 'popup_closed');
+        },
+      });
+      client.requestAccessToken({
+        prompt: '',
+        ...(hint ? { hint } : {}),
+      });
+    } catch {
+      finish(null, false);
+    }
+  });
+}
+
 export const getAccessToken = async (): Promise<string | null> => {
   if (!isCachedTokenFresh()) {
     clearCachedAccessToken();

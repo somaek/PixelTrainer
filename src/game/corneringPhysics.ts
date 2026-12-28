@@ -11,6 +11,7 @@ import {
   ROTATE_OFF_ADJACENT_IGNORE_DX_M,
 } from './drafting.ts';
 import { PELOTON_POSITIONING_CONFIG } from './pelotonPositioningConfig.ts';
+import { PACK_TUNING } from './packTuningConfig.ts';
 import {
   CourseSpline3D,
   createRacingLineSample3D,
@@ -121,7 +122,7 @@ export function resolveCornerGripMu(
   if (roadType === 'cobbles' || roadType === 'sterrato' || roadType === 'ribinou') {
     muBase = isWet ? CORNER_GRIP_WET_COBBLES_GRAVEL : CORNER_GRIP_COBBLES_GRAVEL;
   } else {
-    muBase = isWet ? CORNER_GRIP_WET_TARMAC : CORNER_GRIP_DRY_TARMAC;
+    muBase = isWet ? CORNER_GRIP_WET_TARMAC : PACK_TUNING.cornerGripDryTarmac;
   }
   const clampedTraffic = clamp(trafficDensity, 0, 1);
   // 5–8% grip reduction when tightly packed in heavy traffic for cautious pack cornering
@@ -139,7 +140,7 @@ export function resolveMaxBrakeDecelMps2(
   if (roadType === 'cobbles' || roadType === 'sterrato' || roadType === 'ribinou') {
     return isWet ? CORNER_MAX_BRAKE_WET_ROUGH_MPS2 : CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2;
   }
-  return isWet ? CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2 : CORNER_MAX_BRAKE_DRY_MPS2;
+  return isWet ? CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2 : PACK_TUNING.cornerMaxBrakeDryMps2;
 }
 
 export interface EffectiveCurvatureResult {
@@ -527,11 +528,11 @@ export class CorneringPhysicsSolver {
         }
 
         // Longitudinal Pack Braking (Accordion Effect): same lateral corridor (|dx| < 0.65m, 0 < ds < 14m)
-        if (ds > 0.05 && absDx < CORNER_CORRIDOR_LATERAL_M) {
+        if (ds > 0.05 && absDx < PACK_TUNING.cornerCorridorLateralM) {
           const vAhead = this.riderSpeed[oIdx];
           const availGap = Math.max(0, ds - CORNER_CORRIDOR_MIN_GAP_M);
           const candidateFollowLimit = Math.sqrt(
-            Math.max(0, vAhead * vAhead + 2.0 * CORNER_FOLLOW_DECEL_MPS2 * availGap)
+            Math.max(0, vAhead * vAhead + 2.0 * PACK_TUNING.cornerFollowDecelMps2 * availGap)
           );
           if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
             anyCornerAheadBrakingInCorridor = true;
@@ -677,7 +678,7 @@ export class CorneringPhysicsSolver {
         const stMu = resolveCornerGripMu(stRoadType, isWetRoad, handlingMult, trafficDensity);
         const vMaxStation = computeMaxCornerSpeedMps(stationEffKappa, stMu);
         const vAllowable = Math.sqrt(
-          vMaxStation * vMaxStation + 2.0 * CORNER_COMFORT_DECEL_MPS2 * effD
+          vMaxStation * vMaxStation + 2.0 * PACK_TUNING.cornerComfortDecelMps2 * effD
         );
         if (vAllowable < vCornerLimit) {
           vCornerLimit = vAllowable;
