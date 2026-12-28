@@ -594,7 +594,8 @@ export class ThreeSceneRenderer {
         antialias: wantAntialias,
         powerPreference: 'high-performance',
         alpha: false,
-        logarithmicDepthBuffer: true,
+        // Keep standard depth buffer so gl_FragDepth isn't written; writing gl_FragDepth disables gl.polygonOffset() in WebGL
+        logarithmicDepthBuffer: false,
       });
     } catch {
       this.renderer = new THREE.WebGLRenderer({
@@ -603,7 +604,7 @@ export class ThreeSceneRenderer {
         powerPreference: 'default',
         failIfMajorPerformanceCaveat: false,
         alpha: false,
-        logarithmicDepthBuffer: true,
+        logarithmicDepthBuffer: false,
       });
     }
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;

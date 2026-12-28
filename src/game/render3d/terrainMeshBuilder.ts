@@ -2335,7 +2335,7 @@ export class Terrain3D {
         ? `
           if (uNearDetailEnabled > 0.5 && tnSlopeMask > 0.01) {
             float farmMask = clamp(vFarmland, 0.0, 1.0);
-            float farmRowFade = (1.0 - smoothstep(140.0, 440.0, camDist)) * farmMask * tnSlopeMask;
+            float farmRowFade = (1.0 - smoothstep(90.0, 220.0, camDist)) * smoothstep(0.08, 0.28, tnWorldN.y) * farmMask * tnSlopeMask;
             if (farmRowFade > 0.01) {
               vec2 pCoord = vTerrainWorldPos.xz / 135.0;
               vec2 pCell = floor(pCoord);
@@ -2344,7 +2344,8 @@ export class Terrain3D {
               float fAng = pHash < 0.25 ? 0.0 : (pHash < 0.50 ? 1.5707963 : (pHash < 0.75 ? 0.52 : -0.48));
               float proj = vTerrainWorldPos.x * cos(fAng) + vTerrainWorldPos.z * sin(fAng);
               float furrowPrimary = sin(proj * 2.15);
-              float furrowFine = sin(proj * 6.45) * 0.22;
+              float furrowFineFade = 1.0 - smoothstep(40.0, 120.0, camDist);
+              float furrowFine = sin(proj * 6.45) * 0.22 * furrowFineFade;
               float furrowSignal = clamp(furrowPrimary * 0.78 + furrowFine, -1.0, 1.0);
               float edgeDist = min(min(pFrac.x, 1.0 - pFrac.x), min(pFrac.y, 1.0 - pFrac.y));
               float borderBand = 1.0 - smoothstep(0.014, 0.042, edgeDist);
@@ -2486,10 +2487,13 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
     const useSat = this.terrainColorMode !== 'vertex' && tex !== null;
     const nextMap = useSat ? tex : null;
     if (mat.map !== nextMap || !mat.vertexColors) {
+      const defineChanged = (mat.map === null) !== (nextMap === null) || !mat.vertexColors;
       mat.map = nextMap;
       mat.color.setHex(0xffffff);
       mat.vertexColors = true;
-      mat.needsUpdate = true;
+      if (defineChanged) {
+        mat.needsUpdate = true;
+      }
     }
   }
 
