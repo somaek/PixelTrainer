@@ -1271,7 +1271,7 @@ export class ThreeSceneRenderer {
           syncVergeSatelliteColors(true);
         }
 
-        const initialScenery = new SceneryInstancer3D();
+        const initialScenery = new SceneryInstancer3D(this.hazeUniforms);
         initialScenery.setEnhancedSceneryV1(this.enhancedSceneryV1);
         initialScenery.setEnhancedSceneryV2(this.enhancedSceneryV2);
         const initialStats = initialScenery.buildForCourse(
@@ -1337,7 +1337,7 @@ export class ThreeSceneRenderer {
                   createBridgeSpanChecker(spline, liveOsm, nextTerrain, course)
                 );
               }
-              const liveScenery = new SceneryInstancer3D();
+              const liveScenery = new SceneryInstancer3D(this.hazeUniforms);
               liveScenery.setEnhancedSceneryV1(this.enhancedSceneryV1);
               liveScenery.setEnhancedSceneryV2(this.enhancedSceneryV2);
               const aniso = this.renderer ? this.renderer.capabilities.getMaxAnisotropy() : 1;

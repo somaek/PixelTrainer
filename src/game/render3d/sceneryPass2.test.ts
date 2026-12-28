@@ -41,6 +41,10 @@ import {
   MIN_BUILDING_EAVE_CLEARANCE_M,
   type UrbanArchetypeId,
 } from './urbanGeometry3d.ts';
+import {
+  applySceneryAtmosphericHaze,
+  createAtmosphericHazeUniforms,
+} from './skySystem3d.ts';
 
 function assertBalancedDelimiters(glsl: string, label: string): void {
   let braces = 0;
@@ -487,3 +491,118 @@ test('SceneryInstancer3D attaches aBuildingMetrics/aBuildingSeed, enforces 40m L
   scenery.dispose();
   terrain.dispose();
 });
+
+test('applySceneryAtmosphericHaze chains cleanly onto weathered facades and LOD silhouettes while keeping fog_fragment', async () => {
+  const hazeUniforms = createAtmosphericHazeUniforms();
+  const farFade = createDistanceFadeUniforms(4900, 5020, 45, 0.65);
+  const lodCross = createTreeLodCrossFadeUniforms(TREE_LOD_FULL_M, TREE_LOD_CROSS_M, true);
+  const timeUniform = { value: 2.0 };
+  const facadeEnabled = { value: 1 };
+
+  // 1. Weathered metric facade + distance fade + atmospheric haze
+  const facadeMat = new THREE.MeshLambertMaterial({ color: 0xffffff, fog: true });
+  applyMetricFacadeShader(facadeMat, {
+    archKind: 'townhouse',
+    enabledUniform: facadeEnabled,
+    cacheKey: 'test-weathered-townhouse',
+  });
+  applyDistanceFade(facadeMat, {
+    mode: 'dither',
+    uniforms: farFade,
+    cacheKey: 'test-weathered-fade',
+  });
+  applySceneryAtmosphericHaze(facadeMat, hazeUniforms, 'test-weathered-haze');
+  // Calling twice should be a no-op (double-patch guard)
+  applySceneryAtmosphericHaze(facadeMat, hazeUniforms, 'test-weathered-haze-dup');
+
+  const compiledFacade = compileLambertShader(facadeMat);
+  assertBalancedDelimiters(compiledFacade.vertexShader, 'weathered facade + haze vertexShader');
+  assertBalancedDelimiters(compiledFacade.fragmentShader, 'weathered facade + haze fragmentShader');
+  assert.ok(compiledFacade.fragmentShader.includes('mfFbm2('), 'expected procedural fBm weathering');
+  assert.ok(compiledFacade.fragmentShader.includes('mfNoise2('), 'expected procedural stucco/brick noise');
+  assert.ok(compiledFacade.vertexShader.includes('vSceneryHazeWorldPos'));
+  assert.ok(compiledFacade.vertexShader.includes('#ifdef USE_INSTANCING'));
+  assert.ok(compiledFacade.fragmentShader.includes('#include <fog_fragment>'));
+  assert.equal(compiledFacade.uniforms.uHazeMidColor, hazeUniforms.uHazeMidColor);
+  assert.equal(compiledFacade.uniforms.uHazeParams, hazeUniforms.uHazeParams);
+  assert.equal(compiledFacade.uniforms.uHazeStyle, hazeUniforms.uHazeStyle);
+
+  // 2. Wind sway + LOD silhouette cross-fade + horizon fade + atmospheric haze
+  const lodMat = new THREE.MeshLambertMaterial({ alphaTest: 0.44, fog: true });
+  attachFoliageWindShader(lodMat, timeUniform, 'test-lod-haze-wind', {
+    trunkUvBypass: true,
+    swayStartY: 2.2,
+  });
+  applyTreeLodSilhouetteCrossFade(lodMat, lodCross, 'test-lod-haze-cf');
+  applyDistanceFade(lodMat, {
+    mode: 'dither',
+    uniforms: farFade,
+    cacheKey: 'test-lod-haze-far',
+  });
+  applySceneryAtmosphericHaze(lodMat, hazeUniforms, 'test-lod-haze');
+
+  const compiledLod = compileLambertShader(lodMat);
+  assertBalancedDelimiters(compiledLod.vertexShader, 'lod silhouette + haze vertexShader');
+  assertBalancedDelimiters(compiledLod.fragmentShader, 'lod silhouette + haze fragmentShader');
+  assert.ok(compiledLod.vertexShader.includes('vSceneryHazeWorldPos'));
+  assert.ok(compiledLod.vertexShader.includes('#ifdef USE_INSTANCING'));
+  assert.ok(compiledLod.fragmentShader.includes('#include <fog_fragment>'));
+  assert.equal(compiledLod.uniforms.uHazeMidColor, hazeUniforms.uHazeMidColor);
+  assert.equal(compiledLod.uniforms.uHazeParams, hazeUniforms.uHazeParams);
+  assert.equal(compiledLod.uniforms.uHazeStyle, hazeUniforms.uHazeStyle);
+
+  // 3. SceneryInstancer3D constructed with shared hazeUniforms attaches them to distant tree/building materials
+  const course = makeSteepHillsideTownCourse();
+  const spline = new CourseSpline3D(course);
+  const terrain = new Terrain3D();
+  await terrain.buildForCourse(spline, course, 'french-countryside', undefined, {
+    satelliteOverlayEnabled: false,
+  });
+  const osm = createFallbackOsmSceneryDataset(spline, terrain, course);
+  const scenery = new SceneryInstancer3D(hazeUniforms);
+  scenery.buildForCourse(spline, terrain, osm, course, 'french-countryside', 4);
+
+  let verifiedBuildingsWithHaze = 0;
+  let verifiedTreesWithHaze = 0;
+  const checkedMats = new Set<THREE.Material>();
+  scenery.root.traverse((obj) => {
+    if (!(obj instanceof THREE.InstancedMesh)) return;
+    const mat = obj.material as THREE.Material;
+    if (checkedMats.has(mat)) return;
+    checkedMats.add(mat);
+    const slotKey = (obj.userData?.slotKey as string | undefined) ?? '';
+    if (
+      slotKey.endsWith(':wall') ||
+      slotKey.endsWith(':roof') ||
+      slotKey.startsWith('tree:') ||
+      slotKey.startsWith('treeLod:')
+    ) {
+      const compiled = compileLambertShader(mat);
+      assertBalancedDelimiters(compiled.vertexShader, `${slotKey} vertexShader`);
+      assertBalancedDelimiters(compiled.fragmentShader, `${slotKey} fragmentShader`);
+      assert.equal(
+        compiled.uniforms.uHazeMidColor,
+        hazeUniforms.uHazeMidColor,
+        `${slotKey} must share live uHazeMidColor`
+      );
+      assert.equal(
+        compiled.uniforms.uHazeStyle,
+        hazeUniforms.uHazeStyle,
+        `${slotKey} must share live uHazeStyle`
+      );
+      if (slotKey.endsWith(':wall') || slotKey.endsWith(':roof')) {
+        verifiedBuildingsWithHaze++;
+      } else {
+        verifiedTreesWithHaze++;
+      }
+    }
+  });
+  assert.ok(verifiedBuildingsWithHaze > 0, 'expected building wall/roof materials with haze');
+  assert.ok(verifiedTreesWithHaze > 0, 'expected tree/LOD materials with haze');
+
+  facadeMat.dispose();
+  lodMat.dispose();
+  scenery.dispose();
+  terrain.dispose();
+});
+

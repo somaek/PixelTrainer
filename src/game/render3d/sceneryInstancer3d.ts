@@ -91,6 +91,10 @@ import {
   type RegionalCityPalette,
   type UrbanArchetypeId,
 } from './urbanGeometry3d.ts';
+import {
+  applySceneryAtmosphericHaze,
+  type AtmosphericHazeUniforms3D,
+} from './skySystem3d.ts';
 
 export interface SceneryBuildStats3D {
   source: 'openfreemap' | 'fallback';
@@ -1390,13 +1394,15 @@ export class SceneryInstancer3D {
   private readonly tmpSphere = new THREE.Sphere();
   private readonly tmpSwitchback = createSwitchbackSideSample3D();
 
+  private readonly hazeUniforms: AtmosphericHazeUniforms3D | null;
   private graphicsPreset: GraphicsPresetTier = 'high';
   private enhancedSceneryV1 = true;
   private enhancedSceneryV2 = true;
   private maxAnisotropy = 4;
   private disposed = false;
 
-  constructor() {
+  constructor(hazeUniforms: AtmosphericHazeUniforms3D | null = null) {
+    this.hazeUniforms = hazeUniforms;
     this.root = new THREE.Group();
     this.root.name = 'scenery-3d-root';
     this.initSharedAssets();
@@ -1586,6 +1592,9 @@ export class SceneryInstancer3D {
     };
 
     // 1. Paired organic tree archetypes (trunk + alpha-cutout botanical leaf-cluster foliage) + GPU wind sway & complementary 40m Bayer cross-fade
+    const applyHaze = <T extends THREE.Material>(mat: T, key: string): T =>
+      this.hazeUniforms ? applySceneryAtmosphericHaze(mat, this.hazeUniforms, key) : mat;
+
     const treeTrunkMat = new THREE.MeshLambertMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -1600,6 +1609,7 @@ export class SceneryInstancer3D {
       softenIntoFog: false,
       cacheKey: 'scenery-tree-trunk',
     });
+    applyHaze(treeTrunkMat, 'scenery-tree-trunk');
     this.materials.push(treeTrunkMat);
     this.sharedMats.set('treeTrunk', treeTrunkMat);
 
@@ -1632,6 +1642,7 @@ export class SceneryInstancer3D {
         softenIntoFog: false,
         cacheKey: `scenery-tree-foliage-${fam}`,
       });
+      applyHaze(famMat, `scenery-tree-foliage-${fam}`);
       this.materials.push(famMat);
       this.lambertMaterials.push(famMat);
       this.sharedMats.set(`treeFoliage:${fam}`, famMat);
@@ -1661,6 +1672,7 @@ export class SceneryInstancer3D {
         uniforms: this.farHorizonFadeUniforms,
         cacheKey: `scenery-tree-lod-${fam}`,
       });
+      applyHaze(lodMat, `scenery-tree-lod-${fam}`);
       this.materials.push(lodMat);
       this.lambertMaterials.push(lodMat);
       this.sharedMats.set(`treeLodMat:${fam}`, lodMat);
@@ -1674,6 +1686,7 @@ export class SceneryInstancer3D {
       'scenery-conifer-opaque',
       this.treeLodCrossFadeUniforms
     );
+    applyHaze(coniferOpaqueMat, 'scenery-conifer-opaque');
     this.materials.push(coniferOpaqueMat);
     this.lambertMaterials.push(coniferOpaqueMat);
     this.sharedMats.set('treeConiferOpaque', coniferOpaqueMat);
@@ -1704,6 +1717,8 @@ export class SceneryInstancer3D {
     // with zero-CPU vertex-shader shrink-cull across 160-220m
     const midSlopeScrubMat = createMidSlopeScrubMaterial('scenery-midslope-scrub-v1');
     const midSlopeBoulderMat = createMidSlopeBoulderMaterial('scenery-midslope-boulder-v1');
+    applyHaze(midSlopeScrubMat, 'scenery-midslope-scrub');
+    applyHaze(midSlopeBoulderMat, 'scenery-midslope-boulder');
     this.materials.push(midSlopeScrubMat, midSlopeBoulderMat);
     this.lambertMaterials.push(midSlopeScrubMat, midSlopeBoulderMat);
     this.sharedMats.set('midSlope:scrub', midSlopeScrubMat);
@@ -1749,6 +1764,7 @@ export class SceneryInstancer3D {
       uniforms: this.farHorizonFadeUniforms,
       cacheKey: 'scenery-building-wall',
     });
+    applyHaze(buildingWallMat, 'scenery-building-wall');
     const buildingRoofMat = makeLambert('buildingRoof', {
       color: 0xffffff,
       map: roofTex,
@@ -1759,6 +1775,7 @@ export class SceneryInstancer3D {
       uniforms: this.farHorizonFadeUniforms,
       cacheKey: 'scenery-building-roof',
     });
+    applyHaze(buildingRoofMat, 'scenery-building-roof');
 
     // 2B. Regional urban architectural archetypes (Haussmann, townhouse, commercial mid-rise, clean flat-top skyline towers)
     for (const urbanKind of ['haussmann', 'townhouse', 'commercial', 'tower', 'towerBroad'] as const) {
@@ -1780,6 +1797,7 @@ export class SceneryInstancer3D {
         uniforms: this.farHorizonFadeUniforms,
         cacheKey: `scenery-building-${urbanKind}`,
       });
+      applyHaze(urbanWallMat, `scenery-building-${urbanKind}`);
     }
 
     this.rebuildBuildingWallGeometries();

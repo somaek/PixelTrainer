@@ -192,6 +192,121 @@ export function attachAtmosphericHazeToMaterial(
   };
 }
 
+const SCENERY_ATMO_HAZE_PATCHED = Symbol('sceneryAtmoHazePatched');
+
+const SCENERY_ATMO_HAZE_VERT_BEGIN = /* glsl */ `
+#include <begin_vertex>
+{
+  vec4 _shLocal = vec4(transformed, 1.0);
+  #ifdef USE_INSTANCING
+    _shLocal = instanceMatrix * _shLocal;
+  #endif
+  vSceneryHazeWorldPos = (modelMatrix * _shLocal).xyz;
+}
+`;
+
+const SCENERY_ATMO_HAZE_FRAG_DECLS = /* glsl */ `
+varying vec3 vSceneryHazeWorldPos;
+uniform vec3 uHazeMidColor;
+uniform vec3 uHazeHorizonColor;
+uniform vec3 uValleyMistColor;
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec4 uHazeParams;
+uniform vec4 uHazeStyle;
+`;
+
+const SCENERY_ATMO_HAZE_FRAG_APPLY = /* glsl */ `
+#include <opaque_fragment>
+{
+  vec3 shAtmoVec = vSceneryHazeWorldPos - cameraPosition;
+  float shAtmoDist = length(shAtmoVec);
+  float shAirRamp = smoothstep(165.0, 920.0, shAtmoDist) * clamp(uHazeStyle.y, 0.0, 1.0);
+  if (shAirRamp > 0.002) {
+    vec3 shViewDir = shAtmoVec / max(shAtmoDist, 0.0001);
+    float shFragLuma = dot(gl_FragColor.rgb, vec3(0.2126, 0.7152, 0.0722));
+    // Rayleigh airlight lifts dark distant foliage/roof shadows more than sunlit highlights
+    float shShadowWeight = 1.0 - smoothstep(0.03, 0.30, shFragLuma);
+    float shDesat = shAirRamp * clamp(uHazeStyle.x, 0.0, 0.85) * 0.24;
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(shFragLuma), shDesat);
+
+    float shSunDot = max(dot(shViewDir, uSunDir), 0.0);
+    vec3 shAirColor = mix(
+      uHazeMidColor * 0.58,
+      uHazeHorizonColor * 0.64,
+      smoothstep(480.0, 2400.0, shAtmoDist)
+    );
+    shAirColor += uSunColor * (pow(shSunDot, 4.0) * uHazeStyle.z * 0.35);
+    float shAirMix = shAirRamp * (0.12 + 0.28 * shShadowWeight);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, shAirColor, clamp(shAirMix, 0.0, 0.46));
+
+    // Low-lying valley-basin mist pooling around distant towns and forest floors
+    float shAboveValley = max(0.0, vSceneryHazeWorldPos.y - uHazeParams.z);
+    float shValleyElev = exp(-shAboveValley / max(45.0, uHazeParams.w));
+    float shValleyDist = smoothstep(240.0, 1600.0, shAtmoDist);
+    float shValleyStrength = clamp(uHazeParams.y * 1350.0, 0.0, 0.36);
+    float shValleyMist = clamp(shValleyElev * shValleyDist * shValleyStrength, 0.0, 0.35);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, uValleyMistColor, shValleyMist);
+  }
+}
+`;
+
+/**
+ * Chains terrain-matched Rayleigh airlight and valley-basin mist onto instanced scenery materials
+ * without overriding existing `onBeforeCompile` hooks (wind sway, LOD cross-fade, metric facades,
+ * or distance fade). Keeps `#include <fog_fragment>` intact so standard `scene.fog` still runs.
+ */
+export function applySceneryAtmosphericHaze<T extends THREE.Material>(
+  material: T,
+  uniforms: AtmosphericHazeUniforms3D,
+  cacheKey = 'scenery-atmo-haze'
+): T {
+  const flagged = material as T & { [SCENERY_ATMO_HAZE_PATCHED]?: boolean };
+  if (flagged[SCENERY_ATMO_HAZE_PATCHED]) {
+    return material;
+  }
+  flagged[SCENERY_ATMO_HAZE_PATCHED] = true;
+
+  const prevOnBeforeCompile =
+    material.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile
+      ? material.onBeforeCompile
+      : null;
+  const prevCacheKey =
+    typeof material.customProgramCacheKey === 'function'
+      ? material.customProgramCacheKey.bind(material)
+      : null;
+
+  material.onBeforeCompile = (shader, renderer) => {
+    if (prevOnBeforeCompile) {
+      prevOnBeforeCompile.call(material, shader, renderer);
+    }
+
+    shader.uniforms.uHazeMidColor = uniforms.uHazeMidColor;
+    shader.uniforms.uHazeHorizonColor = uniforms.uHazeHorizonColor;
+    shader.uniforms.uValleyMistColor = uniforms.uValleyMistColor;
+    shader.uniforms.uSunDir = uniforms.uSunDir;
+    shader.uniforms.uSunColor = uniforms.uSunColor;
+    shader.uniforms.uHazeParams = uniforms.uHazeParams;
+    shader.uniforms.uHazeStyle = uniforms.uHazeStyle;
+
+    shader.vertexShader =
+      `varying vec3 vSceneryHazeWorldPos;\n` +
+      shader.vertexShader.replace('#include <begin_vertex>', SCENERY_ATMO_HAZE_VERT_BEGIN);
+
+    shader.fragmentShader =
+      SCENERY_ATMO_HAZE_FRAG_DECLS +
+      shader.fragmentShader.replace('#include <opaque_fragment>', SCENERY_ATMO_HAZE_FRAG_APPLY);
+  };
+
+  const suffix = `sah-v1-${cacheKey}`;
+  material.customProgramCacheKey = () => {
+    const base = prevCacheKey ? prevCacheKey() : '';
+    return base ? `${base}|${suffix}` : suffix;
+  };
+
+  return material;
+}
+
 // Render sky dome well inside [camera.near, camera.far] with depthTest/depthWrite disabled
 // and renderOrder = -1000 so it can never be frustum-clipped and never occludes distant terrain
 const SKY_DOME_RADIUS_M = 1000;
