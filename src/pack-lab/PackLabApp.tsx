@@ -193,6 +193,11 @@ export function PackLabApp(): React.JSX.Element {
     avgDraftPct: 0,
     roadWidthM: 7.5,
     curveRadiusM: null,
+    touchingFrames: 0,
+    ridersAbreast: 0,
+    packLengthM: 0,
+    packWidthM: 0,
+    swervesPerRiderMin: 0,
   });
 
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
@@ -1025,6 +1030,34 @@ export function PackLabApp(): React.JSX.Element {
                 <div className="font-mono text-xs font-semibold text-slate-100">
                   {hud.roadWidthM.toFixed(1)}m
                   {hud.curveRadiusM !== null ? ` · R${hud.curveRadiusM}` : ''}
+                </div>
+              </div>
+              <div className="rounded bg-slate-900/90 px-2 py-1.5">
+                <div className="text-[10px] text-slate-400">Touch frames</div>
+                <div
+                  className={`font-mono text-xs font-semibold ${
+                    hud.touchingFrames > 0 ? 'text-rose-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {hud.touchingFrames}
+                </div>
+              </div>
+              <div className="rounded bg-slate-900/90 px-2 py-1.5">
+                <div className="text-[10px] text-slate-400">Swerves / r·min</div>
+                <div className="font-mono text-xs font-semibold text-slate-100">
+                  {hud.swervesPerRiderMin.toFixed(1)}
+                </div>
+              </div>
+              <div className="rounded bg-slate-900/90 px-2 py-1.5">
+                <div className="text-[10px] text-slate-400">Riders abreast</div>
+                <div className="font-mono text-xs font-semibold text-slate-100">
+                  {hud.ridersAbreast.toFixed(2)}
+                </div>
+              </div>
+              <div className="rounded bg-slate-900/90 px-2 py-1.5">
+                <div className="text-[10px] text-slate-400">Pack L × W</div>
+                <div className="font-mono text-xs font-semibold text-slate-100">
+                  {hud.packLengthM.toFixed(1)} × {hud.packWidthM.toFixed(1)}m
                 </div>
               </div>
             </div>

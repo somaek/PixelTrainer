@@ -74,7 +74,7 @@ function parseArgs(argv: string[]): {
   let mode: 'eval' | 'sweep' = 'eval';
   let trials = 28;
   let seedCount = 2;
-  let seconds = 20;
+  let seconds = 28;
   let riders = 16;
   let configPath: string | null = null;
   let outPath: string | null = null;

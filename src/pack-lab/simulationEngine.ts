@@ -114,6 +114,9 @@ export class PackLabSimulation {
   /** Per-rider transient "What happened" event callouts */
   private readonly eventCallouts = new Map<string, RiderEventCallout>();
   private readonly prevRiderFlags = new Map<string, RiderPrevFlags>();
+  private prevLatSign = new Int8Array(96);
+  public touchingFrames = 0;
+  public totalLatReversals = 0;
 
   private rng: SeededRng;
   private timingState: RaceTimingState;
@@ -252,6 +255,9 @@ export class PackLabSimulation {
     this.nextSnapshotSec = 0;
     this.eventCallouts.clear();
     this.prevRiderFlags.clear();
+    this.prevLatSign.fill(0);
+    this.touchingFrames = 0;
+    this.totalLatReversals = 0;
     this.positioning.reset();
 
     updateAllRidersDraft(this.riders, { instant: true, crosswindSkew: 0 });
@@ -607,6 +613,40 @@ export class PackLabSimulation {
         this.course
       );
 
+      if (!this.isShadowGhost && this.elapsedSec > 0.5) {
+        const rn = riders.length;
+        if (this.prevLatSign.length < rn) this.prevLatSign = new Int8Array(rn);
+        let tickTouch = false;
+        for (let i = 0; i < rn; i++) {
+          const ri = riders[i];
+          const sti = this.positioning.getRiderSpatialState(ri.id);
+          if (!sti) continue;
+          const v = sti.renderLaneVelMps;
+          const sign: -1 | 0 | 1 = v > 0.14 ? 1 : v < -0.14 ? -1 : 0;
+          if (sign !== 0) {
+            if (this.prevLatSign[i] !== 0 && this.prevLatSign[i] !== sign) {
+              this.totalLatReversals++;
+            }
+            this.prevLatSign[i] = sign;
+          }
+          if (!tickTouch) {
+            const distI = ri.dist3dM ?? ri.distance;
+            const laneI = sti.renderLaneM;
+            for (let j = i + 1; j < rn; j++) {
+              const rj = riders[j];
+              const stj = this.positioning.getRiderSpatialState(rj.id);
+              if (!stj) continue;
+              const ds = Math.abs((rj.dist3dM ?? rj.distance) - distI);
+              if (ds < 1.92 && Math.abs(stj.renderLaneM - laneI) < 0.62) {
+                tickTouch = true;
+                break;
+              }
+            }
+          }
+        }
+        if (tickTouch) this.touchingFrames++;
+      }
+
       if (this.elapsedSec >= this.nextSnapshotSec) {
         this.captureSnapshot();
         this.nextSnapshotSec = Math.floor(this.elapsedSec / SNAPSHOT_INTERVAL_SEC + 1) * SNAPSHOT_INTERVAL_SEC;
@@ -662,6 +702,9 @@ export class PackLabSimulation {
     );
     this.eventCallouts.clear();
     this.prevRiderFlags.clear();
+    this.prevLatSign.fill(0);
+    this.touchingFrames = 0;
+    this.totalLatReversals = 0;
 
     this.snapshots = this.snapshots.slice(0, chosenIdx + 1);
     this.nextSnapshotSec = Math.floor(this.elapsedSec / SNAPSHOT_INTERVAL_SEC + 1) * SNAPSHOT_INTERVAL_SEC;

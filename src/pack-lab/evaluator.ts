@@ -43,6 +43,16 @@ export interface ScenarioEvalMetrics {
   latReversalsPerMin: number;
   /** Featured rider net advance vs pack median in boxed-in-sprint (m). */
   sprintAdvanceM: number;
+  /** Number of sampled ticks (30 Hz) containing at least one overlapping close pair (target: 0). */
+  touchingFrames: number;
+  /** Mean riders abreast (peers within |ds| < 1.0m longitudinally, incl. self). */
+  ridersAbreastAvg: number;
+  /** 90th-percentile riders abreast across sampled ticks. */
+  ridersAbreastP90: number;
+  /** Mean longitudinal pack span max(s) - min(s) (m). */
+  packLengthM: number;
+  /** Mean lateral pack span max(lane) - min(lane) (m). */
+  packWidthM: number;
   /** Normalized 0-100 scenario quality score. */
   score: number;
 }
@@ -191,6 +201,11 @@ export function evaluateSingleRun(
   let overlapPairs = 0;
   let checkedClosePairs = 0;
   let sameWheelPileupTicks = 0;
+  let touchingFrames = 0;
+  let packLengthSum = 0;
+  let packWidthSum = 0;
+  let shapeSamples = 0;
+  const abreastSamples: number[] = [];
 
   const prevLatSign = new Int8Array(riderCount);
   let totalReversals = 0;
@@ -221,8 +236,14 @@ export function evaluateSingleRun(
     const riders = sim.riders;
     const n = riders.length;
 
-    // Track pairwise overlaps & same-wheel abreast pileups
+    // Track pairwise overlaps, same-wheel abreast pileups, riders abreast & pack LxW
     const pileupFlag = new Uint8Array(n);
+    const abreastCount = new Uint8Array(n);
+    let tickHadTouch = false;
+    let minS = Infinity;
+    let maxS = -Infinity;
+    let minL = Infinity;
+    let maxL = -Infinity;
     for (let i = 0; i < n; i++) {
       const ri = riders[i];
       const sti = pos.getRiderSpatialState(ri.id);
@@ -230,6 +251,11 @@ export function evaluateSingleRun(
 
       const distI = ri.dist3dM ?? ri.distance;
       const laneI = sti.renderLaneM;
+      abreastCount[i] += 1;
+      if (distI < minS) minS = distI;
+      if (distI > maxS) maxS = distI;
+      if (laneI < minL) minL = laneI;
+      if (laneI > maxL) maxL = laneI;
 
       for (let j = i + 1; j < n; j++) {
         const rj = riders[j];
@@ -237,11 +263,16 @@ export function evaluateSingleRun(
         if (!stj) continue;
 
         const ds = Math.abs((rj.dist3dM ?? rj.distance) - distI);
+        if (ds < 1.0) {
+          abreastCount[i] += 1;
+          abreastCount[j] += 1;
+        }
         if (ds < 2.2) {
           checkedClosePairs++;
           const dx = Math.abs(stj.renderLaneM - laneI);
           if (ds < 1.92 && dx < 0.62) {
             overlapPairs++;
+            tickHadTouch = true;
           }
           if (
             ds < 1.8 &&
@@ -253,6 +284,15 @@ export function evaluateSingleRun(
           }
         }
       }
+    }
+    if (tickHadTouch) touchingFrames++;
+    if (maxS >= minS && maxL >= minL) {
+      packLengthSum += maxS - minS;
+      packWidthSum += maxL - minL;
+      shapeSamples++;
+      let sumAbr = 0;
+      for (let i = 0; i < n; i++) sumAbr += abreastCount[i];
+      abreastSamples.push(n > 0 ? sumAbr / n : 0);
     }
 
     for (let i = 0; i < n; i++) {
@@ -308,6 +348,9 @@ export function evaluateSingleRun(
     }
   }
 
+  const sortedAbr = [...abreastSamples].sort((a, b) => a - b);
+  const p90Idx = sortedAbr.length > 0 ? Math.min(sortedAbr.length - 1, Math.floor(sortedAbr.length * 0.9)) : 0;
+
   const base: Omit<ScenarioEvalMetrics, 'score'> = {
     situation,
     bendLineErrM: bendLineWeightSum > 0 ? bendLineWeightedErr / bendLineWeightSum : 0,
@@ -322,6 +365,11 @@ export function evaluateSingleRun(
     latReversalsPerMin:
       measuredSec > 0 ? (totalReversals / Math.max(1, riderCount)) * (60 / measuredSec) : 0,
     sprintAdvanceM: capturedInitFeatured ? endFeaturedLeadM - initFeaturedLeadM : 0,
+    touchingFrames,
+    ridersAbreastAvg: avg(abreastSamples),
+    ridersAbreastP90: sortedAbr.length > 0 ? sortedAbr[p90Idx] : 0,
+    packLengthM: shapeSamples > 0 ? packLengthSum / shapeSamples : 0,
+    packWidthM: shapeSamples > 0 ? packWidthSum / shapeSamples : 0,
   };
 
   return {
@@ -338,7 +386,7 @@ export function evaluateTuningSuite(
   const situations = options.situations ?? PACK_LAB_SITUATIONS.map((s) => s.id);
   const seeds = options.seeds ?? [1, 7];
   const riderCount = options.riderCount ?? 16;
-  const durationSec = options.durationSec ?? 22;
+  const durationSec = options.durationSec ?? 28;
   const warmupSec = options.warmupSec ?? 3;
   const roadConfig = options.roadConfig ?? DEFAULT_PACK_LAB_ROAD_CONFIG;
 
@@ -368,6 +416,11 @@ export function evaluateTuningSuite(
         meanSpeedMps: avg(seedRuns.map((r) => r.meanSpeedMps)),
         latReversalsPerMin: avg(seedRuns.map((r) => r.latReversalsPerMin)),
         sprintAdvanceM: avg(seedRuns.map((r) => r.sprintAdvanceM)),
+        touchingFrames: avg(seedRuns.map((r) => r.touchingFrames)),
+        ridersAbreastAvg: avg(seedRuns.map((r) => r.ridersAbreastAvg)),
+        ridersAbreastP90: avg(seedRuns.map((r) => r.ridersAbreastP90)),
+        packLengthM: avg(seedRuns.map((r) => r.packLengthM)),
+        packWidthM: avg(seedRuns.map((r) => r.packWidthM)),
       };
       scenarios.push({
         ...merged,
@@ -436,14 +489,16 @@ export function formatEvalTable(label: string, result: SuiteEvalResult): string 
     `Sub-scores -> Line: ${result.subScores.racingLine.toFixed(1)} | Draft: ${result.subScores.draftCoherence.toFixed(1)} | NoBump: ${result.subScores.zeroBumping.toFixed(1)} | Flow: ${result.subScores.flowAndSpeed.toFixed(1)} | Smooth: ${result.subScores.smoothness.toFixed(1)} | Pass: ${result.subScores.overtaking.toFixed(1)}`
   );
   lines.push(
-    'Scenario          | Score | LineErr | Lag   | Draft% | Shelt% | HardC% | Ovlp% | Pileup% | BlkBrk% | Spd  | Rev/m | SprAdv'
+    'Scenario          | Score | LineErr | Lag   | Draft% | HardC% | Ovlp% | TouchF | Pileup% | BlkBrk% | Spd  | Swerv | Abr(p90)  | LxW(m)    | SprAdv'
   );
   lines.push(
-    '------------------+-------+---------+-------+--------+--------+--------+-------+---------+---------+------+-------+-------'
+    '------------------+-------+---------+-------+--------+--------+-------+--------+---------+---------+------+-------+-----------+-----------+-------'
   );
   for (const m of result.scenarios) {
+    const abr = `${m.ridersAbreastAvg.toFixed(2)}(${m.ridersAbreastP90.toFixed(1)})`;
+    const lxw = `${m.packLengthM.toFixed(1)}x${m.packWidthM.toFixed(1)}`;
     lines.push(
-      `${m.situation.padEnd(17)} | ${m.score.toFixed(1).padStart(5)} | ${m.bendLineErrM.toFixed(2).padStart(6)}m | ${m.renderLagM.toFixed(2).padStart(4)}m | ${m.meanDraftPct.toFixed(1).padStart(5)}% | ${m.shelteredPct.toFixed(1).padStart(5)}% | ${m.hardContactPct.toFixed(2).padStart(5)}% | ${m.overlapPairPct.toFixed(2).padStart(4)}% | ${m.sameWheelPileupPct.toFixed(1).padStart(6)}% | ${m.blockedBrakePct.toFixed(1).padStart(6)}% | ${m.meanSpeedMps.toFixed(1).padStart(4)} | ${m.latReversalsPerMin.toFixed(1).padStart(5)} | ${m.sprintAdvanceM.toFixed(1).padStart(5)}m`
+      `${m.situation.padEnd(17)} | ${m.score.toFixed(1).padStart(5)} | ${m.bendLineErrM.toFixed(2).padStart(6)}m | ${m.renderLagM.toFixed(2).padStart(4)}m | ${m.meanDraftPct.toFixed(1).padStart(5)}% | ${m.hardContactPct.toFixed(2).padStart(5)}% | ${m.overlapPairPct.toFixed(2).padStart(4)}% | ${Math.round(m.touchingFrames).toString().padStart(6)} | ${m.sameWheelPileupPct.toFixed(1).padStart(6)}% | ${m.blockedBrakePct.toFixed(1).padStart(6)}% | ${m.meanSpeedMps.toFixed(1).padStart(4)} | ${m.latReversalsPerMin.toFixed(1).padStart(5)} | ${abr.padStart(9)} | ${lxw.padStart(9)} | ${m.sprintAdvanceM.toFixed(1).padStart(5)}m`
     );
   }
   return lines.join('\n');

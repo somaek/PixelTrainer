@@ -194,11 +194,19 @@ function computeSingleFileRibbonBlend(
 function computeCurvedWheelTrackLane(
   up: PackRiderSpatialState,
   follower: PackRiderSpatialState,
-  maxShiftM: number = 0.85
+  maxShiftM: number = 3.2,
+  edgeSafeMin: number = follower.minLaneM + 0.12,
+  edgeSafeMax: number = follower.maxLaneM - 0.12
 ): number {
-  const phaseShift = clamp(follower.idealLineOffsetM - up.idealLineOffsetM, -maxShiftM, maxShiftM);
-  const cornerW = clamp(follower.cornerSeverity * 1.6, 0, 1);
-  return up.laneM + phaseShift * cornerW;
+  const deltaFromLine = up.laneM - up.idealLineOffsetM;
+  const stationRailLane = clamp(
+    follower.idealLineOffsetM + deltaFromLine,
+    edgeSafeMin,
+    edgeSafeMax
+  );
+  const clampedShift = clamp(stationRailLane - up.laneM, -maxShiftM, maxShiftM);
+  const cornerW = clamp(follower.cornerSeverity * 1.85, 0, 1);
+  return clamp(up.laneM + clampedShift * cornerW, edgeSafeMin, edgeSafeMax);
 }
 
 /**
@@ -1437,15 +1445,19 @@ export class PackPositioning3D {
       );
       const geomBendFactor = smoothstep01((peakBendCurv - 0.0055) / 0.0165);
       const gentleGeomFactor = smoothstep01((peakBendCurv - 0.0028) / 0.0052);
-      const bendCurvGate = !st.isNeutralized ? smoothstep01((peakBendCurv - 0.0055) / 0.0095) : 0;
+      const lineSwingDistM = Math.abs(clampedIdealLine - corridorCenterM);
+      const lineSwingSlopeMps = Math.abs(st.idealLineSlopeMps);
       const lineSwingFactor =
-        hasTwoLineGuidance && bendCurvGate > 0
-          ? smoothstep01((Math.abs(clampedIdealLine - corridorCenterM) - 0.16) / 0.55) * bendCurvGate
+        hasTwoLineGuidance && !st.isNeutralized
+          ? Math.max(
+              smoothstep01((lineSwingDistM - 0.16) / 0.55),
+              smoothstep01((lineSwingSlopeMps - 0.18) / 0.70) * 0.85
+            )
           : 0;
       // Smooth S-curve activation across wide anticipation window (zero abrupt 0->1 snap at sharp angles)
       const baseCornerSeverity = Math.max(
         geomBendFactor * speedFactor,
-        lineSwingFactor * 0.52 * speedFactor
+        lineSwingFactor * 0.68 * speedFactor
       );
       const targetCornerSeverity =
         baseCornerSeverity > 0
@@ -4275,7 +4287,7 @@ export class PackPositioning3D {
 
             const rawWheelTrackLane =
               playerFastLineBlend > 0.05 && st.cornerSeverity > 0.04
-                ? computeCurvedWheelTrackLane(autoWheelSt, st, 0.85)
+                ? computeCurvedWheelTrackLane(autoWheelSt, st, 3.2, minLane + 0.12, maxLane - 0.12)
                 : autoWheelSt.laneM;
             const wheelTrackLane =
               autoWheelSt.laneM + (rawWheelTrackLane - autoWheelSt.laneM) * playerFastLineBlend;
@@ -5471,12 +5483,14 @@ export class PackPositioning3D {
             const curvedWheelLane =
               cornerCurveTrackBlend > 0.05 && st.cornerSeverity > 0.04
                 ? up.laneM +
-                  (computeCurvedWheelTrackLane(up, st, 1.15) - up.laneM) * cornerCurveTrackBlend
+                  (computeCurvedWheelTrackLane(up, st, 3.2, edgeSafeMin, edgeSafeMax) - up.laneM) *
+                    cornerCurveTrackBlend
                 : up.laneM;
             const bendLeadShift =
               st.cornerSeverity > 0.14 && !st.isNeutralized
                 ? clamp(up.targetLaneM - up.laneM, -0.95, 0.95) *
-                  clamp(st.cornerSeverity * 0.55, 0, 0.50)
+                  clamp(st.cornerSeverity * 0.55, 0, 0.50) *
+                  (1 - cornerCurveTrackBlend * 0.65)
                 : 0;
             const optimalWheelLane = curvedWheelLane + bendLeadShift + echelonLaneShift;
             const isWorkAhead =
@@ -5700,7 +5714,8 @@ export class PackPositioning3D {
               const refUpLane =
                 cornerCurveTrackBlend > 0.05 && st.cornerSeverity > 0.04
                   ? this.localUpLane[u] +
-                    (computeCurvedWheelTrackLane(up, st, 1.15) - this.localUpLane[u]) *
+                    (computeCurvedWheelTrackLane(up, st, 3.2, edgeSafeMin, edgeSafeMax) -
+                      this.localUpLane[u]) *
                       cornerCurveTrackBlend
                   : this.localUpLane[u];
               const signedLat = refUpLane - candLane + this.localUpGap[u] * safeCrosswindSkew;
@@ -8912,7 +8927,7 @@ export class PackPositioning3D {
         st.speedMps > 14.5 ||
         st.isSCurveLinked ||
         Math.abs(st.localRoadCurvRadPerM) >= 0.008 ||
-        Math.abs(st.idealLineSlopeMps) >= 0.45 ||
+        Math.abs(st.idealLineSlopeMps) >= 0.20 ||
         isSteeringIntoApexRender;
       const cornerRenderCarveBlend =
         !st.isNeutralized &&
@@ -8933,7 +8948,9 @@ export class PackPositioning3D {
               cornerRenderCarveBlend
           : speedScaledRenderMaxVel;
       const densePackSimVelCap =
-        isCalmDenseContactRider && !isCalmRenderBase ? 0.50 : MAX_LANE_VEL_MPS;
+        isCalmDenseContactRider && !isCalmRenderBase && cornerRenderCarveBlend < 0.25
+          ? 0.50
+          : MAX_LANE_VEL_MPS;
       const baseMaxVel = isFastLat
         ? MAX_LANE_VEL_SPRINT_OR_EVADE_MPS
         : isPlayerSteerRender
@@ -8982,7 +8999,7 @@ export class PackPositioning3D {
         st.prevRenderLaneM = st.renderLaneM;
         const absPreLaneErr = Math.abs(st.laneM - st.renderLaneM);
         const densePackRenderVelCap =
-          isCalmDenseContactRider && !isCalmRenderBase
+          isCalmDenseContactRider && !isCalmRenderBase && cornerRenderCarveBlend < 0.25
             ? clamp(0.52 + Math.max(0, absPreLaneErr - 0.45) * 2.0, 0.52, RENDER_LANE_MAX_VEL_MPS)
             : RENDER_LANE_MAX_VEL_MPS;
         const baseRenderVel = isFastLat
@@ -9007,7 +9024,7 @@ export class PackPositioning3D {
             ? Math.min(rawRenderLatVel, rawRenderLatVel + (0.42 - rawRenderLatVel) * climbRenderSteadyBlend)
             : rawRenderLatVel;
         const baseRenderAccelCap =
-          (isCalmDenseContactRider ? 1.15 : PACK_TUNING.maxLatAccelMps2) +
+          (isCalmDenseContactRider && cornerRenderCarveBlend < 0.25 ? 1.15 : PACK_TUNING.maxLatAccelMps2) +
           1.05 * sharpRenderBendFactor * cornerRenderCarveBlend;
         const maxRenderAccel =
           climbRenderSteadyBlend > 0
@@ -9016,26 +9033,44 @@ export class PackPositioning3D {
                 baseRenderAccelCap + (0.75 - baseRenderAccelCap) * climbRenderSteadyBlend
               )
             : baseRenderAccelCap;
-        // Critically damped 2nd-order render-layer tracker with velocity feedforward so Pass 4 adds
-        // zero steady-state phase lag on top of Pass 2 while strictly capping accel <= 2.2 m/s².
-        const laneErr = st.laneM - st.renderLaneM;
-        const velErr = st.laneVelMps - st.renderLaneVelMps;
-        const tightCatchupBoost =
-          sharpRenderBendFactor > 0.25 && Math.abs(laneErr) > 0.55
-            ? clamp((Math.abs(laneErr) - 0.55) * 2.2, 0, 2.5) * sharpRenderBendFactor
-            : 0;
-        const effMaxRenderAccel = maxRenderAccel + tightCatchupBoost;
-        const renderOmega = 5.5;
-        const springRenderAcc =
-          renderOmega * renderOmega * laneErr + 2.0 * renderOmega * velErr;
-        let clampedRenderAcc = clamp(springRenderAcc, -effMaxRenderAccel, effMaxRenderAccel);
-        const prevRenderVel = st.renderLaneVelMps;
+        // Critically damped 2nd-order render-layer tracker with bounded racing-line velocity
+        // feedforward so bikes track bends visually in sync with physics without overshooting
+        // st.laneM or spiking realized lateral acceleration.
         const renderMinB = isNarrowingRender
           ? Math.min(st.minLaneM, st.renderLaneM)
           : st.minLaneM;
         const renderMaxB = isNarrowingRender
           ? Math.max(st.maxLaneM, st.renderLaneM)
           : st.maxLaneM;
+        const laneErr = st.laneM - st.renderLaneM;
+        const absLaneErr = Math.abs(laneErr);
+        const edgeRenderDistM =
+          st.idealLineSlopeMps > 0 ? renderMaxB - st.renderLaneM : st.renderLaneM - renderMinB;
+        const edgeRenderFfFade = clamp((edgeRenderDistM - 0.12) / 0.45, 0, 1);
+        const errFfFade = clamp((absLaneErr - 0.04) / 0.28, 0, 1);
+        const ffRenderVel =
+          cornerRenderCarveBlend > 0.05 &&
+          errFfFade > 0 &&
+          laneErr * st.idealLineSlopeMps > 0 &&
+          st.laneVelMps * st.idealLineSlopeMps >= 0
+            ? clamp(st.idealLineSlopeMps, -maxRenderLatVel, maxRenderLatVel) *
+              cornerRenderCarveBlend *
+              0.42 *
+              errFfFade *
+              edgeRenderFfFade
+            : 0;
+        const targetRenderVel = clamp(st.laneVelMps + ffRenderVel * 0.55, -maxRenderLatVel, maxRenderLatVel);
+        const velErr = targetRenderVel - st.renderLaneVelMps;
+        const tightCatchupBoost =
+          sharpRenderBendFactor > 0.25 && absLaneErr > 0.55
+            ? clamp((absLaneErr - 0.55) * 2.0, 0, 2.0) * sharpRenderBendFactor
+            : 0;
+        const effMaxRenderAccel = Math.min(5.2, maxRenderAccel + tightCatchupBoost);
+        const renderOmega = 5.5;
+        const springRenderAcc =
+          renderOmega * renderOmega * laneErr + 2.0 * renderOmega * velErr;
+        let clampedRenderAcc = clamp(springRenderAcc, -effMaxRenderAccel, effMaxRenderAccel);
+        const prevRenderVel = st.renderLaneVelMps;
         const renderBrakeAccelEff = maxRenderAccel * 0.82;
         if (prevRenderVel > 0) {
           const remMaxR = Math.max(0, renderMaxB - st.renderLaneM);

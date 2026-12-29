@@ -59,7 +59,7 @@ export const PACK_LAB_SITUATIONS: readonly PackLabSituationMeta[] = [
     label: 'Descent, hairpin',
     description: 'Fast -10% alpine descent (~80 km/h) into a sharp 180° hairpin (R=13 m) to test straight-line braking, parallel corner arcs, and clean exit stretch.',
     initialSpeedMps: 19.5,
-    startDistanceM: 45,
+    startDistanceM: 210,
     hasBends: true,
   },
   {

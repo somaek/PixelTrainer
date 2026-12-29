@@ -63,6 +63,11 @@ export interface PackLabHudSnapshot {
   avgDraftPct: number;
   roadWidthM: number;
   curveRadiusM: number | null;
+  touchingFrames: number;
+  ridersAbreast: number;
+  packLengthM: number;
+  packWidthM: number;
+  swervesPerRiderMin: number;
 }
 
 export interface RiderDragCallbacks {
@@ -1229,6 +1234,32 @@ export class PackLabScene {
     const absKappa = Math.abs(this.tmpFrameB.curvature);
     const curveRadiusM = absKappa > 1e-3 ? Math.round(1 / absKappa) : null;
 
+    let minS = Infinity;
+    let maxS = -Infinity;
+    let minL = Infinity;
+    let maxL = -Infinity;
+    let abreastSum = 0;
+    for (let i = 0; i < n; i++) {
+      const ri = riders[i];
+      const si = sim.positioning.getRiderSpatialState(ri.id);
+      const di = ri.dist3dM ?? ri.distance;
+      const li = si ? si.renderLaneM : (ri.lane3dM ?? 0);
+      if (di < minS) minS = di;
+      if (di > maxS) maxS = di;
+      if (li < minL) minL = li;
+      if (li > maxL) maxL = li;
+      let rowC = 1;
+      for (let j = 0; j < n; j++) {
+        if (i === j) continue;
+        const dj = riders[j].dist3dM ?? riders[j].distance;
+        if (Math.abs(dj - di) < 1.0) rowC++;
+      }
+      abreastSum += rowC;
+    }
+    const measSec = Math.max(0.5, sim.elapsedSec - 0.5);
+    const swervesPerRiderMin =
+      sim.elapsedSec > 0.5 ? (sim.totalLatReversals / Math.max(1, n)) * (60 / measSec) : 0;
+
     return {
       hud: {
         elapsedSec: sim.elapsedSec,
@@ -1238,6 +1269,11 @@ export class PackLabScene {
         avgDraftPct: Math.round((sumDraft * invN) * 100),
         roadWidthM: this.tmpProfile.halfWidthM * 2,
         curveRadiusM,
+        touchingFrames: sim.touchingFrames,
+        ridersAbreast: n > 0 ? abreastSum / n : 0,
+        packLengthM: maxS >= minS ? maxS - minS : 0,
+        packWidthM: maxL >= minL ? maxL - minL : 0,
+        swervesPerRiderMin,
       },
       labels: this.labelPool,
       labelCount,
