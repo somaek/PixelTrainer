@@ -436,10 +436,33 @@ function runClimbPilotAudit() {
         const roadCrr = getCrrForRoadType(sector.roadType);
         const cornerBrake = corneringSolver.getBrakeDecelAt(i);
         const featherBrake = rider.packFeatherBrakeDecelMps2 ?? 0;
-        const spatialEase = positioning.getRiderSpatialState(rider.id)?.zipperMergeEaseMps ?? 0;
-        const leaderSpeedMps = rider.wheelLockLeaderId
+        const spatialState = positioning.getRiderSpatialState(rider.id);
+        const spatialEase = spatialState?.zipperMergeEaseMps ?? 0;
+        let leaderSpeedMps = rider.wheelLockLeaderId
           ? riderById.get(rider.wheelLockLeaderId)?.speed
           : undefined;
+        if (
+          (typeof leaderSpeedMps !== 'number' || !Number.isFinite(leaderSpeedMps)) &&
+          spatialEase > 0.05
+        ) {
+          const draftLeadSpd = spatialState?.draftLeaderId
+            ? riderById.get(spatialState.draftLeaderId)?.speed
+            : undefined;
+          if (typeof draftLeadSpd === 'number' && Number.isFinite(draftLeadSpd)) {
+            leaderSpeedMps = draftLeadSpd;
+          } else {
+            let sumSpd = 0;
+            let cntSpd = 0;
+            for (let k = 0; k < riders.length; k++) {
+              const rk = riders[k];
+              if (Math.abs(rk.distance - rider.distance) <= 15.0) {
+                sumSpd += rk.speed;
+                cntSpd++;
+              }
+            }
+            if (cntSpd > 0) leaderSpeedMps = sumSpd / cntSpd;
+          }
+        }
         const airMod = computePackAirBrakeModulation({
           featherDecelMps2: featherBrake,
           zipperEaseMps: spatialEase,

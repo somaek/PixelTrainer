@@ -517,16 +517,39 @@ export class PackLabSimulation {
         const roadCrr = getCrrForRoadType(sector.roadType);
         const cornerBrakeDecel = this.corneringSolver.getBrakeDecelAt(i);
         const featherBrakeDecel = rider.packFeatherBrakeDecelMps2 ?? 0;
-        const spatialEase = this.positioning.getRiderSpatialState(rider.id)?.zipperMergeEaseMps ?? 0;
+        const spatialState = this.positioning.getRiderSpatialState(rider.id);
+        const spatialEase = spatialState?.zipperMergeEaseMps ?? 0;
         const isAttackingOrMovingUp = Boolean(
           rider.isMovingUp ||
             rider.targetRole === 'attack' ||
             (rider.sprintElapsedSeconds ?? 0) > 0 ||
             (rider.surgeSlipTimerSec ?? 0) > 0
         );
-        const leaderSpeedMps = rider.wheelLockLeaderId
+        let leaderSpeedMps = rider.wheelLockLeaderId
           ? riderById.get(rider.wheelLockLeaderId)?.speed
           : undefined;
+        if (
+          (typeof leaderSpeedMps !== 'number' || !Number.isFinite(leaderSpeedMps)) &&
+          spatialEase > 0.05
+        ) {
+          const draftLeadSpd = spatialState?.draftLeaderId
+            ? riderById.get(spatialState.draftLeaderId)?.speed
+            : undefined;
+          if (typeof draftLeadSpd === 'number' && Number.isFinite(draftLeadSpd)) {
+            leaderSpeedMps = draftLeadSpd;
+          } else {
+            let sumSpd = 0;
+            let cntSpd = 0;
+            for (let k = 0; k < riders.length; k++) {
+              const rk = riders[k];
+              if (Math.abs(rk.distance - rider.distance) <= 15.0) {
+                sumSpd += rk.speed;
+                cntSpd++;
+              }
+            }
+            if (cntSpd > 0) leaderSpeedMps = sumSpd / cntSpd;
+          }
+        }
         const basePropWatts = Math.max(0, rider.power - (rider.trafficPushTaxWatts ?? 0));
         const airMod = computePackAirBrakeModulation({
           featherDecelMps2: featherBrakeDecel,

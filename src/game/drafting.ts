@@ -379,6 +379,9 @@ let draft3DSortedIndices = new Int32Array(256);
 let draft3DDistScratch = new Float64Array(256);
 let draft3DLaneScratch = new Float64Array(256);
 let draft3DGroupFrontSpeedScratch = new Float64Array(256);
+let draft3DWheelOwnerIdx = new Int32Array(256);
+let draft3DStickyOwnerIdx = new Int32Array(256);
+let draft3DStickyOwnerScore = new Float64Array(256);
 
 function ensureDraft3DCapacity(needed: number): void {
   if (needed <= draft3DCapacity) return;
@@ -388,6 +391,9 @@ function ensureDraft3DCapacity(needed: number): void {
   draft3DDistScratch = new Float64Array(nextCap);
   draft3DLaneScratch = new Float64Array(nextCap);
   draft3DGroupFrontSpeedScratch = new Float64Array(nextCap);
+  draft3DWheelOwnerIdx = new Int32Array(nextCap);
+  draft3DStickyOwnerIdx = new Int32Array(nextCap);
+  draft3DStickyOwnerScore = new Float64Array(nextCap);
   draft3DCapacity = nextCap;
 }
 
@@ -2767,6 +2773,52 @@ export function apply3DSoftWheelLockAndBlocking(
 
   const maxScanCenterM = BIKE_LENGTH + WHEEL_LOCK_3D_RETAIN_GAP_M;
 
+  draft3DWheelOwnerIdx.fill(-1, 0, n);
+  draft3DStickyOwnerIdx.fill(-1, 0, n);
+  draft3DStickyOwnerScore.fill(-Infinity, 0, n);
+
+  // Sticky reservation pre-pass: among riders currently wheel-locked to the same leader,
+  // reserve hysteresis ownership strictly for the single best-aligned/closest claimant
+  // so duplicate riders release cleanly without ping-ponging across ticks.
+  for (let rank = n - 1; rank >= 0; rank--) {
+    const selfIdx = draft3DSortedIndices[rank];
+    const self = riders[selfIdx];
+    const prevLeadId = self.wheelLockLeaderId;
+    if (!prevLeadId || self.hasFinished || self.isManualBraking) continue;
+    if ((self.wheelLockBreakoutTimer ?? 0) - dt > 0) continue;
+    if (isRiderRotatingOff(self) || Boolean(self.isMovingUp) || (self.surgeSlipTimerSec ?? 0) > 0) {
+      continue;
+    }
+    const selfDist = draft3DDistScratch[selfIdx];
+    const selfLane = draft3DLaneScratch[selfIdx];
+    for (let j = rank + 1; j < n; j++) {
+      const otherIdx = draft3DSortedIndices[j];
+      const centerGap = draft3DDistScratch[otherIdx] - selfDist;
+      if (centerGap > maxScanCenterM) break;
+      if (centerGap < 0.35) continue;
+      const other = riders[otherIdx];
+      if (other.id !== prevLeadId || other.hasFinished) continue;
+      const wheelGap = centerGap - BIKE_LENGTH;
+      const latDiff = Math.abs(draft3DLaneScratch[otherIdx] - selfLane);
+      const isStickySpecial =
+        (self.pilotedByRiderId != null && other.id === self.pilotedByRiderId) ||
+        (self.protectTargetKey != null && other.id === self.protectTargetKey) ||
+        (self.isPlayer && self.tetheredTeammateId != null && other.id === self.tetheredTeammateId);
+      if (
+        !isStickySpecial &&
+        (wheelGap > WHEEL_LOCK_3D_RETAIN_GAP_M || latDiff > WHEEL_LOCK_3D_LATERAL_RETAIN_M)
+      ) {
+        break;
+      }
+      const score = (isStickySpecial ? 100 : 0) - wheelGap * 1.5 - latDiff * 2.5;
+      if (score > draft3DStickyOwnerScore[otherIdx]) {
+        draft3DStickyOwnerScore[otherIdx] = score;
+        draft3DStickyOwnerIdx[otherIdx] = selfIdx;
+      }
+      break;
+    }
+  }
+
   // Sweep front-to-back so each follower matches the already-resolved speed of the wheel ahead
   for (let rank = n - 1; rank >= 0; rank--) {
     const selfIdx = draft3DSortedIndices[rank];
@@ -2849,9 +2901,11 @@ export function apply3DSoftWheelLockAndBlocking(
       : null;
 
     let prevLeaderCand: RiderState | null = null;
+    let prevLeaderIdx = -1;
     let prevLeaderCenterGap = Infinity;
     let prevLeaderEffectiveGap = Infinity;
     let bestChallenger: RiderState | null = null;
+    let bestChallengerIdx = -1;
     let bestChallengerCenterGap = Infinity;
     let bestChallengerEffectiveGap = Infinity;
 
@@ -2916,8 +2970,28 @@ export function apply3DSoftWheelLockAndBlocking(
           other.stageJob === desiredProtectJob);
 
       const wheelGap = centerGap - BIKE_LENGTH;
-      const isExistingLeader = prevLeaderId !== null && other.id === prevLeaderId;
+      const stickyOwnerIdx = draft3DStickyOwnerIdx[otherIdx];
+      const liveOwnerIdx = draft3DWheelOwnerIdx[otherIdx];
+      const isExistingLeader =
+        prevLeaderId !== null &&
+        other.id === prevLeaderId &&
+        (stickyOwnerIdx === selfIdx || stickyOwnerIdx === -1);
       const latDiff = Math.abs(draft3DLaneScratch[otherIdx] - selfLane);
+
+      const isAssignedTrainOrChase =
+        (isActiveTrainSlot && (self.sprintTrainSlotIndex ?? -1) > 0) ||
+        (self.chaseStatus === 'PACELINE_DRAFTING' && (self.chaseSlotIndex ?? -1) > 0);
+      if (!isPilotTarget && !isProtectPreferred && !isAssignedTrainOrChase) {
+        if (liveOwnerIdx >= 0 && liveOwnerIdx !== selfIdx) {
+          continue;
+        }
+        if (stickyOwnerIdx >= 0 && stickyOwnerIdx !== selfIdx) {
+          const stickyOwnerAhead = draft3DDistScratch[selfIdx] > draft3DDistScratch[stickyOwnerIdx] + 0.35;
+          if (!stickyOwnerAhead || latDiff >= 0.34) {
+            continue;
+          }
+        }
+      }
 
       // While actively piloted by a human domestique, ignore passing rival wakes unless directly on our nose
       if (self.pilotedByRiderId != null && !isPilotTarget && (wheelGap >= 0.35 || latDiff >= 0.45)) {
@@ -2959,16 +3033,19 @@ export function apply3DSoftWheelLockAndBlocking(
 
       if (isExistingLeader) {
         prevLeaderCand = other;
+        prevLeaderIdx = otherIdx;
         prevLeaderCenterGap = centerGap;
         prevLeaderEffectiveGap = effectiveGap;
       } else if (effectiveGap < bestChallengerEffectiveGap) {
         bestChallenger = other;
+        bestChallengerIdx = otherIdx;
         bestChallengerCenterGap = centerGap;
         bestChallengerEffectiveGap = effectiveGap;
       }
     }
 
     let bestLeader: RiderState | null = null;
+    let bestLeaderIdx = -1;
     let bestCenterGap = Infinity;
     if (prevLeaderCand !== null) {
       const canSwitchFromPrev =
@@ -2977,13 +3054,16 @@ export function apply3DSoftWheelLockAndBlocking(
         bestChallengerEffectiveGap < prevLeaderEffectiveGap - WHEEL_LOCK_3D_SWITCH_HYSTERESIS_M;
       if (canSwitchFromPrev) {
         bestLeader = bestChallenger;
+        bestLeaderIdx = bestChallengerIdx;
         bestCenterGap = bestChallengerCenterGap;
       } else {
         bestLeader = prevLeaderCand;
+        bestLeaderIdx = prevLeaderIdx;
         bestCenterGap = prevLeaderCenterGap;
       }
     } else if (bestChallenger !== null) {
       bestLeader = bestChallenger;
+      bestLeaderIdx = bestChallengerIdx;
       bestCenterGap = bestChallengerCenterGap;
     }
 
@@ -3117,6 +3197,9 @@ export function apply3DSoftWheelLockAndBlocking(
       bestLeader.id === prevLeaderId ? (self.wheelLockDwellSec ?? 0) + dt : dt;
     self.wheelLockLeaderId = bestLeader.id;
     self.wheelLockGapM = wheelGap > 0 ? wheelGap : 0;
+    if (bestLeaderIdx >= 0 && draft3DWheelOwnerIdx[bestLeaderIdx] < 0) {
+      draft3DWheelOwnerIdx[bestLeaderIdx] = selfIdx;
+    }
 
     // 1. Blocked behind the rear wheel ahead when closing without breaking out.
     //    For AI training chaingang riders locked on ±0.55m rails (target tire gap 0.60m),

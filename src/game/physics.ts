@@ -325,17 +325,31 @@ export function computePackAirBrakeModulation(params: {
     crr: params.crr ?? CRR_DEFAULT,
     airBrakeCdaMultiplier: airBrakeCdaMult,
   });
+  const hasValidLeaderRef =
+    typeof params.leaderSpeedMps === 'number' &&
+    Number.isFinite(params.leaderSpeedMps) &&
+    params.leaderSpeedMps > 0;
+  const allowFastFlatZipperStage3 =
+    !isDescent &&
+    params.speedMps > 8.5 &&
+    params.gradient <= 0.015 &&
+    hasValidLeaderRef;
+  const zipperDecelReq = isDescent
+    ? Math.min(0.45, zipper * 0.65)
+    : allowFastFlatZipperStage3
+    ? Math.min(0.24, zipper * 0.42)
+    : 0;
   const requestedDecel = Math.max(
-    isDescent ? Math.min(0.45, zipper * 0.65) : 0,
+    zipperDecelReq,
     Math.min(isDescent ? 1.15 : 0.80, feather)
   );
   // True deficit to achieve net acceleration of -requestedDecel (0 when Stage 1+2 already suffice).
   const rawOverflow = requestedDecel > 1e-4 ? Math.max(0, naturalAccel + requestedDecel) : 0;
+  const leaderMargin = !isDescent && feather <= 1e-4 ? 0.35 : 0.45;
+  const minAbsFloor = !isDescent && feather <= 1e-4 ? 8.5 : 7.5;
   const speedFloor = Math.max(
-    7.5,
-    typeof params.leaderSpeedMps === 'number' && Number.isFinite(params.leaderSpeedMps)
-      ? params.leaderSpeedMps - 0.45
-      : 7.5
+    minAbsFloor,
+    hasValidLeaderRef ? params.leaderSpeedMps! - leaderMargin : minAbsFloor
   );
   const maxDecelToFloor = Math.max(0, (params.speedMps - speedFloor) / 0.15 + naturalAccel);
   const softBrakeDecelMps2 =

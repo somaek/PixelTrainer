@@ -1601,3 +1601,107 @@ test('Pass 2A: 550W player moving up on Center does not auto-tether and Pilot in
     'inverted pilot-behind-leader must not latch isPilotedLeader ahead of pilot wheel'
   );
 });
+
+test('Checkpoint 2B-1: straight-road left-edge pinch move-up produces zero teleports and zero >=0.80m/0.40s lateral snaps', () => {
+  const pos = new PackPositioning3D();
+  const spline = new CourseSpline3D(FLAT_ROUTE);
+  const dt = 1 / 60;
+  const totalTicks = Math.round(12.0 / dt);
+  const warmupTicks = Math.round(1.0 / dt);
+  const riderCount = 22;
+
+  const sampleUsableHalfWidthM = (dM: number): number => {
+    if (dM <= 180) return 3.15;
+    if (dM >= 220) return 1.75;
+    const t = (dM - 180) / 40;
+    return 3.15 + (1.75 - 3.15) * t;
+  };
+
+  const riders: RiderState[] = [];
+  for (let i = 0; i < 19; i++) {
+    const row = Math.floor(i / 3);
+    const col = i % 3;
+    const lane = -0.95 + col * 0.95;
+    riders.push(
+      makeRider({
+        id: `pinch-pack-${i}`,
+        team: `Team-${i % 4}`,
+        distance: 140 - row * 2.15,
+        speed: 12.5,
+        power: 280,
+        targetPower: 280,
+        currentGradient: 0,
+        lane3dM: lane,
+        targetRole: 'draft',
+      })
+    );
+  }
+  for (let s = 0; s < 3; s++) {
+    riders.push(
+      makeRider({
+        id: `pinch-surge-${s}`,
+        team: 'Surge-Squad',
+        distance: 126 + s * 2.2,
+        speed: 13.5,
+        power: 430,
+        targetPower: 430,
+        currentGradient: 0,
+        isMovingUp: true,
+        lane3dM: -2.55 + s * 0.16,
+        targetRole: 'draft',
+      })
+    );
+  }
+
+  const HIST_LEN = 25;
+  const laneRing = new Float64Array(riderCount * HIST_LEN);
+  const laneRingCount = new Int32Array(riderCount);
+  let teleports = 0;
+  let snaps = 0;
+  let worstInfo = '';
+
+  for (let tick = 0; tick < totalTicks; tick++) {
+    for (let i = 0; i < riderCount; i++) {
+      riders[i].distance += riders[i].speed * dt;
+    }
+    pos.update(riders, spline, dt, 20000, false, undefined, null, null, sampleUsableHalfWidthM, 0);
+
+    const slot = tick % HIST_LEN;
+    for (let i = 0; i < riderCount; i++) {
+      const r = riders[i];
+      const st = pos.getRiderSpatialState(r.id);
+      if (!st) continue;
+      r.lane3dM = st.renderLaneM;
+      const baseOff = i * HIST_LEN;
+      laneRing[baseOff + slot] = st.renderLaneM;
+      const filled = laneRingCount[i] + 1;
+      laneRingCount[i] = filled;
+      if (tick < warmupTicks) continue;
+
+      const dR1 = Math.abs(st.renderLaneM - st.prevRenderLaneM);
+      const dS1 = Math.abs(st.laneM - st.prevLaneM);
+      if (dR1 > 0.08 || dS1 > 0.10) {
+        teleports++;
+        if (!worstInfo) {
+          worstInfo = `teleport ${r.id} t=${(tick * dt).toFixed(2)} dR1=${dR1.toFixed(3)} dS1=${dS1.toFixed(3)}`;
+        }
+      }
+      const lookback = Math.min(24, filled - 1);
+      let maxD04 = 0;
+      for (let k = 1; k <= lookback; k++) {
+        const d = Math.abs(st.renderLaneM - laneRing[baseOff + ((tick - k + HIST_LEN) % HIST_LEN)]);
+        if (d > maxD04) maxD04 = d;
+      }
+      if (maxD04 >= 0.80 || Math.abs(st.renderLaneVelMps) > 1.80 || Math.abs(st.latAccelMps2) > 4.50) {
+        snaps++;
+        if (!worstInfo) {
+          worstInfo = `snap ${r.id} t=${(tick * dt).toFixed(2)} d04=${maxD04.toFixed(3)} v=${st.renderLaneVelMps.toFixed(2)} a=${st.latAccelMps2.toFixed(2)}`;
+        }
+      }
+    }
+  }
+
+  assert.equal(teleports, 0, `expected 0 straight-road teleports, got ${teleports} (${worstInfo})`);
+  assert.equal(snaps, 0, `expected 0 straight-road lateral snaps, got ${snaps} (${worstInfo})`);
+});
+

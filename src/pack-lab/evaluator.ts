@@ -53,6 +53,10 @@ export interface ScenarioEvalMetrics {
   packLengthM: number;
   /** Mean lateral pack span max(lane) - min(lane) (m). */
   packWidthM: number;
+  /** Single-tick straight-road (|k|<0.004) teleports: |dRenderLaneM|>0.08 or |dLaneM|>0.10. */
+  straightTeleportTicks: number;
+  /** Debounced 0.40s straight-road lateral snap episodes (|dRenderLane0.4s|>=0.80, |v|>1.8, or |a|>4.5). */
+  straightSnapEpisodes: number;
   /** Normalized 0-100 scenario quality score. */
   score: number;
 }
@@ -215,6 +219,13 @@ export function evaluateSingleRun(
   let endFeaturedLeadM = 0;
   let capturedInitFeatured = false;
 
+  const HIST_LEN = 25; // 24 ticks = 0.40s at 60 Hz
+  const laneRing = new Float64Array(riderCount * HIST_LEN);
+  const laneRingCount = new Int32Array(riderCount);
+  const snapCooldownUntilTick = new Int32Array(riderCount);
+  let straightTeleportTicks = 0;
+  let straightSnapEpisodes = 0;
+
   for (let tick = 0; tick < totalTicks; tick++) {
     sim.step(dt);
 
@@ -224,6 +235,45 @@ export function evaluateSingleRun(
       if (feat) {
         initFeaturedLeadM = feat.distance - med;
         capturedInitFeatured = true;
+      }
+    }
+
+    // Track straight-road (|κ| < 0.004) jumps on EVERY 60 Hz tick (including warmup history fill)
+    const tickRiders = sim.riders;
+    const slot = tick % HIST_LEN;
+    for (let i = 0; i < tickRiders.length; i++) {
+      const r = tickRiders[i];
+      const st = pos.getRiderSpatialState(r.id);
+      if (!st) continue;
+      const baseOff = i * HIST_LEN;
+      laneRing[baseOff + slot] = st.renderLaneM;
+      const filled = laneRingCount[i] + 1;
+      laneRingCount[i] = filled;
+
+      if (tick < warmupTicks) continue;
+      if (Math.abs(sim.spline.sampleRoadCurvature(r.distance)) >= 0.004) continue;
+
+      const dRender1 = Math.abs(st.renderLaneM - st.prevRenderLaneM);
+      const dSim1 = Math.abs(st.laneM - st.prevLaneM);
+      if (dRender1 > 0.08 || dSim1 > 0.10) {
+        straightTeleportTicks++;
+      }
+
+      const lookback = filled - 1 < 24 ? filled - 1 : 24;
+      let maxDelta04 = 0;
+      for (let k = 1; k <= lookback; k++) {
+        const pastSlot = (tick - k + HIST_LEN) % HIST_LEN;
+        const d = Math.abs(st.renderLaneM - laneRing[baseOff + pastSlot]);
+        if (d > maxDelta04) maxDelta04 = d;
+      }
+      if (
+        (maxDelta04 >= 0.80 ||
+          Math.abs(st.renderLaneVelMps) > 1.8 ||
+          Math.abs(st.latAccelMps2) > 4.5) &&
+        tick >= snapCooldownUntilTick[i]
+      ) {
+        straightSnapEpisodes++;
+        snapCooldownUntilTick[i] = tick + 24;
       }
     }
 
@@ -370,6 +420,8 @@ export function evaluateSingleRun(
     ridersAbreastP90: sortedAbr.length > 0 ? sortedAbr[p90Idx] : 0,
     packLengthM: shapeSamples > 0 ? packLengthSum / shapeSamples : 0,
     packWidthM: shapeSamples > 0 ? packWidthSum / shapeSamples : 0,
+    straightTeleportTicks,
+    straightSnapEpisodes,
   };
 
   return {
@@ -421,6 +473,8 @@ export function evaluateTuningSuite(
         ridersAbreastP90: avg(seedRuns.map((r) => r.ridersAbreastP90)),
         packLengthM: avg(seedRuns.map((r) => r.packLengthM)),
         packWidthM: avg(seedRuns.map((r) => r.packWidthM)),
+        straightTeleportTicks: avg(seedRuns.map((r) => r.straightTeleportTicks)),
+        straightSnapEpisodes: avg(seedRuns.map((r) => r.straightSnapEpisodes)),
       };
       scenarios.push({
         ...merged,
@@ -489,16 +543,17 @@ export function formatEvalTable(label: string, result: SuiteEvalResult): string 
     `Sub-scores -> Line: ${result.subScores.racingLine.toFixed(1)} | Draft: ${result.subScores.draftCoherence.toFixed(1)} | NoBump: ${result.subScores.zeroBumping.toFixed(1)} | Flow: ${result.subScores.flowAndSpeed.toFixed(1)} | Smooth: ${result.subScores.smoothness.toFixed(1)} | Pass: ${result.subScores.overtaking.toFixed(1)}`
   );
   lines.push(
-    'Scenario          | Score | LineErr | Lag   | Draft% | HardC% | Ovlp% | TouchF | Pileup% | BlkBrk% | Spd  | Swerv | Abr(p90)  | LxW(m)    | SprAdv'
+    'Scenario          | Score | LineErr | Lag   | Draft% | HardC% | Ovlp% | TouchF | Pileup% | BlkBrk% | Spd  | Swerv | Abr(p90)  | LxW(m)    | Jumps | SprAdv'
   );
   lines.push(
-    '------------------+-------+---------+-------+--------+--------+-------+--------+---------+---------+------+-------+-----------+-----------+-------'
+    '------------------+-------+---------+-------+--------+--------+-------+--------+---------+---------+------+-------+-----------+-----------+-------+-------'
   );
   for (const m of result.scenarios) {
     const abr = `${m.ridersAbreastAvg.toFixed(2)}(${m.ridersAbreastP90.toFixed(1)})`;
     const lxw = `${m.packLengthM.toFixed(1)}x${m.packWidthM.toFixed(1)}`;
+    const jumps = `${Math.round(m.straightTeleportTicks)}/${m.straightSnapEpisodes.toFixed(1)}`;
     lines.push(
-      `${m.situation.padEnd(17)} | ${m.score.toFixed(1).padStart(5)} | ${m.bendLineErrM.toFixed(2).padStart(6)}m | ${m.renderLagM.toFixed(2).padStart(4)}m | ${m.meanDraftPct.toFixed(1).padStart(5)}% | ${m.hardContactPct.toFixed(2).padStart(5)}% | ${m.overlapPairPct.toFixed(2).padStart(4)}% | ${Math.round(m.touchingFrames).toString().padStart(6)} | ${m.sameWheelPileupPct.toFixed(1).padStart(6)}% | ${m.blockedBrakePct.toFixed(1).padStart(6)}% | ${m.meanSpeedMps.toFixed(1).padStart(4)} | ${m.latReversalsPerMin.toFixed(1).padStart(5)} | ${abr.padStart(9)} | ${lxw.padStart(9)} | ${m.sprintAdvanceM.toFixed(1).padStart(5)}m`
+      `${m.situation.padEnd(17)} | ${m.score.toFixed(1).padStart(5)} | ${m.bendLineErrM.toFixed(2).padStart(6)}m | ${m.renderLagM.toFixed(2).padStart(4)}m | ${m.meanDraftPct.toFixed(1).padStart(5)}% | ${m.hardContactPct.toFixed(2).padStart(5)}% | ${m.overlapPairPct.toFixed(2).padStart(4)}% | ${Math.round(m.touchingFrames).toString().padStart(6)} | ${m.sameWheelPileupPct.toFixed(1).padStart(6)}% | ${m.blockedBrakePct.toFixed(1).padStart(6)}% | ${m.meanSpeedMps.toFixed(1).padStart(4)} | ${m.latReversalsPerMin.toFixed(1).padStart(5)} | ${abr.padStart(9)} | ${lxw.padStart(9)} | ${jumps.padStart(5)} | ${m.sprintAdvanceM.toFixed(1).padStart(5)}m`
     );
   }
   return lines.join('\n');
