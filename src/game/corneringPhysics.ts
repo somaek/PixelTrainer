@@ -555,10 +555,9 @@ export class CorneringPhysicsSolver {
             1.4,
             PACK_TUNING.cornerFollowDecelMps2 - downhillFollowPenalty
           );
-          const maxTrim = Math.min(1.0, Math.max(0.30, vAhead * 0.10));
           const candidateFollowLimit =
             availGap < 0
-              ? Math.max(0, vAhead - Math.min(maxTrim, -availGap * 0.90))
+              ? Math.max(0, vAhead - Math.min(0.35, -availGap * 0.45))
               : Math.sqrt(Math.max(0, vAhead * vAhead + 2.0 * effFollowDecel * availGap));
           if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
             anyCornerAheadBrakingInCorridor = true;

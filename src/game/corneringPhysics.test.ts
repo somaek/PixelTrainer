@@ -1673,7 +1673,7 @@ test('Pass 2A: faster shoulder overtakers and gentle climbing sweepers never tri
     'gentle climbing sweeper must not trigger corner-corridor braking'
   );
 
-  // 3. Compressed 3-rider straight-road braking cascade obeys speed-proportional follow-limit floor
+  // 3. Compressed 3-rider straight-road braking cascade never sets follow limit below vAhead - 0.35 m/s
   const rLead = makeCornerTestRider({
     id: 'casc-lead',
     distance: 103.0,
@@ -1703,38 +1703,8 @@ test('Pass 2A: faster shoulder overtakers and gentle climbing sweepers never tri
     isWetRoad: false,
     dtSeconds: 1 / 60,
   });
-  const expectedMidMaxTrim = Math.min(1.0, Math.max(0.30, rMid.speed * 0.10));
   assert.ok(
-    solver.getFollowLimitAt(0) >= rMid.speed - expectedMidMaxTrim - 1e-6,
-    `tail follow limit (${solver.getFollowLimitAt(0).toFixed(2)}) must stay >= vAhead - ${expectedMidMaxTrim.toFixed(2)} (${(rMid.speed - expectedMidMaxTrim).toFixed(2)})`
-  );
-
-  // 4. Climb-speed compressed cascade tapers maxTrim back down to 0.30 m/s at vAhead = 3.0 m/s
-  const climbLead = makeCornerTestRider({
-    id: 'casc-climb-lead',
-    distance: 101.3,
-    speed: 3.0,
-    lane3dM: 0.0,
-    isBraking: true,
-    brakeIntensity: 0.6,
-    currentGradient: 0.074,
-  });
-  const climbTail = makeCornerTestRider({
-    id: 'casc-climb-tail',
-    distance: 100.0,
-    speed: 3.5,
-    lane3dM: 0.0,
-    currentGradient: 0.074,
-  });
-  solver.evaluateRiders({
-    riders: [climbTail, climbLead],
-    spline: straightSpline,
-    getRoadTypeAtDistance: () => 'tarmac',
-    isWetRoad: false,
-    dtSeconds: 1 / 60,
-  });
-  assert.ok(
-    solver.getFollowLimitAt(0) >= climbLead.speed - 0.30 - 1e-6,
-    `climb follow limit (${solver.getFollowLimitAt(0).toFixed(2)}) must stay >= 3.0 - 0.30 (${(climbLead.speed - 0.30).toFixed(2)})`
+    solver.getFollowLimitAt(0) >= rMid.speed - 0.35 - 1e-6,
+    `tail follow limit (${solver.getFollowLimitAt(0).toFixed(2)}) must stay >= vAhead - 0.35 (${(rMid.speed - 0.35).toFixed(2)})`
   );
 });
