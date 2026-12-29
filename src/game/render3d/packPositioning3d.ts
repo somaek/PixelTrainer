@@ -477,6 +477,11 @@ export interface PackRiderSpatialState {
   localRoadCurvRadPerM: number;
   upcomingCornerCurvRadPerM: number;
   cornerLaneLocked: boolean;
+  cornerPassGateHoldSec: number;
+  ownedByRiderKey: string | null;
+  targetFiles: number;
+  midApexFileFreeze: boolean;
+  zipperMergeEaseMps: number;
   straightTargetCommitDir: -1 | 0 | 1;
   straightTargetCommitCooldownSec: number;
   forceCPassDirCommitCooldownSec: number;
@@ -596,6 +601,9 @@ export class PackPositioning3D {
   private groupIsBotErgPack = new Uint8Array(256);
   private groupBodyCenterLane = new Float64Array(256);
   private groupBodyCount = new Int32Array(256);
+  private groupTargetFiles = new Float64Array(256);
+  private groupEffortFiles = new Float64Array(256);
+  private groupMidApexFreeze = new Uint8Array(256);
   private hasProtectedLeaderPocket = false;
 
   // Zero-GC scratch return for magnetic slot-finder
@@ -661,6 +669,9 @@ export class PackPositioning3D {
     }
     this.activeCount = 0;
     this.groupCount = 0;
+    this.groupTargetFiles.fill(0);
+    this.groupEffortFiles.fill(0);
+    this.groupMidApexFreeze.fill(0);
     this.clockSec = 0;
     this.frameCounter = 0;
     this.debugStats.pass3Overlaps = 0;
@@ -1509,6 +1520,25 @@ export class PackPositioning3D {
         Math.abs(roadCurvNow) > CORNER_LANE_LOCK_CURV_RAD_PER_M ||
         Math.abs(roadCurvNear) > CORNER_LANE_LOCK_CURV_RAD_PER_M ||
         Math.abs(roadCurvMid) > CORNER_LANE_LOCK_CURV_RAD_PER_M;
+      const inBrakingOrApex =
+        !st.isNeutralized &&
+        (cornerSeverity >= 0.30 ||
+          Math.abs(roadCurvNow) >= 0.014 ||
+          Math.abs(upcomingCurv) >= 0.018);
+      if (inBrakingOrApex) {
+        st.cornerPassGateHoldSec = 0.75;
+      } else if (st.cornerPassGateHoldSec > 0) {
+        st.cornerPassGateHoldSec = Math.max(0, st.cornerPassGateHoldSec - dt);
+      }
+      if (
+        st.cornerPassGateHoldSec > 0 &&
+        !st.isSprinting &&
+        !st.isAttacking &&
+        !st.isNeutralized &&
+        st.playerLaneSideDir === 0
+      ) {
+        st.isMovingUp = false;
+      }
       st.straightTargetCommitCooldownSec = Math.max(0, st.straightTargetCommitCooldownSec - dt);
       st.forceCPassDirCommitCooldownSec = Math.max(0, st.forceCPassDirCommitCooldownSec - dt);
       const minLeftCurv = Math.min(
@@ -1602,9 +1632,9 @@ export class PackPositioning3D {
       }
     }
 
-    // O(N) per-frame wheel-claim ownership map: for each active rider being drafted, record the
-    // single closest/furthest-ahead active claimer so abreast or trailing riders slot cleanly
-    // onto adjacent or closer wheels without O(N^2) scans or polluting physical overlapPenalty.
+    // O(N) per-frame 1-to-1 wheel-ownership tree: for each active rider being drafted, assign
+    // a single primary rear-wheel owner with longitudinal lead priority and ownership hysteresis
+    // (+2.2 margin ≈ 0.22 m) so abreast riders never ping-pong ownership across adjacent ticks.
     if (PACK_TUNING.wheelClaimContentionPenalty > 0.001) {
       for (let i = 0; i < count; i++) {
         this.wheelClaimOwnerIdx[i] = -1;
@@ -1622,12 +1652,20 @@ export class PackPositioning3D {
         const ds = leadSt.visualDistM - st.visualDistM;
         if (ds < 0.5 || ds > 9.5) continue;
         const dLat = Math.abs(leadSt.laneM - st.laneM);
-        if (dLat > 1.35) continue;
-        const claimScore = st.visualDistM * 10.0 - dLat * 1.4 - st.seed * 0.001;
+        if (dLat > 0.78) continue;
+        const hysteresisBonus = leadSt.ownedByRiderKey === st.riderKey ? 1.8 : 0;
+        const claimScore =
+          st.visualDistM * 3.0 - dLat * 8.0 + hysteresisBonus - st.seed * 0.001;
         if (claimScore > this.wheelClaimOwnerScore[leadIdx]) {
           this.wheelClaimOwnerScore[leadIdx] = claimScore;
           this.wheelClaimOwnerIdx[leadIdx] = i;
         }
+      }
+      for (let i = 0; i < count; i++) {
+        const leadSt = this.activeStates[i]!;
+        const ownerIdx = this.wheelClaimOwnerIdx[i];
+        leadSt.ownedByRiderKey =
+          ownerIdx >= 0 ? (this.activeStates[ownerIdx]?.riderKey ?? null) : null;
       }
     }
 
@@ -2484,44 +2522,122 @@ export class PackPositioning3D {
         }
       } else if (archCode === ARCHETYPE_CODE_PELOTON) {
         const elongCfg = PELOTON_POSITIONING_CONFIG.speedElongation;
-        const enableSpeedQueueStretch =
-          size >= elongCfg.longitudinalStretchMinPackSize &&
-          !isNeutralizedGroup &&
-          !anyBotErgPack &&
-          flatSprintBlend < 0.85;
+        const canShapeFiles = !isNeutralizedGroup && !anyBotErgPack && flatSprintBlend < 0.85 && size >= 4;
+
+        // 1. Effort / pace pressure (P / CP of front 25% of pack, ~5.5s low-pass tau)
+        const frontSampleCount = Math.max(1, Math.min(size, Math.ceil(size * 0.25)));
+        let sumCpRatio = 0;
+        let maxNowCurv = 0;
+        let groupNowCornerSev = 0;
         let groupPeakCornerSev = 0;
-        if (!isNeutralizedGroup && !anyBotErgPack && flatSprintBlend < 0.85 && size >= 6) {
-          for (let r = end - 1; r >= start; r--) {
-            const cSt = this.activeStates[this.sortedIndices[r]]!;
-            const sev = Math.max(
-              cSt.cornerSeverity,
-              smoothstep01((Math.abs(cSt.lookaheadCornerCurv) - 0.008) / 0.020) * 0.85
-            );
-            if (sev > groupPeakCornerSev) groupPeakCornerSev = sev;
+        for (let r = end - 1; r >= start; r--) {
+          const cSt = this.activeStates[this.sortedIndices[r]]!;
+          if (end - 1 - r < frontSampleCount) {
+            const cr = riders[cSt.activeIdx];
+            const cp = Math.max(120, cr.criticalPower || 320);
+            const p = Math.max(0, cr.desiredPowerWatts ?? cr.targetPower ?? cr.power ?? 0);
+            sumCpRatio += p > 0 ? p / cp : clamp((avgSpeed - 8.5) / 6.0, 0.55, 1.1);
           }
+          const absNow = Math.abs(cSt.localRoadCurvRadPerM);
+          if (absNow > maxNowCurv) maxNowCurv = absNow;
+          if (cSt.cornerSeverity > groupNowCornerSev) groupNowCornerSev = cSt.cornerSeverity;
+          const sev = Math.max(
+            cSt.cornerSeverity,
+            smoothstep01((Math.abs(cSt.lookaheadCornerCurv) - 0.008) / 0.020) * 0.85
+          );
+          if (sev > groupPeakCornerSev) groupPeakCornerSev = sev;
         }
+        const meanFrontCpRatio = sumCpRatio / frontSampleCount;
+        const rawEffortFiles =
+          meanFrontCpRatio <= 0.85
+            ? 3.8
+            : meanFrontCpRatio >= 1.04
+            ? 1.0
+            : 3.8 - ((meanFrontCpRatio - 0.85) / 0.19) * 2.8;
+        const prevEff = this.groupEffortFiles[g];
+        const effortAlpha = dt > 0 ? 1 - Math.exp(-dt / 5.5) : 1;
+        const smoothEffortFiles =
+          prevEff > 0.5 ? prevEff + (rawEffortFiles - prevEff) * effortAlpha : rawEffortFiles;
+        this.groupEffortFiles[g] = smoothEffortFiles;
+
+        // 2. Upcoming lateral G's (v^2 * kappa lookahead 40-70m)
+        const frontDist = frontSt.smoothBaseDistM;
+        const k40 = Math.abs(spline.sampleRoadCurvature(frontDist + 40.0));
+        const k55 = Math.abs(spline.sampleRoadCurvature(frontDist + 55.0));
+        const k70 = Math.abs(spline.sampleRoadCurvature(frontDist + 70.0));
+        const aheadPeakCurv = Math.max(k40, k55, k70, Math.abs(frontSt.lookaheadCornerCurv));
+        const upcomingLatG = avgSpeed * avgSpeed * aheadPeakCurv;
+        const latGFiles =
+          upcomingLatG <= 1.8
+            ? 4.0
+            : upcomingLatG >= 4.0
+            ? 1.35
+            : 4.0 - smoothstep01((upcomingLatG - 1.8) / 2.2) * 2.65;
+
+        // 3. Upcoming road pinch (min usableHalfWidthM 50-70m ahead)
+        let aheadMinHalfW = frontSt.usableHalfWidthM;
+        if (sampleUsableHalfWidthM) {
+          const w50 = sampleUsableHalfWidthM(frontDist + 50.0);
+          const w60 = sampleUsableHalfWidthM(frontDist + 60.0);
+          const w70 = sampleUsableHalfWidthM(frontDist + 70.0);
+          const wMin = Math.min(aheadMinHalfW, w50, w60, w70);
+          if (Number.isFinite(wMin)) aheadMinHalfW = Math.max(1.15, wMin);
+        }
+        const widthCapFiles = clamp((2 * aheadMinHalfW - 0.8) / 1.05, 1.0, 4.0);
+
+        const rawTargetFiles = canShapeFiles
+          ? clamp(Math.min(smoothEffortFiles, latGFiles, widthCapFiles), 1.0, 4.0)
+          : 3.5;
+
+        // Mid-apex freeze guardrail: freeze file-count collapsing only at peak local cornering
+        // load so riders hold calm staggered arcs through the apex without killing approach tracking.
+        const currentLatG = avgSpeed * avgSpeed * maxNowCurv;
+        const midApexFileFreeze =
+          canShapeFiles &&
+          (currentLatG >= 2.2 || Math.abs(frontSt.localRoadCurvRadPerM) >= 0.022);
+        this.groupMidApexFreeze[g] = midApexFileFreeze ? 1 : 0;
+
+        const prevFiles = this.groupTargetFiles[g];
+        let smoothTargetFiles: number;
+        if (prevFiles <= 0.5) {
+          smoothTargetFiles = rawTargetFiles;
+        } else if (midApexFileFreeze) {
+          smoothTargetFiles = prevFiles;
+        } else {
+          const fileTau = rawTargetFiles < prevFiles ? 1.5 : 3.2;
+          const fileAlpha = dt > 0 ? 1 - Math.exp(-dt / fileTau) : 1;
+          smoothTargetFiles = prevFiles + (rawTargetFiles - prevFiles) * fileAlpha;
+        }
+        this.groupTargetFiles[g] = smoothTargetFiles;
+
+        const enableSpeedQueueStretch =
+          canShapeFiles &&
+          (size >= elongCfg.longitudinalStretchMinPackSize || smoothTargetFiles < 2.6);
         const rawBendStringOut =
-          !isNeutralizedGroup && !anyBotErgPack && flatSprintBlend < 0.85 && size >= 6 && avgSpeed >= 8.5
+          canShapeFiles && size >= 6 && avgSpeed >= 8.5
             ? smoothstep01((groupPeakCornerSev - 0.10) / 0.45) *
               clamp(0.45 + PACK_TUNING.bendCompressionStrength * 0.70, 0.45, 1.0)
             : 0;
         const descentStringOut =
-          !isNeutralizedGroup &&
-          !anyBotErgPack &&
-          flatSprintBlend < 0.85 &&
+          canShapeFiles &&
           size >= 6 &&
           avgGrade < -0.025 &&
           avgSpeed >= 13.0
             ? smoothstep01((-avgGrade - 0.025) / 0.04) * smoothstep01((avgSpeed - 13.0) / 4.0)
             : 0;
-        const bendStringOut = Math.max(rawBendStringOut, descentStringOut);
+        const filePressureStringOut = canShapeFiles
+          ? smoothstep01((3.0 - smoothTargetFiles) / 1.8)
+          : 0;
+        const bendStringOut = Math.max(rawBendStringOut, descentStringOut, filePressureStringOut * 0.75);
         const enableQueueStretch = enableSpeedQueueStretch || bendStringOut > 0.04;
         const speedTargetCols = enableSpeedQueueStretch
-          ? getDynamicPelotonTargetColumns(avgSpeed, avgGrade, flatSprintBlend)
-          : 4;
-        const sizeColBonus = size <= 20 ? 0 : smoothstep01((size - 20) / 40) * 1.5;
-        const bendTargetCols =
-          1.45 + (1 - PACK_TUNING.bendCompressionStrength) * 0.55 + sizeColBonus;
+          ? Math.min(getDynamicPelotonTargetColumns(avgSpeed, avgGrade, flatSprintBlend), smoothTargetFiles)
+          : smoothTargetFiles;
+        const sizeColBonus = size <= 20 ? 0 : smoothstep01((size - 20) / 40) * 1.25;
+        const bendTargetCols = Math.min(
+          smoothTargetFiles,
+          1.45 + (1 - PACK_TUNING.bendCompressionStrength) * 0.55 + sizeColBonus
+        );
         const targetCols = enableSpeedQueueStretch
           ? speedTargetCols + (Math.min(speedTargetCols, bendTargetCols) - speedTargetCols) * bendStringOut
           : bendTargetCols;
@@ -2529,7 +2645,7 @@ export class PackPositioning3D {
           ? elongCfg.queueRowSpacingM
           : Math.max(elongCfg.queueRowSpacingM, 2.50);
         const depthPerRiderM = enableQueueStretch
-          ? rowSpacingM / Math.max(1.35, targetCols)
+          ? rowSpacingM / Math.max(1.15, targetCols)
           : 0;
         const packFrontBaseDist = frontSt.smoothBaseDistM;
         const coreTailOffset = Math.min(size - 1, Math.floor(size * 0.05));
@@ -2545,12 +2661,39 @@ export class PackPositioning3D {
         const stretchRatio = 1.0 + (rawStretchRatio - 1.0) * stretchWeight;
         const useDegenerateRankStretch =
           enableQueueStretch && packCoreLenM < 2.5 && minTargetCoreLenM > 2.5;
+        const shedBandHalfW = Math.max(0.55, smoothTargetFiles * 0.52);
+        const isSheddingFiles =
+          canShapeFiles &&
+          !midApexFileFreeze &&
+          (rawTargetFiles < smoothTargetFiles - 0.18 || smoothTargetFiles < 2.4);
         let noseLastDist = Infinity;
         let tailLastDist = Infinity;
 
         for (let r = end - 1; r >= start; r--) {
           const idx = this.sortedIndices[r];
           const st = this.activeStates[idx]!;
+          st.targetFiles = smoothTargetFiles;
+          st.midApexFileFreeze = midApexFileFreeze;
+          const distFromCenterM = Math.abs(st.laneM - st.corridorCenterM);
+          if (
+            isSheddingFiles &&
+            st.rankFromFront > 0 &&
+            !st.isAttacking &&
+            !st.isSprinting &&
+            !st.isChasing &&
+            !st.effectiveRotatingOff &&
+            st.playerLaneSideDir === 0 &&
+            st.speedMps > 7.5 &&
+            distFromCenterM > shedBandHalfW
+          ) {
+            st.zipperMergeEaseMps = clamp(
+              0.30 + (distFromCenterM - shedBandHalfW) * 0.32,
+              0.30,
+              0.70
+            );
+          } else {
+            st.zipperMergeEaseMps = 0;
+          }
           if (st.effectiveRotatingOff || st.isAttacking || st.isChasing || st.isSprinting) {
             st.pacelineCol = 0;
             continue;
@@ -2574,12 +2717,12 @@ export class PackPositioning3D {
               ? Math.max(0, (st.rankFromFront * depthPerRiderM - currentDepthM) * stretchWeight)
               : currentDepthM * (stretchRatio - 1.0);
             // Enforce uniform rank-based sequential slotting in bends & fast descents so front/mid
-            // clumps unwind smoothly into a 1.6-2.0-abreast column instead of scaling clumps in place.
+            // clumps unwind smoothly into clean 1-2 file columns instead of scaling clumps in place.
             const rankStretchM =
               !enableSpeedQueueStretch && bendStringOut > 0.04 && size <= 24
                 ? Math.max(0, (st.rankFromFront * depthPerRiderM - currentDepthM) * bendStringOut)
                 : 0;
-            const extraStretchM = Math.min(2.2, Math.max(propStretchM, rankStretchM));
+            const extraStretchM = Math.min(4.2, Math.max(propStretchM, rankStretchM));
             if (extraStretchM > 0.01) {
               const targetNeg = -extraStretchM;
               const wheelClearExtra =
@@ -5517,6 +5660,46 @@ export class PackPositioning3D {
               maxLane,
               uIdx
             );
+            // If this rear wheel is already owned by another rider and >=2 files or crosswind
+            // echelons are active, offer an adjacent staggered column (~0.90m) cleanly.
+            const wheelOwnerIdx =
+              PACK_TUNING.wheelClaimContentionPenalty > 0.001
+                ? this.wheelClaimOwnerIdx[uIdx]
+                : -1;
+            if (
+              wheelOwnerIdx >= 0 &&
+              wheelOwnerIdx !== st.activeIdx &&
+              (st.targetFiles >= 1.95 || echelonActive) &&
+              !isWorkAhead &&
+              candCount < MAX_DRAFT_CANDIDATES
+            ) {
+              const ownerSt = this.activeStates[wheelOwnerIdx];
+              const adjSide: -1 | 1 =
+                echelonActive && Math.abs(safeCrosswindSkew) > 0.05
+                  ? safeCrosswindSkew >= 0
+                    ? 1
+                    : -1
+                  : ownerSt && st.laneM < ownerSt.laneM - 0.04
+                  ? -1
+                  : ownerSt && st.laneM > ownerSt.laneM + 0.04
+                  ? 1
+                  : st.slotFrac >= 0
+                  ? 1
+                  : -1;
+              const staggeredLane = clamp(
+                candWheelLane + adjSide * 0.90,
+                edgeSafeMin,
+                edgeSafeMax
+              );
+              candCount = this.pushCandidate(
+                candCount,
+                staggeredLane,
+                null,
+                0,
+                minLane,
+                maxLane
+              );
+            }
           }
 
           if (useCalmPass1Heuristics || (isDraftingOrCruising && st.sprintTrainStatus === 'IDLE')) {
@@ -5774,6 +5957,8 @@ export class PackPositioning3D {
               !st.isSprinting &&
               !st.isAttacking &&
               !st.effectiveRotatingOff &&
+              st.surgeSlipTimerSec <= 0 &&
+              !st.isMovingUp &&
               st.playerLaneSideDir === 0 &&
               st.protectTargetKey === null &&
               !escortSeekActive;
@@ -5861,17 +6046,8 @@ export class PackPositioning3D {
             // O(1) wheel-claim de-confliction: if another rider ahead or abreast already owns this
             // target wheel, nudge trailing/lower-priority riders onto an adjacent or closer wheel.
             if (allowWheelClaimDeconflict) {
-              const effCandWheelKey = candLeaderId ?? candTopWakeKey;
               const targetLeadIdx = candLeadIdx >= 0 ? candLeadIdx : candTopWakeIdx;
-              const isAlreadyLockedToWheel =
-                st.isWheelLocked &&
-                st.wheelLockLeaderId !== null &&
-                st.wheelLockLeaderId === effCandWheelKey;
-              if (
-                !isAlreadyLockedToWheel &&
-                targetLeadIdx >= 0 &&
-                targetLeadIdx < count
-              ) {
+              if (targetLeadIdx >= 0 && targetLeadIdx < count) {
                 const ownerIdx = this.wheelClaimOwnerIdx[targetLeadIdx];
                 if (ownerIdx >= 0 && ownerIdx !== st.activeIdx) {
                   const ownerSt = this.activeStates[ownerIdx]!;
@@ -6420,16 +6596,17 @@ export class PackPositioning3D {
               curLineErrM > 0.70 &&
               bestLineErrM < curLineErrM - 0.28;
             const fastCornerNeedsShelterOrLine =
-              cornerNeedsRacingLineCorrection ||
-              (fastLineBlendPass2 > 0.25 &&
-                !hasInsideCornerPeer &&
-                bestOverlap < 0.45 &&
-                ((curFrontalWake < 0.14 &&
-                  (bestFrontalWake >= Math.max(0.14, curFrontalWake + 0.08) ||
-                    bestLineErrM < curLineErrM - 0.35)) ||
-                  (curLineErrM > 1.25 && bestLineErrM < curLineErrM - 0.45)));
+              !st.midApexFileFreeze &&
+              (cornerNeedsRacingLineCorrection ||
+                (fastLineBlendPass2 > 0.25 &&
+                  !hasInsideCornerPeer &&
+                  bestOverlap < 0.45 &&
+                  ((curFrontalWake < 0.14 &&
+                    (bestFrontalWake >= Math.max(0.14, curFrontalWake + 0.08) ||
+                      bestLineErrM < curLineErrM - 0.35)) ||
+                    (curLineErrM > 1.25 && bestLineErrM < curLineErrM - 0.45))));
             const cornerSuppressesWakeFlip =
-              st.cornerLaneLocked &&
+              (st.cornerLaneLocked || st.cornerPassGateHoldSec > 0) &&
               st.playerLaneSideDir === 0 &&
               !st.effectiveRotatingOff &&
               !hasCollisionOnCur &&
@@ -10464,6 +10641,11 @@ export class PackPositioning3D {
         localRoadCurvRadPerM: 0,
         upcomingCornerCurvRadPerM: 0,
         cornerLaneLocked: false,
+        cornerPassGateHoldSec: 0,
+        ownedByRiderKey: null,
+        targetFiles: 3.5,
+        midApexFileFreeze: false,
+        zipperMergeEaseMps: 0,
         straightTargetCommitDir: 0,
         straightTargetCommitCooldownSec: 0,
         forceCPassDirCommitCooldownSec: 0,
@@ -10535,6 +10717,9 @@ export class PackPositioning3D {
     this.groupIsBotErgPack = new Uint8Array(nextCap);
     this.groupBodyCenterLane = new Float64Array(nextCap);
     this.groupBodyCount = new Int32Array(nextCap);
+    this.groupTargetFiles = new Float64Array(nextCap);
+    this.groupEffortFiles = new Float64Array(nextCap);
+    this.groupMidApexFreeze = new Uint8Array(nextCap);
 
     this.localUpIndices = new Int32Array(nextCap);
     this.localUpGap = new Float64Array(nextCap);

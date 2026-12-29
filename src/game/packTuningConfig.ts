@@ -75,7 +75,7 @@ export const DEFAULT_PACK_TUNING: Readonly<PackTuningConfig> = Object.freeze({
   hardCoreLatM: 0.48,
   softBufferLatM: 0.7,
   passingClearanceLatM: 0.88,
-  wheelClaimContentionPenalty: 0.0,
+  wheelClaimContentionPenalty: 0.12,
   roadEdgeMarginM: 0.6,
   maxLaneVelMps: 1.35,
   maxLatAccelMps2: 2.2,

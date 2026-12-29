@@ -509,8 +509,16 @@ export class PackLabSimulation {
 
         const cornerBrakeDecel = this.corneringSolver.getBrakeDecelAt(i);
         const featherBrakeDecel = rider.packFeatherBrakeDecelMps2 ?? 0;
-        const effectiveBrakeDecel = Math.max(cornerBrakeDecel, featherBrakeDecel);
-        const effectivePropulsiveWatts = Math.max(0, rider.power - (rider.trafficPushTaxWatts ?? 0));
+        const spatialEase = this.positioning.getRiderSpatialState(rider.id)?.zipperMergeEaseMps ?? 0;
+        const zipperBrakeDecel =
+          spatialEase > 0.05 && rider.speed > 7.5 && rider.targetRole !== 'attack'
+            ? Math.min(0.45, spatialEase * 0.65)
+            : 0;
+        const effectiveBrakeDecel = Math.max(cornerBrakeDecel, featherBrakeDecel, zipperBrakeDecel);
+        const effectivePropulsiveWatts =
+          zipperBrakeDecel > 0
+            ? Math.max(0, (rider.power - (rider.trafficPushTaxWatts ?? 0)) * 0.55)
+            : Math.max(0, rider.power - (rider.trafficPushTaxWatts ?? 0));
 
         const phys = stepPhysics({
           speedMps: rider.speed,
