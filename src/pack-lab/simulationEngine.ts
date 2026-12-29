@@ -5,7 +5,7 @@
 
 import type { CourseRoute, PelotonGroup, RiderState } from '../game/types.ts';
 import { setActiveRoute, getSectorAtDistance, getGradientAtDistance } from '../game/track.ts';
-import { stepPhysics, getCrrForRoadType } from '../game/physics.ts';
+import { stepPhysics, getCrrForRoadType, computePackAirBrakeModulation } from '../game/physics.ts';
 import { updateWPrimeBalance, updateMetabolism } from '../game/physiology.ts';
 import {
   updateAllRidersDraft,
@@ -437,8 +437,11 @@ export class PackLabSimulation {
           rider.targetRole = aiDecision.role;
         }
 
-        rider.power = stepAiPowerRamp({
-          currentPowerWatts: rider.power,
+        const baseUnclampedW = Number.isFinite(rider.unclampedPowerWatts)
+          ? rider.unclampedPowerWatts!
+          : rider.power;
+        const rampedUnclampedW = stepAiPowerRamp({
+          currentPowerWatts: baseUnclampedW,
           targetPowerWatts: rider.targetPower,
           dtSeconds: simDt,
           criticalPowerWatts: rider.criticalPower,
@@ -451,6 +454,33 @@ export class PackLabSimulation {
             (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
             (rider.cornerExitSurgeTimerSec ?? 0) > 0,
         });
+        const wasGovernedOrBraking = Boolean(
+          rider.isBlockedPowerGoverned ||
+            rider.isCornerCoasting ||
+            (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+        );
+        rider.unclampedPowerWatts = rampedUnclampedW;
+        if (wasGovernedOrBraking) {
+          rider.power = stepAiPowerRamp({
+            currentPowerWatts: rider.power,
+            targetPowerWatts: rampedUnclampedW,
+            dtSeconds: simDt,
+            criticalPowerWatts: rider.criticalPower,
+            maxSprintPowerWatts: rider.maxSprintPower,
+            targetRole: rider.targetRole,
+            posture: rider.posture,
+            isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0,
+            isBonked: rider.isBonked,
+            isCornerExit:
+              (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
+              (rider.cornerExitSurgeTimerSec ?? 0) > 0,
+          });
+        } else if (rider.power < rampedUnclampedW) {
+          const recAlpha = 1 - Math.exp(-simDt / 0.25);
+          rider.power += (rampedUnclampedW - rider.power) * recAlpha;
+        } else {
+          rider.power = rampedUnclampedW;
+        }
 
         rider.desiredPowerWatts = rider.targetPower;
 
@@ -458,6 +488,7 @@ export class PackLabSimulation {
           rider.targetPower = 0;
           rider.power = 0;
           rider.desiredPowerWatts = 0;
+          rider.unclampedPowerWatts = Math.max(0, baseUnclampedW * Math.exp(-simDt / 0.45));
           rider.cornerExitBoostTimerSec = 1.6;
         } else {
           if (rider.cornerExitBoostTimerSec && rider.cornerExitBoostTimerSec > 0) {
@@ -467,6 +498,7 @@ export class PackLabSimulation {
             rider.targetPower = 0;
             rider.power = 0;
             rider.desiredPowerWatts = 0;
+            rider.unclampedPowerWatts = Math.max(0, baseUnclampedW * Math.exp(-simDt / 0.45));
           }
         }
       }
@@ -476,13 +508,48 @@ export class PackLabSimulation {
         getCrrAtDistance: (dM) => getCrrForRoadType(getSectorAtDistance(dM, this.course).roadType),
       });
 
+      const riderById = new Map<string, RiderState>();
+      for (let i = 0; i < riders.length; i++) riderById.set(riders[i].id, riders[i]);
+
       for (let i = 0; i < riders.length; i++) {
         const rider = riders[i];
         const sector = getSectorAtDistance(rider.distance, this.course);
-        const effPhysioWatts =
+        const roadCrr = getCrrForRoadType(sector.roadType);
+        const cornerBrakeDecel = this.corneringSolver.getBrakeDecelAt(i);
+        const featherBrakeDecel = rider.packFeatherBrakeDecelMps2 ?? 0;
+        const spatialEase = this.positioning.getRiderSpatialState(rider.id)?.zipperMergeEaseMps ?? 0;
+        const isAttackingOrMovingUp = Boolean(
+          rider.isMovingUp ||
+            rider.targetRole === 'attack' ||
+            (rider.sprintElapsedSeconds ?? 0) > 0 ||
+            (rider.surgeSlipTimerSec ?? 0) > 0
+        );
+        const leaderSpeedMps = rider.wheelLockLeaderId
+          ? riderById.get(rider.wheelLockLeaderId)?.speed
+          : undefined;
+        const basePropWatts = Math.max(0, rider.power - (rider.trafficPushTaxWatts ?? 0));
+        const airMod = computePackAirBrakeModulation({
+          featherDecelMps2: featherBrakeDecel,
+          zipperEaseMps: spatialEase,
+          speedMps: rider.speed,
+          gradient: rider.currentGradient,
+          powerWatts: basePropWatts,
+          isAttackingOrMovingUp,
+          totalMassKg: rider.weightKg + rider.bikeWeightKg,
+          cdaBase: rider.cdaBase,
+          draftReduction: rider.draftBenefit,
+          posture: rider.posture,
+          crr: roadCrr,
+          leaderSpeedMps,
+        });
+        const rawPhysioWatts =
           typeof rider.physioPowerWatts === 'number' && Number.isFinite(rider.physioPowerWatts)
             ? rider.physioPowerWatts
             : rider.power;
+        const effPhysioWatts =
+          airMod.airBrakeCdaMult > 1.0
+            ? Math.min(rawPhysioWatts, airMod.propulsiveWatts)
+            : rawPhysioWatts;
 
         if (!rider.hasFinished) {
           const wRes = updateWPrimeBalance({
@@ -507,31 +574,21 @@ export class PackLabSimulation {
           rider.glycogenPercent = metab.nextGlycogenPercent;
         }
 
-        const cornerBrakeDecel = this.corneringSolver.getBrakeDecelAt(i);
-        const featherBrakeDecel = rider.packFeatherBrakeDecelMps2 ?? 0;
-        const spatialEase = this.positioning.getRiderSpatialState(rider.id)?.zipperMergeEaseMps ?? 0;
-        const zipperBrakeDecel =
-          spatialEase > 0.05 && rider.speed > 7.5 && rider.targetRole !== 'attack'
-            ? Math.min(0.45, spatialEase * 0.65)
-            : 0;
-        const effectiveBrakeDecel = Math.max(cornerBrakeDecel, featherBrakeDecel, zipperBrakeDecel);
-        const effectivePropulsiveWatts =
-          zipperBrakeDecel > 0
-            ? Math.max(0, (rider.power - (rider.trafficPushTaxWatts ?? 0)) * 0.55)
-            : Math.max(0, rider.power - (rider.trafficPushTaxWatts ?? 0));
-
+        const effectiveBrakeDecel = cornerBrakeDecel;
         const phys = stepPhysics({
           speedMps: rider.speed,
-          powerWatts: effectivePropulsiveWatts,
+          powerWatts: airMod.propulsiveWatts,
           totalMassKg: rider.weightKg + rider.bikeWeightKg,
           gradient: rider.currentGradient,
           cdaBase: rider.cdaBase,
           draftReduction: rider.draftBenefit,
           posture: rider.posture,
           dtSeconds: simDt,
-          crr: getCrrForRoadType(sector.roadType),
+          crr: roadCrr,
           brakeDecelMps2: effectiveBrakeDecel,
+          softBrakeDecelMps2: airMod.softBrakeDecelMps2,
           accordionDragMultiplier: rider.accordionSurgeDragMultiplier,
+          airBrakeCdaMultiplier: airMod.airBrakeCdaMult,
         });
 
         rider.lastAccelMps2 = phys.acceleration;

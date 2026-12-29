@@ -2262,7 +2262,7 @@ export class PackPositioning3D {
               !st.isAttacking &&
               !st.isSprinting &&
               st.sprintTrainStatus === 'IDLE' &&
-              dAhead >= -0.5 &&
+              dAhead >= 0.15 &&
               dAhead <= pilotCfg.releaseMaxLongM + 0.5 &&
               dLat <= pilotCfg.holdLatMaxM
             ) {
@@ -2681,6 +2681,8 @@ export class PackPositioning3D {
             !st.isAttacking &&
             !st.isSprinting &&
             !st.isChasing &&
+            !st.isMovingUp &&
+            st.surgeSlipTimerSec <= 0 &&
             !st.effectiveRotatingOff &&
             st.playerLaneSideDir === 0 &&
             st.speedMps > 7.5 &&

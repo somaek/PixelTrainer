@@ -540,6 +540,9 @@ export class CorneringPhysicsSolver {
         // Longitudinal Pack Braking (Accordion Effect): same lateral corridor (|dx| < 0.65m, 0 < ds < 14m)
         if (ds > 0.05 && absDx < PACK_TUNING.cornerCorridorLateralM) {
           const vAhead = this.riderSpeed[oIdx];
+          const closingSpeed = speed - vAhead;
+          if (ds < BIKE_LENGTH && absDx > 0.38) continue;
+          if (closingSpeed <= -0.05) continue;
           const selfGradeFollow = Number.isFinite(rider.currentGradient) ? rider.currentGradient : 0;
           const targetGapM =
             selfGradeFollow < -0.025
@@ -552,9 +555,10 @@ export class CorneringPhysicsSolver {
             1.4,
             PACK_TUNING.cornerFollowDecelMps2 - downhillFollowPenalty
           );
+          const maxTrim = Math.min(1.0, Math.max(0.30, vAhead * 0.10));
           const candidateFollowLimit =
             availGap < 0
-              ? Math.max(0, vAhead - Math.min(2.2, -availGap * 1.45))
+              ? Math.max(0, vAhead - Math.min(maxTrim, -availGap * 0.90))
               : Math.sqrt(Math.max(0, vAhead * vAhead + 2.0 * effFollowDecel * availGap));
           if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
             anyCornerAheadBrakingInCorridor = true;
@@ -575,7 +579,7 @@ export class CorneringPhysicsSolver {
             vAhead < selfGroupFrontSpeed - fadingDeltaMps &&
             (aheadRider.brakeIntensity ?? 0) <= 0.15;
           if (!isAheadPeelingOrBonked && !isAheadFading) {
-            if ((aheadRider.brakeIntensity ?? 0) > 0.05) {
+            if ((aheadRider.brakeIntensity ?? 0) > 0.25 && closingSpeed > 0.10) {
               anyStraightAheadBrakingInCorridor = true;
               if (candidateFollowLimit < vStraightFollowLimit) {
                 vStraightFollowLimit = candidateFollowLimit;
@@ -741,7 +745,8 @@ export class CorneringPhysicsSolver {
       // Straight-road traffic overtaking and speed-matching are owned by Pass-First lateral steering
       // and the blocked power governor rather than hard brake cascades. Enforce longitudinal corridor
       // braking strictly when approaching a real corner or behind an actively braking rider.
-      const approachingCorner = vCornerLimit < speed + 3.5 || Math.abs(lineNow.roadCurvature) > 0.006;
+      const latAccelApproachCheck = Math.abs(nowEffKappa) * speed * speed;
+      const approachingCorner = vCornerLimit < speed + 3.0 || latAccelApproachCheck >= 1.8;
       const corridorFollowLimit = approachingCorner
         ? vCornerCorridorFollowLimit
         : vStraightFollowLimit;

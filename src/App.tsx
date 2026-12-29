@@ -168,6 +168,7 @@ import {
   getCrrForRoadType,
   getRoadSurfaceLabel,
   calculateRequiredPowerForSpeed,
+  computePackAirBrakeModulation,
 } from './game/physics.ts';
 import { CorneringPhysicsSolver } from './game/corneringPhysics.ts';
 import {
@@ -11865,12 +11866,32 @@ export default function App() {
               const isExitBoost =
                 (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
                 (rider.cornerExitSurgeTimerSec ?? 0) > 0;
+              const baseUnclampedManualW = Number.isFinite(rider.unclampedPowerWatts)
+                ? rider.unclampedPowerWatts!
+                : rider.power;
               const manualPowerStep =
-                (effectiveManualWatts - rider.power) * Math.min(1.0, (isExitBoost ? 14.0 : 9.0) * simDt);
-              rider.power =
-                effectiveManualWatts === 0 && rider.power < 4
+                (effectiveManualWatts - baseUnclampedManualW) * Math.min(1.0, (isExitBoost ? 14.0 : 9.0) * simDt);
+              const rampedUnclampedManualW =
+                effectiveManualWatts === 0 && baseUnclampedManualW < 4
                   ? 0
-                  : Math.max(0, rider.power + manualPowerStep);
+                  : Math.max(0, baseUnclampedManualW + manualPowerStep);
+              const wasManualGovernedOrBraking = Boolean(
+                rider.isBlockedPowerGoverned ||
+                  rider.isCornerCoasting ||
+                  (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+              );
+              rider.unclampedPowerWatts = rampedUnclampedManualW;
+              if (wasManualGovernedOrBraking) {
+                const governedStep =
+                  (rampedUnclampedManualW - rider.power) *
+                  Math.min(1.0, (isExitBoost ? 14.0 : 9.0) * simDt);
+                rider.power = Math.max(0, rider.power + governedStep);
+              } else if (rider.power < rampedUnclampedManualW) {
+                const recAlpha = 1 - Math.exp(-simDt / 0.25);
+                rider.power += (rampedUnclampedManualW - rider.power) * recAlpha;
+              } else {
+                rider.power = rampedUnclampedManualW;
+              }
 
               simRef.current.tacticalStatusText = isManualRotatingOff
                 ? `Manual Sim (${effectiveSimSpeed}x): ROTATING OFF · ${Math.round(rider.power)}W`
@@ -11925,8 +11946,11 @@ export default function App() {
                   Math.round(rider.criticalPower * 1.8)
                 );
                 rider.targetPower = Math.max(0, Math.min(maxEscortWatts, Math.round(reqWatts)));
-                rider.power = stepAiPowerRamp({
-                  currentPowerWatts: rider.power,
+                const baseEscortW = Number.isFinite(rider.unclampedPowerWatts)
+                  ? rider.unclampedPowerWatts!
+                  : rider.power;
+                const rampedEscortW = stepAiPowerRamp({
+                  currentPowerWatts: baseEscortW,
                   targetPowerWatts: rider.targetPower,
                   dtSeconds: simDt,
                   criticalPowerWatts: rider.criticalPower,
@@ -11936,6 +11960,30 @@ export default function App() {
                   isSprinting: false,
                   isBonked: false,
                 });
+                const wasEscortGovernedOrBraking = Boolean(
+                  rider.isBlockedPowerGoverned ||
+                    rider.isCornerCoasting ||
+                    (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+                );
+                rider.unclampedPowerWatts = rampedEscortW;
+                if (wasEscortGovernedOrBraking) {
+                  rider.power = stepAiPowerRamp({
+                    currentPowerWatts: rider.power,
+                    targetPowerWatts: rampedEscortW,
+                    dtSeconds: simDt,
+                    criticalPowerWatts: rider.criticalPower,
+                    maxSprintPowerWatts: maxEscortWatts,
+                    targetRole: rider.targetRole,
+                    posture: rider.posture,
+                    isSprinting: false,
+                    isBonked: false,
+                  });
+                } else if (rider.power < rampedEscortW) {
+                  const recAlpha = 1 - Math.exp(-simDt / 0.25);
+                  rider.power += (rampedEscortW - rider.power) * recAlpha;
+                } else {
+                  rider.power = rampedEscortW;
+                }
               } else {
                 if (rider.escortLaneTargetM !== null) {
                   rider.escortLaneTargetM = null;
@@ -12010,8 +12058,11 @@ export default function App() {
                   }
                 }
 
-                rider.power = stepAiPowerRamp({
-                  currentPowerWatts: rider.power,
+                const baseAiW = Number.isFinite(rider.unclampedPowerWatts)
+                  ? rider.unclampedPowerWatts!
+                  : rider.power;
+                const rampedAiW = stepAiPowerRamp({
+                  currentPowerWatts: baseAiW,
                   targetPowerWatts: rider.targetPower,
                   dtSeconds: simDt,
                   criticalPowerWatts: rider.criticalPower,
@@ -12024,6 +12075,33 @@ export default function App() {
                     (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
                     (rider.cornerExitSurgeTimerSec ?? 0) > 0,
                 });
+                const wasAiGovernedOrBraking = Boolean(
+                  rider.isBlockedPowerGoverned ||
+                    rider.isCornerCoasting ||
+                    (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+                );
+                rider.unclampedPowerWatts = rampedAiW;
+                if (wasAiGovernedOrBraking) {
+                  rider.power = stepAiPowerRamp({
+                    currentPowerWatts: rider.power,
+                    targetPowerWatts: rampedAiW,
+                    dtSeconds: simDt,
+                    criticalPowerWatts: rider.criticalPower,
+                    maxSprintPowerWatts: rider.maxSprintPower,
+                    targetRole: rider.targetRole,
+                    posture: rider.posture,
+                    isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0 || Boolean(rider.contestingBannerId),
+                    isBonked: rider.isBonked,
+                    isCornerExit:
+                      (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
+                      (rider.cornerExitSurgeTimerSec ?? 0) > 0,
+                  });
+                } else if (rider.power < rampedAiW) {
+                  const recAlpha = 1 - Math.exp(-simDt / 0.25);
+                  rider.power += (rampedAiW - rider.power) * recAlpha;
+                } else {
+                  rider.power = rampedAiW;
+                }
               }
             }
 
@@ -12034,9 +12112,13 @@ export default function App() {
             // - While cranks are parked in corner tuck, cut both AI and human power to 0W and arm the exit boost.
             // - When cranks unpark on exit, decay cornerExitBoostTimerSec while powering out of the turn.
             if (rider.isCornerCoasting && !rider.hasFinished) {
+              const prevUnclamped = Number.isFinite(rider.unclampedPowerWatts)
+                ? rider.unclampedPowerWatts!
+                : rider.power;
               rider.targetPower = 0;
               rider.power = 0;
               rider.desiredPowerWatts = 0;
+              rider.unclampedPowerWatts = Math.max(0, prevUnclamped * Math.exp(-simDt / 0.45));
               rider.cornerExitBoostTimerSec = 1.6;
               if (rider.isPlayer && isTrainerRiderNow) {
                 simRef.current.tacticalStatusText = 'Smart Trainer: CORNERING · 0W (Coasting)';
@@ -12049,9 +12131,13 @@ export default function App() {
               }
               if (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15 && !rider.hasFinished) {
                 if (!rider.isPlayer || (!isTrainerRiderNow && simPowerModeRef.current !== 'manual')) {
+                  const prevUnclamped = Number.isFinite(rider.unclampedPowerWatts)
+                    ? rider.unclampedPowerWatts!
+                    : rider.power;
                   rider.targetPower = 0;
                   rider.power = 0;
                   rider.desiredPowerWatts = 0;
+                  rider.unclampedPowerWatts = Math.max(0, prevUnclamped * Math.exp(-simDt / 0.45));
                 } else if (isTrainerRiderNow) {
                   simRef.current.tacticalStatusText = `Smart Trainer: BRAKING · ${rider.realTrainerWatts ?? 0}W Scrubbed`;
                 } else if (simPowerModeRef.current === 'manual') {
@@ -12079,10 +12165,42 @@ export default function App() {
               rider.isPlayer && !isTrainerConnectedNow && simPowerModeRef.current === 'manual'
             );
 
-            const effectivePhysioWatts =
+            const cornerBrakeDecel = corneringSolver.getBrakeDecelAt(rIdx);
+            const featherBrakeDecel =
+              isTrainerRiderNow && !autoBrakeFeatheringRef.current
+                ? 0
+                : (rider.packFeatherBrakeDecelMps2 ?? 0);
+            const isAttackingOrMovingUp = Boolean(
+              rider.isMovingUp ||
+                rider.targetRole === 'attack' ||
+                (rider.sprintElapsedSeconds ?? 0) > 0 ||
+                (rider.surgeSlipTimerSec ?? 0) > 0
+            );
+            const basePropWatts = Math.max(0, rider.power - (rider.trafficPushTaxWatts ?? 0));
+            const airMod = computePackAirBrakeModulation({
+              featherDecelMps2: featherBrakeDecel,
+              zipperEaseMps: 0,
+              speedMps: rider.speed,
+              gradient: rider.currentGradient,
+              powerWatts: basePropWatts,
+              isAttackingOrMovingUp,
+              totalMassKg: rider.weightKg + rider.bikeWeightKg,
+              cdaBase: rider.cdaBase,
+              draftReduction: rider.botErgRacePackMode ? 0 : rider.draftBenefit,
+              posture: rider.posture,
+              crr: getCrrForRoadType(currentSector.roadType),
+              leaderSpeedMps: rider.wheelLockLeaderId
+                ? groupLookup.riderById.get(rider.wheelLockLeaderId)?.speed
+                : undefined,
+            });
+            const rawPhysioWatts =
               typeof rider.physioPowerWatts === 'number' && Number.isFinite(rider.physioPowerWatts)
                 ? rider.physioPowerWatts
                 : rider.power;
+            const effectivePhysioWatts =
+              airMod.airBrakeCdaMult > 1.0
+                ? Math.min(rawPhysioWatts, airMod.propulsiveWatts)
+                : rawPhysioWatts;
 
             if (isTrainerRiderNow) {
               rider.isBonked = false;
@@ -12294,18 +12412,12 @@ export default function App() {
             // while `trafficPushTaxWatts` represents the extra aero/filtering drag sacrificed to pass.
             const isHairpin = currentSector.id === 's4' && rider.distance >= 30000 && rider.distance <= 31500;
             const roadCrr = getCrrForRoadType(currentSector.roadType);
-            const cornerBrakeDecel = corneringSolver.getBrakeDecelAt(rIdx);
-            const featherBrakeDecel =
-              isTrainerRiderNow && !autoBrakeFeatheringRef.current
-                ? 0
-                : (rider.packFeatherBrakeDecelMps2 ?? 0);
             const effectiveBrakeDecel = rider.isPlayer
-              ? Math.max(cornerBrakeDecel, featherBrakeDecel, manualPlayerBrakeDecelMps2)
-              : Math.max(cornerBrakeDecel, featherBrakeDecel);
-            const effectivePropulsiveWatts = Math.max(0, rider.power - (rider.trafficPushTaxWatts ?? 0));
+              ? Math.max(cornerBrakeDecel, manualPlayerBrakeDecelMps2)
+              : cornerBrakeDecel;
             const physStep = stepPhysics({
               speedMps: rider.speed,
-              powerWatts: effectivePropulsiveWatts,
+              powerWatts: airMod.propulsiveWatts,
               totalMassKg: rider.weightKg + rider.bikeWeightKg,
               gradient: rider.currentGradient,
               cdaBase: rider.cdaBase,
@@ -12314,7 +12426,9 @@ export default function App() {
               dtSeconds: simDt,
               crr: roadCrr,
               brakeDecelMps2: effectiveBrakeDecel,
+              softBrakeDecelMps2: airMod.softBrakeDecelMps2,
               accordionDragMultiplier: rider.accordionSurgeDragMultiplier,
+              airBrakeCdaMultiplier: airMod.airBrakeCdaMult,
             });
 
             rider.lastAccelMps2 = physStep.acceleration;

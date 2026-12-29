@@ -1599,3 +1599,142 @@ test('CorneringPhysicsSolver + AI trigger crisp out-of-corner acceleration surge
   );
 });
 
+test('Pass 2A: faster shoulder overtakers and gentle climbing sweepers never trigger corridor braking, and compressed cascades floor at vAhead - 0.35 m/s', () => {
+  // 1. Faster shoulder overtaker on straight road (absDx=0.52m, ds=0.8m, vAhead > speed)
+  const straightCourse = buildBendCourse({
+    id: 'pass2a-straight',
+    radiusM: 2000,
+    arcAngleRad: 0.01,
+    grade: 0,
+  });
+  setActiveRoute(straightCourse);
+  const straightSpline = new CourseSpline3D(straightCourse);
+  const solver = new CorneringPhysicsSolver();
+
+  const slowSelf = makeCornerTestRider({
+    id: 'slow-self',
+    distance: 100.0,
+    speed: 10.0,
+    lane3dM: 0.0,
+    currentGradient: 0,
+  });
+  const fastShoulder = makeCornerTestRider({
+    id: 'fast-shoulder',
+    distance: 100.8,
+    speed: 12.2,
+    lane3dM: 0.52,
+    isBraking: true,
+    brakeIntensity: 0.4,
+    currentGradient: 0,
+  });
+  solver.evaluateRiders({
+    riders: [slowSelf, fastShoulder],
+    spline: straightSpline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: false,
+    dtSeconds: 1 / 60,
+  });
+  assert.equal(solver.getBrakeDecelAt(0), 0, 'faster shoulder overtaker must not trigger corridor braking');
+  assert.equal(slowSelf.isBraking, false);
+
+  // 2. Gentle climbing sweeper (|kappa| ~ 0.0086, v = 4.6 m/s) must not enable corner-corridor braking
+  const sweeperCourse = buildBendCourse({
+    id: 'pass2a-climb-sweeper',
+    radiusM: 116,
+    arcAngleRad: 0.9,
+    grade: 0.074,
+  });
+  setActiveRoute(sweeperCourse);
+  const sweeperSpline = new CourseSpline3D(sweeperCourse);
+  const climbSelf = makeCornerTestRider({
+    id: 'climb-self',
+    distance: 140.0,
+    speed: 4.6,
+    lane3dM: 0.0,
+    currentGradient: 0.074,
+  });
+  const climbAhead = makeCornerTestRider({
+    id: 'climb-ahead',
+    distance: 141.6,
+    speed: 4.5,
+    lane3dM: 0.0,
+    currentGradient: 0.074,
+  });
+  solver.evaluateRiders({
+    riders: [climbSelf, climbAhead],
+    spline: sweeperSpline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: false,
+    dtSeconds: 1 / 60,
+  });
+  assert.equal(
+    solver.getBrakeDecelAt(0),
+    0,
+    'gentle climbing sweeper must not trigger corner-corridor braking'
+  );
+
+  // 3. Compressed 3-rider straight-road braking cascade obeys speed-proportional follow-limit floor
+  const rLead = makeCornerTestRider({
+    id: 'casc-lead',
+    distance: 103.0,
+    speed: 7.0,
+    lane3dM: 0.0,
+    isBraking: true,
+    brakeIntensity: 0.6,
+  });
+  const rMid = makeCornerTestRider({
+    id: 'casc-mid',
+    distance: 101.6,
+    speed: 7.6,
+    lane3dM: 0.0,
+    isBraking: true,
+    brakeIntensity: 0.5,
+  });
+  const rTail = makeCornerTestRider({
+    id: 'casc-tail',
+    distance: 100.3,
+    speed: 8.2,
+    lane3dM: 0.0,
+  });
+  solver.evaluateRiders({
+    riders: [rTail, rMid, rLead],
+    spline: straightSpline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: false,
+    dtSeconds: 1 / 60,
+  });
+  const expectedMidMaxTrim = Math.min(1.0, Math.max(0.30, rMid.speed * 0.10));
+  assert.ok(
+    solver.getFollowLimitAt(0) >= rMid.speed - expectedMidMaxTrim - 1e-6,
+    `tail follow limit (${solver.getFollowLimitAt(0).toFixed(2)}) must stay >= vAhead - ${expectedMidMaxTrim.toFixed(2)} (${(rMid.speed - expectedMidMaxTrim).toFixed(2)})`
+  );
+
+  // 4. Climb-speed compressed cascade tapers maxTrim back down to 0.30 m/s at vAhead = 3.0 m/s
+  const climbLead = makeCornerTestRider({
+    id: 'casc-climb-lead',
+    distance: 101.3,
+    speed: 3.0,
+    lane3dM: 0.0,
+    isBraking: true,
+    brakeIntensity: 0.6,
+    currentGradient: 0.074,
+  });
+  const climbTail = makeCornerTestRider({
+    id: 'casc-climb-tail',
+    distance: 100.0,
+    speed: 3.5,
+    lane3dM: 0.0,
+    currentGradient: 0.074,
+  });
+  solver.evaluateRiders({
+    riders: [climbTail, climbLead],
+    spline: straightSpline,
+    getRoadTypeAtDistance: () => 'tarmac',
+    isWetRoad: false,
+    dtSeconds: 1 / 60,
+  });
+  assert.ok(
+    solver.getFollowLimitAt(0) >= climbLead.speed - 0.30 - 1e-6,
+    `climb follow limit (${solver.getFollowLimitAt(0).toFixed(2)}) must stay >= 3.0 - 0.30 (${(climbLead.speed - 0.30).toFixed(2)})`
+  );
+});

@@ -1170,6 +1170,7 @@ export function updatePlayerTeammateTether(
     player.targetRole === 'bridge' ||
     player.targetRole === 'follow-attack' ||
     (player.targetRole === 'pull' && player.pacelinePhase !== 'following') ||
+    Boolean(player.isMovingUp) ||
     (player.sprintElapsedSeconds ?? 0) > 0 ||
     inActiveSprintTrain ||
     activeManualSide !== null;
@@ -1784,6 +1785,7 @@ export function applyBlockedPowerGovernor(
 
       const other = riders[otherIdx];
       if (other.hasFinished || other.id === self.id) continue;
+      if (self.pilotedLeaderId && other.id === self.pilotedLeaderId) continue;
       const isPeelingOrRotatingOther =
         isRiderRotatingOff(other) ||
         other.pacelinePhase === 'rotating-off' ||
@@ -1798,6 +1800,13 @@ export function applyBlockedPowerGovernor(
       if (latDiff > seamScanLatM) continue;
 
       const wheelGap = centerGap - BIKE_LENGTH;
+      const signedClosingMps = (self.speed || 0) - (other.speed || 0);
+      if (
+        signedClosingMps <= -0.45 ||
+        (signedClosingMps <= -0.10 && latDiff > directWheelLatM)
+      ) {
+        continue;
+      }
       // Allow trailing sprint train riders in an active micro-surge to close gaps > 0.45m onto their lead-out wheel
       if (
         (self.sprintTrainMicroSurgeTimer ?? 0) > 0 &&
@@ -1807,7 +1816,7 @@ export function applyBlockedPowerGovernor(
         continue;
       }
 
-      const closingMps = Math.max(0, (self.speed || 0) - (other.speed || 0));
+      const closingMps = Math.max(0, signedClosingMps);
       const closeTaperMps =
         wheelGap < 2.6 && closingMps > 0.08
           ? Math.min(0.45, ((2.6 - Math.max(0, wheelGap)) / 2.6) * closingMps * 0.65)
@@ -2678,7 +2687,17 @@ export function applyBlockedPowerGovernor(
           ? Math.max(0, forwardMatchWatts * 0.25)
           : Math.max(0, Math.min(self.power * 0.18, 35));
       if (easeCapW < self.power) {
-        self.power = easeCapW;
+        const useImmediateWheelClearCap =
+          (self.currentGradient ?? 0) <= 0.015 && (self.speed ?? 0) > 7.5;
+        self.power = useImmediateWheelClearCap
+          ? easeCapW
+          : easeBlockedPowerDown(
+              self.power,
+              easeCapW,
+              dt,
+              self.criticalPower || 320,
+              false
+            );
         self.physioPowerWatts = Math.min(self.physioPowerWatts ?? self.power, easeCapW);
         self.trafficPushTaxWatts = 0;
       }

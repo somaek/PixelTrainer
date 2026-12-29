@@ -145,6 +145,7 @@ export function calculateInstantaneousAcceleration(params: {
   altitudeMeters?: number;
   crr?: number;
   accordionDragMultiplier?: number;
+  airBrakeCdaMultiplier?: number;
 }): number {
   const {
     powerWatts,
@@ -158,6 +159,7 @@ export function calculateInstantaneousAcceleration(params: {
     altitudeMeters = 200,
     crr = CRR_DEFAULT,
     accordionDragMultiplier = 1.0,
+    airBrakeCdaMultiplier = 1.0,
   } = params;
 
   // Drivetrain wheel drive force
@@ -169,7 +171,12 @@ export function calculateInstantaneousAcceleration(params: {
     Number.isFinite(accordionDragMultiplier) && accordionDragMultiplier > 1.0
       ? accordionDragMultiplier
       : 1.0;
-  const effCda = calculateEffectiveCda(cdaBase, draftReduction, posture) * safeAccordionMult;
+  const safeAirBrakeMult =
+    Number.isFinite(airBrakeCdaMultiplier) && airBrakeCdaMultiplier > 1.0
+      ? Math.min(1.55, airBrakeCdaMultiplier)
+      : 1.0;
+  const effCda =
+    calculateEffectiveCda(cdaBase, draftReduction, posture) * safeAccordionMult * safeAirBrakeMult;
   const aeroForce = calculateAeroForce(effCda, speedMps, headwindMps, altitudeMeters);
   const rollingForce = calculateRollingResistanceForce(totalMassKg, gradient, crr);
   const gravityForce = calculateGravityForce(totalMassKg, gradient);
@@ -224,7 +231,9 @@ export function calculateRequiredPowerForSpeed(params: {
     typeof desiredAccelMps2Override === 'number' && Number.isFinite(desiredAccelMps2Override)
       ? desiredAccelMps2Override
       : (effTargetSpeed - effCurrentSpeed) / Math.max(0.5, accelTimeConstantSec);
-  const desiredAccel = Math.max(minAccelMps2, Math.min(maxAccelMps2, rawAccel));
+  const isLowSpeedCatchUp = effCurrentSpeed < 4.0 && effTargetSpeed > effCurrentSpeed + 0.8;
+  const effectiveMaxAccel = isLowSpeedCatchUp ? Math.max(maxAccelMps2, 1.25) : maxAccelMps2;
+  const desiredAccel = Math.max(minAccelMps2, Math.min(effectiveMaxAccel, rawAccel));
 
   const effCda = calculateEffectiveCda(cdaBase, draftReduction, posture);
   const aeroForce = calculateAeroForce(effCda, effCurrentSpeed, headwindMps, altitudeMeters);
@@ -234,10 +243,105 @@ export function calculateRequiredPowerForSpeed(params: {
 
   const requiredDriveForce =
     effectiveInertialMass * desiredAccel + aeroForce + rollingForce + gravityForce;
-  const driveSpeed = Math.max(0.65, effCurrentSpeed);
+  const driveSpeed = isLowSpeedCatchUp
+    ? Math.max(effCurrentSpeed, Math.min(effTargetSpeed, 4.2))
+    : Math.max(0.65, effCurrentSpeed);
   const rawWatts = (requiredDriveForce * driveSpeed) / DRIVETRAIN_EFFICIENCY;
 
   return Math.max(0, Math.round(rawWatts));
+}
+
+/**
+ * Unified 3-stage longitudinal modulation replacing binary 0W caliper braking for normal pack
+ * headway and zipper merging:
+ *   - Stage 1: Progressive freewheel / pedal-ease
+ *   - Stage 2: Transient chest-in-wind aero air-brake (never mutates `cdaBase`)
+ *   - Stage 3: Deficit-based soft brake trim strictly above 7.5 m/s on flats/descents, bounded by
+ *              `max(7.5, leaderSpeedMps - 0.45)`, without setting `isBraking` or zeroing `unclampedPowerWatts`.
+ */
+export function computePackAirBrakeModulation(params: {
+  featherDecelMps2: number;
+  zipperEaseMps: number;
+  speedMps: number;
+  gradient: number;
+  powerWatts: number;
+  isAttackingOrMovingUp: boolean;
+  totalMassKg?: number;
+  cdaBase?: number;
+  draftReduction?: number;
+  posture?: AeroPosture;
+  crr?: number;
+  leaderSpeedMps?: number;
+}): { propulsiveWatts: number; airBrakeCdaMult: number; softBrakeDecelMps2: number } {
+  // Active attackers, movers, and sprinters never pick up unintended air-brake CdA or zipper/feather drag.
+  if (params.isAttackingOrMovingUp) {
+    return {
+      propulsiveWatts: Math.max(0, params.powerWatts),
+      airBrakeCdaMult: 1.0,
+      softBrakeDecelMps2: 0,
+    };
+  }
+  const feather = Math.max(0, Number.isFinite(params.featherDecelMps2) ? params.featherDecelMps2 : 0);
+  const zipper =
+    params.speedMps > 7.5 && Number.isFinite(params.zipperEaseMps)
+      ? Math.max(0, params.zipperEaseMps)
+      : 0;
+  const easeFrac = Math.min(1, feather / 0.85 + zipper / 0.85);
+  if (easeFrac <= 1e-4) {
+    return {
+      propulsiveWatts: Math.max(0, params.powerWatts),
+      airBrakeCdaMult: 1.0,
+      softBrakeDecelMps2: 0,
+    };
+  }
+
+  // Climbs and low speeds stay strictly Stage 1 + Stage 2 (no caliper / soft-brake trimming).
+  if (params.gradient > 0.015 || params.speedMps <= 7.5) {
+    const wattScale =
+      params.gradient > 0.015
+        ? Math.max(0.35, 1 - 0.65 * easeFrac)
+        : Math.max(0.15, 1 - 0.85 * easeFrac);
+    return {
+      propulsiveWatts: Math.max(0, params.powerWatts * wattScale),
+      airBrakeCdaMult: 1 + easeFrac * 0.35,
+      softBrakeDecelMps2: 0,
+    };
+  }
+
+  // Fast flats & descents (speed > 7.5 m/s, gradient <= 0.015): Stage 1 + Stage 2 + Stage 3 deficit overflow
+  const isDescent = params.gradient < -0.015;
+  const wattScale = isDescent && easeFrac > 0.20 ? 0 : Math.max(0.0, 1 - 0.95 * easeFrac);
+  const propulsiveWatts = Math.max(0, params.powerWatts * wattScale);
+  const airBrakeCdaMult = 1 + easeFrac * (params.speedMps > 13.0 ? 0.48 : 0.35);
+
+  const naturalAccel = calculateInstantaneousAcceleration({
+    powerWatts: propulsiveWatts,
+    speedMps: params.speedMps,
+    totalMassKg: params.totalMassKg ?? 78,
+    gradient: params.gradient,
+    cdaBase: params.cdaBase ?? 0.30,
+    draftReduction: params.draftReduction ?? 0,
+    posture: params.posture ?? 'hoods',
+    crr: params.crr ?? CRR_DEFAULT,
+    airBrakeCdaMultiplier: airBrakeCdaMult,
+  });
+  const requestedDecel = Math.max(
+    isDescent ? Math.min(0.45, zipper * 0.65) : 0,
+    Math.min(isDescent ? 1.15 : 0.80, feather)
+  );
+  // True deficit to achieve net acceleration of -requestedDecel (0 when Stage 1+2 already suffice).
+  const rawOverflow = requestedDecel > 1e-4 ? Math.max(0, naturalAccel + requestedDecel) : 0;
+  const speedFloor = Math.max(
+    7.5,
+    typeof params.leaderSpeedMps === 'number' && Number.isFinite(params.leaderSpeedMps)
+      ? params.leaderSpeedMps - 0.45
+      : 7.5
+  );
+  const maxDecelToFloor = Math.max(0, (params.speedMps - speedFloor) / 0.15 + naturalAccel);
+  const softBrakeDecelMps2 =
+    params.speedMps <= speedFloor ? 0 : Math.min(rawOverflow, maxDecelToFloor);
+
+  return { propulsiveWatts, airBrakeCdaMult, softBrakeDecelMps2 };
 }
 
 /**
@@ -254,9 +358,11 @@ export function stepPhysics(params: {
   dtSeconds: number;
   crr?: number;
   brakeDecelMps2?: number;
+  softBrakeDecelMps2?: number;
   accordionDragMultiplier?: number;
+  airBrakeCdaMultiplier?: number;
 }): { nextSpeedMps: number; acceleration: number; distanceTraveledMeters: number } {
-  const { speedMps, dtSeconds, brakeDecelMps2 = 0 } = params;
+  const { speedMps, dtSeconds, brakeDecelMps2 = 0, softBrakeDecelMps2 = 0 } = params;
 
   let accel: number;
   if (brakeDecelMps2 > 1e-4) {
@@ -267,7 +373,9 @@ export function stepPhysics(params: {
     });
     accel = Math.min(coastAccel, -brakeDecelMps2);
   } else {
-    accel = calculateInstantaneousAcceleration(params);
+    const extraSoftBrake =
+      Number.isFinite(softBrakeDecelMps2) && softBrakeDecelMps2 > 0 ? softBrakeDecelMps2 : 0;
+    accel = calculateInstantaneousAcceleration(params) - extraSoftBrake;
   }
 
   // Update speed
@@ -462,7 +570,11 @@ export function calculateDraftFollowWattage(params: {
   const effectiveInertialMass = totalMassKg + WHEEL_ROTATIONAL_INERTIA_MASS;
   const targetDriveForce = effectiveInertialMass * desiredAccel + totalResistanceForce;
 
-  const driveSpeed = Math.max(0.65, effSpeed);
+  const isLowSpeedCatchUp =
+    effSpeed < 4.0 && effectiveLeaderSpeed > effSpeed + 0.8 && desiredAccel > 0.1;
+  const driveSpeed = isLowSpeedCatchUp
+    ? Math.max(effSpeed, Math.min(effectiveLeaderSpeed, 4.2))
+    : Math.max(0.65, effSpeed);
   const rawWatts = (targetDriveForce * driveSpeed) / DRIVETRAIN_EFFICIENCY;
 
   let targetWatts = Math.round(rawWatts);

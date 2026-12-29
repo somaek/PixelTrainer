@@ -539,6 +539,7 @@ export interface RiderState {
   activeDomestiqueDsOrderId?: string | null; // Live DomestiqueDsOrder id for human domestique leader-seeking eligibility
   careerFreeRoleUnlocked?: boolean; // True once Career Mode Earned Free Role is unlocked (suppresses escort steering)
   desiredPowerWatts?: number; // Unthrottled desired effort (Watts) before Blocked Power Governor clamping
+  unclampedPowerWatts?: number; // Pre-governor ramped power tracked separately from governed applied watts
   physioPowerWatts?: number; // Effective physiological wattage charged to W' / metabolism after blocked/braking/speed-cap parity
   isBlockedPowerGoverned?: boolean; // True while boxed in inside a forward blocker cone and throttled down in the draft
   isBoxedIn?: boolean; // True while human player is speed-governed/boxed in with no open passing escape

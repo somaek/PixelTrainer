@@ -1475,5 +1475,129 @@ test('Trainer Auto Brake Feathering enables gentle in-draft braking, holds small
   );
 });
 
+test('Pass 2A: faster rider pulling away in forward cone never clamps slower rider power', () => {
+  const slowRider = makeRider({
+    id: 'p2a-slow',
+    isPlayer: true,
+    controlMode: 'manual',
+    isTrainerControlled: false,
+    team: 'User Squad',
+    distance: 1000.0,
+    speed: 2.2, // ~8 km/h stalled on climb
+    power: 550,
+    targetPower: 550,
+    desiredPowerWatts: 550,
+    currentGradient: 0.072,
+    lane3dM: 0.0,
+  });
+  const fastOvertaker = makeRider({
+    id: 'p2a-fast',
+    team: 'Rival 1',
+    distance: 1002.1, // wheelGap = 0.35m ahead in seam cone
+    speed: 5.0, // 18 km/h, pulling away fast
+    power: 390,
+    targetPower: 390,
+    currentGradient: 0.072,
+    lane3dM: 0.25,
+  });
+  const leftWall = makeRider({
+    id: 'p2a-lwall',
+    team: 'Rival 2',
+    distance: 1000.5,
+    speed: 3.5,
+    lane3dM: -0.75,
+  });
+  const rightWall = makeRider({
+    id: 'p2a-rwall',
+    team: 'Rival 3',
+    distance: 1000.5,
+    speed: 3.5,
+    lane3dM: 0.75,
+  });
 
+  applyBlockedPowerGovernor([slowRider, fastOvertaker, leftWall, rightWall], {
+    dtSeconds: 1 / 30,
+  });
+  assert.equal(slowRider.isBlockedPowerGoverned, false, 'faster rider pulling away must not trigger power clamp');
+  assert.equal(slowRider.power, 550, 'full 550W remains available when only faster traffic is ahead');
+});
 
+test('Pass 2A: 550W player moving up on Center does not auto-tether and Pilot inversion cannot mutually decel-lock', () => {
+  const teammate = makeRider({
+    id: 'p2a-mate',
+    team: 'User Squad',
+    isUserTeam: true,
+    distance: 1002.4,
+    speed: 4.5,
+    power: 280,
+    targetPower: 280,
+    currentGradient: 0.072,
+    lane3dM: 0.0,
+  });
+  const player = makeRider({
+    id: 'p2a-player',
+    isPlayer: true,
+    controlMode: 'manual',
+    isTrainerControlled: false,
+    team: 'User Squad',
+    isUserTeam: true,
+    isMovingUp: true,
+    distance: 1000.0,
+    speed: 4.7,
+    power: 550,
+    targetPower: 550,
+    desiredPowerWatts: 550,
+    currentGradient: 0.072,
+    lane3dM: 0.02,
+    draftBenefit: 0.35,
+  });
+  applyBlockedPowerGovernor([teammate, player], { dtSeconds: 1 / 30 });
+  assert.equal(
+    player.tetheredTeammateId ?? null,
+    null,
+    '550W moving-up player on Center must not auto-tether to slower teammate ahead'
+  );
+
+  // Momentary Pilot inversion: leader carries slightly ahead of pilot (dAhead = -0.25m)
+  const pilot = makeRider({
+    id: 'p2a-pilot',
+    isPlayer: true,
+    controlMode: 'manual',
+    isTrainerControlled: false,
+    team: 'User Squad',
+    isUserTeam: true,
+    pilotedLeaderId: 'p2a-leader',
+    distance: 1000.0,
+    speed: 4.2,
+    power: 550,
+    targetPower: 550,
+    desiredPowerWatts: 550,
+    currentGradient: 0.072,
+    lane3dM: 0.0,
+  });
+  const leader = makeRider({
+    id: 'p2a-leader',
+    team: 'User Squad',
+    isUserTeam: true,
+    teamRole: 'leader',
+    pilotedByRiderId: 'p2a-pilot',
+    distance: 1000.25,
+    speed: 4.1,
+    power: 320,
+    targetPower: 320,
+    currentGradient: 0.072,
+    lane3dM: 0.05,
+  });
+  applyBlockedPowerGovernor([pilot, leader], { dtSeconds: 1 / 30 });
+  assert.equal(pilot.isBlockedPowerGoverned, false, 'pilot must never be power-clamped against own pilotedLeaderId');
+  assert.equal(pilot.power, 550);
+
+  const pos = new PackPositioning3D();
+  const spline = new CourseSpline3D(FLAT_ROUTE);
+  pos.update([pilot, leader], spline, 1 / 30, 20000, false);
+  assert.equal(
+    pos.getRiderSpatialState('p2a-leader')!.isPilotedLeader,
+    false,
+    'inverted pilot-behind-leader must not latch isPilotedLeader ahead of pilot wheel'
+  );
+});
