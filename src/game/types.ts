@@ -427,6 +427,7 @@ export interface RiderState {
   currentGradient: number;// Grade (-0.12 to 0.15)
   currentCrr?: number;    // Live surface rolling resistance (tarmac/sterrato/cobbles)
   packFeatherBrakeDecelMps2?: number; // Subtle lane-holding in-draft brake feather (0..0.8 m/s^2)
+  packAirBrakeIntensity?: number; // Transient 0..1 Stage 1/2 freewheel/chest air-brake intensity for coasting visuals
   isBonked: boolean;      // True if W' depleted or glycogen empty
   bonkTimer: number;      // Cooldown timer in seconds when blown up
 

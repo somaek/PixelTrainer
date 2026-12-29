@@ -565,6 +565,10 @@ export class PackLabSimulation {
           crr: roadCrr,
           leaderSpeedMps,
         });
+        rider.packAirBrakeIntensity =
+          !isAttackingOrMovingUp && rider.speed > 4.0 && airMod.airBrakeCdaMult > 1.01
+            ? Math.min(1, (airMod.airBrakeCdaMult - 1.0) / 0.35)
+            : 0;
         const rawPhysioWatts =
           typeof rider.physioPowerWatts === 'number' && Number.isFinite(rider.physioPowerWatts)
             ? rider.physioPowerWatts

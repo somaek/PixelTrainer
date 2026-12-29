@@ -34,6 +34,7 @@ import {
   stepAsymmetricLeanRad,
   stepCornerCoastCrankRad,
   stepCornerCoastHysteresis,
+  stepRiderPathCurvatureRadPerM,
   wrapShortestAngleDelta,
 } from './pelotonRenderer3d.ts';
 import {
@@ -960,4 +961,170 @@ test('Fast 8-rider descending group carves a smooth shared outside-to-apex ribbo
     `cornering trajectory must stay smooth with no snappy jumps (maxStep=${maxSingleStep.toFixed(4)}m)`
   );
 });
+
+test('Checkpoint 2B-2: path-curvature lean turns bike right and steers fork early on out-in-out arc with straight-road noise deadband', () => {
+  // Pure helper deadband & sign verification (+laneM = right, +curvature = right turn)
+  const noiseState = {
+    pathCurvInit: false,
+    prevPathDistM: 0,
+    prevPathLaneM: 0,
+    prevPathSlopeDyDs: 0,
+    hasPrevPathSlope: false,
+    smoothPathCurvRadPerM: 0,
+  };
+  let maxNoiseCurv = 0;
+  for (let i = 0; i < 60; i++) {
+    const laneJitter = Math.sin(i * 0.45) * 0.008; // <1cm micro-jostle
+    const k = stepRiderPathCurvatureRadPerM(noiseState, 50 + i * 0.2, laneJitter, 12, 0, 0, 1 / 60);
+    if (Math.abs(k) > maxNoiseCurv) maxNoiseCurv = Math.abs(k);
+  }
+  assert.ok(
+    maxNoiseCurv < 0.001,
+    `straight-road <1cm jostle must remain suppressed by deadband (maxNoiseCurv=${maxNoiseCurv.toFixed(5)})`
+  );
+
+  // End-to-end PelotonRenderer3D comparison on a straight approach (kappaRoad = 0)
+  const course = makeHairpinCourse(80, 1, 0);
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const renderer = new PelotonRenderer3D();
+  const dt = 1 / 60;
+  const speed = 12.0;
+
+  const rCarve = makeTestRider({
+    id: 'carve-rider',
+    distance: 60,
+    speed,
+    power: 300,
+    targetPower: 300,
+    currentGradient: 0,
+    lane3dM: -1.8,
+  });
+  const rStraight = makeTestRider({
+    id: 'straight-rider',
+    distance: 60,
+    speed,
+    power: 300,
+    targetPower: 300,
+    currentGradient: 0,
+    lane3dM: 0.0,
+  });
+
+  // Override visual placement smoothly along an out-in-out curve turning RIGHT (d2y/ds2 > 0)
+  // while keeping both riders strictly on the straight approach (d < 150m, |kappaRoad| < 0.001)
+  let maxLeanDiff = 0;
+  let maxSteerDiff = 0;
+  let peakCarveLean = 0;
+  for (let i = 0; i < 150; i++) {
+    const t = i * dt;
+    rCarve.distance = 60 + speed * t;
+    rStraight.distance = 60 + speed * t;
+    const sFromStart = rCarve.distance - 60;
+    const arcLane = -1.8 + 0.0036 * sFromStart * sFromStart; // constant d2y/ds2 = +0.0072 rad/m
+    rCarve.lane3dM = Math.min(1.8, arcLane);
+    rStraight.lane3dM = 0.0;
+
+    renderer.update([rCarve, rStraight], spline, rCarve.id, dt, false, null, spline.totalDistanceM, [], null, course);
+    const stCarve = renderer.getRiderVisualState(rCarve.id)!;
+    const stStr = renderer.getRiderVisualState(rStraight.id)!;
+    const kRoad = Math.abs(spline.sampleRoadCurvature(rCarve.distance));
+    if (kRoad < 0.001 && sFromStart > 8 && sFromStart < 26) {
+      if (stCarve.currentLean > peakCarveLean) peakCarveLean = stCarve.currentLean;
+      const lDiff = stCarve.currentLean - stStr.currentLean;
+      const sDiff = stCarve.smoothSteerAngleRad - stStr.smoothSteerAngleRad;
+      if (lDiff > maxLeanDiff) maxLeanDiff = lDiff;
+      if (sDiff > maxSteerDiff) maxSteerDiff = sDiff;
+    }
+  }
+  renderer.dispose();
+
+  assert.ok(
+    peakCarveLean > 0.03,
+    `carving rider turning right on straight approach must lean right (peakLean=${peakCarveLean.toFixed(4)} rad)`
+  );
+  assert.ok(
+    maxLeanDiff > 0.025,
+    `carving rider must lean more right than straight rider (maxLeanDiff=${maxLeanDiff.toFixed(4)} rad)`
+  );
+  assert.ok(
+    maxSteerDiff > 0.003,
+    `carving rider fork must steer right ahead of road centerline bend (maxSteerDiff=${maxSteerDiff.toFixed(4)} rad)`
+  );
+});
+
+test('Checkpoint 2B-2: 0-RPM pack air-brake coasting obeys 0.22s/0.26s hysteresis and resumes pedaling without crank snap', () => {
+  const course = makeHairpinCourse(200, 1, 0);
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const renderer = new PelotonRenderer3D();
+  const dt = 1 / 60;
+  const speed = 12.0;
+  const cadRadPerSec = (90 / 60) * Math.PI * 2;
+
+  const rider = makeTestRider({
+    id: 'airbrake-coast',
+    distance: 40,
+    speed,
+    power: 220,
+    targetPower: 220,
+    cadence: 90,
+    pedalAngle: 0,
+    currentGradient: 0,
+    lane3dM: 0,
+    packAirBrakeIntensity: 0,
+  });
+
+  const stepFrames = (frames: number, airIntensity: number) => {
+    let maxStep = 0;
+    let lastStep = 0;
+    let prevAngle = renderer.getRiderVisualState(rider.id)?.visualCrankAngle ?? 0;
+    for (let f = 0; f < frames; f++) {
+      rider.distance += speed * dt;
+      rider.pedalAngle = ((rider.pedalAngle ?? 0) + cadRadPerSec * dt) % (Math.PI * 2);
+      rider.packAirBrakeIntensity = airIntensity;
+      renderer.update([rider], spline, rider.id, dt, false, null, spline.totalDistanceM, [], null, course);
+      const st = renderer.getRiderVisualState(rider.id)!;
+      if (f > 0 || prevAngle !== 0) {
+        lastStep = Math.abs(wrapShortestAngleDelta(st.visualCrankAngle - prevAngle));
+        if (lastStep > maxStep) maxStep = lastStep;
+      }
+      prevAngle = st.visualCrankAngle;
+    }
+    return { st: renderer.getRiderVisualState(rider.id)!, maxStep, lastStep };
+  };
+
+  // Warm up normal pedaling
+  stepFrames(15, 0);
+  assert.equal(renderer.getRiderVisualState(rider.id)!.packCoastActive, false);
+
+  // Short 0.12s pulse must NOT pause pedaling (entry debounce = 0.22s)
+  const shortPulse = stepFrames(7, 0.65);
+  assert.equal(shortPulse.st.packCoastActive, false, 'short 0.12s air-brake pulse must not pause pedaling');
+
+  // Clear briefly, then sustain 0.40s+ to engage 0-RPM coasting and park cranks
+  stepFrames(15, 0);
+  const engaged = stepFrames(36, 0.65);
+  assert.equal(engaged.st.packCoastActive, true, 'sustained air-braking must engage 0-RPM coasting');
+  assert.ok(engaged.st.packCoastBlend > 0.35, `packCoastBlend should rise smoothly (${engaged.st.packCoastBlend.toFixed(2)})`);
+
+  // Once settled at level coasting pedals, crank movement must be ~0 rad/tick while pedalAngle spins
+  const parked = stepFrames(15, 0.65);
+  assert.ok(
+    parked.lastStep < 0.005,
+    `parked air-brake coast crank should hold 0 RPM (lastStep=${parked.lastStep.toFixed(5)} rad/tick)`
+  );
+
+  // Brief 0.10s dip to 0 must NOT flicker back to pedaling (exit hold = 0.26s)
+  const briefDip = stepFrames(6, 0);
+  assert.equal(briefDip.st.packCoastActive, true, 'brief 0.10s dip must hold coasting via exit hysteresis');
+
+  // Clearing for >0.35s exits coasting and resumes cadence with no angular snap
+  const resumed = stepFrames(28, 0);
+  assert.equal(resumed.st.packCoastActive, false, 'clearing air-brake for >0.35s must resume pedaling');
+  assert.ok(
+    resumed.maxStep < 0.25,
+    `resuming pedaling from 0-RPM coast must not snap crank (maxStep=${resumed.maxStep.toFixed(3)} rad)`
+  );
+
+  renderer.dispose();
+});
+
 

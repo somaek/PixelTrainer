@@ -434,6 +434,79 @@ export function computeTargetLeanWithFloorRad(
  * - Lean-in (same sign as current lean and `|target| > |current|`): `tauIn` (default 0.28 s)
  * - Recovery upright or S-curve sign-flip: `tauOut` (default 0.14 s)
  */
+/**
+ * Computes a lightly smoothed, bounded lateral path curvature term (+d2(renderLaneM)/ds2)
+ * matching PixelTrainer's coordinate convention (+laneM = right, +curvature = right turn,
+ * so kappaPath = kappaRoad + d2(renderLaneM)/ds2). Includes a straight-road deadband to
+ * suppress micro-jostle wobble while letting deliberate pre-turn carve arcs lean early.
+ */
+export function stepRiderPathCurvatureRadPerM(
+  state: Pick<
+    RiderVisualState,
+    | 'pathCurvInit'
+    | 'prevPathDistM'
+    | 'prevPathLaneM'
+    | 'prevPathSlopeDyDs'
+    | 'hasPrevPathSlope'
+    | 'smoothPathCurvRadPerM'
+  >,
+  distM: number,
+  laneM: number,
+  speedMps: number,
+  roadCurvNow: number,
+  roadCurvLook: number,
+  dtSec: number
+): number {
+  if (!state.pathCurvInit || Math.abs(distM - state.prevPathDistM) > 6.0) {
+    state.prevPathDistM = distM;
+    state.prevPathLaneM = laneM;
+    state.prevPathSlopeDyDs = 0;
+    state.hasPrevPathSlope = false;
+    state.smoothPathCurvRadPerM = 0;
+    state.pathCurvInit = true;
+    return 0;
+  }
+  if (dtSec <= 1e-5) {
+    return state.smoothPathCurvRadPerM;
+  }
+  if (speedMps < 2.5) {
+    state.smoothPathCurvRadPerM *= Math.exp(-dtSec / 0.15);
+    if (Math.abs(state.smoothPathCurvRadPerM) < 1e-5) state.smoothPathCurvRadPerM = 0;
+    return state.smoothPathCurvRadPerM;
+  }
+
+  const ds = distM - state.prevPathDistM;
+  if (ds >= Math.max(0.85, speedMps * 0.08)) {
+    const rawSlope = clamp((laneM - state.prevPathLaneM) / ds, -0.35, 0.35);
+    const slopeAlpha = 1 - Math.exp(-ds / 1.4);
+    const nextSlope = state.hasPrevPathSlope
+      ? state.prevPathSlopeDyDs + (rawSlope - state.prevPathSlopeDyDs) * slopeAlpha
+      : rawSlope;
+    const rawD2yDs2 = state.hasPrevPathSlope
+      ? clamp((nextSlope - state.prevPathSlopeDyDs) / ds, -0.028, 0.028)
+      : 0;
+    state.prevPathDistM = distM;
+    state.prevPathLaneM = laneM;
+    state.prevPathSlopeDyDs = nextSlope;
+    state.hasPrevPathSlope = true;
+
+    const deadband =
+      Math.abs(roadCurvNow) < 0.003 && Math.abs(roadCurvLook) < 0.003 ? 0.0022 : 0.0006;
+    const absD2 = Math.abs(rawD2yDs2);
+    const effD2 = absD2 <= deadband ? 0 : Math.sign(rawD2yDs2) * (absD2 - deadband);
+    const alpha = 1 - Math.exp(-dtSec / 0.14);
+    state.smoothPathCurvRadPerM = clamp(
+      state.smoothPathCurvRadPerM + (effD2 - state.smoothPathCurvRadPerM) * alpha,
+      -0.024,
+      0.024
+    );
+    if (Math.abs(state.smoothPathCurvRadPerM) < 1e-5 && effD2 === 0) {
+      state.smoothPathCurvRadPerM = 0;
+    }
+  }
+  return state.smoothPathCurvRadPerM;
+}
+
 export function stepAsymmetricLeanRad(
   currentLeanRad: number,
   targetLeanRad: number,
@@ -1361,6 +1434,16 @@ export interface RiderVisualState {
   cornerCoastWeight: number;
   cornerCoastDir: number;
   smoothBrakeIntensity: number;
+  pathCurvInit: boolean;
+  prevPathDistM: number;
+  prevPathLaneM: number;
+  prevPathSlopeDyDs: number;
+  hasPrevPathSlope: boolean;
+  smoothPathCurvRadPerM: number;
+  packCoastEntrySec: number;
+  packCoastHoldSec: number;
+  packCoastActive: boolean;
+  packCoastBlend: number;
   visualCrankAngle: number;
   prevSimPedalAngle: number;
   crankAngleInit: boolean;
@@ -2666,9 +2749,47 @@ export class PelotonRenderer3D {
         leanTargetCurvature = roadCurvLook;
       }
 
+      const pathCurvTerm = stepRiderPathCurvatureRadPerM(
+        state,
+        state.smoothDistM,
+        state.smoothLaneM,
+        speed,
+        roadCurvNow,
+        roadCurvLook,
+        safeDt
+      );
+      const pathCurvWeight = hasEffectiveKappa
+        ? 1 - 0.65 * smoothstep01Unit((Math.abs(roadCurvNow) - 0.008) / 0.016)
+        : 1.0;
+      const roadCurvBack =
+        Math.abs(spline.sampleRoadCurvature(Math.max(0, state.smoothDistM - 16.0))) >= 0.003
+          ? spline.sampleRoadCurvature(Math.max(0, state.smoothDistM - 16.0))
+          : spline.sampleRoadCurvature(Math.max(0, state.smoothDistM - 28.0));
+      const roadCurvFar =
+        Math.abs(spline.sampleRoadCurvature(state.smoothDistM + 20.0)) >= 0.003
+          ? spline.sampleRoadCurvature(state.smoothDistM + 20.0)
+          : spline.sampleRoadCurvature(state.smoothDistM + 55.0);
+      const refBendCurv =
+        Math.abs(roadCurvLook) >= 0.002
+          ? roadCurvLook
+          : Math.abs(roadCurvFar) >= 0.003
+          ? roadCurvFar
+          : Math.abs(roadCurvBack) >= 0.003
+          ? roadCurvBack
+          : 0;
+      const opposesBend = refBendCurv !== 0 && pathCurvTerm * refBendCurv < 0;
+      const effPathCurv = opposesBend ? 0 : pathCurvTerm * pathCurvWeight;
+      leanTargetCurvature = clamp(
+        leanTargetCurvature + effPathCurv,
+        -0.095,
+        0.095
+      );
+
       const rawLatAccelMps2 = placement ? placement.latAccelMps2 : 0;
       const absCornerK = Math.max(Math.abs(roadCurvNow), Math.abs(leanTargetCurvature));
-      const straightRollWeight = 1 - 0.8 * smoothstep01Unit((absCornerK - 0.008) / 0.02);
+      const pathRollAtten = 1 - 0.70 * clamp(Math.abs(effPathCurv) / 0.008, 0, 1);
+      const straightRollWeight =
+        (1 - 0.8 * smoothstep01Unit((absCornerK - 0.008) / 0.02)) * pathRollAtten;
       const targetLatAccelRoll =
         computeLateralAccelRollRad(rawLatAccelMps2) * speedBlend * straightRollWeight;
       if (safeDt > 0) {
@@ -2887,13 +3008,79 @@ export class PelotonRenderer3D {
         clamp((state.smoothBrakeIntensity - 0.10) / 0.55, 0, 1) * (1 - tuckW * 0.55);
       const sitUpBlend = state.casualSitUpBlend * (1 - tuckW) * (1 - brakePoseW);
 
+      // Hysteresis-gated 0-RPM coasting under Stage 1/2 pack air-braking or caliper braking
+      const forceExitPackCoast =
+        state.activePoseState === 'sprint' ||
+        (rider.sprintElapsedSeconds ?? 0) > 0 ||
+        rider.targetRole === 'attack' ||
+        Boolean(rider.isMovingUp) ||
+        (rider.surgeSlipTimerSec ?? 0) > 0 ||
+        rider.hasFinished ||
+        speed < 3.5;
+      const airBrakeRaw = Math.max(
+        rider.packAirBrakeIntensity ?? 0,
+        clamp((rider.packFeatherBrakeDecelMps2 ?? 0) / 0.55, 0, 1)
+      );
+      if (forceExitPackCoast) {
+        state.packCoastActive = false;
+        state.packCoastEntrySec = 0;
+        state.packCoastHoldSec = 0;
+      } else {
+        const wantsPackAirCoast =
+          speed > 4.2 &&
+          grade <= 0.025 &&
+          (airBrakeRaw >= 0.22 || isBrakeCoasting);
+        if (!state.packCoastActive) {
+          if (wantsPackAirCoast) {
+            state.packCoastEntrySec += safeDt;
+            if (
+              state.packCoastEntrySec >= 0.22 ||
+              (isBrakeCoasting && rawBrakeIntensity > 0.30)
+            ) {
+              state.packCoastActive = true;
+              state.packCoastHoldSec = 0.26;
+            }
+          } else {
+            state.packCoastEntrySec = Math.max(0, state.packCoastEntrySec - safeDt * 2.0);
+          }
+        } else {
+          const holdsPackAirCoast =
+            speed > 4.0 &&
+            grade <= 0.025 &&
+            (wantsPackAirCoast || airBrakeRaw >= 0.12);
+          if (holdsPackAirCoast) {
+            state.packCoastHoldSec = 0.26;
+          } else {
+            state.packCoastHoldSec -= safeDt;
+            if (state.packCoastHoldSec <= 0) {
+              state.packCoastActive = false;
+              state.packCoastEntrySec = 0;
+              state.packCoastHoldSec = 0;
+            }
+          }
+        }
+      }
+      const targetPackCoastBlend = state.packCoastActive
+        ? clamp(Math.max(airBrakeRaw, isBrakeCoasting ? 0.65 : 0.45), 0, 1)
+        : 0;
+      if (safeDt > 0) {
+        const coastBlendAlpha = 1 - Math.exp(-safeDt / 0.14);
+        state.packCoastBlend += (targetPackCoastBlend - state.packCoastBlend) * coastBlendAlpha;
+        if (state.packCoastBlend < 0.001 && targetPackCoastBlend === 0) {
+          state.packCoastBlend = 0;
+        }
+      } else {
+        state.packCoastBlend = targetPackCoastBlend;
+      }
+
       const hasExplicitCadence = typeof rider.cadence === 'number' && Number.isFinite(rider.cadence);
       const isZeroCadenceCoast =
-        speed > 2.5 &&
-        !rider.hasFinished &&
-        hasExplicitCadence &&
-        rider.cadence <= 1 &&
-        (rider.power ?? 0) <= 2;
+        state.packCoastActive ||
+        (speed > 2.5 &&
+          !rider.hasFinished &&
+          hasExplicitCadence &&
+          rider.cadence <= 1 &&
+          (rider.power ?? 0) <= 2);
 
       if (state.cornerCoastActive && state.cornerCoastDir !== 0 && !isSuperTuck) {
         // Smooth shortest-angular-path crank rotation toward outside-foot-down BDC
@@ -2968,10 +3155,12 @@ export class PelotonRenderer3D {
       const riderHeadVarRad =
         ((((state.riderSeed >>> 8) & 255) / 255) - 0.5) * 0.036 * postureVarW;
 
+      const airBrakeLiftW = state.packCoastBlend * (1 - tuckW) * (1 - brakePoseW);
       const baseTorsoPitch =
         pose.torsoPitchRad +
         riderPitchVarRad +
         sitUpBlend * 0.20 +
+        airBrakeLiftW * 0.11 +
         BRAKE_TORSO_BRACE_PITCH_RAD * brakePoseW;
       const cornerCrouchPitch = Math.min(baseTorsoPitch, CORNER_CROUCH_TORSO_PITCH_RAD);
       const effectiveTorsoPitch = baseTorsoPitch + (cornerCrouchPitch - baseTorsoPitch) * tuckW;
@@ -2979,7 +3168,10 @@ export class PelotonRenderer3D {
       const blendedHeadPitchOffset =
         pose.headPitchOffsetRad + (cornerHeadPitchTarget - pose.headPitchOffsetRad) * tuckW;
       const effectiveHeadPitch = blendedHeadPitchOffset + riderHeadVarRad + 0.055;
-      const effectiveNeckUp = pose.neckUpOffsetM + (0.072 - pose.neckUpOffsetM) * tuckW;
+      const effectiveNeckUp =
+        pose.neckUpOffsetM +
+        (0.072 - pose.neckUpOffsetM) * tuckW +
+        state.packCoastBlend * (1 - tuckW) * 0.016;
       const effectiveNeckFwd = pose.neckFwdOffsetM + (0.086 - pose.neckFwdOffsetM) * tuckW;
 
       // Publish steady posture eye height & corner lean for first-person camera tracking (zero bob)
@@ -4272,6 +4464,16 @@ export class PelotonRenderer3D {
         cornerCoastWeight: 0,
         cornerCoastDir: 0,
         smoothBrakeIntensity: 0,
+        pathCurvInit: false,
+        prevPathDistM: initialDistM,
+        prevPathLaneM: initialLaneM,
+        prevPathSlopeDyDs: 0,
+        hasPrevPathSlope: false,
+        smoothPathCurvRadPerM: 0,
+        packCoastEntrySec: 0,
+        packCoastHoldSec: 0,
+        packCoastActive: false,
+        packCoastBlend: 0,
         visualCrankAngle: normalizeAngleRad(Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0),
         prevSimPedalAngle: Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0,
         crankAngleInit: false,
