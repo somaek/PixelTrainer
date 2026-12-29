@@ -6,8 +6,9 @@ import {
   getAvailableDomestiqueStageJobs,
   getAvailableLeaderStageJobs,
   isStageRaceOnlyJob,
+  rankPelotonPredictedFinish,
 } from './stageTactics.ts';
-import { resolveTeamStagePlan } from './teamStagePlanner.ts';
+import { getBreakawayAptitudeScore, resolveTeamStagePlan } from './teamStagePlanner.ts';
 import { getNextMilestoneInfo, resolveRouteBanners } from './stageRace.ts';
 import {
   buildDefaultStageRaceTeamSelection,
@@ -509,3 +510,94 @@ describe('Course-Fit Roster Selection, Worlds, & Season Mode', () => {
     assert.equal(refreshedTourSel.teamName, bigTeam);
   });
 });
+
+describe('Peloton-Wide Top-10 Prediction & AI Breakaway Selection', () => {
+  it('prioritizes AI teams with no predicted Top-10 finisher for breakaways on an 18-team mountain race', () => {
+    const mountainRoute = makeMountainRoute();
+    const baseSel = buildDefaultStageRaceTeamSelection(undefined, 'mens', 4, mountainRoute, false);
+    const sel = { ...baseSel, teamCount: 18, opponentMode: 'grand-tour-top5' as const };
+    const peloton = createCustomTeamPeloton(sel, 'mens', {
+      route: mountainRoute,
+      uciCategory: 'worldtour',
+      isStageRace: false,
+    });
+
+    applyStageJobsToPeloton(peloton, {}, mountainRoute, undefined, resolveRouteBanners(mountainRoute), {
+      isStageRace: false,
+      uciCategory: 'worldtour',
+    });
+
+    const rankMap = rankPelotonPredictedFinish(peloton, mountainRoute, 'mens');
+    const aiBreakawayRiders = peloton.filter((r) => !r.isUserTeam && r.stageJob === 'breakaway');
+    assert.ok(
+      aiBreakawayRiders.length >= 4 && aiBreakawayRiders.length <= 6,
+      `Expected 4-6 AI breakaway riders in an 18-team race, got ${aiBreakawayRiders.length}`
+    );
+
+    // Every AI breakaway rider should come from a distinct team with NO predicted Top-10 contender
+    const seenTeams = new Set<string>();
+    for (const attacker of aiBreakawayRiders) {
+      const teamName = attacker.team || '';
+      assert.ok(teamName.length > 0 && !seenTeams.has(teamName), `Team ${teamName} sent multiple breakaway riders`);
+      seenTeams.add(teamName);
+
+      const teamRiders = peloton.filter((r) => r.team === teamName);
+      const bestTeamRank = Math.min(...teamRiders.map((r) => rankMap.get(r.id) ?? 999));
+      assert.ok(
+        bestTeamRank > 10,
+        `Expected breakaway team ${teamName} to have no predicted Top-10 finisher, but best predicted rank was #${bestTeamRank}`
+      );
+    }
+  });
+
+  it('switches a Tier-1 team outside the Top 10 to stage-hunt-breakaway and picks the highest-aptitude satellite on deep squads', () => {
+    const mountainRoute = makeMountainRoute();
+    const bSquad = [
+      makeSyntheticRider('b1', 'WorldTeam B', 'All-Rounder', 395, 20000, 68, 1200, 78),
+      makeSyntheticRider('b2', 'WorldTeam B', 'Rouleur', 390, 21000, 72, 1220, 76),
+      makeSyntheticRider('b3', 'WorldTeam B', 'Climber', 385, 19000, 65, 1100, 75),
+      makeSyntheticRider('b4', 'WorldTeam B', 'All-Rounder', 380, 19500, 70, 1180, 74),
+    ];
+
+    const nonTop10Plan = resolveTeamStagePlan({
+      squad: bSquad,
+      route: mountainRoute,
+      division: 'mens',
+      isStageRace: false,
+      uciCategory: 'worldtour',
+      teamTier: 1,
+      hasPredictedTop10Contender: false,
+    });
+    assert.equal(nonTop10Plan.teamStageGoal, 'stage-hunt-breakaway');
+
+    // Deep contending squad (6 riders, 4 domestiques): satellite rider should be the HIGHEST breakaway-aptitude domestique
+    const deepSquad = [
+      makeSyntheticRider('star', 'ContenderWT', 'Climber', 450, 23000, 61, 1150, 95),
+      makeSyntheticRider('co', 'ContenderWT', 'Climber', 435, 22000, 63, 1120, 90),
+      makeSyntheticRider('dom-strong-engine', 'ContenderWT', 'Rouleur', 425, 26000, 74, 1380, 82),
+      makeSyntheticRider('dom-mid1', 'ContenderWT', 'All-Rounder', 395, 20000, 70, 1180, 78),
+      makeSyntheticRider('dom-mid2', 'ContenderWT', 'All-Rounder', 390, 19500, 69, 1150, 77),
+      makeSyntheticRider('dom-weak', 'ContenderWT', 'Climber', 360, 17000, 63, 980, 72),
+    ];
+    const contendingPlan = resolveTeamStagePlan({
+      squad: deepSquad,
+      route: mountainRoute,
+      division: 'mens',
+      isStageRace: false,
+      uciCategory: 'worldtour',
+      teamTier: 1,
+      hasPredictedTop10Contender: true,
+    });
+    assert.equal(contendingPlan.teamStageGoal, 'classics-win');
+    const doms = deepSquad.filter((r) => contendingPlan.roles[r.id] === 'domestique');
+    const breakDom = doms.find((r) => contendingPlan.jobs[r.id] === 'breakaway');
+    assert.ok(breakDom, 'Deep contending squad should still nominate 1 satellite breakaway domestique');
+    const maxAptitude = Math.max(...doms.map((d) => getBreakawayAptitudeScore(d, 'mens')));
+    assert.equal(
+      getBreakawayAptitudeScore(breakDom!, 'mens'),
+      maxAptitude,
+      'Satellite breakaway domestique should be the highest breakaway-aptitude domestique, not the lowest'
+    );
+  });
+});
+

@@ -263,6 +263,7 @@ import {
   syncTeamTacticsClimbContextImmediate,
 } from './game/teamTactics.ts';
 import { InteractiveElevationMap } from './components/InteractiveElevationMap.tsx';
+import { SatelliteMiniMap } from './components/SatelliteMiniMap.tsx';
 import { TrainingSetupModal } from './components/TrainingSetupModal.tsx';
 import { HudGroupGapsPanel, RaceHudOverlays } from './components/RaceHudOverlays.tsx';
 import { TargetWattageMeterHud } from './components/TargetWattageMeterHud.tsx';
@@ -327,13 +328,21 @@ import {
   formatHumanTrainerSessionStats,
   isPlayerActivelyBraking,
   loadAutoBrakeFeatheringPref,
+  loadMiniMapOrientationPref,
+  loadMiniMapVisiblePref,
+  loadMiniMapZoomPref,
   loadShowFpsPref,
   loadSmallScreenHudPref,
   loadSoundMutedPref,
   saveAutoBrakeFeatheringPref,
+  saveMiniMapOrientationPref,
+  saveMiniMapVisiblePref,
+  saveMiniMapZoomPref,
   saveShowFpsPref,
   saveSmallScreenHudPref,
   saveSoundMutedPref,
+  type MiniMapOrientationMode,
+  type MiniMapZoomMode,
 } from './game/hudDisplayPrefs.ts';
 import {
   CloudSyncModal,
@@ -3085,6 +3094,41 @@ export default function App() {
   const handleSetShowFpsCounter = useCallback((next: boolean) => {
     setShowFpsCounter(next);
     saveShowFpsPref(next);
+  }, []);
+  const [miniMapVisible, setMiniMapVisible] = useState<boolean>(() => loadMiniMapVisiblePref());
+  const miniMapVisibleRef = useRef<boolean>(miniMapVisible);
+  miniMapVisibleRef.current = miniMapVisible;
+  const [miniMapOrientation, setMiniMapOrientation] = useState<MiniMapOrientationMode>(() =>
+    loadMiniMapOrientationPref()
+  );
+  const [miniMapZoomMode, setMiniMapZoomMode] = useState<MiniMapZoomMode>(() =>
+    loadMiniMapZoomPref()
+  );
+  const handleToggleMiniMapVisible = useCallback(() => {
+    setMiniMapVisible((prev) => {
+      const next = !prev;
+      miniMapVisibleRef.current = next;
+      saveMiniMapVisiblePref(next);
+      return next;
+    });
+  }, []);
+  const handleHideMiniMap = useCallback(() => {
+    setMiniMapVisible(false);
+    saveMiniMapVisiblePref(false);
+  }, []);
+  const handleToggleMiniMapOrientation = useCallback(() => {
+    setMiniMapOrientation((prev) => {
+      const next: MiniMapOrientationMode = prev === 'heading-up' ? 'north-up' : 'heading-up';
+      saveMiniMapOrientationPref(next);
+      return next;
+    });
+  }, []);
+  const handleToggleMiniMapZoom = useCallback(() => {
+    setMiniMapZoomMode((prev) => {
+      const next: MiniMapZoomMode = prev === 'local' ? 'wide' : 'local';
+      saveMiniMapZoomPref(next);
+      return next;
+    });
   }, []);
   const [showPerfProfiler, setShowPerfProfiler] = useState<boolean>(false);
   const showPerfProfilerRef = useRef<boolean>(showPerfProfiler);
@@ -10228,6 +10272,13 @@ export default function App() {
       ) {
         e.preventDefault();
         handleTogglePacelineDebug();
+      } else if (e.code === 'KeyG' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        const next = !miniMapVisibleRef.current;
+        miniMapVisibleRef.current = next;
+        setMiniMapVisible(next);
+        saveMiniMapVisiblePref(next);
+        showCornerToast(next ? 'Mini-Map: On' : 'Mini-Map: Off', 1800);
       } else if (e.code === 'KeyF' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         setShowFpsCounter((prev) => {
@@ -14885,6 +14936,26 @@ export default function App() {
                     {/* Top-Right: Sim Speed & Pause + Clean Checkpoint */}
                     <div className="shrink-0 flex flex-col items-end gap-1.5 w-full">
                       <div className="pointer-events-auto flex items-center gap-1.5">
+                        {cooldownState.mode !== 'team-bus-erg' && (
+                          <button
+                            type="button"
+                            data-testid="live-minimap-toggle-btn"
+                            aria-pressed={miniMapVisible}
+                            onClick={handleToggleMiniMapVisible}
+                            title={
+                              miniMapVisible
+                                ? 'Hide Satellite Mini-Map [G]'
+                                : 'Show Satellite Mini-Map [G]'
+                            }
+                            className={`bg-slate-950/78 hover:bg-slate-900/90 border rounded px-2 py-0.5 text-[11px] font-mono font-bold cursor-pointer shadow-sm transition-colors whitespace-nowrap ${
+                              miniMapVisible
+                                ? 'border-[#00E5FF]/65 text-[#00E5FF]'
+                                : 'border-white/15 hover:border-[#00E5FF]/70 text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            MAP [G]
+                          </button>
+                        )}
                         {!isBleTrainerLive && (
                           <button
                             type="button"
@@ -15210,45 +15281,78 @@ export default function App() {
                     }`}
                   />
                 </div>
-                {isIntervalWorkoutHud &&
-                activeCareerSession?.kind === 'training' &&
-                activeCareerSession.structuredWorkout &&
-                careerWorkoutHudSample ? (
-                  <IntervalWorkoutBottomHud
-                    snapshot={careerTrainingHudSnapshot}
-                    sessionType={activeCareerSession.type}
-                    workout={activeCareerSession.structuredWorkout}
-                    workoutSample={careerWorkoutHudSample}
-                    referenceCpWatts={activeCareerSession.referenceCpWatts}
-                    livePowerWatts={
-                      bleState.trainerStatus === 'connected'
-                        ? Math.max(0, bleState.rawPowerWatts || 0)
-                        : Math.round(playerState.power || 0)
-                    }
-                    targetOffsetWatts={workoutTargetOffsetWatts}
-                    intensityBiasPct={careerWorkoutBiasPct}
-                    biasPulseKey={workoutBiasPulseKey}
-                    workoutElapsedSec={workoutElapsedHudSec}
-                    trainerConnected={bleState.trainerStatus === 'connected'}
-                    supportsFtmsControl={bleState.supportsSimControl}
-                    controlMode={trainingControlMode}
-                    botErgSnapshot={careerBotErgHudSnapshot}
-                    onSelectControlMode={(mode) => handleSetTrainingControlMode(mode)}
-                    onAdjustTargetWatts={handleAdjustIntervalTargetWatts}
-                    onSeekInterval={handleSeekWorkoutInterval}
-                    onFinishTrainingEarly={handleFinalizeCurrentSingleRace}
-                    onExitTrainingWithoutSaving={handleExitCareerTrainingWithoutSaving}
-                    isStandalone={Boolean(activeCareerSession.standalone)}
-                  />
-                ) : (
-                  <InteractiveElevationMap
-                    route={activeRoute}
-                    playerRider={playerState}
-                    allRiders={allRidersState}
-                    groups={groupsState}
-                    activeSector={activeSector}
-                  />
-                )}
+                <div className="flex items-stretch gap-2.5 w-full h-full">
+                  <div className="flex-1 min-w-0 h-full">
+                    {isIntervalWorkoutHud &&
+                    activeCareerSession?.kind === 'training' &&
+                    activeCareerSession.structuredWorkout &&
+                    careerWorkoutHudSample ? (
+                      <IntervalWorkoutBottomHud
+                        snapshot={careerTrainingHudSnapshot}
+                        sessionType={activeCareerSession.type}
+                        workout={activeCareerSession.structuredWorkout}
+                        workoutSample={careerWorkoutHudSample}
+                        referenceCpWatts={activeCareerSession.referenceCpWatts}
+                        livePowerWatts={
+                          bleState.trainerStatus === 'connected'
+                            ? Math.max(0, bleState.rawPowerWatts || 0)
+                            : Math.round(playerState.power || 0)
+                        }
+                        targetOffsetWatts={workoutTargetOffsetWatts}
+                        intensityBiasPct={careerWorkoutBiasPct}
+                        biasPulseKey={workoutBiasPulseKey}
+                        workoutElapsedSec={workoutElapsedHudSec}
+                        trainerConnected={bleState.trainerStatus === 'connected'}
+                        supportsFtmsControl={bleState.supportsSimControl}
+                        controlMode={trainingControlMode}
+                        botErgSnapshot={careerBotErgHudSnapshot}
+                        onSelectControlMode={(mode) => handleSetTrainingControlMode(mode)}
+                        onAdjustTargetWatts={handleAdjustIntervalTargetWatts}
+                        onSeekInterval={handleSeekWorkoutInterval}
+                        onFinishTrainingEarly={handleFinalizeCurrentSingleRace}
+                        onExitTrainingWithoutSaving={handleExitCareerTrainingWithoutSaving}
+                        isStandalone={Boolean(activeCareerSession.standalone)}
+                      />
+                    ) : (
+                      <InteractiveElevationMap
+                        route={activeRoute}
+                        playerRider={playerState}
+                        allRiders={allRidersState}
+                        groups={groupsState}
+                        activeSector={activeSector}
+                      />
+                    )}
+                  </div>
+                  {miniMapVisible && (
+                    <div
+                      data-testid="hud-minimap-dock"
+                      className={`shrink-0 h-full ${
+                        smallScreenHud
+                          ? 'w-[254px] sm:w-[272px]'
+                          : 'w-[288px] sm:w-[304px]'
+                      }`}
+                    >
+                      <SatelliteMiniMap
+                        route={activeRoute}
+                        spline={threeRendererRef.current?.getCourseSpline() ?? null}
+                        player={playerState}
+                        allRiders={allRidersState}
+                        groups={groupsState}
+                        protectedLeaderId={
+                          careerDsTrackerRef.current?.protectedLeaderId ??
+                          playerState.careerProtectedLeaderId ??
+                          null
+                        }
+                        orientation={miniMapOrientation}
+                        zoomMode={miniMapZoomMode}
+                        smallScreenMode={smallScreenHud}
+                        onToggleOrientation={handleToggleMiniMapOrientation}
+                        onToggleZoom={handleToggleMiniMapZoom}
+                        onHide={handleHideMiniMap}
+                      />
+                    </div>
+                  )}
+                </div>
               </div>
               );
             })()}

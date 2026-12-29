@@ -45,6 +45,7 @@ import {
   NEAR_GRID_DIM,
   NEAR_VERTEX_STEP_M,
   sampleDemTerrainForCourse,
+  sharedEsriSatelliteTilePool,
   TileImageFetchPool,
   ULTRA_FAR_BASE_STEP_M,
   ULTRA_FAR_MAX_DIM,
@@ -202,7 +203,6 @@ const SAT_BIOME_TINT_ALPHA = 0.07;
 const SAT_MICRO_GRAIN_ALPHA = 0.06;
 const GHOST_ROAD_ERASE_INNER_M = 4.6;
 const GHOST_ROAD_ERASE_OUTER_M = 8.5;
-const SAT_TILE_POOL_MAX_ENTRIES = 640;
 
 let sharedMicroGrainCanvas: HTMLCanvasElement | null = null;
 
@@ -1623,13 +1623,7 @@ export class Terrain3D {
   private farCoverScratchCanvas: HTMLCanvasElement | null = null;
   private farCoverScratchCtx: CanvasRenderingContext2D | null = null;
   private nearBakeSummaryLogged = false;
-  private satTilePool = new TileImageFetchPool({
-    maxConcurrent: 8,
-    timeoutMs: 6500,
-    maxRetries: 2,
-    retryDelayMs: 300,
-    maxCacheEntries: SAT_TILE_POOL_MAX_ENTRIES,
-  });
+  private satTilePool: TileImageFetchPool = sharedEsriSatelliteTilePool;
   private lastCameraX = 0;
   private lastCameraZ = 0;
   private lastCameraFwdX = 0;

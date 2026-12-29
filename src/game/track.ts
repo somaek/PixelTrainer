@@ -1083,6 +1083,47 @@ export function computeSectorZoomRange(
   };
 }
 
+export interface RollingProfileZoomRange {
+  startKm: number;
+  endKm: number;
+}
+
+/**
+ * Computes a rolling elevation profile window centered around the player with
+ * `lookbackKm` behind (default 2 km) and `lookaheadKm` ahead (default 3 km).
+ * Near the start or finish, the window clamps to `[0, totalDistanceKm]` while
+ * preserving the full 5 km span (or the entire course on routes <= 5 km).
+ */
+export function computeRollingProfileZoomRange(
+  playerKm: number,
+  totalDistanceKm: number,
+  lookbackKm = 2,
+  lookaheadKm = 3
+): RollingProfileZoomRange {
+  const safeTotalKm = Math.max(0.2, Number.isFinite(totalDistanceKm) ? totalDistanceKm : 0.2);
+  const safeLookback = Math.max(0, Number.isFinite(lookbackKm) ? lookbackKm : 2);
+  const safeLookahead = Math.max(0, Number.isFinite(lookaheadKm) ? lookaheadKm : 3);
+  const targetSpanKm = Math.max(0.2, safeLookback + safeLookahead);
+
+  if (safeTotalKm <= targetSpanKm) {
+    return { startKm: 0, endKm: safeTotalKm };
+  }
+
+  const clampedPlayerKm = Math.max(0, Math.min(safeTotalKm, Number.isFinite(playerKm) ? playerKm : 0));
+  let startKm = clampedPlayerKm - safeLookback;
+  let endKm = clampedPlayerKm + safeLookahead;
+
+  if (startKm < 0) {
+    startKm = 0;
+    endKm = targetSpanKm;
+  } else if (endKm > safeTotalKm) {
+    endKm = safeTotalKm;
+    startKm = safeTotalKm - targetSpanKm;
+  }
+
+  return { startKm, endKm };
+}
+
 /**
  * Pre-computes smooth elevation profile points within a specific [startKm, endKm] window
  * so zoomed-in sector views retain crisp terrain resolution.

@@ -15,6 +15,12 @@ export const SMALL_SCREEN_HUD_STORAGE_KEY = 'cp_small_screen_hud_v1';
 export const SOUND_MUTED_STORAGE_KEY = 'cp_sound_muted_v1';
 export const SHOW_FPS_STORAGE_KEY = 'velopixel_show_fps_v1';
 export const AUTO_BRAKE_FEATHERING_STORAGE_KEY = 'cp_auto_brake_feathering_v1';
+export const MINI_MAP_VISIBLE_STORAGE_KEY = 'cp_minimap_visible_v1';
+export const MINI_MAP_ORIENTATION_STORAGE_KEY = 'cp_minimap_orientation_v1';
+export const MINI_MAP_ZOOM_STORAGE_KEY = 'cp_minimap_zoom_v1';
+
+export type MiniMapOrientationMode = 'heading-up' | 'north-up';
+export type MiniMapZoomMode = 'local' | 'wide';
 
 export const SMALL_SCREEN_PROFILE_HEIGHT_PX = 84;
 
@@ -73,6 +79,51 @@ export function loadAutoBrakeFeatheringPref(): boolean {
 export function saveAutoBrakeFeatheringPref(enabled: boolean): void {
   try {
     localStorage.setItem(AUTO_BRAKE_FEATHERING_STORAGE_KEY, enabled ? '1' : '0');
+  } catch {}
+}
+
+export function loadMiniMapVisiblePref(): boolean {
+  try {
+    const saved = localStorage.getItem(MINI_MAP_VISIBLE_STORAGE_KEY);
+    return saved === null ? true : saved === '1';
+  } catch {
+    return true;
+  }
+}
+
+export function saveMiniMapVisiblePref(visible: boolean): void {
+  try {
+    localStorage.setItem(MINI_MAP_VISIBLE_STORAGE_KEY, visible ? '1' : '0');
+  } catch {}
+}
+
+export function loadMiniMapOrientationPref(): MiniMapOrientationMode {
+  try {
+    const saved = localStorage.getItem(MINI_MAP_ORIENTATION_STORAGE_KEY);
+    return saved === 'north-up' ? 'north-up' : 'heading-up';
+  } catch {
+    return 'heading-up';
+  }
+}
+
+export function saveMiniMapOrientationPref(mode: MiniMapOrientationMode): void {
+  try {
+    localStorage.setItem(MINI_MAP_ORIENTATION_STORAGE_KEY, mode);
+  } catch {}
+}
+
+export function loadMiniMapZoomPref(): MiniMapZoomMode {
+  try {
+    const saved = localStorage.getItem(MINI_MAP_ZOOM_STORAGE_KEY);
+    return saved === 'wide' ? 'wide' : 'local';
+  } catch {
+    return 'local';
+  }
+}
+
+export function saveMiniMapZoomPref(mode: MiniMapZoomMode): void {
+  try {
+    localStorage.setItem(MINI_MAP_ZOOM_STORAGE_KEY, mode);
   } catch {}
 }
 

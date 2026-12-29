@@ -55,6 +55,12 @@ export interface TeamStagePlanParams {
   uciCategory?: UciRaceCategory;
   /** Optional team division tier (1 = WorldTeam, 2 = ProTeam, 3 = Continental). */
   teamTier?: TeamTier;
+  /**
+   * Optional peloton-wide prediction flag: true if at least one rider on this squad is
+   * projected to finish in the Top 10 on today's course, false if none are predicted Top 10.
+   * When false (and not defending Top-10 GC), the team strongly favors breakaway hunting.
+   */
+  hasPredictedTop10Contender?: boolean;
 }
 
 export interface TeamStagePlan {
@@ -264,7 +270,7 @@ function getLeadOutSupportScore(rider: PlannerRiderInput, division: TourDivision
   return s.flat * 0.50 + s.sprint * 0.35 + s.punch * 0.10 + s.overall * 0.05;
 }
 
-function getBreakawayAptitudeScore(rider: PlannerRiderInput, division: TourDivision): number {
+export function getBreakawayAptitudeScore(rider: PlannerRiderInput, division: TourDivision): number {
   const s = computeRiderSubScores(rider, division);
   return s.flat * 0.40 + s.punch * 0.35 + s.climb * 0.15 + s.overall * 0.10;
 }
@@ -380,29 +386,35 @@ export function resolveTeamStagePlan(params: TeamStagePlanParams): TeamStagePlan
   const isUnderdog =
     !hasTopGcContender &&
     isUnderdogTeamForRace(params.teamTier, params.uciCategory, bestSquadRating);
+  const lacksTop10Contender =
+    params.hasPredictedTop10Contender === false && !hasTopGcContender;
+  const prefersBreakaway = isUnderdog || lacksTop10Contender;
 
   if (archetype === 'pure-sprint' || archetype === 'reduced-sprint') {
-    if (bestSprinter) {
+    if (bestSprinter && !isUnderdog) {
       teamStageGoal = 'sprint-stage';
       protectedSprinterId = bestSprinter.id;
-    } else if (isStageRace && gcCaptain && !isUnderdog) {
+    } else if (bestSprinter && params.hasPredictedTop10Contender === true) {
+      teamStageGoal = 'sprint-stage';
+      protectedSprinterId = bestSprinter.id;
+    } else if (isStageRace && gcCaptain && !prefersBreakaway) {
       teamStageGoal = 'protect-gc';
     } else {
       teamStageGoal = 'stage-hunt-breakaway';
     }
   } else if (archetype === 'cobbles') {
-    teamStageGoal = isUnderdog ? 'stage-hunt-breakaway' : 'classics-win';
-    if (!isUnderdog && allowsSprintFinish && bestSprinter && bestSprinter.id === leaderCandidates[0]?.id) {
+    teamStageGoal = prefersBreakaway ? 'stage-hunt-breakaway' : 'classics-win';
+    if (!prefersBreakaway && allowsSprintFinish && bestSprinter && bestSprinter.id === leaderCandidates[0]?.id) {
       protectedSprinterId = bestSprinter.id;
     }
   } else if (archetype === 'punchy-classic') {
-    teamStageGoal = isUnderdog ? 'stage-hunt-breakaway' : 'classics-win';
+    teamStageGoal = prefersBreakaway ? 'stage-hunt-breakaway' : 'classics-win';
   } else {
     if (!isStageRace) {
-      // Mountain single-day classics (e.g. Il Lombardia) ride to win the classic, or hunt early moves if underdog
-      teamStageGoal = isUnderdog ? 'stage-hunt-breakaway' : 'classics-win';
+      // Mountain single-day classics (e.g. Il Lombardia) ride to win the classic, or hunt early moves if underdog / outside Top 10
+      teamStageGoal = prefersBreakaway ? 'stage-hunt-breakaway' : 'classics-win';
     } else {
-      teamStageGoal = isUnderdog ? 'stage-hunt-breakaway' : 'gc-mountain-assault';
+      teamStageGoal = prefersBreakaway ? 'stage-hunt-breakaway' : 'gc-mountain-assault';
     }
   }
 
@@ -616,9 +628,22 @@ export function resolveTeamStagePlan(params: TeamStagePlanParams): TeamStagePlan
     const leadOutPickSet = new Set(
       leadOutOrderIds.filter((id) => id !== gcMinderId).slice(0, maxLeadOutRiders)
     );
+    // If this sprint team has no predicted Top-10 finisher, let 1 punchy domestique (not the #1 lead-out) attack into the breakaway
+    let sprintBreakawayDomId: string | undefined;
+    if (lacksTop10Contender && doms.length >= 2 && !playerIsLockedDomestique) {
+      const primaryLeadOutId = leadOutOrderIds.find((id) => id !== gcMinderId);
+      const breakPool = doms
+        .filter((d) => d.id !== gcMinderId && d.id !== primaryLeadOutId)
+        .sort(
+          (a, b) => getBreakawayAptitudeScore(b, division) - getBreakawayAptitudeScore(a, division)
+        );
+      sprintBreakawayDomId = breakPool[0]?.id;
+    }
     for (const d of doms) {
       if (d.id === gcMinderId) {
         jobs[d.id] = 'protect-secondary';
+      } else if (d.id === sprintBreakawayDomId) {
+        jobs[d.id] = 'breakaway';
       } else if (leadOutPickSet.has(d.id)) {
         jobs[d.id] = 'lead-out';
       } else {
@@ -638,10 +663,10 @@ export function resolveTeamStagePlan(params: TeamStagePlanParams): TeamStagePlan
     const domSorted = [...doms].sort(
       (a, b) => getBreakawayAptitudeScore(b, division) - getBreakawayAptitudeScore(a, division)
     );
-    // Optional single satellite/breakaway rider on big mountain days or deep squads
+    // Optional single satellite/breakaway rider on big mountain days or deep squads (pick highest breakaway aptitude)
     const breakawayCandidate =
       (teamStageGoal === 'gc-mountain-assault' || teamStageGoal === 'classics-win') && doms.length >= 4
-        ? domSorted[domSorted.length - 1]
+        ? domSorted[0]
         : undefined;
     let secProtected = false;
     let thirdProtected = false;

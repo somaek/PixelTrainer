@@ -23,8 +23,12 @@ import {
 } from './stageRace.ts';
 import { isLeaderTeamRole } from './roster.ts';
 import { classifyCourseArchetype } from './courseArchetype.ts';
-import { resolveTeamStagePlan } from './teamStagePlanner.ts';
-import { classifyTeamTiersFromRatings, type TeamTier } from './teamTiers.ts';
+import {
+  computeStageLeadershipScore,
+  getBreakawayAptitudeScore,
+  resolveTeamStagePlan,
+} from './teamStagePlanner.ts';
+import { classifyTeamTiersFromRatings, isUnderdogTeamForRace, type TeamTier } from './teamTiers.ts';
 import { resolveUciRaceCategory, type UciRaceCategory } from './uciCategories.ts';
 import type { TourDivision } from './types.ts';
 
@@ -731,7 +735,12 @@ export function assignHiddenAiJobsToPeloton(
     }
   }
 
-  // Group opponent teams and apply full per-race / per-stage archetype plan
+  // Compute peloton-wide predicted course-fit finish ranks for today's terrain
+  const predictedFinishRankMap = rankPelotonPredictedFinish(riders, route, division);
+  const predictedTop10Cutoff =
+    riders.length >= 20 ? 10 : Math.max(3, Math.floor(riders.length / 2));
+
+  // Group opponent teams and evaluate their course-fit contender status before allocating breakaway slots
   const aiByTeam = new Map<string, RiderState[]>();
   for (const r of riders) {
     if (r.isUserTeam) continue;
@@ -741,11 +750,48 @@ export function assignHiddenAiJobsToPeloton(
     aiByTeam.set(tKey, list);
   }
 
-  let aiBreakawayCount = 0;
-  const maxAiBreakawayRiders = 5;
+  // Scale peloton AI breakaway cap with field size (2 on small 6-team races up to 6 on full 16-18 team fields)
+  const maxAiBreakawayRiders =
+    aiByTeam.size <= 6 ? 2 : aiByTeam.size <= 10 ? 4 : aiByTeam.size <= 14 ? 5 : 6;
 
+  interface AiTeamPlanEntry {
+    teamKey: string;
+    squad: RiderState[];
+    teamTier: TeamTier | undefined;
+    bestPredictedRank: number;
+    hasPredictedTop10Contender: boolean;
+    hasTop10Gc: boolean;
+    breakawayPriority: number;
+    plan: ReturnType<typeof resolveTeamStagePlan>;
+  }
+
+  const teamPlanEntries: AiTeamPlanEntry[] = [];
   for (const [teamKey, squad] of aiByTeam.entries()) {
     const teamTier = computedTeamTiers[teamKey];
+    let bestPredictedRank = Number.POSITIVE_INFINITY;
+    let bestSquadRating = 0;
+    let bestBreakawayAptitude = 0;
+    let hasTop10Gc = false;
+
+    for (const r of squad) {
+      const rank = predictedFinishRankMap.get(r.id) ?? riders.length;
+      if (rank < bestPredictedRank) bestPredictedRank = rank;
+      const ratingVal = typeof r.rating === 'number' && Number.isFinite(r.rating) ? r.rating : 72;
+      if (ratingVal > bestSquadRating) bestSquadRating = ratingVal;
+      const brkScore = getBreakawayAptitudeScore(r, division);
+      if (brkScore > bestBreakawayAptitude) bestBreakawayAptitude = brkScore;
+      if (
+        isStageRace &&
+        (r.activeJersey === 'gc' || (typeof r.gcRank === 'number' && r.gcRank <= 10))
+      ) {
+        hasTop10Gc = true;
+      }
+    }
+
+    const hasPredictedTop10Contender = bestPredictedRank <= predictedTop10Cutoff;
+    const isUnderdog =
+      !hasTop10Gc && isUnderdogTeamForRace(teamTier, uciCategory, bestSquadRating);
+
     const plan = resolveTeamStagePlan({
       squad,
       route,
@@ -753,9 +799,50 @@ export function assignHiddenAiJobsToPeloton(
       isStageRace,
       uciCategory,
       teamTier,
+      hasPredictedTop10Contender,
     });
 
-    let squadHasBreakaway = false;
+    // Teams with NO predicted Top-10 finisher (and no Top-10 GC to defend) strongly lead the breakaway queue
+    let breakawayPriority = 0;
+    if (!hasPredictedTop10Contender && !hasTop10Gc) {
+      breakawayPriority += 100;
+      if (isUnderdog) breakawayPriority += teamTier === 3 ? 25 : 14;
+      breakawayPriority += Math.min(40, bestPredictedRank);
+      breakawayPriority += bestBreakawayAptitude * 0.2;
+    } else if (!hasPredictedTop10Contender) {
+      // Stage-race GC team with no Top-10 favorite on today's terrain (e.g. climbers on a flat stage)
+      breakawayPriority += 25 + bestBreakawayAptitude * 0.15;
+    } else {
+      // Contending team with a Top-10 favorite: lowest priority for breakaway slots
+      breakawayPriority += bestBreakawayAptitude * 0.05;
+    }
+
+    teamPlanEntries.push({
+      teamKey,
+      squad,
+      teamTier,
+      bestPredictedRank,
+      hasPredictedTop10Contender,
+      hasTop10Gc,
+      breakawayPriority,
+      plan,
+    });
+  }
+
+  // Prioritize non-Top-10 / underdog teams first when handing out the peloton's breakaway slots
+  teamPlanEntries.sort(
+    (a, b) =>
+      b.breakawayPriority - a.breakawayPriority ||
+      b.bestPredictedRank - a.bestPredictedRank ||
+      a.teamKey.localeCompare(b.teamKey)
+  );
+
+  let aiBreakawayCount = 0;
+
+  for (const entry of teamPlanEntries) {
+    const { squad, plan, hasPredictedTop10Contender } = entry;
+
+    // Stamp roles, targets, team goal, and sprint context first
     for (const r of squad) {
       r.teamRole = plan.roles[r.id] || r.teamRole;
       if (plan.targets[r.id]) {
@@ -765,30 +852,60 @@ export function assignHiddenAiJobsToPeloton(
       r.isProtectedSprinter = Boolean(plan.protectedSprinterId && r.id === plan.protectedSprinterId);
       const loIdx = plan.leadOutOrderIds.indexOf(r.id);
       r.leadOutOrder = loIdx >= 0 ? loIdx + 1 : undefined;
+    }
 
-      let recommended: StageJob = plan.jobs[r.id] || 'protect-leader';
-      if (recommended === 'breakaway') {
-        if (aiBreakawayCount >= maxAiBreakawayRiders || squadHasBreakaway) {
-          const protectorCount = squad.filter(
-            (m) =>
-              m.id !== r.id &&
-              (m.stageJob === 'protect-leader' ||
-                m.stageJob === 'protect-secondary' ||
-                m.stageJob === 'protect-third')
-          ).length;
-          if (isLeaderTeamRole(r.teamRole)) {
-            recommended = 'win-stage';
-          } else {
-            recommended =
-              protectorCount < 1
-                ? 'protect-leader'
-                : isStageRace && profile.isMountainStage
-                  ? 'mark-gc'
-                  : 'go-for-win';
+    // Choose at most 1 breakaway attacker for this team (highest breakaway aptitude among planned attackers)
+    let chosenBreakawayId: string | null = null;
+    if (aiBreakawayCount < maxAiBreakawayRiders) {
+      const eligibleAttackers = squad
+        .filter((r) => {
+          if (plan.jobs[r.id] !== 'breakaway') return false;
+          // Never send the yellow jersey or a Top-10 GC leader into an opportunistic early breakaway
+          if (isStageRace && (r.activeJersey === 'gc' || (typeof r.gcRank === 'number' && r.gcRank <= 10))) {
+            return false;
           }
+          // Contending teams with a Top-10 favorite only send a non-leader satellite on deep squads
+          if (hasPredictedTop10Contender && (isLeaderTeamRole(r.teamRole) || squad.length < 6)) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          // Prefer domestiques slightly over primary leaders when both want the break so a backup leader can still contest
+          const aDomBonus = isLeaderTeamRole(a.teamRole) ? 0 : 4;
+          const bDomBonus = isLeaderTeamRole(b.teamRole) ? 0 : 4;
+          return (
+            getBreakawayAptitudeScore(b, division) +
+            bDomBonus -
+            (getBreakawayAptitudeScore(a, division) + aDomBonus)
+          );
+        });
+
+      if (eligibleAttackers.length > 0) {
+        chosenBreakawayId = eligibleAttackers[0].id;
+        aiBreakawayCount += 1;
+      }
+    }
+
+    for (const r of squad) {
+      let recommended: StageJob = plan.jobs[r.id] || 'protect-leader';
+      if (recommended === 'breakaway' && r.id !== chosenBreakawayId) {
+        const protectorCount = squad.filter(
+          (m) =>
+            m.id !== r.id &&
+            (m.stageJob === 'protect-leader' ||
+              m.stageJob === 'protect-secondary' ||
+              m.stageJob === 'protect-third')
+        ).length;
+        if (isLeaderTeamRole(r.teamRole)) {
+          recommended = 'win-stage';
         } else {
-          aiBreakawayCount += 1;
-          squadHasBreakaway = true;
+          recommended =
+            protectorCount < 1
+              ? 'protect-leader'
+              : isStageRace && profile.isMountainStage
+                ? 'mark-gc'
+                : 'go-for-win';
         }
       }
       r.stageJob = recommended;
@@ -806,6 +923,31 @@ export function assignHiddenAiJobsToPeloton(
       }
     }
   }
+}
+
+/**
+ * Ranks every rider in the peloton (1..N) by predicted course-fit performance on the given route.
+ * Uses the same archetype leadership scoring (and effective fatigued physiology) as the tactical planner.
+ */
+export function rankPelotonPredictedFinish(
+  riders: RiderState[],
+  route: CourseRoute,
+  division: TourDivision = inferDivisionFromRiders(riders)
+): Map<string, number> {
+  const archetype = classifyCourseArchetype(route).archetype;
+  const scored = riders
+    .map((r) => ({
+      id: r.id,
+      score: computeStageLeadershipScore(r, archetype, division),
+      rating: typeof r.rating === 'number' && Number.isFinite(r.rating) ? r.rating : 72,
+    }))
+    .sort((a, b) => b.score - a.score || b.rating - a.rating || a.id.localeCompare(b.id));
+
+  const rankMap = new Map<string, number>();
+  scored.forEach((entry, idx) => {
+    rankMap.set(entry.id, idx + 1);
+  });
+  return rankMap;
 }
 
 /**

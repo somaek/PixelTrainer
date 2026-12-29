@@ -298,6 +298,7 @@ export interface TileImageFetchPoolOptions {
 export class TileImageFetchPool {
   private readonly cache = new Map<string, HTMLImageElement | null>();
   private readonly inflight = new Map<string, Promise<HTMLImageElement | null>>();
+  private readonly listeners = new Set<() => void>();
   private readonly maxConcurrent: number;
   private readonly timeoutMs: number;
   private readonly maxRetries: number;
@@ -315,6 +316,24 @@ export class TileImageFetchPool {
     this.maxRetries = Math.max(0, options.maxRetries ?? 0);
     this.retryDelayMs = Math.max(0, options.retryDelayMs ?? 350);
     this.maxCacheEntries = Math.max(0, Math.floor(options.maxCacheEntries ?? 0));
+  }
+
+  public subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notifyTileLoaded(): void {
+    if (this.listeners.size === 0) return;
+    this.listeners.forEach((cb) => {
+      try {
+        cb();
+      } catch {
+        // Ignore subscriber exceptions
+      }
+    });
   }
 
   private putCacheEntry(key: string, img: HTMLImageElement | null): void {
@@ -371,6 +390,7 @@ export class TileImageFetchPool {
           this.putCacheEntry(req.key, img);
           if (img !== null) {
             this.stats.tilesLoaded++;
+            this.notifyTileLoaded();
           } else {
             this.stats.tilesFailed++;
           }
@@ -411,6 +431,10 @@ export class TileImageFetchPool {
     ]);
   }
 
+  public has(key: string): boolean {
+    return this.cache.has(key);
+  }
+
   public get(key: string): HTMLImageElement | null {
     const val = this.cache.get(key);
     if (val === undefined) return null;
@@ -437,6 +461,18 @@ export class TileImageFetchPool {
     this.stats.tilesFailed = 0;
   }
 }
+
+/**
+ * Shared LRU cache of decoded Esri World Imagery tiles (`sat:${z}/${x}/${y}`) used by both
+ * the 3D terrain satellite baker and the 2D HUD mini-map so tiles never download twice.
+ */
+export const sharedEsriSatelliteTilePool = new TileImageFetchPool({
+  maxConcurrent: 8,
+  timeoutMs: 6500,
+  maxRetries: 2,
+  retryDelayMs: 300,
+  maxCacheEntries: 640,
+});
 
 /**
  * Per-run deduplicated tile fetcher with bounded concurrency, automatic retry, optional LRU eviction, and fetch diagnostics.

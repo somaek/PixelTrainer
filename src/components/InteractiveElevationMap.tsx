@@ -10,7 +10,7 @@ import {
   TRACK_TOTAL_DISTANCE_KM,
   getActiveRoute,
   generateElevationProfileRange,
-  computeSectorZoomRange,
+  computeRollingProfileZoomRange,
   getElevationAtDistance,
   getGradientAtDistance,
   getSectorAtDistance,
@@ -349,13 +349,14 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
     return () => observer.disconnect();
   }, []);
 
-  const zoomRange = useMemo(
-    () => computeSectorZoomRange(sectors, activeSector.id, totalKm),
-    [sectors, activeSector.id, totalKm]
+  const quantizedPlayerKm = Math.round((playerRider.distance / 1000) / 0.02) * 0.02;
+  const rollingZoomRange = useMemo(
+    () => computeRollingProfileZoomRange(quantizedPlayerKm, totalKm, 2, 3),
+    [quantizedPlayerKm, totalKm]
   );
 
-  const viewStartKm = isZoomed ? zoomRange.startKm : 0;
-  const viewEndKm = isZoomed ? zoomRange.endKm : totalKm;
+  const viewStartKm = isZoomed ? rollingZoomRange.startKm : 0;
+  const viewEndKm = isZoomed ? rollingZoomRange.endKm : totalKm;
   const viewSpanKm = Math.max(0.1, viewEndKm - viewStartKm);
 
   // Sample high-resolution elevation profile strictly across the visible [viewStartKm, viewEndKm] window
@@ -563,43 +564,45 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
             maxEle={maxEle}
           />
 
-          {/* Visible sector dividers & active sector highlight */}
+          {/* Visible sector dividers */}
           {visibleSectors.map((sec) => {
             const clampedStart = Math.max(viewStartKm, sec.startKm);
-            const clampedEnd = Math.min(viewEndKm, sec.endKm);
             const x1 = getSvgX(clampedStart);
-            const x2 = getSvgX(clampedEnd);
-            const isActive = sec.id === activeSector.id;
             const hasLeftBoundary = sec.startKm > viewStartKm + 0.001;
+            if (!hasLeftBoundary) return null;
             return (
-              <g key={sec.id}>
-                {isActive && (
-                  <rect
-                    x={x1}
-                    y={paddingTop - 4}
-                    width={Math.max(0, x2 - x1)}
-                    height={Math.max(4, svgHeight - paddingTop - paddingBottom + 6)}
-                    fill="rgba(245, 158, 11, 0.14)"
-                    stroke="#f59e0b"
-                    strokeOpacity="0.55"
-                    strokeWidth="1"
-                    strokeDasharray="3 3"
-                  />
-                )}
-                {hasLeftBoundary && (
-                  <line
-                    x1={x1}
-                    y1={paddingTop}
-                    x2={x1}
-                    y2={svgHeight - paddingBottom}
-                    stroke="#64748b"
-                    strokeOpacity="0.65"
-                    strokeWidth="1"
-                  />
-                )}
-              </g>
+              <line
+                key={sec.id}
+                x1={x1}
+                y1={paddingTop}
+                x2={x1}
+                y2={svgHeight - paddingBottom}
+                stroke="#64748b"
+                strokeOpacity="0.65"
+                strokeWidth="1"
+              />
             );
           })}
+
+          {/* Rolling 5km zoom preview window (-2km to +3km, clamped to course bounds) */}
+          {!isZoomed && totalKm > 5 && (() => {
+            const rx1 = getSvgX(rollingZoomRange.startKm);
+            const rx2 = getSvgX(rollingZoomRange.endKm);
+            return (
+              <rect
+                data-testid="elevation-rolling-zoom-preview"
+                x={rx1}
+                y={paddingTop - 4}
+                width={Math.max(2, rx2 - rx1)}
+                height={Math.max(4, svgHeight - paddingTop - paddingBottom + 6)}
+                fill="rgba(245, 158, 11, 0.14)"
+                stroke="#f59e0b"
+                strokeOpacity="0.65"
+                strokeWidth="1"
+                strokeDasharray="3 3"
+              />
+            );
+          })()}
 
           <StaticElevationPathsAndSurface
             fillPath={fillPath}
@@ -855,7 +858,7 @@ export const InteractiveElevationMap: React.FC<ElevationMapProps> = ({
           {isZoomed ? (
             <>
               <span className="text-[#FFD700] font-bold">
-                ZOOMED ({viewStartKm.toFixed(1)}–{viewEndKm.toFixed(1)} km · {activeSector.name}) · Click for full
+                ZOOMED {viewSpanKm.toFixed(1)}km ({viewStartKm.toFixed(1)}–{viewEndKm.toFixed(1)} km) · Click for full
               </span>
               {(hasVisibleCobbles || hasVisibleSterrato || hasVisibleRibinou) && (
                 <>
