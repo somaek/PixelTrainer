@@ -164,12 +164,24 @@ export const PELOTON_POSITIONING_CONFIG = {
     engageLatMaxM: 1.45,
     /** Minimum draft benefit required alongside geometric proximity to treat leader as in draft pocket */
     engageMinDraftBenefit: 0.08,
-    /** Wide break-off center-to-center distance beyond which Pilot auto-releases (m) */
+    /** Stretch-grace entry center-to-center distance (m); beyond this, stretch grace counts down before release */
     releaseMaxLongM: 12.0,
+    /** Hard break-off center-to-center distance beyond which Pilot releases immediately (m) */
+    hardReleaseMaxLongM: 18.0,
+    /** Grace window (s) while leader is temporarily stretched between releaseMaxLongM and hardReleaseMaxLongM */
+    gapStretchGraceSec: 3.5,
     /** Wide lateral retention tolerance while piloting (m) */
     holdLatMaxM: 2.55,
-    /** Grace window (s) if domestique momentarily slips behind piloted leader before auto-releasing */
-    behindLeaderGraceSec: 1.5,
+    /** Minor pack-compression overshoot margin (m) ahead of pilot before behind-leader grace timer even begins */
+    overshootSoftMarginM: 1.2,
+    /** Maximum distance ahead of pilot (m) over which piloted leader actively eases back behind pilot's wheel */
+    overshootMaxEaseBackM: 4.5,
+    /** Hard overshoot distance ahead of pilot (m) beyond which Pilot releases immediately as pilot-behind */
+    overshootHardReleaseM: 5.5,
+    /** Maximum overshoot distance ahead of pilot (m) where 3D lateral alignment stays calm while leader eases back */
+    overshootLateralHoldM: 2.5,
+    /** Generous grace window (s) if piloted leader drifts 1.2–5.5m ahead while actively easing back */
+    behindLeaderGraceSec: 5.5,
     /** Very tight lateral mirroring blend toward piloting domestique's predicted lane (0..1) */
     mirrorGain: 0.96,
     /** Velocity lookahead (s) so piloted leader anticipates domestique steering immediately */
@@ -193,11 +205,21 @@ export const PELOTON_POSITIONING_CONFIG = {
     /** Pocket lateral corridor defended against rival cut-ins while piloting (m) */
     noCutInMaxLatM: 1.30,
     /** Tiny wheel gap (m) above which piloted leader adds longitudinal catch-up watts */
-    aiCatchupMinWheelGapM: 0.10,
+    aiCatchupMinWheelGapM: 0.08,
     /** Speed-matching proportional gain on wheel gap (1/s) */
-    aiCatchupGapGain: 0.85,
+    aiCatchupGapGain: 1.25,
     /** Maximum speed boost above pilot speed while closing gap (m/s) */
-    aiCatchupMaxBoostMps: 2.6,
+    aiCatchupMaxBoostMps: 3.4,
+    /** Fast longitudinal acceleration time constant when matching pilot surges (s) */
+    aiCatchupAccelTauSec: 0.38,
+    /** Active ease-back speed offset per meter ahead when leader temporarily overshoots pilot (1/s) */
+    aiEaseBackGain: 0.70,
+    /** Maximum speed drop below pilot speed while actively easing back onto pilot's wheel (m/s) */
+    aiEaseBackMaxDropMps: 1.35,
+    /** Fast neuromuscular power ramp-up time constant for piloted leader (s) */
+    aiRampUpTauSec: 0.36,
+    /** Fast neuromuscular power ramp-down time constant for piloted leader (s) */
+    aiRampDownTauSec: 0.30,
     /** Deep W' CP ceiling when leader W' >= 35% (respects bonk limits) */
     aiCatchupMaxCpRatioHealthy: 1.52,
     /** Moderate W' CP ceiling when leader W' is 15–35% */

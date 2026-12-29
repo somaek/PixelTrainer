@@ -2272,8 +2272,8 @@ export class PackPositioning3D {
               !st.isAttacking &&
               !st.isSprinting &&
               st.sprintTrainStatus === 'IDLE' &&
-              dAhead >= 0.15 &&
-              dAhead <= pilotCfg.releaseMaxLongM + 0.5 &&
+              dAhead >= -pilotCfg.overshootLateralHoldM &&
+              dAhead <= pilotCfg.hardReleaseMaxLongM + 0.5 &&
               dLat <= pilotCfg.holdLatMaxM
             ) {
               st.protectTargetIdx = pilotIdx;

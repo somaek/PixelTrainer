@@ -6,7 +6,7 @@ import {
   updateDomestiquePilotState,
   buildDomestiquePilotHudStatus,
 } from './domestiquePilot.ts';
-import { computeProtectedLeaderWheelGlueDecision } from './ai.ts';
+import { computeProtectedLeaderWheelGlueDecision, stepAiPowerRamp } from './ai.ts';
 import { apply3DSoftWheelLockAndBlocking } from './drafting.ts';
 import { CourseSpline3D } from './render3d/courseSpline3d.ts';
 import { PackPositioning3D } from './render3d/packPositioning3d.ts';
@@ -230,12 +230,43 @@ test('Pilot auto-releases on sprint/attack, wide gap, group split, bonk, and sus
     assert.equal(upd.releasedReason, 'leader-launched');
   }
 
-  // Wide gap > 12m
+  // Banner sprint contest breaks pilot immediately
   {
     const { player, leader, riders, groups, state } = setup();
-    player.distance = 2013;
+    leader.contestingBannerId = 'banner-sprint-1';
     const upd = updateDomestiquePilotState({ state, player, allRiders: riders, groups, dtSeconds: 0.1 });
-    assert.equal(upd.releasedReason, 'gap-broken');
+    assert.equal(upd.releasedReason, 'leader-launched');
+  }
+
+  // Follow-attack breaks pilot immediately (urgent rival attack response)
+  {
+    const { player, leader, riders, groups, state } = setup();
+    leader.targetRole = 'follow-attack';
+    const upd = updateDomestiquePilotState({ state, player, allRiders: riders, groups, dtSeconds: 0.1 });
+    assert.equal(upd.releasedReason, 'leader-launched');
+  }
+
+  // Stretched gap 12..18m holds for stretch grace (3.5s) then releases; > 18m releases immediately
+  {
+    const { player, leader, riders, groups, state } = setup();
+    player.distance = 2013; // 15.6m ahead -> inside 12..18m stretch grace window
+    const hold = updateDomestiquePilotState({ state, player, allRiders: riders, groups, dtSeconds: 2.0 });
+    assert.equal(hold.releasedReason, null, 'Brief stretch 12-18m should be forgiven during stretch grace');
+    assert.equal(hold.nextState.active, true);
+    const expired = updateDomestiquePilotState({
+      state: hold.nextState,
+      player,
+      allRiders: riders,
+      groups,
+      dtSeconds: 2.0,
+    });
+    assert.equal(expired.releasedReason, 'gap-broken');
+  }
+  {
+    const { player, leader, riders, groups, state } = setup();
+    player.distance = 2016.5; // 19.1m ahead -> exceeds hardReleaseMaxLongM (18m)
+    const hardBreak = updateDomestiquePilotState({ state, player, allRiders: riders, groups, dtSeconds: 0.1 });
+    assert.equal(hardBreak.releasedReason, 'gap-broken');
   }
 
   // Leader bonk
@@ -260,23 +291,117 @@ test('Pilot auto-releases on sprint/attack, wide gap, group split, bonk, and sus
     assert.equal(upd.releasedReason, 'gap-broken');
   }
 
-  // Pilot slips behind leader: grace holds briefly then releases after 1.5s
+  // Minor pack overshoot (<= 1.2m ahead) never disconnects and reports easing-back HUD status
   {
     const { player, leader, riders, groups, state } = setup();
-    player.distance = 1996.0;
-    const mid = updateDomestiquePilotState({ state, player, allRiders: riders, groups, dtSeconds: 0.8 });
+    player.distance = leader.distance - 0.9;
+    const tick1 = updateDomestiquePilotState({ state, player, allRiders: riders, groups, dtSeconds: 4.0 });
+    assert.equal(tick1.releasedReason, null);
+    assert.equal(tick1.nextState.active, true);
+    assert.equal(tick1.nextState.behindLeaderTimerSec, 0);
+    assert.equal(tick1.hud.leaderStatus, 'easing-back');
+    assert.ok((tick1.hud.overshootAheadM ?? 0) > 0.8);
+  }
+
+  // Larger overshoot (1.2..5.5m ahead): generous 5.5s grace holds while leader eases back, then releases if sustained
+  {
+    const { player, leader, riders, groups, state } = setup();
+    player.distance = leader.distance - 2.5;
+    const mid = updateDomestiquePilotState({ state, player, allRiders: riders, groups, dtSeconds: 3.0 });
     assert.equal(mid.releasedReason, null);
     assert.equal(mid.nextState.active, true);
+    assert.equal(mid.hud.leaderStatus, 'easing-back');
     const done = updateDomestiquePilotState({
       state: mid.nextState,
       player,
       allRiders: riders,
       groups,
-      dtSeconds: 0.8,
+      dtSeconds: 2.6,
     });
     assert.equal(done.releasedReason, 'pilot-behind');
     assert.equal(done.nextState.active, false);
   }
+
+  // Hard overshoot (> 5.5m ahead) releases immediately
+  {
+    const { player, leader, riders, groups, state } = setup();
+    player.distance = leader.distance - 6.0;
+    const immediate = updateDomestiquePilotState({ state, player, allRiders: riders, groups, dtSeconds: 0.1 });
+    assert.equal(immediate.releasedReason, 'pilot-behind');
+  }
+});
+
+test('Piloted leader actively eases back when overshooting and ramps power much faster than passive drafting', () => {
+  const pilot = makeRider({
+    id: 'dom',
+    isPlayer: true,
+    teamRole: 'domestique',
+    distance: 2000.0,
+    speed: 12.0,
+    power: 280,
+    criticalPower: 350,
+    pilotedLeaderId: 'ldr',
+  });
+  const overshotLeader = makeRider({
+    id: 'ldr',
+    teamRole: 'leader',
+    criticalPower: 360,
+    distance: 2002.2, // 2.2m ahead of pilot due to pack compression
+    speed: 12.2,
+    power: 260,
+    pilotedByRiderId: 'dom',
+  });
+
+  const easeDecision = computeProtectedLeaderWheelGlueDecision(overshotLeader, [pilot, overshotLeader]);
+  assert.ok(easeDecision, 'Overshot piloted leader within 4.5m must remain under active pilot control');
+  assert.equal(easeDecision.isPiloted, true);
+  assert.ok(
+    easeDecision.targetPower <= Math.round(overshotLeader.criticalPower * 0.42),
+    `Expected overshot leader to soft-pedal/ease back, got ${easeDecision.targetPower}W`
+  );
+
+  // Compare neuromuscular power ramp: piloted leader ramps much faster than passive drafting rider
+  const passiveUp = stepAiPowerRamp({
+    currentPowerWatts: 200,
+    targetPowerWatts: 420,
+    dtSeconds: 0.3,
+    criticalPowerWatts: 360,
+    targetRole: 'draft',
+    isPiloted: false,
+  });
+  const pilotedUp = stepAiPowerRamp({
+    currentPowerWatts: 200,
+    targetPowerWatts: 420,
+    dtSeconds: 0.3,
+    criticalPowerWatts: 360,
+    targetRole: 'draft',
+    isPiloted: true,
+  });
+  assert.ok(
+    pilotedUp > passiveUp + 40,
+    `Expected piloted ramp-up (${pilotedUp.toFixed(1)}W) to be substantially faster than passive (${passiveUp.toFixed(1)}W)`
+  );
+
+  const passiveDown = stepAiPowerRamp({
+    currentPowerWatts: 360,
+    targetPowerWatts: 100,
+    dtSeconds: 0.3,
+    criticalPowerWatts: 360,
+    targetRole: 'draft',
+    isPiloted: false,
+  });
+  const pilotedDown = stepAiPowerRamp({
+    currentPowerWatts: 360,
+    targetPowerWatts: 100,
+    dtSeconds: 0.3,
+    criticalPowerWatts: 360,
+    targetRole: 'draft',
+    isPiloted: true,
+  });
+  assert.ok(
+    pilotedDown < passiveDown - 40,
+    `Expected piloted ramp-down (${pilotedDown.toFixed(1)}W) to ease off faster than passive (${passiveDown.toFixed(1)}W)`
+  );
 });
 
 test('Piloted leader digs deep into W prime to match speed while respecting bonk and glycogen limits', () => {

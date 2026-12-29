@@ -16,6 +16,7 @@ import {
   MAX_CUSTOM_TEAM_SIZE,
   MENS_DEFAULT_TEAM_SIZE,
   MIN_CUSTOM_TEAM_SIZE,
+  StageRaceDefinition,
   StageRaceTeamRole,
   StageRaceTeamSelection,
   TourDivision,
@@ -42,7 +43,15 @@ import {
 import {
   selectClosestRatingTeammates,
 } from "./groupRide.ts";
-import { resolveTeamStagePlan } from "./teamStagePlanner.ts";
+import { classifyCourseArchetype } from "./courseArchetype.ts";
+import { computeStageLeadershipScore, resolveTeamStagePlan } from "./teamStagePlanner.ts";
+import {
+  classifyTeamTiersFromRatings,
+  selectStartlistTeamsByUciCategory,
+  type TeamTier,
+  type TeamTierInfo,
+} from "./teamTiers.ts";
+import { resolveUciRaceCategory, type UciRaceCategory } from "./uciCategories.ts";
 import {
   getMaxWorldChampionshipsPelotonSize,
   getNationalTeamDisplayName,
@@ -1698,11 +1707,158 @@ export function resizeStageRaceTeamSelection(
   };
 }
 
+export function classifyDivisionTeamTiers(
+  division: TourDivision = "mens"
+): Record<string, TeamTierInfo> {
+  const roster = getRosterForDivision(division);
+  return classifyTeamTiersFromRatings(roster, (rider) =>
+    calculateRiderRating(rider as ProRiderDefinition, division).rating
+  );
+}
+
+export interface CourseFitSquadSelectionParams {
+  pool: Array<{ pro: ProRiderDefinition; rating: number }>;
+  squadSize: number;
+  division?: TourDivision;
+  route?: CourseRoute | null;
+  tour?: StageRaceDefinition | null;
+  isStageRace?: boolean;
+  uciCategory?: UciRaceCategory;
+  teamTier?: TeamTier;
+  preferredRiderId?: string;
+}
+
+/**
+ * Selects a team's best-fit riders for a specific course or multi-stage tour.
+ * - Mountain/punchy/cobbles one-day races select strictly by course fit (no forced sprinter).
+ * - Sprint/reduced-sprint courses & tours with sprint stages include a fast finisher.
+ * - On Class 1 (1.1 / 2.1) races, Tier-1 WorldTeams rest their top star captains when roster depth allows.
+ */
+export function selectCourseFitSquad(
+  params: CourseFitSquadSelectionParams
+): Array<{ pro: ProRiderDefinition; rating: number }> {
+  const {
+    pool,
+    squadSize,
+    division = "mens",
+    route,
+    tour,
+    isStageRace = false,
+    uciCategory,
+    teamTier,
+    preferredRiderId,
+  } = params;
+
+  if (pool.length <= squadSize) {
+    return [...pool].sort((a, b) => b.rating - a.rating);
+  }
+
+  // Class 1 (1.1 / 2.1) gate: Tier-1 WorldTeams rest top star captains to race development/secondary squads
+  let activePool = [...pool];
+  if (uciCategory === "class1" && teamTier === 1) {
+    const captainRatingThreshold = division === "womens" ? 80 : 83;
+    const sortedByRaw = [...activePool].sort((a, b) => b.rating - a.rating);
+    const maxRestable = Math.max(0, activePool.length - squadSize);
+    const restCount = Math.min(3, maxRestable);
+    const restedIds = new Set<string>();
+    for (const item of sortedByRaw) {
+      if (restedIds.size >= restCount) break;
+      if (item.pro.id === preferredRiderId) continue;
+      if (item.rating >= captainRatingThreshold) {
+        restedIds.add(item.pro.id);
+      }
+    }
+    if (restedIds.size > 0) {
+      activePool = activePool.filter((item) => !restedIds.has(item.pro.id));
+    }
+  }
+
+  const normalizedRating = (rating: number) =>
+    division === "womens" ? ((rating - 60) / 32) * 100 : ((rating - 65) / 30) * 100;
+
+  // Multi-stage tour selection: blend fit across all tour stages
+  if (tour && tour.stages.length > 0) {
+    const stageArchetypes = tour.stages
+      .filter((s) => Boolean(s.route))
+      .map((s) => classifyCourseArchetype(s.route!).archetype);
+    const hasSprintStage = stageArchetypes.some(
+      (a) => a === "pure-sprint" || a === "reduced-sprint"
+    );
+    const scored = activePool
+      .map((item) => {
+        const avgStageFit =
+          stageArchetypes.length > 0
+            ? stageArchetypes.reduce(
+                (sum, arch) => sum + computeStageLeadershipScore({ ...item.pro, rating: item.rating }, arch, division),
+                0
+              ) / stageArchetypes.length
+            : normalizedRating(item.rating);
+        const fitScore = avgStageFit * 0.55 + normalizedRating(item.rating) * 0.45;
+        return { ...item, fitScore };
+      })
+      .sort((a, b) => b.fitScore - a.fitScore || b.rating - a.rating);
+
+    if (hasSprintStage) {
+      return selectGrandTourTop5WithSprinter(scored, preferredRiderId, squadSize);
+    }
+    const chosen: Array<{ pro: ProRiderDefinition; rating: number }> = [];
+    if (preferredRiderId) {
+      const pref = scored.find((s) => s.pro.id === preferredRiderId);
+      if (pref) chosen.push({ pro: pref.pro, rating: pref.rating });
+    }
+    for (const item of scored) {
+      if (chosen.length >= squadSize) break;
+      if (!chosen.some((c) => c.pro.id === item.pro.id)) {
+        chosen.push({ pro: item.pro, rating: item.rating });
+      }
+    }
+    return chosen;
+  }
+
+  // Single-route course-fit selection
+  if (route) {
+    const archetype = classifyCourseArchetype(route).archetype;
+    const wantsSprinterSlot =
+      archetype === "pure-sprint" || archetype === "reduced-sprint" || isStageRace;
+    const scored = activePool
+      .map((item) => {
+        const archScore = computeStageLeadershipScore(
+          { ...item.pro, rating: item.rating },
+          archetype,
+          division
+        );
+        const fitScore = archScore * 0.65 + normalizedRating(item.rating) * 0.35;
+        return { ...item, fitScore };
+      })
+      .sort((a, b) => b.fitScore - a.fitScore || b.rating - a.rating);
+
+    if (wantsSprinterSlot) {
+      return selectGrandTourTop5WithSprinter(scored, preferredRiderId, squadSize);
+    }
+
+    const chosen: Array<{ pro: ProRiderDefinition; rating: number }> = [];
+    if (preferredRiderId) {
+      const pref = scored.find((s) => s.pro.id === preferredRiderId);
+      if (pref) chosen.push({ pro: pref.pro, rating: pref.rating });
+    }
+    for (const item of scored) {
+      if (chosen.length >= squadSize) break;
+      if (!chosen.some((c) => c.pro.id === item.pro.id)) {
+        chosen.push({ pro: item.pro, rating: item.rating });
+      }
+    }
+    return chosen;
+  }
+
+  return selectGrandTourTop5WithSprinter(activePool, preferredRiderId, squadSize);
+}
+
 export function buildDefaultStageRaceTeamSelection(
   preferredRiderId?: string,
   divisionArg?: TourDivision,
   ridersPerTeamArg?: number,
-  routeArg?: CourseRoute
+  routeArg?: CourseRoute,
+  isStageRaceArg?: boolean
 ): StageRaceTeamSelection {
   const division: TourDivision =
     divisionArg ?? inferDivisionFromRiderId(preferredRiderId);
@@ -1726,14 +1882,37 @@ export function buildDefaultStageRaceTeamSelection(
     .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
     .sort((a, b) => b.rating - a.rating);
 
-  const chosenWithSprinter = selectGrandTourTop5WithSprinter(
-    teamRiders,
-    preferredTeamEligible ? preferred.id : undefined,
-    squadSize
-  );
+  const effectiveIsStageRace =
+    typeof isStageRaceArg === "boolean"
+      ? isStageRaceArg
+      : routeArg?.raceClassification === "stage-race";
+  const uciCategory = routeArg
+    ? resolveUciRaceCategory({
+        uciCategory: routeArg.uciCategory,
+        id: routeArg.id,
+        name: routeArg.name,
+      })
+    : undefined;
+
+  const chosenWithSprinter = routeArg
+    ? selectCourseFitSquad({
+        pool: teamRiders,
+        squadSize,
+        division,
+        route: routeArg,
+        isStageRace: effectiveIsStageRace,
+        uciCategory,
+        preferredRiderId: preferredTeamEligible ? preferred.id : undefined,
+      })
+    : selectGrandTourTop5WithSprinter(
+        teamRiders,
+        preferredTeamEligible ? preferred.id : undefined,
+        squadSize
+      );
   const chosen = chosenWithSprinter.map((item) => item.pro);
 
   if (routeArg) {
+    const teamTierMap = classifyDivisionTeamTiers(division);
     const plan = resolveTeamStagePlan({
       squad: chosen.map((pro, idx) => ({
         ...pro,
@@ -1741,7 +1920,9 @@ export function buildDefaultStageRaceTeamSelection(
       })),
       route: routeArg,
       division,
-      isStageRace: false,
+      isStageRace: effectiveIsStageRace,
+      uciCategory,
+      teamTier: teamTierMap[teamName]?.tier,
       maxLeaders: 2,
     });
     return {
@@ -1755,6 +1936,8 @@ export function buildDefaultStageRaceTeamSelection(
       thirdLeaderTarget: plan.thirdLeaderTarget,
       protectedSprinterId: plan.protectedSprinterId,
       opponentMode: "rival-match",
+      uciCategory,
+      isStageRace: effectiveIsStageRace,
       teamCount: clampTeamRaceCount(DEFAULT_TEAM_RACE_TEAM_COUNT, division, squadSize),
     };
   }
@@ -2162,9 +2345,17 @@ export function assignGrandTourLeadersForTop5(
   return slots;
 }
 
+export interface CustomTeamPelotonOptions {
+  route?: CourseRoute | null;
+  tour?: StageRaceDefinition | null;
+  uciCategory?: UciRaceCategory;
+  isStageRace?: boolean;
+}
+
 export function createCustomTeamPeloton(
   selection: StageRaceTeamSelection,
-  divisionArg?: TourDivision
+  divisionArg?: TourDivision,
+  options?: CustomTeamPelotonOptions
 ): RiderState[] {
   const division = divisionArg ?? selection.division ?? inferDivisionFromRiderId(selection.riderIds[0]);
   const squadSize = getEffectiveSquadSizeForSelection(selection, division);
@@ -2257,10 +2448,57 @@ export function createCustomTeamPeloton(
   const totalTeams = clampTeamRaceCount(selection.teamCount, division, squadSize);
   const opponentLimit = Math.max(1, totalTeams - 1);
 
+  const teamTierMap = classifyTeamTiersFromRatings(roster, (rider) =>
+    calculateRiderRating(rider as ProRiderDefinition, division).rating
+  );
+  const seasonEvent = selection.seasonContext
+    ? selection.seasonContext.calendar[selection.seasonContext.eventIndex]
+    : undefined;
+  const effectiveRoute = options?.route ?? seasonEvent?.route ?? null;
+  const effectiveTour = options?.tour ?? seasonEvent?.tour ?? null;
+  const effectiveIsStageRace =
+    options?.isStageRace ??
+    selection.isStageRace ??
+    Boolean(effectiveTour);
+  const effectiveUciCategory: UciRaceCategory | undefined =
+    options?.uciCategory ??
+    selection.uciCategory ??
+    seasonEvent?.uciCategory ??
+    (effectiveTour
+      ? resolveUciRaceCategory({
+          uciCategory: effectiveTour.uciCategory,
+          id: effectiveTour.id,
+          name: effectiveTour.name,
+          stageCount: effectiveTour.stages.length,
+        })
+      : effectiveRoute
+        ? resolveUciRaceCategory({
+            uciCategory: effectiveRoute.uciCategory,
+            id: effectiveRoute.id,
+            name: effectiveRoute.name,
+          })
+        : undefined);
+
+  const buildStartlistCandidates = () =>
+    eligibleTeams.map(([teamName, pool]) => {
+      const topSlice = [...pool].sort((x, y) => y.rating - x.rating).slice(0, squadSize);
+      const avgRating =
+        topSlice.length > 0
+          ? topSlice.reduce((sum, item) => sum + item.rating, 0) / topSlice.length
+          : 0;
+      const tier: TeamTier = teamTierMap[teamName]?.tier ?? 2;
+      return {
+        teamName,
+        tier,
+        avgRating,
+        payload: pool,
+      };
+    });
+
   let chosenRivalSquads: MatchedRivalSquad[] = [];
 
   if (selection.seasonContext) {
-    // Season Mode: Independent fatigue-aware lookahead scheduler (no player-mirroring)
+    // Season / Career Mode: Independent fatigue-aware lookahead scheduler + UCI division startlist mix
     const {
       eventIndex,
       calendar,
@@ -2268,61 +2506,104 @@ export function createCustomTeamPeloton(
       aiRoleProfilesByRiderId,
     } = selection.seasonContext;
 
-    const sortedEligibleTeams = [...eligibleTeams].sort((a, b) => {
-      const topA = [...a[1]].sort((x, y) => y.rating - x.rating).slice(0, squadSize);
-      const topB = [...b[1]].sort((x, y) => y.rating - x.rating).slice(0, squadSize);
-      const avgA =
-        topA.length > 0 ? topA.reduce((sum, item) => sum + item.rating, 0) / topA.length : 0;
-      const avgB =
-        topB.length > 0 ? topB.reduce((sum, item) => sum + item.rating, 0) / topB.length : 0;
-      if (Math.abs(avgB - avgA) > 0.001) return avgB - avgA;
-      return a[0].localeCompare(b[0]);
-    });
+    const invitedTeams = selectStartlistTeamsByUciCategory(
+      buildStartlistCandidates(),
+      effectiveUciCategory,
+      opponentLimit
+    );
 
-    chosenRivalSquads = sortedEligibleTeams
-      .slice(0, opponentLimit)
-      .map(([teamName, pool]) => {
-        const teamPros = pool.map((p) => p.pro);
-        const { selectedRiders } = selectSeasonAiTeamSquad({
-          teamRiders: teamPros,
-          currentEventIndex: eventIndex,
-          calendar,
-          fatiguedRiderIds,
-          aiRoleProfilesByRiderId,
-          division,
-          ridersPerTeam: squadSize,
-        });
-        const selectedPool = selectedRiders.map((s) => ({
-          pro: s.pro,
-          rating: s.rating,
-        }));
-        return {
-          teamName,
-          totalError: -selectedRiders.reduce((sum, s) => sum + s.selectionScore, 0),
-          slots: assignGrandTourLeadersForTop5(selectedPool),
-        };
+    chosenRivalSquads = invitedTeams.map(({ teamName, payload: pool }) => {
+      const teamPros = pool.map((p) => p.pro);
+      const { selectedRiders } = selectSeasonAiTeamSquad({
+        teamRiders: teamPros,
+        currentEventIndex: eventIndex,
+        calendar,
+        fatiguedRiderIds,
+        aiRoleProfilesByRiderId,
+        division,
+        ridersPerTeam: squadSize,
       });
+      const selectedPool = selectedRiders.map((s) => ({
+        pro: s.pro,
+        rating: s.rating,
+      }));
+      return {
+        teamName,
+        totalError: -selectedRiders.reduce((sum, s) => sum + s.selectionScore, 0),
+        slots: assignGrandTourLeadersForTop5(selectedPool),
+      };
+    });
   } else if (selection.opponentMode === "grand-tour-top5") {
-    chosenRivalSquads = eligibleTeams
-      .map(([teamName, pool]) => {
-        const topSquad = selectGrandTourTop5WithSprinter(pool, undefined, squadSize);
-        const avgRating =
-          topSquad.length > 0
-            ? topSquad.reduce((sum, item) => sum + item.rating, 0) / topSquad.length
-            : 0;
-        return {
-          teamName,
-          totalError: -avgRating,
-          slots: assignGrandTourLeadersForTop5(topSquad),
-        };
-      })
-      .sort((a, b) => a.totalError - b.totalError)
-      .slice(0, opponentLimit);
+    const invitedTeams = effectiveUciCategory
+      ? selectStartlistTeamsByUciCategory(
+          buildStartlistCandidates(),
+          effectiveUciCategory,
+          opponentLimit
+        )
+      : buildStartlistCandidates()
+          .sort((a, b) => b.avgRating - a.avgRating || a.teamName.localeCompare(b.teamName))
+          .slice(0, opponentLimit);
+
+    chosenRivalSquads = invitedTeams.map(({ teamName, tier, payload: pool }) => {
+      const topSquad =
+        effectiveRoute || effectiveTour || effectiveUciCategory === "class1"
+          ? selectCourseFitSquad({
+              pool,
+              squadSize,
+              division,
+              route: effectiveRoute,
+              tour: effectiveTour,
+              isStageRace: effectiveIsStageRace,
+              uciCategory: effectiveUciCategory,
+              teamTier: tier,
+            })
+          : selectGrandTourTop5WithSprinter(pool, undefined, squadSize);
+      const avgRating =
+        topSquad.length > 0
+          ? topSquad.reduce((sum, item) => sum + item.rating, 0) / topSquad.length
+          : 0;
+      return {
+        teamName,
+        totalError: -avgRating,
+        slots: assignGrandTourLeadersForTop5(topSquad),
+      };
+    });
   } else {
-    chosenRivalSquads = eligibleTeams
-      .map(([teamName, pool]) =>
-        matchCandidateTeamToUserSlots(teamName, pool, userSlotsMeta, effectiveLeaderCount)
-      )
+    // Rival-match mode: when a route is provided, bias rival pools toward course-fitting riders
+    const candidateTeams =
+      effectiveUciCategory === "class1"
+        ? selectStartlistTeamsByUciCategory(
+            buildStartlistCandidates(),
+            effectiveUciCategory,
+            Math.max(opponentLimit, Math.min(eligibleTeams.length, opponentLimit + 4))
+          ).map((c) => [c.teamName, c.payload] as [string, Array<{ pro: ProRiderDefinition; rating: number }>])
+        : eligibleTeams;
+
+    chosenRivalSquads = candidateTeams
+      .map(([teamName, pool]) => {
+        const tier: TeamTier = teamTierMap[teamName]?.tier ?? 2;
+        // If route or Class 1 gate is active, pre-filter/rank pool toward terrain-appropriate riders
+        // while keeping enough depth for fair rating matching
+        const workingPool =
+          effectiveRoute || effectiveTour || effectiveUciCategory === "class1"
+            ? selectCourseFitSquad({
+                pool,
+                squadSize: Math.min(pool.length, Math.max(squadSize + 4, Math.ceil(pool.length * 0.65))),
+                division,
+                route: effectiveRoute,
+                tour: effectiveTour,
+                isStageRace: effectiveIsStageRace,
+                uciCategory: effectiveUciCategory,
+                teamTier: tier,
+              })
+            : pool;
+        return matchCandidateTeamToUserSlots(
+          teamName,
+          workingPool,
+          userSlotsMeta,
+          effectiveLeaderCount
+        );
+      })
       .sort((a, b) => a.totalError - b.totalError)
       .slice(0, opponentLimit);
   }
@@ -2455,18 +2736,41 @@ export function getWorldChampionshipsPelotonPresets(
   return Array.from(new Set(candidates)).sort((a, b) => a - b);
 }
 
+function computeWorldChampCourseFitScore(
+  pro: ProRiderDefinition,
+  rating: number,
+  division: TourDivision,
+  route?: CourseRoute | null
+): number {
+  if (!route) return rating;
+  const archetype = classifyCourseArchetype(route).archetype;
+  const archScore = computeStageLeadershipScore({ ...pro, rating }, archetype, division);
+  const normRating =
+    division === "womens" ? ((rating - 60) / 32) * 100 : ((rating - 65) / 30) * 100;
+  return archScore * 0.60 + normRating * 0.40;
+}
+
 export function buildWorldChampionshipsTeamSelectionForCountry(
   countryCode: string,
   division: TourDivision = "mens",
   preferredPlayerId?: string,
-  pelotonSize?: number
+  pelotonSize?: number,
+  routeArg?: CourseRoute | null
 ): StageRaceTeamSelection {
   const code = (countryCode || "").toUpperCase().trim();
   const roster = getRosterForDivision(division);
   const countryRiders = roster
     .filter((r) => (r.nationality || "").toUpperCase().trim() === code)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
+    .map((pro) => {
+      const rating = calculateRiderRating(pro, division).rating;
+      return {
+        pro,
+        rating,
+        fitScore: computeWorldChampCourseFitScore(pro, rating, division, routeArg),
+      };
+    })
     .sort((a, b) => {
+      if (Math.abs(b.fitScore - a.fitScore) > 0.001) return b.fitScore - a.fitScore;
       if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
       return b.pro.criticalPower - a.pro.criticalPower;
     });
@@ -2490,6 +2794,38 @@ export function buildWorldChampionshipsTeamSelectionForCountry(
     }
   }
 
+  if (routeArg && chosen.length > 0) {
+    const plan = resolveTeamStagePlan({
+      squad: chosen.map((p) => ({
+        ...p,
+        rating: calculateRiderRating(p, division).rating,
+      })),
+      route: routeArg,
+      division,
+      isStageRace: false,
+      maxLeaders: chosen.length >= 3 ? 2 : 1,
+    });
+    return {
+      division,
+      teamName: getNationalTeamDisplayName(code),
+      countryCode: code,
+      worldChampPelotonSize: clampWorldChampionshipsPelotonSize(pelotonSize, division),
+      riderIds: plan.orderedRiderIds,
+      playerRiderId:
+        canonicalPref && plan.orderedRiderIds.includes(canonicalPref)
+          ? canonicalPref
+          : plan.orderedRiderIds[0],
+      leaderCount: plan.leaderCount,
+      leaderTarget: plan.leaderTarget,
+      secondaryLeaderTarget: plan.secondaryLeaderTarget,
+      thirdLeaderTarget: plan.thirdLeaderTarget,
+      protectedSprinterId: plan.protectedSprinterId,
+      opponentMode: "grand-tour-top5",
+      uciCategory: "worldtour",
+      isStageRace: false,
+    };
+  }
+
   const slot0 = chosen[0];
   const slot1 = chosen[1];
   const slot2 = chosen[2];
@@ -2498,18 +2834,9 @@ export function buildWorldChampionshipsTeamSelectionForCountry(
   if (leaderTarget === "gc" && secondaryLeaderTarget === "gc" && slot1) {
     if (hasPhenotype(slot1, "sprinter") || hasPhenotype(slot1, "rouleur")) {
       secondaryLeaderTarget = "sprint";
-    } else if (hasPhenotype(slot1, "climber") || hasPhenotype(slot1, "puncheur")) {
-      secondaryLeaderTarget = "kom";
     }
   }
-  let thirdLeaderTarget = inferCompetitionTargetFromPhenotype(slot2?.phenotype);
-  const usedTargets = new Set([leaderTarget, secondaryLeaderTarget]);
-  if (usedTargets.has(thirdLeaderTarget)) {
-    const remainingTargets: CompetitionTarget[] = ["kom", "sprint", "gc"];
-    const distinct = remainingTargets.find((t) => !usedTargets.has(t));
-    if (distinct) thirdLeaderTarget = distinct;
-  }
-
+  const thirdLeaderTarget: CompetitionTarget = inferCompetitionTargetFromPhenotype(slot2?.phenotype);
   const leaderCount: 1 | 2 | 3 = chosen.length >= 3 ? 2 : 1;
 
   return {
@@ -2524,13 +2851,16 @@ export function buildWorldChampionshipsTeamSelectionForCountry(
     secondaryLeaderTarget,
     thirdLeaderTarget,
     opponentMode: "grand-tour-top5",
+    uciCategory: "worldtour",
+    isStageRace: false,
   };
 }
 
 export function buildDefaultWorldChampionshipsTeamSelection(
   preferredRiderId?: string,
   divisionArg?: TourDivision,
-  pelotonSize?: number
+  pelotonSize?: number,
+  routeArg?: CourseRoute | null
 ): StageRaceTeamSelection {
   const division: TourDivision =
     divisionArg ?? inferDivisionFromRiderId(preferredRiderId);
@@ -2548,7 +2878,8 @@ export function buildDefaultWorldChampionshipsTeamSelection(
     preferred.nationality,
     division,
     preferred.id,
-    pelotonSize
+    pelotonSize,
+    routeArg
   );
 }
 
@@ -2565,7 +2896,8 @@ export interface WorldChampionshipsQualifiedNation {
 export function resolveWorldChampionshipsQualifiedField(
   selection: StageRaceTeamSelection,
   pelotonSizeArg?: number,
-  divisionArg?: TourDivision
+  divisionArg?: TourDivision,
+  routeArg?: CourseRoute | null
 ): {
   division: TourDivision;
   targetPelotonSize: number;
@@ -2591,8 +2923,16 @@ export function resolveWorldChampionshipsQualifiedField(
 
   const countryRoster = roster
     .filter((r) => (r.nationality || "").toUpperCase().trim() === playerCountry)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
+    .map((pro) => {
+      const rating = calculateRiderRating(pro, division).rating;
+      return {
+        pro,
+        rating,
+        fitScore: computeWorldChampCourseFitScore(pro, rating, division, routeArg),
+      };
+    })
     .sort((a, b) => {
+      if (Math.abs(b.fitScore - a.fitScore) > 0.001) return b.fitScore - a.fitScore;
       if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
       return b.pro.criticalPower - a.pro.criticalPower;
     });
@@ -2603,14 +2943,14 @@ export function resolveWorldChampionshipsQualifiedField(
     const id = resolveCanonicalRiderId(rawId);
     const found = countryRoster.find((item) => item.pro.id === id);
     if (found && !userPros.some((u) => u.pro.id === found.pro.id)) {
-      userPros.push(found);
+      userPros.push({ pro: found.pro, rating: found.rating });
     }
     if (userPros.length >= maxUserSquad) break;
   }
   for (const item of countryRoster) {
     if (userPros.length >= maxUserSquad) break;
     if (!userPros.some((u) => u.pro.id === item.pro.id)) {
-      userPros.push(item);
+      userPros.push({ pro: item.pro, rating: item.rating });
     }
   }
 
@@ -2620,12 +2960,20 @@ export function resolveWorldChampionshipsQualifiedField(
   );
   const spotsForRivals = Math.max(0, targetPelotonSize - userPros.length);
 
-  // Fill remaining peloton spots with the globally highest-rated riders outside
-  // the player's country, strictly capped at 5 riders per country.
+  // Fill remaining peloton spots with the globally best-fit riders for the Worlds course
+  // outside the player's country, strictly capped at 5 riders per country.
   const otherCandidates = roster
     .filter((pro) => (pro.nationality || "").toUpperCase().trim() !== playerCountry)
-    .map((pro) => ({ pro, rating: calculateRiderRating(pro, division).rating }))
+    .map((pro) => {
+      const rating = calculateRiderRating(pro, division).rating;
+      return {
+        pro,
+        rating,
+        fitScore: computeWorldChampCourseFitScore(pro, rating, division, routeArg),
+      };
+    })
     .sort((a, b) => {
+      if (Math.abs(b.fitScore - a.fitScore) > 0.001) return b.fitScore - a.fitScore;
       if (Math.abs(b.rating - a.rating) > 0.001) return b.rating - a.rating;
       if (b.pro.criticalPower !== a.pro.criticalPower) {
         return b.pro.criticalPower - a.pro.criticalPower;
@@ -2634,7 +2982,7 @@ export function resolveWorldChampionshipsQualifiedField(
     });
 
   const rivalCounts = new Map<string, number>();
-  const rivalByCountry = new Map<string, Array<{ pro: ProRiderDefinition; rating: number }>>();
+  const rivalByCountry = new Map<string, Array<{ pro: ProRiderDefinition; rating: number; fitScore: number }>>();
   let admittedRivals = 0;
 
   for (const cand of otherCandidates) {
@@ -2652,7 +3000,9 @@ export function resolveWorldChampionshipsQualifiedField(
 
   const rivalEntries = Array.from(rivalByCountry.entries())
     .map(([countryCode, riders]) => {
-      const sorted = [...riders].sort((a, b) => b.rating - a.rating);
+      const sorted = [...riders]
+        .sort((a, b) => b.fitScore - a.fitScore || b.rating - a.rating)
+        .map(({ pro, rating }) => ({ pro, rating }));
       const totalRating =
         Math.round(sorted.reduce((sum, item) => sum + item.rating, 0) * 10) / 10;
       return { countryCode, riders: sorted, totalRating };
@@ -2704,12 +3054,14 @@ export function resolveWorldChampionshipsQualifiedField(
 export function createWorldChampionshipsPeloton(
   selection: StageRaceTeamSelection,
   pelotonSizeArg?: number,
-  divisionArg?: TourDivision
+  divisionArg?: TourDivision,
+  routeArg?: CourseRoute | null
 ): RiderState[] {
   const { division, userNation, rivalNations } = resolveWorldChampionshipsQualifiedField(
     selection,
     pelotonSizeArg,
-    divisionArg
+    divisionArg,
+    routeArg
   );
 
   const effectiveLeaderCount = Math.min(

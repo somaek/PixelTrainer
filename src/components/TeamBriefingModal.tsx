@@ -30,6 +30,7 @@ import {
   buildWorldChampionshipsTeamSelectionForCountry,
   calculateRiderRating,
   clampTeamRaceCount,
+  classifyDivisionTeamTiers,
   createCustomTeamPeloton,
   createWorldChampionshipsPeloton,
   getProRiderSprintPower,
@@ -58,9 +59,12 @@ import {
   resizeStageRaceTeamSelection,
   resolveCanonicalRiderId,
   resolveWorldChampionshipsQualifiedField,
+  selectCourseFitSquad,
   setPlayerDomestiqueMode,
   setPlayerRiderInSelection,
 } from '../game/roster.ts';
+import { getTeamTierShortTag } from '../game/teamTiers.ts';
+import { getUciCategoryMeta, resolveUciRaceCategory } from '../game/uciCategories.ts';
 import {
   getMaxWorldChampionshipsPelotonSize,
   getNationalTeamDisplayName,
@@ -684,9 +688,32 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   const feedStations = useMemo(() => resolveCourseFeedStations(route), [route]);
   const nutritionAnalysis = useMemo(() => analyzeRouteNutrition(route), [route]);
 
+  const isStageRaceMode = mode === 'stage-race';
+  const resolvedBriefingUciCategory = useMemo(
+    () =>
+      isWorldChamp
+        ? 'worldtour'
+        : resolveUciRaceCategory({
+            uciCategory: isStageRaceMode
+              ? tourSaveData?.tour?.uciCategory ?? teamSelection.uciCategory
+              : route.uciCategory ?? teamSelection.uciCategory,
+            id: tourSaveData?.tour?.id ?? route.id,
+            name: tourName ?? route.name,
+            stageCount: isStageRaceMode ? Math.max(2, totalStages || 2) : 1,
+          }),
+    [isWorldChamp, isStageRaceMode, teamSelection.uciCategory, tourSaveData?.tour?.uciCategory, tourSaveData?.tour?.id, route.uciCategory, route.id, tourName, route.name, totalStages]
+  );
+  const briefingTeamTierMap = useMemo(
+    () => classifyDivisionTeamTiers(activeDivision),
+    [activeDivision]
+  );
+  const activeTeamTier = isWorldChamp
+    ? (1 as const)
+    : briefingTeamTierMap[activeTeamName]?.tier;
+
   const availableDomJobOptions = useMemo(
-    () => getAvailableDomestiqueStageJobs(squadSlots),
-    [squadSlots]
+    () => getAvailableDomestiqueStageJobs(squadSlots, isStageRaceMode),
+    [squadSlots, isStageRaceMode]
   );
 
   // Keep jobs synced whenever modal opens or squad composition/roles/targets change
@@ -696,10 +723,12 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     const defaults = assignDefaultJobsToSquad(
       previewSquadStates,
       route,
-      tourSaveData?.riderStats
+      tourSaveData?.riderStats,
+      undefined,
+      isStageRaceMode
     );
     const validDomIds = new Set<string>(
-      getAvailableDomestiqueStageJobs(previewSquadStates).map((o) => o.id)
+      getAvailableDomestiqueStageJobs(previewSquadStates, isStageRaceMode).map((o) => o.id)
     );
 
     setJobsByRiderId((prev) => {
@@ -707,7 +736,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       for (const r of previewSquadStates) {
         const isLeader = isLeaderTeamRole(r.teamRole);
         const validSet = isLeader
-          ? new Set<string>(getAvailableLeaderStageJobs(r.teamTarget).map((o) => o.id))
+          ? new Set<string>(getAvailableLeaderStageJobs(r.teamTarget, isStageRaceMode).map((o) => o.id))
           : validDomIds;
         const seedJob = prev[r.id] || initialJobs?.[r.id];
         if (seedJob && validSet.has(seedJob)) {
@@ -718,7 +747,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       }
       return next;
     });
-  }, [isOpen, previewSquadStates, route, tourSaveData?.riderStats, initialJobs]);
+  }, [isOpen, previewSquadStates, route, tourSaveData?.riderStats, initialJobs, isStageRaceMode]);
 
   // Sprint Train Pre-Race Tactics: Designated Protected Sprinter only (teammates in the sprinter's group auto-order dynamically on Form Train)
   const squadCanonicalIds = useMemo(
@@ -732,7 +761,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       squad: previewSquadStates,
       route,
       division: activeDivision,
-      isStageRace: mode === 'stage-race',
+      isStageRace: isStageRaceMode,
+      uciCategory: resolvedBriefingUciCategory,
+      teamTier: activeTeamTier,
     });
     if (!plan.protectedSprinterId) return undefined;
     const matchedSlot = squadSlots.find(
@@ -742,7 +773,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       matchedSlot?.proId || matchedSlot?.id || plan.protectedSprinterId
     );
     return squadCanonicalIds.includes(canonical) ? canonical : undefined;
-  }, [isFlatOrRollingStage, isGroupRide, previewSquadStates, route, activeDivision, mode, squadSlots, squadCanonicalIds]);
+  }, [isFlatOrRollingStage, isGroupRide, previewSquadStates, route, activeDivision, isStageRaceMode, resolvedBriefingUciCategory, activeTeamTier, squadSlots, squadCanonicalIds]);
 
   const effectiveProtectedSprinterId = useMemo(() => {
     if (teamSelection.protectedSprinterId === '') return undefined;
@@ -839,7 +870,8 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
             worldChampPelotonSize: effectiveWorldChampPelotonSize,
           },
           effectiveWorldChampPelotonSize,
-          activeDivision
+          activeDivision,
+          route
         );
         return pel.map((r) => ({
           id: r.id,
@@ -874,7 +906,12 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       if (squadSlots.length >= 2) {
         const pel = createCustomTeamPeloton(
           { ...teamSelection, division: activeDivision },
-          activeDivision
+          activeDivision,
+          {
+            route,
+            uciCategory: resolvedBriefingUciCategory,
+            isStageRace: isStageRaceMode,
+          }
         );
         return pel.map((r) => ({
           id: r.id,
@@ -1045,15 +1082,16 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       countryCode,
       activeDivision,
       undefined,
-      effectiveWorldChampPelotonSize
+      effectiveWorldChampPelotonSize,
+      route
     );
     onChangeTeamSelection(nextSel);
   };
 
   const handleSelectTeam = (teamName: string) => {
     soundManager.playClick();
-    const roster = divisionRoster
-      .filter((r) => r.team === teamName)
+    const teamPool = divisionRoster.filter((r) => r.team === teamName);
+    const roster = teamPool
       .map((pro) => ({ pro, rating: calculateRiderRating(pro, activeDivision).rating }))
       .sort((a, b) => b.rating - a.rating);
 
@@ -1068,36 +1106,48 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
       return;
     }
 
-    const topSquad = roster.slice(0, maxSquadSize).map((item) => item.pro);
-    const t0 = inferCompetitionTargetFromPhenotype(topSquad[0]?.phenotype);
-    let t1 = inferCompetitionTargetFromPhenotype(topSquad[1]?.phenotype);
-    if (t0 === 'gc' && t1 === 'gc' && topSquad[1]) {
-      const lower = topSquad[1].phenotype.toLowerCase();
-      if (lower.includes('sprinter') || lower.includes('rouleur')) {
-        t1 = 'sprint';
-      } else if (lower.includes('climber') || lower.includes('puncheur')) {
-        t1 = 'kom';
-      }
-    }
-    let t2 = inferCompetitionTargetFromPhenotype(topSquad[2]?.phenotype);
-    const used = new Set([t0, t1]);
-    if (used.has(t2)) {
-      t2 = (['kom', 'sprint', 'gc'] as CompetitionTarget[]).find((t) => !used.has(t)) || t2;
-    }
+    const selectedTeamTier = briefingTeamTierMap[teamName]?.tier;
+    const courseFitSquad = selectCourseFitSquad({
+      pool: roster,
+      squadSize: maxSquadSize,
+      division: activeDivision,
+      route,
+      tour: tourSaveData?.tour ?? null,
+      isStageRace: isStageRaceMode,
+      uciCategory: resolvedBriefingUciCategory,
+      teamTier: selectedTeamTier,
+    }).map((item) => item.pro);
+    const topSquad = courseFitSquad.length > 0
+      ? courseFitSquad
+      : roster.slice(0, maxSquadSize).map((item) => item.pro);
+    const plan = resolveTeamStagePlan({
+      squad: topSquad,
+      route,
+      division: activeDivision,
+      isStageRace: isStageRaceMode,
+      uciCategory: resolvedBriefingUciCategory,
+      teamTier: selectedTeamTier,
+    });
+    const orderedIds = plan.orderedRiderIds.length > 0
+      ? plan.orderedRiderIds
+      : topSquad.map((p) => p.id);
     setJobsByRiderId({});
     onChangeTeamSelection({
       ...teamSelection,
       division: activeDivision,
       teamName,
       ridersPerTeam: maxSquadSize,
-      riderIds: topSquad.map((p) => p.id),
-      leaderCount: effectiveLeaderCount,
-      leaderTarget: t0,
-      secondaryLeaderTarget: t1,
-      thirdLeaderTarget: t2,
-      protectedSprinterId: undefined,
+      riderIds: orderedIds,
+      playerRiderId: orderedIds[0],
+      leaderCount: plan.leaderCount,
+      leaderTarget: plan.leaderTarget,
+      secondaryLeaderTarget: plan.secondaryLeaderTarget,
+      thirdLeaderTarget: plan.thirdLeaderTarget,
+      protectedSprinterId: plan.protectedSprinterId,
       leadOutOrderIds: undefined,
       sprintTrainIncludedIds: undefined,
+      uciCategory: resolvedBriefingUciCategory,
+      isStageRace: isStageRaceMode,
       teamCount: clampTeamRaceCount(teamSelection.teamCount, activeDivision, maxSquadSize),
     });
   };
@@ -1169,7 +1219,21 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   const handleToggleDomestiqueMode = () => {
     if (squadSlots.length < 2) return;
     soundManager.playClick();
-    onChangeTeamSelection(setPlayerDomestiqueMode(teamSelection, !isDomestiqueMode));
+    const enablingDomMode = !isDomestiqueMode;
+    const nextSel = setPlayerDomestiqueMode(teamSelection, enablingDomMode);
+    if (enablingDomMode) {
+      const nextPlayerCanonical = getResolvedPlayerRiderIdInSelection(nextSel);
+      const matchedSlot = squadSlots.find(
+        (s) => resolveCanonicalRiderId(s.proId || s.id) === nextPlayerCanonical
+      );
+      if (matchedSlot) {
+        setJobsByRiderId((prev) => ({
+          ...prev,
+          [matchedSlot.id]: 'protect-leader',
+        }));
+      }
+    }
+    onChangeTeamSelection(nextSel);
   };
 
   const handleSetPlayerRider = (riderId: string) => {
@@ -1182,7 +1246,9 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
     const defaults = assignDefaultJobsToSquad(
       previewSquadStates,
       route,
-      tourSaveData?.riderStats
+      tourSaveData?.riderStats,
+      undefined,
+      isStageRaceMode
     );
     setJobsByRiderId(defaults);
     if (Array.isArray(teamSelection.sprintTrainIncludedIds)) {
@@ -1220,14 +1286,24 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
   const finishClassificationLabel = summitFinishText
     ? `▲ ${summitFinishText}`
     : resolvedFinishPoints.finishPointsType === 'kom'
-    ? `Summit Finish (${resolvedFinishPoints.finishKomCategory ? KOM_CATEGORY_LABELS[resolvedFinishPoints.finishKomCategory] : 'KOM'})`
+    ? isStageRaceMode
+      ? `Summit Finish (${resolvedFinishPoints.finishKomCategory ? KOM_CATEGORY_LABELS[resolvedFinishPoints.finishKomCategory] : 'KOM'})`
+      : 'Summit Finish'
     : resolvedFinishPoints.finishPointsType === 'sprint'
     ? stageArchetype === 'pure-sprint'
       ? 'Sprint Finish'
       : stageArchetype === 'reduced-sprint'
       ? 'Reduced Sprint'
-      : 'Flat Line · Sprint Pts'
+      : isStageRaceMode
+      ? 'Flat Line · Sprint Pts'
+      : 'Flat Finish'
     : 'Flat / Unclassified Finish';
+  const uciMeta = getUciCategoryMeta(resolvedBriefingUciCategory, {
+    isStageRace: isStageRaceMode,
+    division: activeDivision,
+  });
+  const uciBadgeText = isWorldChamp ? 'WC' : uciMeta.uciCode;
+  const activeTeamTierBadge = !isWorldChamp && activeTeamTier ? getTeamTierShortTag(activeTeamTier) : null;
   const finishBadgeTone =
     summitFinishText || resolvedFinishPoints.finishPointsType === 'kom'
       ? 'bg-[#E52521]/20 text-rose-300 border-[#E52521]/70'
@@ -1242,6 +1318,23 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
           <span className="font-bold text-[#FFD700] truncate">
             {formatStartFinishSummary(route) || stageDisplayTitle}
           </span>
+          {!isGroupRide && (
+            <span
+              data-testid="briefing-uci-badge"
+              className={`text-[10px] font-bold border px-1.5 py-0.5 whitespace-nowrap ${uciMeta.badgeClass}`}
+              title={`${uciMeta.label} (${uciBadgeText})`}
+            >
+              {uciBadgeText}
+            </span>
+          )}
+          {!isGroupRide && activeTeamTierBadge && (
+            <span
+              className="text-[10px] font-bold border px-1.5 py-0.5 whitespace-nowrap bg-[#1A2234] text-slate-200 border-[#3A4D73]"
+              title={`Squad division: ${activeTeamTierBadge}`}
+            >
+              {activeTeamTierBadge}
+            </span>
+          )}
           <span
             className={`text-[11px] font-bold border px-1.5 py-0.5 whitespace-nowrap ${finishBadgeTone}`}
           >
@@ -1271,13 +1364,21 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
         <span className="text-slate-300">
           Est. {formatDurationMinutes(nutritionAnalysis.expectedMinutes)}
         </span>
-        {!isGroupRide && (
+        {!isGroupRide && isStageRaceMode && (
           <>
             <span className="text-slate-500">·</span>
             <span className="text-rose-400 font-bold">{tacticalProfile.komCount} KOM</span>
             <span className="text-slate-500">·</span>
             <span className="text-emerald-400 font-bold">
               {tacticalProfile.sprintCount} {tacticalProfile.sprintCount === 1 ? 'Sprint' : 'Sprints'}
+            </span>
+          </>
+        )}
+        {!isGroupRide && !isStageRaceMode && tacticalProfile.komCount > 0 && (
+          <>
+            <span className="text-slate-500">·</span>
+            <span className="text-rose-400 font-bold">
+              {tacticalProfile.komCount} {tacticalProfile.komCount === 1 ? 'Climb' : 'Climbs'}
             </span>
           </>
         )}
@@ -2273,7 +2374,7 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                       <span className="font-pixel text-[11px] text-[#FFD700] uppercase">
                         {isWorldChamp && !careerLockedSquad
                           ? `RACE JOBS (${squadSlots.length}/${maxSquadSize} RIDERS)`
-                          : careerLockedSquad && mode !== 'stage-race'
+                          : !isStageRaceMode
                           ? `RACE JOBS (${squadSlots.length} ${squadSlots.length === 1 ? 'RIDER' : 'RIDERS'})`
                           : `STAGE JOBS (${squadSlots.length} RIDERS)`}
                       </span>
@@ -2488,10 +2589,22 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                         const isYou = slotCanonicalId === resolvedPlayerId;
                         const domNumber = Math.max(1, idx - activeLeaderCount + 1);
                         const jobOptions = isLeader
-                          ? getAvailableLeaderStageJobs(slot.teamTarget)
+                          ? getAvailableLeaderStageJobs(slot.teamTarget, isStageRaceMode)
                           : availableDomJobOptions;
                         const selectedJob =
                           jobsByRiderId[slot.id] || jobOptions[0].id;
+                        const oneDayL1Suffix =
+                          slotCanonicalId === effectiveProtectedSprinterId
+                            ? 'SPR'
+                            : selectedJob === 'breakaway'
+                            ? 'BRK'
+                            : 'WIN';
+                        const oneDayCoLeaderSuffix =
+                          selectedJob === 'breakaway'
+                            ? 'BRK'
+                            : slotCanonicalId === effectiveProtectedSprinterId
+                            ? 'SPR'
+                            : 'CO-LDR';
 
                         const tourRiderStats = tourStandingsContext?.statsById[slot.id];
                         const gcPos = tourStandingsContext?.gcRankMap.get(slot.id);
@@ -2549,11 +2662,17 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                                 />
                                 <span className="font-pixel text-[10px] px-1.5 py-0.5 border border-[#3A4D73] bg-[#0B0F1A] text-[#FFD700] shrink-0 whitespace-nowrap">
                                   {isL1
-                                    ? `L1·${(slot.teamTarget || 'gc').toUpperCase()}`
+                                    ? isStageRaceMode
+                                      ? `L1·${(slot.teamTarget || 'gc').toUpperCase()}`
+                                      : `L1·${oneDayL1Suffix}`
                                     : isL2
-                                    ? `L2·${(slot.teamTarget || 'gc').toUpperCase()}`
+                                    ? isStageRaceMode
+                                      ? `L2·${(slot.teamTarget || 'gc').toUpperCase()}`
+                                      : `L2·${oneDayCoLeaderSuffix}`
                                     : isL3
-                                    ? `L3·${(slot.teamTarget || 'kom').toUpperCase()}`
+                                    ? isStageRaceMode
+                                      ? `L3·${(slot.teamTarget || 'kom').toUpperCase()}`
+                                      : `L3·${oneDayCoLeaderSuffix}`
                                     : `DOM ${domNumber}`}
                                 </span>
                                 {isYou ? (
@@ -2664,14 +2783,14 @@ export const TeamBriefingModal: React.FC<TeamBriefingModalProps> = ({
                               <p
                                 className="text-slate-300/90 whitespace-normal break-words"
                               >
-                                {getStageJobDescription(selectedJob)}
+                                {getStageJobDescription(selectedJob, isStageRaceMode)}
                               </p>
                             </div>
 
                             {/* Collapsed-by-default Role & Target Controls (Stages 2–5 / Single-Team tweaks) */}
                             {showRoleControls && (
                               <div className="mt-1.5 pt-1.5 border-t border-[#2C3B59]/70 flex flex-wrap items-center gap-1.5">
-                                {isLeader && (
+                                {isStageRaceMode && isLeader && (
                                   <div className="flex items-center gap-1">
                                     <span className="text-[11px] text-slate-300 font-bold">
                                       Target:

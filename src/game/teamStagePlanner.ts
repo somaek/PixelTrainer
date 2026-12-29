@@ -4,6 +4,8 @@
  */
 
 import { classifyCourseArchetype } from './courseArchetype.ts';
+import { isUnderdogTeamForRace, type TeamTier } from './teamTiers.ts';
+import type { UciRaceCategory } from './uciCategories.ts';
 import type {
   CompetitionTarget,
   CourseArchetype,
@@ -49,6 +51,10 @@ export interface TeamStagePlanParams {
   forcedSprintLeaderId?: string | null;
   /** Optional override for whether the route allows a bunch/reduced sprint finish. */
   allowsSprintFinish?: boolean;
+  /** Optional UCI race classification for tactical realism (e.g. WT vs ProSeries vs Class 1). */
+  uciCategory?: UciRaceCategory;
+  /** Optional team division tier (1 = WorldTeam, 2 = ProTeam, 3 = Continental). */
+  teamTier?: TeamTier;
 }
 
 export interface TeamStagePlan {
@@ -248,7 +254,8 @@ function inferPrimaryTargetForArchetype(
   if (archetype === 'punchy-classic') {
     return 'gc';
   }
-  if (pheno === 'climber' && !isStageRace) return 'kom';
+  // Never assign stage-race 'kom' target in single-day races; climbers ride for the win.
+  if (isStageRace && pheno === 'climber' && rider.teamRole !== 'leader') return 'kom';
   return 'gc';
 }
 
@@ -360,25 +367,43 @@ export function resolveTeamStagePlan(params: TeamStagePlanParams): TeamStagePlan
   // Determine team stage goal
   let teamStageGoal: TeamStageGoal;
   let protectedSprinterId: string | undefined;
+  const bestSquadRating = squad.reduce(
+    (maxR, r) => Math.max(maxR, typeof r.rating === 'number' && Number.isFinite(r.rating) ? r.rating : 72),
+    0
+  );
+  const hasTopGcContender = Boolean(
+    isStageRace &&
+      gcCaptain &&
+      (gcCaptain.activeJersey === 'gc' ||
+        (typeof gcCaptain.gcRank === 'number' && gcCaptain.gcRank <= 10))
+  );
+  const isUnderdog =
+    !hasTopGcContender &&
+    isUnderdogTeamForRace(params.teamTier, params.uciCategory, bestSquadRating);
 
   if (archetype === 'pure-sprint' || archetype === 'reduced-sprint') {
     if (bestSprinter) {
       teamStageGoal = 'sprint-stage';
       protectedSprinterId = bestSprinter.id;
-    } else if (isStageRace && gcCaptain) {
+    } else if (isStageRace && gcCaptain && !isUnderdog) {
       teamStageGoal = 'protect-gc';
     } else {
       teamStageGoal = 'stage-hunt-breakaway';
     }
   } else if (archetype === 'cobbles') {
-    teamStageGoal = 'classics-win';
-    if (allowsSprintFinish && bestSprinter && bestSprinter.id === leaderCandidates[0]?.id) {
+    teamStageGoal = isUnderdog ? 'stage-hunt-breakaway' : 'classics-win';
+    if (!isUnderdog && allowsSprintFinish && bestSprinter && bestSprinter.id === leaderCandidates[0]?.id) {
       protectedSprinterId = bestSprinter.id;
     }
   } else if (archetype === 'punchy-classic') {
-    teamStageGoal = 'classics-win';
+    teamStageGoal = isUnderdog ? 'stage-hunt-breakaway' : 'classics-win';
   } else {
-    teamStageGoal = 'gc-mountain-assault';
+    if (!isStageRace) {
+      // Mountain single-day classics (e.g. Il Lombardia) ride to win the classic, or hunt early moves if underdog
+      teamStageGoal = isUnderdog ? 'stage-hunt-breakaway' : 'classics-win';
+    } else {
+      teamStageGoal = isUnderdog ? 'stage-hunt-breakaway' : 'gc-mountain-assault';
+    }
   }
 
   // Determine stage leader (L1)
@@ -520,44 +545,62 @@ export function resolveTeamStagePlan(params: TeamStagePlanParams): TeamStagePlan
     }
   }
 
-  // Assign legal StageJob to every rider
+  // Assign legal StageJob to every rider (strictly separating one-day vs multi-stage jobs)
   // Leaders
-  if (teamStageGoal === 'sprint-stage') {
-    jobs[stageLeader.id] =
-      protectedSprinterId === stageLeader.id
-        ? (isStageRace && stageLeader.activeJersey === 'sprint' ? 'protect-sprint' : 'win-stage')
-        : (isStageRace ? 'protect-gc' : 'win-stage');
-  } else if (teamStageGoal === 'protect-gc') {
-    jobs[stageLeader.id] = 'protect-gc';
-  } else if (teamStageGoal === 'stage-hunt-breakaway') {
-    jobs[stageLeader.id] = 'breakaway';
-  } else if (teamStageGoal === 'gc-mountain-assault') {
-    jobs[stageLeader.id] =
-      leaderTarget === 'kom'
-        ? (isStageRace && stageLeader.activeJersey === 'kom' ? 'protect-kom' : 'earn-kom-points')
-        : (isStageRace && stageLeader.activeJersey === 'gc' ? 'protect-gc' : isStageRace ? 'gain-gc' : 'win-stage');
-  } else {
-    jobs[stageLeader.id] = 'win-stage';
-  }
-
-  if (secondaryLeader) {
-    if (isStageRace && gcCaptain && secondaryLeader.id === gcCaptain.id && teamStageGoal === 'sprint-stage') {
-      jobs[secondaryLeader.id] = 'protect-gc';
-    } else if (protectedSprinterId === secondaryLeader.id) {
-      jobs[secondaryLeader.id] = 'earn-sprint-points';
-    } else if (secondaryLeaderTarget === 'kom') {
-      jobs[secondaryLeader.id] = 'earn-kom-points';
-    } else if (secondaryLeaderTarget === 'sprint') {
-      jobs[secondaryLeader.id] = 'earn-sprint-points';
-    } else {
-      jobs[secondaryLeader.id] = isStageRace ? 'protect-gc' : 'win-stage';
+  if (!isStageRace) {
+    jobs[stageLeader.id] = teamStageGoal === 'stage-hunt-breakaway' ? 'breakaway' : 'win-stage';
+    if (secondaryLeader) {
+      jobs[secondaryLeader.id] =
+        teamStageGoal === 'stage-hunt-breakaway' ? 'breakaway' : 'win-stage';
     }
-  }
+    if (thirdLeader) {
+      jobs[thirdLeader.id] =
+        teamStageGoal === 'stage-hunt-breakaway' ? 'breakaway' : 'win-stage';
+    }
+  } else {
+    if (teamStageGoal === 'sprint-stage') {
+      jobs[stageLeader.id] =
+        protectedSprinterId === stageLeader.id
+          ? (stageLeader.activeJersey === 'sprint' ? 'protect-sprint' : 'win-stage')
+          : 'protect-gc';
+    } else if (teamStageGoal === 'protect-gc') {
+      jobs[stageLeader.id] = 'protect-gc';
+    } else if (teamStageGoal === 'stage-hunt-breakaway') {
+      jobs[stageLeader.id] =
+        leaderTarget === 'kom' && (archetype === 'medium-mountain' || archetype === 'high-mountain-gc')
+          ? 'earn-kom-points'
+          : 'breakaway';
+    } else if (teamStageGoal === 'gc-mountain-assault') {
+      jobs[stageLeader.id] =
+        leaderTarget === 'kom'
+          ? (stageLeader.activeJersey === 'kom' ? 'protect-kom' : 'earn-kom-points')
+          : (stageLeader.activeJersey === 'gc' ? 'protect-gc' : 'gain-gc');
+    } else {
+      jobs[stageLeader.id] = 'win-stage';
+    }
 
-  if (thirdLeader) {
-    if (thirdLeaderTarget === 'kom') jobs[thirdLeader.id] = 'earn-kom-points';
-    else if (thirdLeaderTarget === 'sprint') jobs[thirdLeader.id] = 'earn-sprint-points';
-    else jobs[thirdLeader.id] = isStageRace ? 'gain-gc' : 'win-stage';
+    if (secondaryLeader) {
+      if (gcCaptain && secondaryLeader.id === gcCaptain.id && teamStageGoal === 'sprint-stage') {
+        jobs[secondaryLeader.id] = 'protect-gc';
+      } else if (protectedSprinterId === secondaryLeader.id) {
+        jobs[secondaryLeader.id] = 'earn-sprint-points';
+      } else if (secondaryLeaderTarget === 'kom') {
+        jobs[secondaryLeader.id] = 'earn-kom-points';
+      } else if (secondaryLeaderTarget === 'sprint') {
+        jobs[secondaryLeader.id] = 'earn-sprint-points';
+      } else if (teamStageGoal === 'stage-hunt-breakaway') {
+        jobs[secondaryLeader.id] = 'breakaway';
+      } else {
+        jobs[secondaryLeader.id] = 'protect-gc';
+      }
+    }
+
+    if (thirdLeader) {
+      if (thirdLeaderTarget === 'kom') jobs[thirdLeader.id] = 'earn-kom-points';
+      else if (thirdLeaderTarget === 'sprint') jobs[thirdLeader.id] = 'earn-sprint-points';
+      else if (teamStageGoal === 'stage-hunt-breakaway') jobs[thirdLeader.id] = 'breakaway';
+      else jobs[thirdLeader.id] = 'gain-gc';
+    }
   }
 
   // Domestiques

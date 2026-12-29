@@ -171,12 +171,14 @@ export interface AiPowerRampParams {
   isSprinting?: boolean;
   isBonked?: boolean;
   isCornerExit?: boolean;
+  isPiloted?: boolean;
 }
 
 /**
  * Steps an AI cyclist's applied wattage toward `targetPowerWatts` using realistic
  * human neuromuscular & metabolic ramp physiology:
  * - Steady pacing / drafting adjustments: smooth ~2–3s ramp (prevents robotic instant lurches)
+ * - Piloted leader tracking: crisp ~0.35s response on both surges and ease-offs
  * - Attacks / bridges / lead-outs: crisp ~1.2–1.6s neuromuscular surge
  * - Full sprints / standing accelerations: explosive ~1.0–1.4s launch
  * - Corner exit acceleration: crisp ~0.4s neuromuscular surge to get back up to pack speed
@@ -198,6 +200,7 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
     cp * 1.8,
     Number.isFinite(params.maxSprintPowerWatts ?? NaN) ? (params.maxSprintPowerWatts as number) : cp * 2.5
   );
+  const pilotCfg = PELOTON_POSITIONING_CONFIG.domestiquePilot;
 
   let tauSec: number;
   let maxRateWps: number;
@@ -215,7 +218,9 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
         params.targetRole === 'bridge' ||
         params.targetRole === 'follow-attack' ||
         target >= cp * 1.25);
-    const isCornerExitSurge = !isSprintSurge && !isAttackSurge && params.isCornerExit === true;
+    const isPilotedSurge = !isSprintSurge && !isAttackSurge && params.isPiloted === true && !params.isBonked;
+    const isCornerExitSurge =
+      !isSprintSurge && !isAttackSurge && !isPilotedSurge && params.isCornerExit === true;
 
     if (isSprintSurge) {
       // Explosive standing sprint / banner launch: ~1.0–1.4s neuromuscular ramp
@@ -225,6 +230,10 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
       // Attack, counter-attack, bridge, or sharp lead-out acceleration: ~1.2–1.6s ramp
       tauSec = 0.48;
       maxRateWps = Math.max(520, cp * 1.65);
+    } else if (isPilotedSurge) {
+      // Explicit Pilot Lock tracking: crisp response to follow domestique surges immediately
+      tauSec = pilotCfg.aiRampUpTauSec;
+      maxRateWps = Math.max(540, cp * 1.75);
     } else if (isCornerExitSurge) {
       // Crisp corner exit acceleration: ~0.4s neuromuscular surge to get back up to pack speed
       tauSec = 0.40;
@@ -245,6 +254,10 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
       // Bonk / acute glycogen depletion fade
       tauSec = 0.45;
       maxRateWps = Math.max(450, cp * 1.35);
+    } else if (params.isPiloted === true) {
+      // Explicit Pilot Lock ease-off: quick roll-off so leader tucks back onto pilot wheel smoothly
+      tauSec = pilotCfg.aiRampDownTauSec;
+      maxRateWps = Math.max(520, cp * 1.65);
     } else {
       // Normal easing off into draft or rotating off the front: ~1.8–2.5s smooth roll-off
       tauSec = 0.72;
@@ -728,8 +741,8 @@ export function computeProtectedLeaderWheelGlueDecision(
           m.team === rider.team &&
           !m.hasFinished &&
           !m.isBonked &&
-          dAhead >= -0.5 &&
-          dAhead <= pilotCfg.releaseMaxLongM + 0.5
+          dAhead >= -pilotCfg.overshootMaxEaseBackM &&
+          dAhead <= pilotCfg.hardReleaseMaxLongM + 0.5
         ) {
           pilot = m;
         }
@@ -742,28 +755,53 @@ export function computeProtectedLeaderWheelGlueDecision(
       const wheelGapM = Math.max(0, centerGapM - BIKE_LENGTH);
       const pilotSpeed = Math.max(0, pilot.speed || 0);
       const riderSpeed = Math.max(0, rider.speed || 0);
-      const catchupBoostMps =
-        centerGapM < BIKE_LENGTH + 0.08
-          ? -Math.min(0.45, Math.max(0, (BIKE_LENGTH + 0.08 - centerGapM) * 0.6))
-          : Math.max(
-              0,
-              Math.min(
-                pilotCfg.aiCatchupMaxBoostMps,
-                Math.max(0, wheelGapM - pilotCfg.aiCatchupMinWheelGapM) * pilotCfg.aiCatchupGapGain
-              )
-            );
-      const targetSpeedMps = Math.max(1.4, pilotSpeed + catchupBoostMps);
+      const gradient = rider.currentGradient ?? 0;
+
+      // Active overshoot ease-back when pack compression nudges the leader past the pilot's wheel,
+      // vs. crisp surge-responsive catch-up when behind the pilot.
+      let targetSpeedOffsetMps: number;
+      let accelTauSec: number = pilotCfg.aiCatchupAccelTauSec;
+
+      if (centerGapM < 0) {
+        const aheadM = -centerGapM;
+        const easeBackDrop = Math.min(
+          pilotCfg.aiEaseBackMaxDropMps,
+          0.45 + aheadM * pilotCfg.aiEaseBackGain
+        );
+        targetSpeedOffsetMps = -easeBackDrop;
+        accelTauSec = 0.34;
+      } else if (centerGapM < BIKE_LENGTH + 0.08) {
+        targetSpeedOffsetMps = -Math.min(
+          0.65,
+          Math.max(0, (BIKE_LENGTH + 0.08 - centerGapM) * 0.55)
+        );
+        accelTauSec = 0.36;
+      } else {
+        const pilotCp = Math.max(150, pilot.criticalPower || 320);
+        const pilotSurgeFeedforwardMps =
+          pilot.power > pilotCp * 1.02
+            ? Math.min(0.65, ((pilot.power - pilotCp) / pilotCp) * 1.1)
+            : 0;
+        const gapBoostMps =
+          Math.max(0, wheelGapM - pilotCfg.aiCatchupMinWheelGapM) * pilotCfg.aiCatchupGapGain;
+        targetSpeedOffsetMps = Math.max(
+          0,
+          Math.min(pilotCfg.aiCatchupMaxBoostMps, gapBoostMps + pilotSurgeFeedforwardMps)
+        );
+      }
+
+      const targetSpeedMps = Math.max(1.4, pilotSpeed + targetSpeedOffsetMps);
       const totalMassKg = Math.max(45, (rider.weightKg || 70) + (rider.bikeWeightKg || 7.2));
       const reqWatts = calculateRequiredPowerForSpeed({
         currentSpeedMps: Math.max(1.4, riderSpeed),
         targetSpeedMps,
         totalMassKg,
-        gradient: rider.currentGradient ?? 0,
+        gradient,
         cdaBase: rider.cdaBase,
-        draftReduction: rider.draftBenefit,
-        posture: 'drops',
+        draftReduction: centerGapM < 0 ? 0 : rider.draftBenefit,
+        posture: centerGapM < 0 ? 'hoods' : 'drops',
         crr: rider.currentCrr,
-        accelTimeConstantSec: 0.75,
+        accelTimeConstantSec: accelTauSec,
       });
 
       const wPrimeRatio = rider.wPrimeMax > 0 ? rider.wPrimeBal / rider.wPrimeMax : 0.5;
@@ -783,11 +821,24 @@ export function computeProtectedLeaderWheelGlueDecision(
         rider.maxSprintPower || rider.criticalPower * 2.5,
         Math.round(rider.criticalPower * maxCpMult)
       );
-      const targetPower = Math.max(0, Math.min(maxAllowedWatts, Math.round(reqWatts)));
+
+      // When clearly ahead of the pilot on flat/rolling/downhill terrain, allow freewheel/soft-pedal
+      // so the leader slides smoothly back behind the domestique's wheel instead of drifting away.
+      let targetPower = Math.max(0, Math.min(maxAllowedWatts, Math.round(reqWatts)));
+      if (centerGapM < -0.35 && gradient < 0.04) {
+        const softCapWatts = Math.round(rider.criticalPower * 0.42);
+        targetPower = Math.min(targetPower, softCapWatts);
+      }
+
       return {
         protectorId: pilot.id,
         targetPower,
-        posture: targetPower > rider.criticalPower * 1.05 ? 'drops' : 'hoods',
+        posture:
+          centerGapM < 0
+            ? 'hoods'
+            : targetPower > rider.criticalPower * 1.05
+            ? 'drops'
+            : 'hoods',
         wheelGapM,
         isPiloted: true,
       };
@@ -4002,6 +4053,9 @@ function findUnder200mContestedBanner(
   allRiders: RiderState[],
   isSprinterPhenotype: boolean
 ): CourseBanner | undefined {
+  // Single-day races (Classics, Monuments, Worlds) have no intermediate classification jerseys
+  if (rider.isOneDayRace) return undefined;
+
   const nextSprint = routeBanners.find(
     (b) => b.type === 'sprint' && b.distanceKm * 1000 > rider.distance && b.distanceKm * 1000 - rider.distance <= 200
   );
@@ -4634,15 +4688,17 @@ function computeAiDecision(
   );
 
   // Preempt long-range bridge / follow-attack lock if approaching an intermediate Sprint or KOM banner
-  // that still has unclaimed points places, so Sprint/KOM job riders contest the line!
+  // that still has unclaimed points places, so Sprint/KOM job riders contest the line (stage races only).
   const isSprintJobForChase =
-    rider.stageJob === 'earn-sprint-points' ||
-    rider.stageJob === 'protect-sprint' ||
-    ((!rider.stageJob || rider.stageJob === 'breakaway') && rider.teamTarget === 'sprint');
+    !rider.isOneDayRace &&
+    (rider.stageJob === 'earn-sprint-points' ||
+      rider.stageJob === 'protect-sprint' ||
+      ((!rider.stageJob || rider.stageJob === 'breakaway') && rider.teamTarget === 'sprint'));
   const isKomJobForChase =
-    rider.stageJob === 'earn-kom-points' ||
-    rider.stageJob === 'protect-kom' ||
-    ((!rider.stageJob || rider.stageJob === 'breakaway') && rider.teamTarget === 'kom');
+    !rider.isOneDayRace &&
+    (rider.stageJob === 'earn-kom-points' ||
+      rider.stageJob === 'protect-kom' ||
+      ((!rider.stageJob || rider.stageJob === 'breakaway') && rider.teamTarget === 'kom'));
 
   if (isSprintJobForChase || isKomJobForChase) {
     const nextSprintNear = isSprintJobForChase
@@ -6839,7 +6895,7 @@ function computeAiDecision(
 
     // JOB 2: 'breakaway' (seek breakaways after rollout, work hard in small lead escapes)
     if (rider.stageJob === 'breakaway') {
-      if (rider.teamTarget === 'sprint') {
+      if (!rider.isOneDayRace && rider.teamTarget === 'sprint') {
         const nextSprint = findNextUpcomingBanner(routeBanners, 'sprint', rider.distance);
         if (nextSprint) {
           const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;
@@ -6865,7 +6921,7 @@ function computeAiDecision(
             };
           }
         }
-      } else if (rider.teamTarget === 'kom') {
+      } else if (!rider.isOneDayRace && rider.teamTarget === 'kom') {
         const nextKom = findNextUpcomingBanner(routeBanners, 'kom', rider.distance);
         if (nextKom) {
           const distToKom = nextKom.distanceKm * 1000 - rider.distance;
@@ -8526,7 +8582,7 @@ function computeAiDecision(
 
   // Target-Driven AI Classification Priorities (KOM / Sprint / GC) — legacy fallback when no explicit stageJob is set
   if (rider.teamTarget && !rider.isBonked && !rider.isRecoveringWPrime) {
-    if (rider.teamTarget === 'kom') {
+    if (!rider.isOneDayRace && rider.teamTarget === 'kom') {
       const nextKom = findNextUpcomingBanner(routeBanners, 'kom', rider.distance);
       if (nextKom) {
         const distToKom = nextKom.distanceKm * 1000 - rider.distance;
@@ -8555,7 +8611,7 @@ function computeAiDecision(
       if (isFlatSector && myGroupIdx === 0) {
         return buildLeadGroupCoopOrDraftDecision();
       }
-    } else if (rider.teamTarget === 'sprint') {
+    } else if (!rider.isOneDayRace && rider.teamTarget === 'sprint') {
       const nextSprint = findNextUpcomingBanner(routeBanners, 'sprint', rider.distance);
       if (nextSprint) {
         const distToSprint = nextSprint.distanceKm * 1000 - rider.distance;

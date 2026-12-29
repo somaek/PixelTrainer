@@ -249,8 +249,9 @@ export function getNextMilestoneInfo(params: {
   route: CourseRoute | null | undefined;
   playerDistanceMeters: number;
   hasFinished?: boolean;
+  isStageRace?: boolean;
 }): NextMilestoneInfo {
-  const { nextBanner, route, playerDistanceMeters, hasFinished } = params;
+  const { nextBanner, route, playerDistanceMeters, hasFinished, isStageRace = true } = params;
   const totalCourseM = (route?.totalDistanceKm ?? 1) * 1000;
 
   if (nextBanner) {
@@ -258,27 +259,31 @@ export function getNextMilestoneInfo(params: {
     if (nextBanner.type === 'kom') {
       const cat: KomCategory = nextBanner.category || 'cat3';
       const catLabel = KOM_CATEGORY_LABELS[cat].toUpperCase();
-      const maxPoints = KOM_POINTS_BY_CATEGORY[cat]?.[0] ?? KOM_POINTS_BY_CATEGORY.cat3[0];
+      const maxPoints = isStageRace
+        ? (KOM_POINTS_BY_CATEGORY[cat]?.[0] ?? KOM_POINTS_BY_CATEGORY.cat3[0])
+        : 0;
       return {
         kind: 'kom',
-        labelType: catLabel.includes('KOM') ? catLabel : `KOM ${catLabel}`,
+        labelType: isStageRace
+          ? (catLabel.includes('KOM') ? catLabel : `KOM ${catLabel}`)
+          : `CLIMB ${catLabel}`,
         name: nextBanner.name,
         remainingMeters,
         maxPoints,
-        pointsCategory: 'kom',
-        pointsBadgeText: `${maxPoints} pts KOM`,
+        pointsCategory: isStageRace ? 'kom' : 'none',
+        pointsBadgeText: isStageRace ? `${maxPoints} pts KOM` : '',
       };
     }
 
-    const maxPoints = SPRINT_BANNER_POINTS[0];
+    const maxPoints = isStageRace ? SPRINT_BANNER_POINTS[0] : 0;
     return {
       kind: 'sprint',
-      labelType: 'SPRINT',
+      labelType: isStageRace ? 'SPRINT' : 'CHECKPOINT',
       name: nextBanner.name,
       remainingMeters,
       maxPoints,
-      pointsCategory: 'sprint',
-      pointsBadgeText: `${maxPoints} pts SPR`,
+      pointsCategory: isStageRace ? 'sprint' : 'none',
+      pointsBadgeText: isStageRace ? `${maxPoints} pts SPR` : '',
     };
   }
 
@@ -295,6 +300,18 @@ export function getNextMilestoneInfo(params: {
   }
 
   const remainingMeters = Math.max(0, totalCourseM - playerDistanceMeters);
+  if (!isStageRace) {
+    return {
+      kind: 'finish',
+      labelType: 'FINISH',
+      name: 'Finish Line',
+      remainingMeters,
+      maxPoints: 0,
+      pointsCategory: 'none',
+      pointsBadgeText: '',
+    };
+  }
+
   const finishInfo = resolveStageFinishPoints(route);
   if (finishInfo.finishPointsType === 'sprint') {
     const maxPoints = FINISH_SPRINT_POINTS[0];
@@ -1104,14 +1121,22 @@ function lockTourRidersFromPeloton(riders: RiderState[]): {
  */
 export function createTourLockedRosterFromTeamSelection(
   selection: StageRaceTeamSelection,
-  divisionArg?: TourDivision
+  divisionArg?: TourDivision,
+  options?: {
+    tour?: StageRaceDefinition | null;
+    uciCategory?: import('./uciCategories.ts').UciRaceCategory;
+  }
 ): {
   lockedRoster: TourLockedRiderDef[];
   initialStats: Record<string, RiderTourStats>;
 } {
   const division =
     divisionArg ?? selection.division ?? inferDivisionFromRiderId(selection.riderIds[0]);
-  const riders = createCustomTeamPeloton(selection, division);
+  const riders = createCustomTeamPeloton(selection, division, {
+    tour: options?.tour,
+    uciCategory: options?.uciCategory ?? selection.uciCategory,
+    isStageRace: true,
+  });
   return lockTourRidersFromPeloton(riders);
 }
 

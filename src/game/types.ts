@@ -233,6 +233,8 @@ export interface StageRaceTeamSelection {
   leadOutOrderIds?: string[]; // Ordered Lead-Out rider IDs: [Lead-Out 1 (final pilot fish), Lead-Out 2 (penultimate), ...]
   sprintTrainIncludedIds?: string[]; // Pre-race opted-in squad rider IDs eligible to join the Sprint Train when in the sprinter's group
   opponentMode: StageRaceOpponentMode;
+  uciCategory?: UciRaceCategory;
+  isStageRace?: boolean;
   seasonContext?: SeasonSelectionContext;
 }
 
@@ -456,6 +458,7 @@ export interface RiderState {
   teamTarget?: CompetitionTarget; // Competition focus ('gc' | 'kom' | 'sprint') for Leaders
   stageJob?: StageJob; // Assigned stage/race tactical job (hidden on AI teams)
   teamStageGoal?: TeamStageGoal; // Resolved team-level objective for this race/stage
+  isOneDayRace?: boolean; // True on single-day races / World Championships where GC/KOM/Sprint stage classifications do not apply
   preBreakStageJob?: StageJob; // Saved pre-stage job restored when a Command 4 breakaway rider is caught by the leader's group
   playerOrderedBreakaway?: boolean; // True while committed to a player-dispatched Command 4 breakaway
   playerOrderedBreakawayHasSeparated?: boolean; // True once the Command 4 rider has broken into a group ahead of the leader's group

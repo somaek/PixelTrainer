@@ -10,6 +10,7 @@ import {
   computeExpectedRank,
   computeOverperformanceBonusPoints,
   createDsExecutionTracker,
+  getEffectiveProtectGapThresholds,
   gradeRaceExecution,
   sanitizeDsExecutionTrackerState,
   stepDsExecutionTracker,
@@ -1549,6 +1550,119 @@ test('Pilot mode never grants +4.0/m without active leader draft and riding besi
   assert.equal(released.overtimeActiveSeconds, 0);
   assert.equal(released.overtimeBonusFlexXp, 0);
 });
+
+test('Downhill domestique scoring widens leader gap bands with descent steepness without pausing penalties', () => {
+  const flat = getEffectiveProtectGapThresholds(0);
+  assert.equal(flat.isDescentWidened, false);
+  assert.equal(flat.gainMaxGapM, 5);
+  assert.equal(flat.steadyMaxGapM, 10);
+
+  const mildDescent = getEffectiveProtectGapThresholds(-2.0);
+  assert.equal(mildDescent.isDescentWidened, true);
+  assert.equal(mildDescent.gainMaxGapM, 10);
+  assert.equal(mildDescent.steadyMaxGapM, 22);
+
+  const steepDescent = getEffectiveProtectGapThresholds(-6.5);
+  assert.equal(steepDescent.isDescentWidened, true);
+  assert.equal(steepDescent.gainMaxGapM, 15);
+  assert.equal(steepDescent.steadyMaxGapM, 35);
+
+  const base = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'protect-leader',
+    referenceCpWatts: 340,
+    protectedLeaderLabel: 'L1',
+  });
+
+  const protectOrder = {
+    id: 'protect-escort',
+    targetRole: 'draft' as const,
+    showWattMeter: false,
+    targetWatts: 220,
+    pctCp: 65,
+    urgency: 'normal' as const,
+  };
+
+  // On flat road, 18m gap deducts -4.0/m
+  const flatGap18 = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 240,
+      distanceRemainingKm: 25,
+      gradePct: 0,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 18,
+      activeDsOrder: protectOrder,
+    },
+    30
+  );
+  assert.equal(flatGap18.lastMeterRatePerMin, -4.0);
+  assert.equal(flatGap18.lastMeterReason, 'GAP >10m');
+
+  // On -5% descent (steady threshold ~31.75m), 18m gap holds steady at 0.0/m instead of draining
+  const dhHold18 = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 180,
+      distanceRemainingKm: 25,
+      gradePct: -5.0,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 18,
+      activeDsOrder: protectOrder,
+    },
+    30
+  );
+  assert.equal(dhHold18.lastMeterRatePerMin, 0.0);
+  assert.match(dhHold18.lastMeterReason, /^DH HOLD <=/);
+
+  // On -6% descent, 13m gap still earns +2.0/m downhill escort credit
+  const dhEscort13 = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 180,
+      distanceRemainingKm: 25,
+      gradePct: -6.0,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 13,
+      activeDsOrder: protectOrder,
+    },
+    30
+  );
+  assert.equal(dhEscort13.lastMeterRatePerMin, 2.0);
+  assert.equal(dhEscort13.lastMeterReason, 'DH ESCORT <=15m');
+
+  // Penalties are NOT paused on descents: 42m gap (> 35m cap) or split group still deducts -4.0/m
+  const dhTooFar = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 260,
+      distanceRemainingKm: 25,
+      gradePct: -6.5,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 42,
+      activeDsOrder: protectOrder,
+    },
+    30
+  );
+  assert.equal(dhTooFar.lastMeterRatePerMin, -4.0);
+  assert.equal(dhTooFar.lastMeterReason, 'GAP >35m (DH)');
+
+  const dhSplit = stepDsExecutionTracker(
+    base,
+    {
+      powerWatts: 260,
+      distanceRemainingKm: 25,
+      gradePct: -6.5,
+      inSameGroupAsProtectedLeader: false,
+      gapToProtectedLeaderMeters: 20,
+      activeDsOrder: protectOrder,
+    },
+    30
+  );
+  assert.equal(dhSplit.lastMeterRatePerMin, -4.0);
+  assert.equal(dhSplit.lastMeterReason, 'SPLIT GROUP');
+});
+
 
 
 

@@ -41,6 +41,7 @@ import { ProRiderDefinition } from './rosterData.ts';
 import {
   BASE_W_PRIME_JOULES,
   calculateRiderRating,
+  classifyDivisionTeamTiers,
   getProRiderSprintPower,
   getRosterForDivision,
   getTeamPalette,
@@ -48,6 +49,7 @@ import {
   inferCompetitionTargetFromPhenotype,
   resolveCanonicalRiderId,
   resolveRiderWPrimeJoules,
+  selectCourseFitSquad,
   selectGrandTourTop5WithSprinter,
 } from './roster.ts';
 import { resolveTeamStagePlan } from './teamStagePlanner.ts';
@@ -65,6 +67,7 @@ import type { SavedSingleRideData } from './savedEvents.ts';
 import {
   getAdjacentUciCategories,
   isExhibitionCategory,
+  isMonumentCourse,
   resolveUciRaceCategory,
   type SeasonCampaignLevel,
   type UciRaceCategory,
@@ -769,8 +772,9 @@ export function buildDefaultSeasonCalendar(
     };
 
     // Default 4 Classics & 2 Monuments from built-in classics
+    // Keep true Monuments (Paris-Roubaix, Liège-Bastogne-Liège) in Monument slots and WT Classics in Classic slots
     classic1 = findRoute('strade-bianche', 0);
-    classic2 = findRoute('milano-sanremo', 1);
+    classic2 = findRoute('fleche-wallon', 1);
     monument1 = findRoute('paris-roubaix', 2);
     classic3 = findRoute('tro-bro-leon', 3);
     classic4 = findRoute('philly', 4);
@@ -1617,7 +1621,7 @@ export function evaluateSeasonLookaheadFatigueGate(params: {
   roleProfile: Pick<SeasonAiRiderRoleProfile, 'isTdfLeader' | 'isClassicsLeader'> | undefined;
   currentFatigue: number;
   currentEventIndex: number;
-  calendar: ReadonlyArray<Pick<SeasonCalendarEvent, 'eventIndex' | 'slotType' | 'tier'>>;
+  calendar: ReadonlyArray<Pick<SeasonCalendarEvent, 'eventIndex' | 'slotType' | 'tier' | 'route'>>;
 }): SeasonLookaheadGateEvaluation {
   const { roleProfile, currentFatigue, currentEventIndex, calendar } = params;
   const clampedFatigue = Math.max(
@@ -1627,10 +1631,15 @@ export function evaluateSeasonLookaheadFatigueGate(params: {
   const currentEvent = calendar[currentEventIndex];
   const currentTier = getSeasonEventTier(currentEvent);
 
-  // No rest gate on Tier 1 races, or for riders with no Tier 1 leader tags
+  // No rest gate on Tier 1 races, true Monument routes (e.g. Milano-Sanremo even if custom-slotted),
+  // or for riders with no Tier 1 leader tags
+  const isTrueMonumentRoute = Boolean(
+    currentEvent?.route && isMonumentCourse(currentEvent.route.id, currentEvent.route.name)
+  );
   if (
     !currentEvent ||
     currentTier === 'tier-1' ||
+    isTrueMonumentRoute ||
     !roleProfile ||
     (!roleProfile.isTdfLeader && !roleProfile.isClassicsLeader)
   ) {
@@ -2180,25 +2189,12 @@ export function buildDefaultSeasonEventSquadSelection(
       ? 'grand-tour-top5'
       : 'rival-match';
   const seasonContext = buildSeasonSelectionContext(seasonSave, eventIndex);
-
-  // If the user already selected a squad of the active configured size earlier in the season, reuse their squad order as a starting point
-  if (
-    seasonSave.lastSquadSelection &&
-    seasonSave.lastSquadSelection.teamName === userTeamName &&
-    seasonSave.lastSquadSelection.riderIds.length === squadSize
-  ) {
-    return {
-      ...seasonSave.lastSquadSelection,
-      division,
-      ridersPerTeam: squadSize,
-      teamName: userTeamName,
-      teamCount: SEASON_TEAM_COUNT,
-      opponentMode,
-      seasonContext,
-    };
-  }
+  const isStageRaceEvent = Boolean(event?.tour);
+  const uciCategory = event?.uciCategory;
 
   const roster = getRosterForDivision(division);
+  const teamTierMap = classifyDivisionTeamTiers(division);
+  const userTeamTier = teamTierMap[userTeamName]?.tier;
   const teamRiders = roster
     .filter((r) => r.team === userTeamName)
     .map((pro) => ({
@@ -2208,17 +2204,22 @@ export function buildDefaultSeasonEventSquadSelection(
     }))
     .sort((a, b) => b.fitScore - a.fitScore || b.rating - a.rating);
 
-  // Prefer fresh/low-fatigue riders (<35 fatigue) when auto-suggesting the initial squad
+  // Prefer fresh/low-fatigue riders (<35 fatigue) when auto-suggesting the event squad
   const freshPool = teamRiders.filter(
     (item) =>
       getRiderSeasonFatigueState(item.pro.id, seasonSave.fatiguedRiderIds).fatigue < 35
   );
   const candidatePool = freshPool.length >= squadSize ? freshPool : teamRiders;
-  const chosenItems = selectGrandTourTop5WithSprinter(
-    candidatePool,
-    undefined,
-    squadSize
-  );
+  const chosenItems = selectCourseFitSquad({
+    pool: candidatePool,
+    squadSize,
+    division,
+    route: event?.route ?? null,
+    tour: event?.tour ?? null,
+    isStageRace: isStageRaceEvent,
+    uciCategory,
+    teamTier: userTeamTier,
+  });
   const chosen = chosenItems.map((item) => item.pro);
 
   if (event?.route) {
@@ -2231,6 +2232,8 @@ export function buildDefaultSeasonEventSquadSelection(
       route: event.route,
       division,
       isStageRace: false,
+      uciCategory,
+      teamTier: userTeamTier,
       maxLeaders: 2,
     });
     return {
@@ -2245,6 +2248,8 @@ export function buildDefaultSeasonEventSquadSelection(
       thirdLeaderTarget: plan.thirdLeaderTarget,
       protectedSprinterId: plan.protectedSprinterId,
       opponentMode,
+      uciCategory,
+      isStageRace: false,
       teamCount: SEASON_TEAM_COUNT,
       seasonContext,
     };
@@ -2261,6 +2266,8 @@ export function buildDefaultSeasonEventSquadSelection(
       route: stage1Route,
       division,
       isStageRace: true,
+      uciCategory,
+      teamTier: userTeamTier,
       maxLeaders: 2,
     });
     const gcCaptainId = plan.gcCaptainId;
@@ -2284,6 +2291,8 @@ export function buildDefaultSeasonEventSquadSelection(
       thirdLeaderTarget: plan.thirdLeaderTarget,
       protectedSprinterId: plan.protectedSprinterId,
       opponentMode,
+      uciCategory,
+      isStageRace: true,
       teamCount: SEASON_TEAM_COUNT,
       seasonContext,
     };
@@ -2312,6 +2321,8 @@ export function buildDefaultSeasonEventSquadSelection(
     secondaryLeaderTarget,
     thirdLeaderTarget,
     opponentMode,
+    uciCategory,
+    isStageRace: isStageRaceEvent,
     teamCount: SEASON_TEAM_COUNT,
     seasonContext,
   };

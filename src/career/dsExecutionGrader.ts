@@ -28,6 +28,12 @@ export const DOMESTIQUE_INITIAL_SCORE = 75;
 export const PROTECT_MAX_GAP_METERS = 5.0;
 export const PROTECT_GAIN_MAX_GAP_METERS = 5.0;
 export const PROTECT_STEADY_MAX_GAP_METERS = 10.0;
+export const PROTECT_DESCENT_GRADE_START_PCT = -2.0;
+export const PROTECT_DESCENT_GRADE_FULL_PCT = -6.0;
+export const PROTECT_DESCENT_GAIN_BASE_GAP_METERS = 10.0;
+export const PROTECT_DESCENT_GAIN_MAX_GAP_METERS = 15.0;
+export const PROTECT_DESCENT_STEADY_BASE_GAP_METERS = 22.0;
+export const PROTECT_DESCENT_STEADY_MAX_GAP_METERS = 35.0;
 export const PROTECT_SHIELD_AHEAD_MAX_GAP_METERS = 10.0;
 export const PROTECT_INITIAL_SCORE = DOMESTIQUE_INITIAL_SCORE;
 export const PROTECT_DRAFT_SHIELD_RATE_PER_MIN = 4.0;
@@ -244,6 +250,45 @@ export function isProtectStageJob(
     stageJob === 'protect-secondary' ||
     stageJob === 'protect-third'
   );
+}
+
+export interface EffectiveProtectGapThresholds {
+  gainMaxGapM: number;
+  steadyMaxGapM: number;
+  isDescentWidened: boolean;
+}
+
+/**
+ * Computes acceptable protected-leader gap tolerances as a function of road grade.
+ * - Flat/climbing (> -2.0%): standard 5m gain / 10m steady bands.
+ * - Descents (<= -2.0%): smoothly widens gain (10m..15m) and steady hold (22m..35m)
+ *   as downhill gradient steepens toward -6.0%, without pausing penalties outside the band.
+ */
+export function getEffectiveProtectGapThresholds(
+  gradePct?: number
+): EffectiveProtectGapThresholds {
+  if (
+    gradePct === undefined ||
+    !Number.isFinite(gradePct) ||
+    gradePct > PROTECT_DESCENT_GRADE_START_PCT
+  ) {
+    return {
+      gainMaxGapM: PROTECT_GAIN_MAX_GAP_METERS,
+      steadyMaxGapM: PROTECT_STEADY_MAX_GAP_METERS,
+      isDescentWidened: false,
+    };
+  }
+  const span = Math.max(0.5, PROTECT_DESCENT_GRADE_START_PCT - PROTECT_DESCENT_GRADE_FULL_PCT);
+  const t = clamp((PROTECT_DESCENT_GRADE_START_PCT - gradePct) / span, 0, 1);
+  return {
+    gainMaxGapM:
+      PROTECT_DESCENT_GAIN_BASE_GAP_METERS +
+      (PROTECT_DESCENT_GAIN_MAX_GAP_METERS - PROTECT_DESCENT_GAIN_BASE_GAP_METERS) * t,
+    steadyMaxGapM:
+      PROTECT_DESCENT_STEADY_BASE_GAP_METERS +
+      (PROTECT_DESCENT_STEADY_MAX_GAP_METERS - PROTECT_DESCENT_STEADY_BASE_GAP_METERS) * t,
+    isDescentWidened: true,
+  };
 }
 
 export function isLeaderRole(role: StageRaceTeamRole): role is Exclude<StageRaceTeamRole, 'domestique'> {
@@ -949,12 +994,18 @@ function evaluateUnifiedDomestiqueCommand(params: {
     return { ratePerMin: -2.0, reason: 'PASSIVE' };
   }
 
-  // 6. Protect & Escort L1
+  // 6. Protect & Escort L1 (widened gap bands on descents without pausing penalties)
+  const { gainMaxGapM, steadyMaxGapM, isDescentWidened } = getEffectiveProtectGapThresholds(
+    sample.gradePct
+  );
+  const gainLabelM = Math.round(gainMaxGapM);
+  const steadyLabelM = Math.round(steadyMaxGapM);
+
   const leaderActivelyDrafted = Boolean(
     sample.aheadOfProtectedLeader &&
       sample.protectedLeaderInPlayerDraft &&
       gapToLeader !== undefined &&
-      gapToLeader <= PROTECT_GAIN_MAX_GAP_METERS
+      gapToLeader <= gainMaxGapM
   );
   if (
     orderId === 'protect-escort' ||
@@ -966,20 +1017,29 @@ function evaluateUnifiedDomestiqueCommand(params: {
     }
     if (
       (sample.isAttackingOrOffFront || sample.inBreakaway) &&
-      (gapToLeader === undefined || gapToLeader > PROTECT_GAIN_MAX_GAP_METERS)
+      (gapToLeader === undefined || gapToLeader > gainMaxGapM)
     ) {
       return { ratePerMin: -4.0, reason: 'OFF FRONT' };
     }
-    if (gapToLeader === undefined || gapToLeader > PROTECT_STEADY_MAX_GAP_METERS) {
-      return { ratePerMin: -4.0, reason: 'GAP >10m' };
+    if (gapToLeader === undefined || gapToLeader > steadyMaxGapM) {
+      return {
+        ratePerMin: -4.0,
+        reason: isDescentWidened ? `GAP >${steadyLabelM}m (DH)` : 'GAP >10m',
+      };
     }
-    if (gapToLeader > PROTECT_GAIN_MAX_GAP_METERS) {
-      return { ratePerMin: 0.0, reason: 'HOLD 5-10m' };
+    if (gapToLeader > gainMaxGapM) {
+      return {
+        ratePerMin: 0.0,
+        reason: isDescentWidened ? `DH HOLD <=${steadyLabelM}m` : 'HOLD 5-10m',
+      };
     }
     if (leaderActivelyDrafted) {
       return { ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN, reason: `${leaderLabel} IN DRAFT` };
     }
-    return { ratePerMin: 2.0, reason: 'ESCORT <=5m' };
+    return {
+      ratePerMin: 2.0,
+      reason: isDescentWidened ? `DH ESCORT <=${gainLabelM}m` : 'ESCORT <=5m',
+    };
   }
 
   // 7. Default Escort
@@ -990,10 +1050,16 @@ function evaluateUnifiedDomestiqueCommand(params: {
   if (leaderActivelyDrafted) {
     return { ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN, reason: `${leaderLabel} IN DRAFT` };
   }
-  if (gapToLeader !== undefined && gapToLeader <= PROTECT_STEADY_MAX_GAP_METERS) {
-    return { ratePerMin: 2.0, reason: 'NEAR LEADER' };
+  if (gapToLeader !== undefined && gapToLeader <= steadyMaxGapM) {
+    return {
+      ratePerMin: 2.0,
+      reason: isDescentWidened ? `DH NEAR ${leaderLabel}` : 'NEAR LEADER',
+    };
   }
-  return { ratePerMin: -4.0, reason: 'GAP >10m' };
+  return {
+    ratePerMin: -4.0,
+    reason: isDescentWidened ? `GAP >${steadyLabelM}m (DH)` : 'GAP >10m',
+  };
 }
 
 export function stepDsExecutionTracker(

@@ -544,6 +544,7 @@ import {
   applySeasonFatigueToRiders,
   buildDefaultSeasonEventSquadSelection,
   clearSeasonSlot,
+  computeSeasonAiTeamRoleProfiles,
   computeSeasonCompetitionMultiplier,
   computeSeasonCourseFitRating,
   buildSeasonSelectionContext,
@@ -558,6 +559,7 @@ import {
   settleSeasonStageRaceStageResult,
 } from './game/season.ts';
 import { classifyCourseArchetype } from './game/courseArchetype.ts';
+import { resolveUciRaceCategory } from './game/uciCategories.ts';
 import {
   computeStageLeadershipScore,
   resolveTeamStagePlan,
@@ -584,6 +586,7 @@ import {
   buildDefaultWorldChampionshipsTeamSelection,
   clampTeamRaceCount,
   clampWorldChampionshipsPelotonSize,
+  classifyDivisionTeamTiers,
   createCustomTeamPeloton,
   createConfiguredPeloton,
   createWorldChampionshipsPeloton,
@@ -618,6 +621,10 @@ import {
   toggleDomestiquePilot,
   updateDomestiquePilotState,
 } from './game/domestiquePilot.ts';
+import {
+  buildProtectedLeaderProximity,
+  computeRideTelemetryReadout,
+} from './game/hudTelemetry.ts';
 import {
   MANUAL_WATTS_KEYBOARD_NUDGE,
   PLAYER_MOVING_UP_CP_RATIO,
@@ -3505,7 +3512,7 @@ export default function App() {
         let resolvedTeamSel =
           customSel ||
           singleTeamSelectionRef.current ||
-          buildDefaultStageRaceTeamSelection(riderId, raceDivision, undefined, route);
+          buildDefaultStageRaceTeamSelection(riderId, raceDivision, undefined, route, false);
         if (
           activeSeasonSlotIndexRef.current !== null &&
           !resolvedTeamSel.seasonContext
@@ -3519,11 +3526,29 @@ export default function App() {
             };
           }
         }
+        const singleRaceUciCategory = resolveUciRaceCategory({
+          uciCategory: route.uciCategory ?? resolvedTeamSel.uciCategory,
+          id: route.id,
+          name: route.name,
+          stageCount: 1,
+        });
+        resolvedTeamSel = {
+          ...resolvedTeamSel,
+          uciCategory: singleRaceUciCategory,
+          isStageRace: false,
+        };
         singleTeamSelectionRef.current = resolvedTeamSel;
-        initial = createCustomTeamPeloton(resolvedTeamSel, raceDivision);
+        initial = createCustomTeamPeloton(resolvedTeamSel, raceDivision, {
+          route,
+          uciCategory: singleRaceUciCategory,
+          isStageRace: false,
+        });
         const jobsToApply = stageJobs || singleTeamJobsRef.current;
         singleTeamJobsRef.current = jobsToApply;
-        applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
+        applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners, {
+          isStageRace: false,
+          uciCategory: singleRaceUciCategory,
+        });
         applyPreRaceSprintTrainSelectionToSquad(
           initial,
           resolvedTeamSel.protectedSprinterId,
@@ -3544,19 +3569,30 @@ export default function App() {
         const resolvedWorldSel =
           customSel ||
           worldChampSelectionRef.current ||
-          buildDefaultWorldChampionshipsTeamSelection(riderId, raceDivision, clampedWorldSize);
+          buildDefaultWorldChampionshipsTeamSelection(
+            riderId,
+            raceDivision,
+            clampedWorldSize,
+            route
+          );
         worldChampSelectionRef.current = {
           ...resolvedWorldSel,
           worldChampPelotonSize: clampedWorldSize,
+          uciCategory: 'worldtour',
+          isStageRace: false,
         };
         initial = createWorldChampionshipsPeloton(
           worldChampSelectionRef.current,
           clampedWorldSize,
-          raceDivision
+          raceDivision,
+          route
         );
         const jobsToApply = stageJobs || worldChampJobsRef.current;
         worldChampJobsRef.current = jobsToApply;
-        applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners);
+        applyStageJobsToPeloton(initial, jobsToApply, route, undefined, routeBanners, {
+          isStageRace: false,
+          uciCategory: 'worldtour',
+        });
         applyPreRaceSprintTrainSelectionToSquad(
           initial,
           worldChampSelectionRef.current.protectedSprinterId,
@@ -4127,12 +4163,24 @@ export default function App() {
       setLatestSeasonResultLog(null);
       const banners = resolveRouteBanners(route);
       const userJobsToApply = assignedJobsOverride || saveData.pendingStageJobs || {};
+      const stageRaceUciCategory =
+        saveData.teamSelection?.uciCategory ??
+        resolveUciRaceCategory({
+          uciCategory: saveData.tour.uciCategory,
+          id: saveData.tour.id,
+          name: saveData.tour.name,
+          stageCount: saveData.tour.stages.length,
+        });
       applyStageJobsToPeloton(
         initialRiders,
         userJobsToApply,
         route,
         saveData.riderStats,
-        banners
+        banners,
+        {
+          isStageRace: true,
+          uciCategory: stageRaceUciCategory,
+        }
       );
       applyPreRaceSprintTrainSelectionToSquad(
         initialRiders,
@@ -4437,9 +4485,25 @@ export default function App() {
           route: s.route ? compactRouteForStorage(s.route) : null,
         })),
       };
+      const tourUciCategory =
+        chosenSelection.uciCategory ??
+        resolveUciRaceCategory({
+          uciCategory: readyTour.uciCategory,
+          id: readyTour.id,
+          name: readyTour.name,
+          stageCount: readyTour.stages.length,
+        });
       const { lockedRoster, initialStats } = createTourLockedRosterFromTeamSelection(
-        chosenSelection,
-        tourDivision
+        {
+          ...chosenSelection,
+          uciCategory: tourUciCategory,
+          isStageRace: true,
+        },
+        tourDivision,
+        {
+          tour: readyTour,
+          uciCategory: tourUciCategory,
+        }
       );
       const leadDef = lockedRoster.find((r) => r.isPlayer) || lockedRoster[0];
       const freshTourRunId = `tour-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -7236,6 +7300,16 @@ export default function App() {
           })),
         };
         const stage1Route = readyTour.stages[0]?.route ?? null;
+        const careerTourUciCat =
+          item.uciCategory ??
+          resolveUciRaceCategory({
+            uciCategory: readyTour.uciCategory,
+            id: readyTour.id,
+            name: readyTour.name,
+            stageCount: readyTour.stages.length,
+          });
+        const careerTeamTiers = classifyDivisionTeamTiers(tourDiv);
+        const playerTeamTier = careerTeamTiers[career.currentTeam]?.tier;
         const squadSize = Math.max(
           1,
           Math.min(getDefaultTeamSizeForDivision(tourDiv), 1 + teammates.length)
@@ -7253,6 +7327,8 @@ export default function App() {
           route: stage1Route,
           division: tourDiv,
           isStageRace: true,
+          uciCategory: careerTourUciCat,
+          teamTier: playerTeamTier,
           lockedPlayerId: career.playerRiderId,
           lockedPlayerRole: item.assignedRole,
         });
@@ -7260,6 +7336,30 @@ export default function App() {
           stagePlan.orderedRiderIds.length > 0
             ? stagePlan.orderedRiderIds
             : [career.playerRiderId, ...selectedTeammates.map((r) => r.id)];
+        const careerTourAiRoles = computeSeasonAiTeamRoleProfiles(liveRoster, {
+          division: tourDiv,
+        });
+        const careerTourSlotType = readyTour.stages.length >= 4 ? 'grand-tour' : 'stage-race';
+        const careerTourSeasonContext = {
+          eventIndex: 0,
+          calendar: [
+            {
+              eventIndex: 0,
+              slotType: careerTourSlotType as 'grand-tour' | 'stage-race',
+              tier: (careerTourUciCat === 'worldtour' ? 'tier-1' : 'tier-2') as
+                | 'tier-1'
+                | 'tier-2',
+              uciCategory: careerTourUciCat,
+              slotLabel: careerTourSlotType === 'grand-tour' ? 'GRAND TOUR' : 'STAGE RACE',
+              title: readyTour.name,
+              tour: readyTour,
+              opponentMode: 'grand-tour-top5' as const,
+              status: 'in-progress' as const,
+            },
+          ],
+          fatiguedRiderIds: career.activeSeasonState?.fatiguedRiderIds ?? {},
+          aiRoleProfilesByRiderId: careerTourAiRoles,
+        };
         const tSel: StageRaceTeamSelection = {
           division: tourDiv,
           teamName: career.currentTeam,
@@ -7272,11 +7372,18 @@ export default function App() {
           secondaryLeaderTarget: stagePlan.secondaryLeaderTarget,
           thirdLeaderTarget: stagePlan.thirdLeaderTarget,
           protectedSprinterId: stagePlan.protectedSprinterId,
-          opponentMode: item.tier === 1 ? 'grand-tour-top5' : 'rival-match',
+          opponentMode: 'grand-tour-top5',
+          uciCategory: careerTourUciCat,
+          isStageRace: true,
+          seasonContext: careerTourSeasonContext,
         };
         const { lockedRoster, initialStats } = createTourLockedRosterFromTeamSelection(
           tSel,
-          tourDiv
+          tourDiv,
+          {
+            tour: readyTour,
+            uciCategory: careerTourUciCat,
+          }
         );
         // Apply player's starting Career fatigue into Stage 1 lockedRoster & initialStats
         const hydratedLockedRoster = lockedRoster.map((def) => {
@@ -7420,15 +7527,30 @@ export default function App() {
             computeStageLeadershipScore(a, routeArch, tourDiv) ||
           (b.rating ?? 0) - (a.rating ?? 0)
       );
-      const selectedDayTeammates = rankedDayTeammates.slice(0, Math.min(3, rankedDayTeammates.length));
+      const dayMaxTeammates = Math.max(0, getDefaultTeamSizeForDivision(tourDiv) - 1);
+      const selectedDayTeammates = rankedDayTeammates.slice(
+        0,
+        Math.min(dayMaxTeammates, rankedDayTeammates.length)
+      );
       const dayCareerSquad = playerPro ? [playerPro, ...selectedDayTeammates] : selectedDayTeammates;
       const isTeamDayRace = item.kind !== 'nationals' && item.kind !== 'worlds';
+      const careerDayUciCat =
+        item.uciCategory ??
+        resolveUciRaceCategory({
+          id: routeToUse.id,
+          name: item.eventName || routeToUse.name,
+          stageCount: 1,
+        });
+      const careerDayTeamTiers = classifyDivisionTeamTiers(tourDiv);
+      const careerDayTeamTier = careerDayTeamTiers[career.currentTeam]?.tier;
       const racePlan = isTeamDayRace
         ? resolveTeamStagePlan({
             squad: dayCareerSquad,
             route: routeToUse,
             division: tourDiv,
             isStageRace: false,
+            uciCategory: careerDayUciCat,
+            teamTier: careerDayTeamTier,
             lockedPlayerId: career.playerRiderId,
             lockedPlayerRole: item.assignedRole,
           })
@@ -7502,7 +7624,8 @@ export default function App() {
         const baseWSel = buildDefaultWorldChampionshipsTeamSelection(
           career.playerRiderId,
           tourDiv,
-          60
+          60,
+          routeToUse
         );
         const worldSquad = baseWSel.riderIds
           .map((id) => liveRoster.find((r) => r.id === id))
@@ -7512,6 +7635,7 @@ export default function App() {
           route: routeToUse,
           division: tourDiv,
           isStageRace: false,
+          uciCategory: 'worldtour',
           lockedPlayerId: career.playerRiderId,
           lockedPlayerRole: item.assignedRole,
         });
@@ -7528,6 +7652,8 @@ export default function App() {
           secondaryLeaderTarget: worldPlan.secondaryLeaderTarget,
           thirdLeaderTarget: worldPlan.thirdLeaderTarget,
           protectedSprinterId: worldPlan.protectedSprinterId,
+          uciCategory: 'worldtour',
+          isStageRace: false,
         };
         const worldJobs: Record<string, StageJob> = {};
         for (const rId of orderedWorldIds) {
@@ -7543,7 +7669,7 @@ export default function App() {
             : worldPlan.secondaryLeaderId && worldPlan.secondaryLeaderId !== career.playerRiderId
               ? worldPlan.secondaryLeaderId
               : orderedWorldIds.find((id) => id !== career.playerRiderId);
-        const worldPeloton = createWorldChampionshipsPeloton(wSel, 60, tourDiv);
+        const worldPeloton = createWorldChampionshipsPeloton(wSel, 60, tourDiv, routeToUse);
         const worldSorted = [...worldPeloton].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
         const worldFieldSize = worldSorted.length > 0 ? worldSorted.length : fieldSize;
         const worldPlayerIdx = worldSorted.findIndex((r) => r.isPlayer || r.id === career.playerRiderId);
@@ -7579,19 +7705,46 @@ export default function App() {
           racePlan && racePlan.orderedRiderIds.length > 0
             ? racePlan.orderedRiderIds
             : [career.playerRiderId, ...selectedDayTeammates.map((r) => r.id)];
+        const careerDayAiRoles = computeSeasonAiTeamRoleProfiles(liveRoster, {
+          division: tourDiv,
+        });
+        const careerDaySlotType = item.tier === 1 ? 'monument' : 'classic';
+        const careerDaySeasonContext = {
+          eventIndex: 0,
+          calendar: [
+            {
+              eventIndex: 0,
+              slotType: careerDaySlotType as 'monument' | 'classic',
+              tier: (careerDayUciCat === 'worldtour' ? 'tier-1' : 'tier-2') as
+                | 'tier-1'
+                | 'tier-2',
+              uciCategory: careerDayUciCat,
+              slotLabel: careerDaySlotType === 'monument' ? 'MONUMENT' : 'CLASSIC',
+              title: item.eventName || routeToUse.name,
+              route: routeToUse,
+              opponentMode: 'grand-tour-top5' as const,
+              status: 'in-progress' as const,
+            },
+          ],
+          fatiguedRiderIds: career.activeSeasonState?.fatiguedRiderIds ?? {},
+          aiRoleProfilesByRiderId: careerDayAiRoles,
+        };
         const tSel: StageRaceTeamSelection = {
           division: tourDiv,
           teamName: career.currentTeam,
           playerRiderId: career.playerRiderId,
           riderIds: orderedSquadIds,
-          ridersPerTeam: Math.max(3, orderedSquadIds.length),
+          ridersPerTeam: Math.max(1, orderedSquadIds.length),
           leaderCount: racePlan?.leaderCount ?? (item.assignedRole === 'domestique' ? 1 : 2),
           teamCount: 18,
           leaderTarget: racePlan?.leaderTarget ?? 'gc',
           secondaryLeaderTarget: racePlan?.secondaryLeaderTarget ?? 'sprint',
           thirdLeaderTarget: racePlan?.thirdLeaderTarget,
           protectedSprinterId: racePlan?.protectedSprinterId,
-          opponentMode: item.tier === 1 ? 'grand-tour-top5' : 'rival-match',
+          opponentMode: 'grand-tour-top5',
+          uciCategory: careerDayUciCat,
+          isStageRace: false,
+          seasonContext: careerDaySeasonContext,
         };
         const jobs: Record<string, StageJob> = {};
         if (racePlan) {
@@ -7603,7 +7756,11 @@ export default function App() {
         } else {
           jobs[career.playerRiderId] = 'win-stage';
         }
-        const dayPeloton = createCustomTeamPeloton(tSel, tourDiv);
+        const dayPeloton = createCustomTeamPeloton(tSel, tourDiv, {
+          route: routeToUse,
+          uciCategory: careerDayUciCat,
+          isStageRace: false,
+        });
         const daySorted = [...dayPeloton].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
         const dayFieldSize = daySorted.length > 0 ? daySorted.length : fieldSize;
         const dayPlayerIdx = daySorted.findIndex((r) => r.isPlayer || r.id === career.playerRiderId);
@@ -7813,9 +7970,26 @@ export default function App() {
         })),
       };
 
+      const seasonTourUciCategory =
+        currentEvent.uciCategory ??
+        lockedSquad.uciCategory ??
+        resolveUciRaceCategory({
+          uciCategory: readyTour.uciCategory,
+          id: readyTour.id,
+          name: readyTour.name,
+          stageCount: readyTour.stages.length,
+        });
       const { lockedRoster, initialStats } = createTourLockedRosterFromTeamSelection(
-        lockedSquad,
-        activeSeason.division
+        {
+          ...lockedSquad,
+          uciCategory: seasonTourUciCategory,
+          isStageRace: true,
+        },
+        activeSeason.division,
+        {
+          tour: readyTour,
+          uciCategory: seasonTourUciCategory,
+        }
       );
       applySeasonFatigueToLockedRoster(lockedRoster, activeSeason.fatiguedRiderIds);
       const comp = computeSeasonCompetitionMultiplier(lockedRoster);
@@ -12061,6 +12235,7 @@ export default function App() {
                 const baseAiW = Number.isFinite(rider.unclampedPowerWatts)
                   ? rider.unclampedPowerWatts!
                   : rider.power;
+                const isPilotedLeaderNow = Boolean(rider.pilotedByRiderId && !rider.isBonked);
                 const rampedAiW = stepAiPowerRamp({
                   currentPowerWatts: baseAiW,
                   targetPowerWatts: rider.targetPower,
@@ -12074,6 +12249,7 @@ export default function App() {
                   isCornerExit:
                     (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
                     (rider.cornerExitSurgeTimerSec ?? 0) > 0,
+                  isPiloted: isPilotedLeaderNow,
                 });
                 const wasAiGovernedOrBraking = Boolean(
                   rider.isBlockedPowerGoverned ||
@@ -12095,9 +12271,10 @@ export default function App() {
                     isCornerExit:
                       (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
                       (rider.cornerExitSurgeTimerSec ?? 0) > 0,
+                    isPiloted: isPilotedLeaderNow,
                   });
                 } else if (rider.power < rampedAiW) {
-                  const recAlpha = 1 - Math.exp(-simDt / 0.25);
+                  const recAlpha = 1 - Math.exp(-simDt / (isPilotedLeaderNow ? 0.14 : 0.25));
                   rider.power += (rampedAiW - rider.power) * recAlpha;
                 } else {
                   rider.power = rampedAiW;
@@ -12887,7 +13064,7 @@ export default function App() {
               const currentTour = activeTourSaveRef.current;
               const activeStageLabel = currentTour
                 ? `Stage ${currentTour.currentStageIndex + 1}`
-                : 'the Stage';
+                : 'the race';
 
               for (const finRider of newlyFinishedInTick) {
                 const uciFin = uciMap.get(finRider.id);
@@ -12898,7 +13075,9 @@ export default function App() {
                     id: `finish-win-${finRider.id}-${Math.round(simRef.current.elapsedSeconds * 1000)}-${sub}`,
                     timestampSec: simRef.current.elapsedSeconds,
                     distanceKm: routeFinishMeters / 1000,
-                    message: `🏆 STAGE WINNER! ${finRider.name} powers across the line to win ${activeStageLabel}!`,
+                    message: currentTour
+                      ? `🏆 STAGE WINNER! ${finRider.name} powers across the line to win ${activeStageLabel}!`
+                      : `🏆 RACE WINNER! ${finRider.name} powers across the line to win ${activeStageLabel}!`,
                     importance: 'finish',
                   });
                 } else {
@@ -13369,6 +13548,11 @@ export default function App() {
               const isStartCountdownHoldingHud =
                 isStartCountdownBlockingHud && startCountdownHud.preserveStandingZero !== false;
               const speedKph = isStartCountdownHoldingHud ? 0 : Math.round(mpsToKph(playerState.speed));
+              const rideTelemetry = computeRideTelemetryReadout({
+                distanceMeters: playerState.distance,
+                elapsedSeconds: elapsedSecondsState,
+                isStandingZero: isStartCountdownHoldingHud,
+              });
               const displayProWattsRaw = isStartCountdownHoldingHud
                 ? 0
                 : isBleTrainerLive &&
@@ -13455,6 +13639,7 @@ export default function App() {
                 route: activeRoute,
                 playerDistanceMeters: playerState.distance,
                 hasFinished: playerState.hasFinished,
+                isStageRace: Boolean(activeTourSave),
               });
 
               const nextBadgeColor =
@@ -13566,6 +13751,24 @@ export default function App() {
                         0,
                         (paceCarState.neutralEndMeters - activePlayerRider.distance) / 1000
                       ),
+                    })
+                  : null;
+              const domestiqueLeaderProximity =
+                activePlayerRider.teamRole === 'domestique' &&
+                !isGroupRideRider(activePlayerRider) &&
+                cooldownState.phase !== 'active'
+                  ? buildProtectedLeaderProximity({
+                      player: activePlayerRider,
+                      allRiders: allRidersState,
+                      groups: groupsState,
+                      stageJob:
+                        activeCareerSession?.kind === 'race' && careerDsHudSnapshot
+                          ? careerDsHudSnapshot.stageJob
+                          : activePlayerRider.stageJob,
+                      protectedLeaderId:
+                        careerDsTrackerRef.current?.protectedLeaderId ??
+                        activePlayerRider.careerProtectedLeaderId,
+                      gradePct: (activePlayerRider.currentGradient ?? 0) * 100,
                     })
                   : null;
               const meterSmootherForOverlay = targetMeterSmootherRef.current;
@@ -13973,6 +14176,34 @@ export default function App() {
                             </span>
                           </div>
                           <span className="text-white/25">|</span>
+                          <div
+                            data-testid="hud-player-avg-speed"
+                            title={`Average speed: ${rideTelemetry.avgSpeedLabel} km/h`}
+                            className="flex items-baseline gap-1"
+                          >
+                            <span
+                              className={`${
+                                smallScreenHud ? 'text-[11px]' : 'text-[10px]'
+                              } text-slate-400 font-pixel`}
+                            >
+                              AVG
+                            </span>
+                            <span
+                              className={`${
+                                smallScreenHud
+                                  ? 'text-[19px] sm:text-[22px] font-extrabold'
+                                  : 'text-[14px] lg:text-[16px] font-bold'
+                              } text-slate-100 leading-none`}
+                            >
+                              {rideTelemetry.avgSpeedLabel}
+                            </span>
+                            {!smallScreenHud && (
+                              <span className="hidden xl:inline text-[10px] text-slate-400">
+                                km/h
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-white/25">|</span>
                           {hudPowerMetrics.showPlayerOnly ? (
                             <div
                               data-testid="hud-player-power"
@@ -14167,6 +14398,29 @@ export default function App() {
                               · {surfaceName}
                             </span>
                           )}
+                        </div>
+                        <span className="text-white/25">|</span>
+                        <div
+                          data-testid="hud-player-dist-ridden"
+                          title={`Distance ridden: ${rideTelemetry.distanceRiddenLabel}`}
+                          className="flex items-baseline gap-1"
+                        >
+                          <span
+                            className={`${
+                              smallScreenHud ? 'text-[11px]' : 'text-[10px]'
+                            } text-sky-400 font-pixel`}
+                          >
+                            DIST
+                          </span>
+                          <span
+                            className={`${
+                              smallScreenHud
+                                ? 'text-[18px] sm:text-[21px] font-extrabold'
+                                : 'text-[14px] lg:text-[16px] font-bold'
+                            } text-slate-100 leading-none`}
+                          >
+                            {rideTelemetry.distanceRiddenLabel}
+                          </span>
                         </div>
                         <span className="text-white/25">|</span>
                         <div className="flex items-baseline gap-1">
@@ -14753,7 +15007,9 @@ export default function App() {
                         })()}
 
                       {((activeCareerSession?.kind === 'race' && careerDsHudSnapshot) ||
-                        (!isGroupRideHud && cooldownState.phase !== 'active' && domestiqueDsOrder)) && (
+                        (!isGroupRideHud &&
+                          cooldownState.phase !== 'active' &&
+                          (domestiqueDsOrder || domestiqueLeaderProximity))) && (
                         <CareerDsHud
                           snapshot={
                             activeCareerSession?.kind === 'race' ? careerDsHudSnapshot : null
@@ -14763,6 +15019,7 @@ export default function App() {
                               ? domestiqueDsOrder
                               : null
                           }
+                          leaderProximity={domestiqueLeaderProximity}
                           smallScreenMode={smallScreenHud}
                         />
                       )}
@@ -15697,7 +15954,9 @@ export default function App() {
                   const seeded = buildDefaultStageRaceTeamSelection(
                     selectedPlayerRiderId,
                     tourDivision,
-                    chosenSquadSize
+                    chosenSquadSize,
+                    activeRoute,
+                    false
                   );
                   const merged: StageRaceTeamSelection = {
                     ...seeded,
@@ -15728,7 +15987,8 @@ export default function App() {
                 const seeded = buildDefaultWorldChampionshipsTeamSelection(
                   selectedPlayerRiderId,
                   tourDivision,
-                  clampedWorldSize
+                  clampedWorldSize,
+                  activeRoute
                 );
                 setWorldChampTeamSelection(seeded);
                 setPelotonSize(clampedWorldSize);

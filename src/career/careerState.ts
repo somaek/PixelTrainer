@@ -20,6 +20,12 @@ import {
   getProRiderSprintPower,
   resolveRiderWPrimeJoules,
 } from '../game/roster.ts';
+import {
+  classifyTeamTiersFromRatings,
+  TEAM_TIER_AERO_BONUS,
+  type TeamTier,
+  type TeamTierInfo,
+} from '../game/teamTiers.ts';
 import { getRiderHeightCm } from '../game/riderPhysique.ts';
 import {
   isLegacyCartoonSkinTone,
@@ -77,19 +83,7 @@ export type CareerOriginTier =
   | 'worldtour_prospect'
   | 'established_pro';
 
-export type TeamTier = 1 | 2 | 3;
-
-export const TEAM_TIER_AERO_BONUS: Record<TeamTier, number> = {
-  1: 0.008,
-  2: 0.004,
-  3: 0.0,
-};
-
-export interface TeamTierInfo {
-  tier: TeamTier;
-  avgRating: number;
-  aeroBonus: number;
-}
+export { TEAM_TIER_AERO_BONUS, type TeamTier, type TeamTierInfo };
 
 export interface RiderRosterDelta {
   age?: number;
@@ -474,48 +468,9 @@ export function getStandingRoleTier(dsTrust: number): StageRaceTeamRole {
 export function classifyTeamTiers(
   roster: ReadonlyArray<ProRiderDefinition>
 ): Record<string, TeamTierInfo> {
-  const byTeam = new Map<string, number[]>();
-
-  for (const rider of roster) {
-    if (!rider.team) continue;
-    const rating =
-      typeof rider.rating === 'number' && Number.isFinite(rider.rating) && rider.rating > 0
-        ? rider.rating
-        : calculateRiderRating(rider).rating;
-    const list = byTeam.get(rider.team);
-    if (list) list.push(rating);
-    else byTeam.set(rider.team, [rating]);
-  }
-
-  const ranked = Array.from(byTeam.entries())
-    .map(([team, ratings]) => ({
-      team,
-      avgRating:
-        Math.round(
-          (ratings.reduce((sum, r) => sum + r, 0) / Math.max(1, ratings.length)) * 10
-        ) / 10,
-    }))
-    .sort((a, b) => {
-      if (b.avgRating !== a.avgRating) return b.avgRating - a.avgRating;
-      return a.team.localeCompare(b.team);
-    });
-
-  const totalTeams = ranked.length;
-  const tier1Cutoff = Math.max(1, Math.round(totalTeams * 0.25));
-  const tier2Cutoff = Math.max(tier1Cutoff + 1, Math.round(totalTeams * 0.70));
-
-  const result: Record<string, TeamTierInfo> = {};
-  ranked.forEach((entry, idx) => {
-    const tier: TeamTier =
-      idx < tier1Cutoff ? 1 : idx < tier2Cutoff ? 2 : 3;
-    result[entry.team] = {
-      tier,
-      avgRating: entry.avgRating,
-      aeroBonus: TEAM_TIER_AERO_BONUS[tier],
-    };
-  });
-
-  return result;
+  return classifyTeamTiersFromRatings(roster, (rider) =>
+    calculateRiderRating(rider as ProRiderDefinition).rating
+  );
 }
 
 function getOriginConfig(

@@ -24,7 +24,15 @@ import {
 import { isLeaderTeamRole } from './roster.ts';
 import { classifyCourseArchetype } from './courseArchetype.ts';
 import { resolveTeamStagePlan } from './teamStagePlanner.ts';
+import { classifyTeamTiersFromRatings, type TeamTier } from './teamTiers.ts';
+import { resolveUciRaceCategory, type UciRaceCategory } from './uciCategories.ts';
 import type { TourDivision } from './types.ts';
+
+export interface StageJobAssignmentOptions {
+  isStageRace?: boolean;
+  uciCategory?: UciRaceCategory;
+  teamTiers?: Record<string, TeamTier>;
+}
 
 export interface StageJobOption<T extends StageJob = StageJob> {
   id: T;
@@ -84,12 +92,33 @@ export const LEADER_STAGE_JOB_OPTIONS: StageJobOption<LeaderStageJob>[] = [
   },
 ];
 
+export const ONE_DAY_LEADER_JOB_OPTIONS: StageJobOption<LeaderStageJob>[] = [
+  {
+    id: 'win-stage',
+    label: 'Win Race',
+    shortTag: 'WIN',
+    description: 'Conserve early, cover decisive late selections, and sprint or attack for the race victory.',
+  },
+  {
+    id: 'breakaway',
+    label: 'Early Breakaway',
+    shortTag: 'BREAK',
+    description: 'Attack into early or mid-race breakaways to anticipate the favorites and force rivals to chase.',
+  },
+];
+
 /**
- * Leaders targeting Sprint or KOM jerseys can also select 'Go in the Breakaway'.
+ * Returns legal Leader jobs for the active race format.
+ * - Single-day races (Classics, Monuments, Worlds): only race-win & early breakaway jobs (no GC/KOM/Sprint classification jobs).
+ * - Multi-stage races: full classification jobs; Sprint/KOM targets also unlock 'Go in the Breakaway'.
  */
 export function getAvailableLeaderStageJobs(
-  teamTarget?: CompetitionTarget
+  teamTarget?: CompetitionTarget,
+  isStageRace: boolean = true
 ): StageJobOption<LeaderStageJob>[] {
+  if (!isStageRace) {
+    return ONE_DAY_LEADER_JOB_OPTIONS;
+  }
   if (teamTarget === 'sprint' || teamTarget === 'kom') {
     return LEADER_STAGE_JOB_OPTIONS;
   }
@@ -148,17 +177,36 @@ export const DOMESTIQUE_STAGE_JOB_OPTIONS: StageJobOption<DomestiqueStageJob>[] 
 ];
 
 /**
- * Returns the Domestique job options matching the currently active leader slots (L1, optional L2, optional L3).
+ * Returns the Domestique job options matching the active leader slots (L1, optional L2, optional L3)
+ * and race format (omits Mark GC / Mark KOM in single-day races).
  */
 export function getAvailableDomestiqueStageJobs(
-  squadRiders: Array<{ teamRole?: StageRaceTeamRole }>
+  squadRiders: Array<{ teamRole?: StageRaceTeamRole }>,
+  isStageRace: boolean = true
 ): StageJobOption<DomestiqueStageJob>[] {
   const hasSecondary = squadRiders.some((r) => r.teamRole === 'secondary-leader');
   const hasThird = squadRiders.some((r) => r.teamRole === 'third-leader');
   return DOMESTIQUE_STAGE_JOB_OPTIONS.filter((opt) => {
     if (opt.id === 'protect-secondary' && !hasSecondary) return false;
     if (opt.id === 'protect-third' && !hasThird) return false;
+    if (!isStageRace && (opt.id === 'mark-gc' || opt.id === 'mark-kom')) return false;
     return true;
+  }).map((opt) => {
+    if (!isStageRace && opt.id === 'breakaway') {
+      return {
+        ...opt,
+        label: 'Early Breakaway',
+        description: 'Seek early or mid-race breakaway moves after rollout and cooperate in small escape groups.',
+      };
+    }
+    if (!isStageRace && opt.id === 'go-for-win') {
+      return {
+        ...opt,
+        label: 'Free Role / Go for Win',
+        description: 'Ride opportunistically, conserve for decisive late attacks, and sprint for the race victory.',
+      };
+    }
+    return opt;
   });
 }
 
@@ -166,14 +214,62 @@ const ALL_STAGE_JOB_MAP = new Map<StageJob, StageJobOption>(
   [...LEADER_STAGE_JOB_OPTIONS, ...DOMESTIQUE_STAGE_JOB_OPTIONS].map((o) => [o.id, o])
 );
 
-export function getStageJobShortTag(job?: StageJob): string {
+const ONE_DAY_JOB_MAP = new Map<StageJob, StageJobOption>(
+  [
+    ...ONE_DAY_LEADER_JOB_OPTIONS,
+    ...DOMESTIQUE_STAGE_JOB_OPTIONS.filter((o) => o.id !== 'mark-gc' && o.id !== 'mark-kom').map((o) =>
+      o.id === 'breakaway'
+        ? {
+            ...o,
+            label: 'Early Breakaway',
+            description: 'Seek early or mid-race breakaway moves after rollout and cooperate in small escape groups.',
+          }
+        : o.id === 'go-for-win'
+          ? {
+              ...o,
+              label: 'Free Role / Go for Win',
+              description: 'Ride opportunistically, conserve for decisive late attacks, and sprint for the race victory.',
+            }
+          : o
+    ),
+  ].map((o) => [o.id, o])
+);
+
+export function getStageJobLabel(job?: StageJob, isStageRace: boolean = true): string {
   if (!job) return '';
+  if (!isStageRace) {
+    return ONE_DAY_JOB_MAP.get(job)?.label || ALL_STAGE_JOB_MAP.get(job)?.label || '';
+  }
+  return ALL_STAGE_JOB_MAP.get(job)?.label || '';
+}
+
+export function getStageJobShortTag(job?: StageJob, isStageRace: boolean = true): string {
+  if (!job) return '';
+  if (!isStageRace) {
+    return ONE_DAY_JOB_MAP.get(job)?.shortTag || ALL_STAGE_JOB_MAP.get(job)?.shortTag || '';
+  }
   return ALL_STAGE_JOB_MAP.get(job)?.shortTag || '';
 }
 
-export function getStageJobDescription(job?: StageJob): string {
+export function getStageJobDescription(job?: StageJob, isStageRace: boolean = true): string {
   if (!job) return '';
+  if (!isStageRace) {
+    return ONE_DAY_JOB_MAP.get(job)?.description || ALL_STAGE_JOB_MAP.get(job)?.description || '';
+  }
   return ALL_STAGE_JOB_MAP.get(job)?.description || '';
+}
+
+export function isStageRaceOnlyJob(job?: StageJob): boolean {
+  return (
+    job === 'protect-gc' ||
+    job === 'gain-gc' ||
+    job === 'earn-sprint-points' ||
+    job === 'protect-sprint' ||
+    job === 'earn-kom-points' ||
+    job === 'protect-kom' ||
+    job === 'mark-gc' ||
+    job === 'mark-kom'
+  );
 }
 
 const CLIMB_CAT_WEIGHT: Record<string, number> = {
@@ -347,21 +443,25 @@ function isSprinterStyle(r: RiderState): boolean {
 }
 
 /**
- * Recommends a smart StageJob for a single rider based on role, target, stage profile, and standings.
+ * Recommends a smart StageJob for a single rider based on role, target, stage profile, standings, and race format.
  */
 export function recommendStageJobForRider(
   rider: RiderState,
   squadRiders: RiderState[],
   profile: StageTacticalProfile,
   rankMaps?: ClassificationRankMaps,
-  variantSeed: number = 0
+  variantSeed: number = 0,
+  isStageRace: boolean = true
 ): StageJob {
   const gcRank = rankMaps?.gcRankMap.get(rider.id) ?? 99;
   const komRank = rankMaps?.komRankMap.get(rider.id) ?? 99;
   const sprintRank = rankMaps?.sprintRankMap.get(rider.id) ?? 99;
-  const hasTour = rankMaps?.hasTourHistory ?? false;
+  const hasTour = isStageRace && (rankMaps?.hasTourHistory ?? false);
 
   if (isLeaderTeamRole(rider.teamRole)) {
+    if (!isStageRace) {
+      return 'win-stage';
+    }
     const target = rider.teamTarget || 'gc';
 
     if (target === 'sprint') {
@@ -386,7 +486,7 @@ export function recommendStageJobForRider(
       return profile.isSprintStage ? 'protect-gc' : 'win-stage';
     }
 
-    // Stage 1 / Single Race GC leader
+    // Stage 1 GC leader
     if (profile.isMountainStage || (profile.biggestClimbSectorId && !profile.isSprintStage)) {
       return variantSeed % 4 === 2 ? 'protect-gc' : 'gain-gc';
     }
@@ -404,6 +504,19 @@ export function recommendStageJobForRider(
 
   if (domIdx === 0) {
     return 'protect-leader';
+  }
+
+  if (!isStageRace) {
+    if (domIdx === 1) {
+      return secondary ? 'protect-secondary' : 'protect-leader';
+    }
+    if (domIdx === 2) {
+      if (thirdLeader && variantSeed % 3 === 0) return 'protect-third';
+      const oneDayCycle: DomestiqueStageJob[] = ['breakaway', 'protect-leader', 'go-for-win'];
+      return oneDayCycle[variantSeed % oneDayCycle.length];
+    }
+    const extraOneDay: DomestiqueStageJob[] = ['protect-leader', 'go-for-win', 'breakaway'];
+    return extraOneDay[(variantSeed + domIdx) % extraOneDay.length];
   }
 
   if (domIdx === 1) {
@@ -465,16 +578,17 @@ function resolveCompatibleUserJob(
   plannedJob: StageJob | undefined,
   squadRiders: RiderState[],
   profile: StageTacticalProfile,
-  rankMaps: ClassificationRankMaps
+  rankMaps: ClassificationRankMaps,
+  isStageRace: boolean
 ): StageJob {
   if (isLeaderTeamRole(rider.teamRole)) {
-    const validLeaderJobs = getAvailableLeaderStageJobs(rider.teamTarget);
+    const validLeaderJobs = getAvailableLeaderStageJobs(rider.teamTarget, isStageRace);
     if (plannedJob && validLeaderJobs.some((o) => o.id === plannedJob)) {
       return plannedJob;
     }
-    return recommendStageJobForRider(rider, squadRiders, profile, rankMaps, 0);
+    return recommendStageJobForRider(rider, squadRiders, profile, rankMaps, 0, isStageRace);
   }
-  const validDomJobs = getAvailableDomestiqueStageJobs(squadRiders);
+  const validDomJobs = getAvailableDomestiqueStageJobs(squadRiders, isStageRace);
   if (plannedJob && validDomJobs.some((o) => o.id === plannedJob)) {
     return plannedJob;
   }
@@ -485,7 +599,24 @@ function resolveCompatibleUserJob(
   ) {
     return 'go-for-win';
   }
-  return recommendStageJobForRider(rider, squadRiders, profile, rankMaps, 0);
+  return recommendStageJobForRider(rider, squadRiders, profile, rankMaps, 0, isStageRace);
+}
+
+function resolveEffectiveIsStageRace(
+  route: CourseRoute,
+  riderStats?: Record<string, RiderTourStats>,
+  explicitIsStageRace?: boolean
+): boolean {
+  if (typeof explicitIsStageRace === 'boolean') {
+    return explicitIsStageRace;
+  }
+  if (riderStats && Object.keys(riderStats).length > 0) {
+    return true;
+  }
+  if (route.raceClassification === 'classic') {
+    return false;
+  }
+  return false;
 }
 
 /**
@@ -495,51 +626,88 @@ export function assignDefaultJobsToSquad(
   squadRiders: RiderState[],
   route: CourseRoute,
   riderStats?: Record<string, RiderTourStats>,
-  allPelotonRiders?: RiderState[]
+  allPelotonRiders?: RiderState[],
+  isStageRaceOverride?: boolean
 ): Record<string, StageJob> {
   const profile = analyzeStageProfile(route);
   const rankMaps = computeClassificationRankMaps(allPelotonRiders || squadRiders, riderStats);
-  const isStageRace = Boolean(
-    rankMaps.hasTourHistory || (riderStats && Object.keys(riderStats).length > 0)
+  const isStageRace = resolveEffectiveIsStageRace(
+    route,
+    riderStats,
+    isStageRaceOverride ?? (rankMaps.hasTourHistory ? true : undefined)
   );
   const division = inferDivisionFromRiders(allPelotonRiders || squadRiders);
+  const uciCategory = resolveUciRaceCategory({
+    uciCategory: route.uciCategory,
+    id: route.id,
+    name: route.name,
+  });
   const plan = resolveTeamStagePlan({
     squad: squadRiders.map((r) => ({
       ...r,
-      gcRank: rankMaps.gcRankMap.get(r.id) ?? r.gcRank,
-      komRank: rankMaps.komRankMap.get(r.id) ?? r.komRank,
-      sprintRank: rankMaps.sprintRankMap.get(r.id) ?? r.sprintRank,
+      gcRank: isStageRace ? (rankMaps.gcRankMap.get(r.id) ?? r.gcRank) : undefined,
+      komRank: isStageRace ? (rankMaps.komRankMap.get(r.id) ?? r.komRank) : undefined,
+      sprintRank: isStageRace ? (rankMaps.sprintRankMap.get(r.id) ?? r.sprintRank) : undefined,
     })),
     route,
     division,
     isStageRace,
+    uciCategory,
   });
 
   const jobs: Record<string, StageJob> = {};
   for (const r of squadRiders) {
-    jobs[r.id] = resolveCompatibleUserJob(r, plan.jobs[r.id], squadRiders, profile, rankMaps);
+    jobs[r.id] = resolveCompatibleUserJob(
+      r,
+      plan.jobs[r.id],
+      squadRiders,
+      profile,
+      rankMaps,
+      isStageRace
+    );
   }
   return jobs;
 }
 
 /**
  * Assigns hidden stage jobs onto all AI teams (non-user squad) and populates pre-stage
- * GC/KOM/Sprint rank metadata across the entire peloton.
+ * GC/KOM/Sprint rank metadata across the peloton for multi-stage races (clearing fake
+ * classification ranks on single-day races).
  */
 export function assignHiddenAiJobsToPeloton(
   riders: RiderState[],
   route: CourseRoute,
   riderStats?: Record<string, RiderTourStats>,
-  bannersOverride?: CourseBanner[]
+  bannersOverride?: CourseBanner[],
+  options?: StageJobAssignmentOptions
 ): void {
   const profile = analyzeStageProfile(route, bannersOverride);
   const rankMaps = computeClassificationRankMaps(riders, riderStats);
-  const isStageRace = Boolean(
-    rankMaps.hasTourHistory || (riderStats && Object.keys(riderStats).length > 0)
-  );
+  const isStageRace =
+    typeof options?.isStageRace === 'boolean'
+      ? options.isStageRace
+      : Boolean(rankMaps.hasTourHistory || (riderStats && Object.keys(riderStats).length > 0))
+        ? true
+        : route.raceClassification !== 'classic';
   const division = inferDivisionFromRiders(riders);
+  const uciCategory =
+    options?.uciCategory ??
+    resolveUciRaceCategory({
+      uciCategory: route.uciCategory,
+      id: route.id,
+      name: route.name,
+    });
+  const computedTeamTiers = options?.teamTiers ?? (() => {
+    const map = classifyTeamTiersFromRatings(riders);
+    const out: Record<string, TeamTier> = {};
+    for (const [team, info] of Object.entries(map)) {
+      out[team] = info.tier;
+    }
+    return out;
+  })();
 
-  // Stamp current standings ranks and GC time deficit on all riders
+  // Stamp current standings ranks and GC time deficit ONLY on multi-stage races.
+  // Single-day races clear synthetic classification ranks so AI races strictly to win the day.
   const statsValues = riderStats ? Object.values(riderStats) : [];
   const minNetGcSec =
     rankMaps.hasTourHistory && statsValues.length > 0
@@ -547,15 +715,23 @@ export function assignHiddenAiJobsToPeloton(
       : 0;
 
   for (const r of riders) {
-    r.gcRank = rankMaps.gcRankMap.get(r.id);
-    r.komRank = rankMaps.komRankMap.get(r.id);
-    r.sprintRank = rankMaps.sprintRankMap.get(r.id);
-    if (rankMaps.hasTourHistory && riderStats && riderStats[r.id]) {
-      r.gcTimeGapSeconds = Math.max(0, riderStats[r.id].netGcTimeSec - minNetGcSec);
+    r.isOneDayRace = !isStageRace;
+    if (isStageRace) {
+      r.gcRank = rankMaps.gcRankMap.get(r.id);
+      r.komRank = rankMaps.komRankMap.get(r.id);
+      r.sprintRank = rankMaps.sprintRankMap.get(r.id);
+      if (rankMaps.hasTourHistory && riderStats && riderStats[r.id]) {
+        r.gcTimeGapSeconds = Math.max(0, riderStats[r.id].netGcTimeSec - minNetGcSec);
+      }
+    } else {
+      r.gcRank = undefined;
+      r.komRank = undefined;
+      r.sprintRank = undefined;
+      r.gcTimeGapSeconds = undefined;
     }
   }
 
-  // Group opponent teams and apply full per-stage archetype plan
+  // Group opponent teams and apply full per-race / per-stage archetype plan
   const aiByTeam = new Map<string, RiderState[]>();
   for (const r of riders) {
     if (r.isUserTeam) continue;
@@ -568,12 +744,15 @@ export function assignHiddenAiJobsToPeloton(
   let aiBreakawayCount = 0;
   const maxAiBreakawayRiders = 5;
 
-  for (const squad of aiByTeam.values()) {
+  for (const [teamKey, squad] of aiByTeam.entries()) {
+    const teamTier = computedTeamTiers[teamKey];
     const plan = resolveTeamStagePlan({
       squad,
       route,
       division,
       isStageRace,
+      uciCategory,
+      teamTier,
     });
 
     let squadHasBreakaway = false;
@@ -597,7 +776,16 @@ export function assignHiddenAiJobsToPeloton(
                 m.stageJob === 'protect-secondary' ||
                 m.stageJob === 'protect-third')
           ).length;
-          recommended = protectorCount < 1 ? 'protect-leader' : profile.isMountainStage ? 'mark-gc' : 'go-for-win';
+          if (isLeaderTeamRole(r.teamRole)) {
+            recommended = 'win-stage';
+          } else {
+            recommended =
+              protectorCount < 1
+                ? 'protect-leader'
+                : isStageRace && profile.isMountainStage
+                  ? 'mark-gc'
+                  : 'go-for-win';
+          }
         } else {
           aiBreakawayCount += 1;
           squadHasBreakaway = true;
@@ -628,14 +816,25 @@ export function applyStageJobsToPeloton(
   userJobs: Record<string, StageJob>,
   route: CourseRoute,
   riderStats?: Record<string, RiderTourStats>,
-  bannersOverride?: CourseBanner[]
+  bannersOverride?: CourseBanner[],
+  options?: StageJobAssignmentOptions
 ): RiderState[] {
   const profile = analyzeStageProfile(route, bannersOverride);
   const rankMaps = computeClassificationRankMaps(riders, riderStats);
-  const isStageRace = Boolean(
-    rankMaps.hasTourHistory || (riderStats && Object.keys(riderStats).length > 0)
-  );
+  const isStageRace =
+    typeof options?.isStageRace === 'boolean'
+      ? options.isStageRace
+      : Boolean(rankMaps.hasTourHistory || (riderStats && Object.keys(riderStats).length > 0))
+        ? true
+        : route.raceClassification !== 'classic';
   const division = inferDivisionFromRiders(riders);
+  const uciCategory =
+    options?.uciCategory ??
+    resolveUciRaceCategory({
+      uciCategory: route.uciCategory,
+      id: route.id,
+      name: route.name,
+    });
   const userSquad = riders.filter((r) => r.isUserTeam);
   const hasSecondary = userSquad.some((r) => r.teamRole === 'secondary-leader');
   const hasThird = userSquad.some((r) => r.teamRole === 'third-leader');
@@ -646,13 +845,19 @@ export function applyStageJobsToPeloton(
       route,
       division,
       isStageRace,
+      uciCategory,
     });
     const userAlreadyHasProtectedSprinter = userSquad.some((r) => Boolean(r.isProtectedSprinter));
 
     for (const r of userSquad) {
+      const requestedJob = userJobs[r.id];
+      const sanitizedRequested =
+        requestedJob && (!isStageRace && isStageRaceOnlyJob(requestedJob))
+          ? undefined
+          : requestedJob;
       let chosen =
-        userJobs[r.id] ||
-        resolveCompatibleUserJob(r, userPlan.jobs[r.id], userSquad, profile, rankMaps);
+        sanitizedRequested ||
+        resolveCompatibleUserJob(r, userPlan.jobs[r.id], userSquad, profile, rankMaps, isStageRace);
       if (chosen === 'protect-secondary' && !hasSecondary) chosen = 'protect-leader';
       if (chosen === 'protect-third' && !hasThird) chosen = 'protect-leader';
       r.stageJob = chosen;
@@ -667,6 +872,10 @@ export function applyStageJobsToPeloton(
     }
   }
 
-  assignHiddenAiJobsToPeloton(riders, route, riderStats, bannersOverride);
+  assignHiddenAiJobsToPeloton(riders, route, riderStats, bannersOverride, {
+    ...options,
+    isStageRace,
+    uciCategory,
+  });
   return riders;
 }

@@ -7,6 +7,7 @@ import React, { useEffect, useState } from 'react';
 import { ChevronDown, ChevronRight, Lock, Radio, Shield, Sparkles, Star } from 'lucide-react';
 import type { DsMeterTrend } from '../career/dsExecutionGrader.ts';
 import type { DomestiqueDsOrder } from '../game/domestiqueOrders.ts';
+import type { ProtectedLeaderProximity } from '../game/hudTelemetry.ts';
 import type { StageJob, StageRaceTeamRole } from '../game/types.ts';
 
 export interface CareerDsHudSnapshot {
@@ -35,6 +36,7 @@ export interface CareerDsHudSnapshot {
 interface CareerDsHudProps {
   snapshot: CareerDsHudSnapshot | null;
   dsOrder?: DomestiqueDsOrder | null;
+  leaderProximity?: ProtectedLeaderProximity | null;
   docked?: boolean;
   smallScreenMode?: boolean;
 }
@@ -93,9 +95,18 @@ function getDsRadioTone(urgency: DomestiqueDsOrder['urgency']): {
   return { borderClass: 'border-emerald-400/75', titleClass: 'text-emerald-300' };
 }
 
+function getLeaderProximityColorClass(
+  tone: ProtectedLeaderProximity['tone']
+): string {
+  if (tone === 'good') return 'text-emerald-300';
+  if (tone === 'warn') return 'text-amber-300';
+  return 'text-rose-400';
+}
+
 export const CareerDsHud: React.FC<CareerDsHudProps> = ({
   snapshot,
   dsOrder = null,
+  leaderProximity = null,
   docked = false,
   smallScreenMode = false,
 }) => {
@@ -107,8 +118,9 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({
 
   const hasMeter = Boolean(snapshot && snapshot.role === 'domestique');
   const hasRadio = Boolean(dsOrder);
+  const hasLeaderProximity = Boolean(leaderProximity);
 
-  if (!hasMeter && !hasRadio) return null;
+  if (!hasMeter && !hasRadio && !hasLeaderProximity) return null;
 
   const meterSnapshot = hasMeter ? snapshot! : null;
   const dutyReleased = Boolean(meterSnapshot?.dutyReleased);
@@ -224,6 +236,43 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({
         >
           &ldquo;{order.message}&rdquo;
         </div>
+      </div>
+    );
+  };
+
+  const renderLeaderProximityRow = (
+    proximity: ProtectedLeaderProximity,
+    withTopBorder: boolean,
+    compactVariant: boolean = false
+  ) => {
+    const gapColor = getLeaderProximityColorClass(proximity.tone);
+    return (
+      <div
+        data-testid="career-ds-leader-gap"
+        data-leader-tone={proximity.tone}
+        data-leader-direction={proximity.direction}
+        className={`flex items-center justify-between gap-2 leading-none tabular-nums ${
+          withTopBorder ? 'mt-1.5 pt-1.5 border-t border-white/10' : ''
+        } ${
+          compactVariant
+            ? smallScreenMode
+              ? 'text-[12px]'
+              : 'text-[10.5px]'
+            : smallScreenMode
+            ? 'text-[12px]'
+            : 'text-[11px]'
+        }`}
+      >
+        <span className="text-slate-300 uppercase tracking-wider truncate">
+          <span className="text-[#FFD700] font-bold">{proximity.leaderPrefix}</span>{' '}
+          <span className="font-semibold text-slate-100">{proximity.leaderName}</span>
+        </span>
+        <span
+          data-testid="career-ds-leader-gap-value"
+          className={`font-bold uppercase tracking-wide shrink-0 whitespace-nowrap ${gapColor}`}
+        >
+          {proximity.shortGapText}
+        </span>
       </div>
     );
   };
@@ -361,7 +410,9 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({
           </>
         )}
 
-        {dsOrder && renderRadioSection(dsOrder, hasMeter)}
+        {leaderProximity && renderLeaderProximityRow(leaderProximity, hasMeter)}
+
+        {dsOrder && renderRadioSection(dsOrder, hasMeter || hasLeaderProximity)}
       </div>
     );
   }
@@ -482,6 +533,12 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({
             ) : null}
           </div>
         </div>
+
+        {isCompact && leaderProximity && (
+          <div className="pl-5">
+            {renderLeaderProximityRow(leaderProximity, true, true)}
+          </div>
+        )}
 
         {isCompact && dsOrder && (
           <div
@@ -609,7 +666,9 @@ export const CareerDsHud: React.FC<CareerDsHudProps> = ({
               </>
             )}
 
-            {dsOrder && renderRadioSection(dsOrder, hasMeter)}
+            {leaderProximity && renderLeaderProximityRow(leaderProximity, hasMeter)}
+
+            {dsOrder && renderRadioSection(dsOrder, hasMeter || hasLeaderProximity)}
           </>
         )}
       </div>

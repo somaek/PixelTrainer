@@ -1162,17 +1162,24 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
                     className={`text-[10px] font-bold tabular-nums ${
                       domestiquePilotHud.leaderStatus === 'locked'
                         ? 'text-emerald-300'
-                        : domestiquePilotHud.leaderStatus === 'closing'
+                        : domestiquePilotHud.leaderStatus === 'closing' ||
+                          domestiquePilotHud.leaderStatus === 'easing-back'
                         ? 'text-amber-300'
                         : 'text-rose-300'
                     }`}
                   >
-                    {domestiquePilotHud.wheelGapM.toFixed(1)}m ·{' '}
-                    {domestiquePilotHud.leaderStatus === 'locked'
-                      ? 'Locked'
-                      : domestiquePilotHud.leaderStatus === 'closing'
-                      ? 'Closing'
-                      : 'Stretched'}
+                    {domestiquePilotHud.leaderStatus === 'easing-back'
+                      ? domestiquePilotHud.overshootAheadM != null &&
+                        domestiquePilotHud.overshootAheadM >= 0.2
+                        ? `+${domestiquePilotHud.overshootAheadM.toFixed(1)}m · Easing back`
+                        : 'Easing back'
+                      : `${domestiquePilotHud.wheelGapM.toFixed(1)}m · ${
+                          domestiquePilotHud.leaderStatus === 'locked'
+                            ? 'Locked'
+                            : domestiquePilotHud.leaderStatus === 'closing'
+                            ? 'Closing'
+                            : 'Stretched'
+                        }`}
                   </span>
                 ) : domestiquePilotHud.canEngage && domestiquePilotHud.readyLeaderName ? (
                   <span className="text-[9.5px] font-bold text-emerald-300 truncate">

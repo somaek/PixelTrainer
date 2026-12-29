@@ -19,12 +19,13 @@ export type DomestiquePilotReleaseReason =
   | 'finished'
   | 'ineligible';
 
-export type DomestiquePilotLeaderStatus = 'locked' | 'closing' | 'stretched';
+export type DomestiquePilotLeaderStatus = 'locked' | 'closing' | 'stretched' | 'easing-back';
 
 export interface DomestiquePilotRuntimeState {
   active: boolean;
   leaderId: string | null;
   behindLeaderTimerSec: number;
+  gapStretchTimerSec: number;
   lastReleaseReason: DomestiquePilotReleaseReason | null;
 }
 
@@ -37,6 +38,7 @@ export interface DomestiquePilotHudStatus {
   activeLeaderId: string | null;
   activeLeaderName: string | null;
   wheelGapM: number | null;
+  overshootAheadM: number | null;
   leaderStatus: DomestiquePilotLeaderStatus | null;
   disabledReason: string | null;
 }
@@ -77,6 +79,7 @@ export function createInitialDomestiquePilotState(): DomestiquePilotRuntimeState
     active: false,
     leaderId: null,
     behindLeaderTimerSec: 0,
+    gapStretchTimerSec: 0,
     lastReleaseReason: null,
   };
 }
@@ -131,6 +134,7 @@ export function hasLeaderLaunchedAway(leader: RiderState): boolean {
   }
   if ((leader.sprintElapsedSeconds ?? 0) > 0) return true;
   if ((leader.attackCommitTimer ?? 0) > 0) return true;
+  if (leader.contestingBannerId) return true;
   return false;
 }
 
@@ -262,7 +266,11 @@ function syncPilotLinksOnRiders(
   }
 }
 
-function classifyWheelGapStatus(wheelGapM: number): DomestiquePilotLeaderStatus {
+function classifyPilotLeaderStatus(
+  centerGapM: number,
+  wheelGapM: number
+): DomestiquePilotLeaderStatus {
+  if (centerGapM < 0.25) return 'easing-back';
   if (wheelGapM <= 1.25) return 'locked';
   if (wheelGapM <= 4.25) return 'closing';
   return 'stretched';
@@ -291,6 +299,7 @@ export function buildDomestiquePilotHudStatus(
       activeLeaderId: null,
       activeLeaderName: null,
       wheelGapM: null,
+      overshootAheadM: null,
       leaderStatus: null,
       disabledReason: null,
     };
@@ -301,6 +310,7 @@ export function buildDomestiquePilotHudStatus(
     if (activeLeader) {
       const centerGapM = player.distance - activeLeader.distance;
       const wheelGapM = Math.max(0, centerGapM - BIKE_LENGTH);
+      const overshootAheadM = centerGapM < 0 ? Math.abs(centerGapM) : null;
       return {
         visible: true,
         active: true,
@@ -310,7 +320,8 @@ export function buildDomestiquePilotHudStatus(
         activeLeaderId: activeLeader.id,
         activeLeaderName: getRiderLastName(activeLeader.name),
         wheelGapM,
-        leaderStatus: classifyWheelGapStatus(wheelGapM),
+        overshootAheadM,
+        leaderStatus: classifyPilotLeaderStatus(centerGapM, wheelGapM),
         disabledReason: null,
       };
     }
@@ -326,6 +337,7 @@ export function buildDomestiquePilotHudStatus(
       activeLeaderId: null,
       activeLeaderName: null,
       wheelGapM: null,
+      overshootAheadM: null,
       leaderStatus: null,
       disabledReason: 'Stage finished',
     };
@@ -341,6 +353,7 @@ export function buildDomestiquePilotHudStatus(
       activeLeaderId: null,
       activeLeaderName: null,
       wheelGapM: null,
+      overshootAheadM: null,
       leaderStatus: null,
       disabledReason: 'Recover from bonk before piloting',
     };
@@ -356,6 +369,7 @@ export function buildDomestiquePilotHudStatus(
       activeLeaderId: null,
       activeLeaderName: null,
       wheelGapM: null,
+      overshootAheadM: null,
       leaderStatus: null,
       disabledReason: 'Unavailable while inside an active Train',
     };
@@ -372,6 +386,7 @@ export function buildDomestiquePilotHudStatus(
       activeLeaderId: null,
       activeLeaderName: null,
       wheelGapM: Math.max(0, player.distance - readyLeader.distance - BIKE_LENGTH),
+      overshootAheadM: null,
       leaderStatus: null,
       disabledReason: null,
     };
@@ -386,6 +401,7 @@ export function buildDomestiquePilotHudStatus(
     activeLeaderId: null,
     activeLeaderName: null,
     wheelGapM: null,
+    overshootAheadM: null,
     leaderStatus: null,
     disabledReason: 'Put your leader in your draft pocket to enable Pilot',
   };
@@ -425,6 +441,7 @@ export function toggleDomestiquePilot(
       active: false,
       leaderId: null,
       behindLeaderTimerSec: 0,
+      gapStretchTimerSec: 0,
       lastReleaseReason: 'manual-toggle',
     };
     return {
@@ -461,6 +478,7 @@ export function toggleDomestiquePilot(
     active: true,
     leaderId: readyLeader.id,
     behindLeaderTimerSec: 0,
+    gapStretchTimerSec: 0,
     lastReleaseReason: null,
   };
   const leaderLast = getRiderLastName(readyLeader.name);
@@ -496,7 +514,13 @@ export function updateDomestiquePilotState(
   if (!isDomestiquePilotEligiblePlayer(player, isGroupRide, isChaingang, isSoloRace)) {
     syncPilotLinksOnRiders(allRiders, player, null);
     const nextState: DomestiquePilotRuntimeState = state.active
-      ? { active: false, leaderId: null, behindLeaderTimerSec: 0, lastReleaseReason: 'ineligible' }
+      ? {
+          active: false,
+          leaderId: null,
+          behindLeaderTimerSec: 0,
+          gapStretchTimerSec: 0,
+          lastReleaseReason: 'ineligible',
+        }
       : state;
     return {
       nextState,
@@ -523,6 +547,7 @@ export function updateDomestiquePilotState(
   let releaseReason: DomestiquePilotReleaseReason | null = null;
   let radioNotice: DomestiquePilotRadioNotice | null = null;
   let nextBehindTimer = state.behindLeaderTimerSec;
+  let nextStretchTimer = state.gapStretchTimerSec ?? 0;
 
   if (!leader || player.hasFinished || leader.hasFinished) {
     releaseReason = 'finished';
@@ -549,13 +574,30 @@ export function updateDomestiquePilotState(
   } else {
     const sameGroup = areRidersInSameGroup(player.id, leader.id, groups);
     const dAhead = player.distance - leader.distance;
-    if (!sameGroup || dAhead > cfg.releaseMaxLongM) {
+    if (!sameGroup || dAhead > cfg.hardReleaseMaxLongM) {
       releaseReason = 'gap-broken';
       radioNotice = {
         message: `📻 DS Radio: Gap opened to ${leaderLast} — Pilot released.`,
         importance: 'normal',
       };
-    } else if (dAhead < -0.5) {
+    } else if (dAhead > cfg.releaseMaxLongM) {
+      nextBehindTimer = 0;
+      nextStretchTimer += dt;
+      if (nextStretchTimer >= cfg.gapStretchGraceSec) {
+        releaseReason = 'gap-broken';
+        radioNotice = {
+          message: `📻 DS Radio: Gap opened to ${leaderLast} — Pilot released.`,
+          importance: 'normal',
+        };
+      }
+    } else if (dAhead < -cfg.overshootHardReleaseM) {
+      releaseReason = 'pilot-behind';
+      radioNotice = {
+        message: `📻 DS Radio: ${leaderLast} moved past your wheel — Pilot released.`,
+        importance: 'normal',
+      };
+    } else if (dAhead < -cfg.overshootSoftMarginM) {
+      nextStretchTimer = 0;
       nextBehindTimer += dt;
       if (nextBehindTimer >= cfg.behindLeaderGraceSec) {
         releaseReason = 'pilot-behind';
@@ -566,6 +608,7 @@ export function updateDomestiquePilotState(
       }
     } else {
       nextBehindTimer = 0;
+      nextStretchTimer = 0;
     }
   }
 
@@ -575,6 +618,7 @@ export function updateDomestiquePilotState(
       active: false,
       leaderId: null,
       behindLeaderTimerSec: 0,
+      gapStretchTimerSec: 0,
       lastReleaseReason: releaseReason,
     };
     return {
@@ -588,9 +632,14 @@ export function updateDomestiquePilotState(
   // Pilot lock remains active — ensure links stay authoritative on both riders
   syncPilotLinksOnRiders(allRiders, player, leader!.id);
   const nextState: DomestiquePilotRuntimeState =
-    nextBehindTimer === state.behindLeaderTimerSec
+    nextBehindTimer === state.behindLeaderTimerSec &&
+    nextStretchTimer === (state.gapStretchTimerSec ?? 0)
       ? state
-      : { ...state, behindLeaderTimerSec: nextBehindTimer };
+      : {
+          ...state,
+          behindLeaderTimerSec: nextBehindTimer,
+          gapStretchTimerSec: nextStretchTimer,
+        };
   return {
     nextState,
     hud: buildDomestiquePilotHudStatus({ ...params, state: nextState }),

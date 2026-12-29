@@ -64,6 +64,29 @@ export function tierToUciCategory(tier: number): UciRaceCategory {
   return 'class1';
 }
 
+const MONUMENT_PATTERNS = [
+  'milano-sanremo',
+  'milano sanremo',
+  'milan-san remo',
+  'milan san remo',
+  'ronde van vlaanderen',
+  'tour of flanders',
+  'flanders',
+  'paris-roubaix',
+  'paris roubaix',
+  'li-ge-bastogne',
+  'liege-bastogne',
+  'liège-bastogne',
+  'lombardia',
+  'tour of lombardy',
+] as const;
+
+export function isMonumentCourse(id?: string, name?: string): boolean {
+  const hay = `${id || ''} ${name || ''}`.toLowerCase();
+  if (!hay.trim()) return false;
+  return MONUMENT_PATTERNS.some((pat) => hay.includes(pat));
+}
+
 export function inferShippedUciCategory(
   id?: string,
   name?: string,
@@ -84,31 +107,72 @@ export function inferShippedUciCategory(
     return 'proseries';
   }
 
-  // WorldTour
+  // Monuments are always WorldTour
+  if (isMonumentCourse(id, name)) {
+    return 'worldtour';
+  }
+
+  // WorldTour Classics & Stage Races
   const worldTourPatterns = [
-    'milano-sanremo',
-    'milano sanremo',
-    'paris-roubaix',
-    'paris roubaix',
-    'li-ge-bastogne',
-    'liege-bastogne',
-    'liège-bastogne',
-    'lombardia',
     'strade-bianche',
     'strade bianche',
     'strade  bianche',
     'fleche-wallon',
     'fleche wallon',
     'flèche wallon',
+    'amstel gold',
+    'amstel-gold',
+    'gent-wevelgem',
+    'gent wevelgem',
+    'e3 saxo',
+    'e3-saxo',
+    'harelbeke',
+    'omloop',
+    'dwars door vlaanderen',
+    'dwars-door-vlaanderen',
+    'brugge-de panne',
+    'de panne',
+    'san sebastian',
+    'san sebastián',
+    'donostia',
+    'plouay',
+    'bretagne classic',
+    'eschborn-frankfurt',
+    'cyclassics',
+    'hamburg',
+    'quebec',
+    'québec',
+    'montreal',
+    'montréal',
     'tour-de-france',
     'tour de france',
+    'giro d\'italia',
+    'giro-d-italia',
+    'giro ditalia',
+    'vuelta a espana',
+    'vuelta a españa',
+    'la vuelta',
     'tirreno',
+    'paris-nice',
+    'paris nice',
+    'dauphine',
+    'dauphiné',
+    'romandie',
+    'catalunya',
+    'tour de suisse',
+    'tour-de-suisse',
     'itzulia',
     'basque',
     'tour-down-under',
     'tour down under',
+    'uae tour',
+    'uae-tour',
     'tour-of-poland',
     'tour of poland',
+    'tour de pologne',
+    'renewi',
+    'benelux',
+    'guangxi',
     'poyang',
   ];
   for (const pat of worldTourPatterns) {

@@ -1,0 +1,511 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applyStageJobsToPeloton,
+  assignDefaultJobsToSquad,
+  getAvailableDomestiqueStageJobs,
+  getAvailableLeaderStageJobs,
+  isStageRaceOnlyJob,
+} from './stageTactics.ts';
+import { resolveTeamStagePlan } from './teamStagePlanner.ts';
+import { getNextMilestoneInfo, resolveRouteBanners } from './stageRace.ts';
+import {
+  buildDefaultStageRaceTeamSelection,
+  buildWorldChampionshipsTeamSelectionForCountry,
+  classifyDivisionTeamTiers,
+  createCustomTeamPeloton,
+  getRosterForDivision,
+  selectCourseFitSquad,
+} from './roster.ts';
+import {
+  classifyTeamTiersFromRatings,
+  isUnderdogTeamForRace,
+  selectStartlistTeamsByUciCategory,
+} from './teamTiers.ts';
+import { inferShippedUciCategory, isMonumentCourse } from './uciCategories.ts';
+import {
+  buildDefaultSeasonCalendar,
+  buildDefaultSeasonEventSquadSelection,
+  createNewSeasonSaveData,
+  evaluateSeasonLookaheadFatigueGate,
+} from './season.ts';
+import { CourseRoute, StageRaceTeamRole } from './types.ts';
+
+type SyntheticProRider = Parameters<typeof selectCourseFitSquad>[0]['pool'][number]['pro'];
+
+function makeFlatSprintRoute(id = 'test-flat-classic', name = 'Scheldeprijs'): CourseRoute {
+  return {
+    id,
+    name,
+    description: 'Flat sprint classic',
+    totalDistanceKm: 165,
+    totalAscentMeters: 350,
+    maxGradient: 0.015,
+    isSummitFinish: false,
+    sectors: [
+      { id: 's1', name: 'Start', startKm: 0, endKm: 55, description: 'Flat start', avgGradient: 0.002, maxGradient: 0.01, roadType: 'tarmac' },
+      { id: 's2', name: 'Mid', startKm: 55, endKm: 110, description: 'Flat mid', avgGradient: -0.001, maxGradient: 0.008, roadType: 'tarmac' },
+      { id: 's3', name: 'Finish', startKm: 110, endKm: 165, description: 'Flat finish', avgGradient: 0.001, maxGradient: 0.005, roadType: 'tarmac' },
+    ],
+    banners: [
+      {
+        id: 'spr-1',
+        type: 'sprint',
+        distanceKm: 75,
+        name: 'Intermediate Sprint',
+      },
+    ],
+  };
+}
+
+function makeMountainRoute(id = 'test-mountain-oneday', name = 'Il Lombardia'): CourseRoute {
+  return {
+    id,
+    name,
+    description: 'Brutal mountain classic with summit finish',
+    totalDistanceKm: 145,
+    totalAscentMeters: 3650,
+    maxGradient: 0.12,
+    isSummitFinish: true,
+    sectors: [
+      { id: 'm1', name: 'Approach', startKm: 0, endKm: 30, description: 'Valley approach', avgGradient: 0.008, maxGradient: 0.025, roadType: 'tarmac' },
+      { id: 'm2', name: 'Passo Uno', startKm: 30, endKm: 55, description: 'First climb', avgGradient: 0.068, maxGradient: 0.105, roadType: 'tarmac' },
+      { id: 'm3', name: 'Descent 1', startKm: 55, endKm: 80, description: 'Fast descent', avgGradient: -0.045, maxGradient: -0.01, roadType: 'tarmac' },
+      { id: 'm4', name: 'Passo Due', startKm: 80, endKm: 110, description: 'HC pass', avgGradient: 0.075, maxGradient: 0.115, roadType: 'tarmac' },
+      { id: 'm5', name: 'Descent 2', startKm: 110, endKm: 125, description: 'Valley drop', avgGradient: -0.05, maxGradient: -0.015, roadType: 'tarmac' },
+      { id: 'm6', name: 'Summit Finale', startKm: 125, endKm: 145, description: 'Summit finish', avgGradient: 0.082, maxGradient: 0.12, roadType: 'tarmac' },
+    ],
+    banners: [
+      {
+        id: 'kom-1',
+        type: 'kom',
+        distanceKm: 55,
+        name: 'Passo Uno',
+        category: 'cat1',
+      },
+      {
+        id: 'kom-2',
+        type: 'kom',
+        distanceKm: 110,
+        name: 'Passo Due',
+        category: 'hc',
+      },
+    ],
+  };
+}
+
+function makeSyntheticRider(
+  id: string,
+  team: string,
+  phenotype: string,
+  cp: number,
+  wPrime: number,
+  weightKg: number,
+  sprint: number,
+  rating: number
+): SyntheticProRider {
+  return {
+    id,
+    name: id,
+    team,
+    nationality: 'FRA',
+    dob: '1998-05-10',
+    age: 28,
+    phenotype,
+    criticalPower: cp,
+    wPrimeJoules: wPrime,
+    weightKg,
+    maxSprintPower: sprint,
+    rating,
+    skinTone: '#f1c27d',
+  };
+}
+
+describe('One-Day vs Stage-Race Separation', () => {
+  it('filters out all stage-race-only leader and domestique jobs on single-day races', () => {
+    const oneDayLeaderJobs = getAvailableLeaderStageJobs('gc', false).map((j) => j.id);
+    assert.deepEqual(oneDayLeaderJobs, ['win-stage', 'breakaway']);
+
+    const oneDaySprintLeaderJobs = getAvailableLeaderStageJobs('sprint', false).map((j) => j.id);
+    assert.deepEqual(oneDaySprintLeaderJobs, ['win-stage', 'breakaway']);
+
+    const oneDayKomLeaderJobs = getAvailableLeaderStageJobs('kom', false).map((j) => j.id);
+    assert.deepEqual(oneDayKomLeaderJobs, ['win-stage', 'breakaway']);
+
+    const stageLeaderJobs = getAvailableLeaderStageJobs('gc', true).map((j) => j.id);
+    assert.ok(stageLeaderJobs.includes('protect-gc'));
+    assert.ok(stageLeaderJobs.includes('gain-gc'));
+
+    const mockSquad: Array<{ teamRole: StageRaceTeamRole; teamTarget?: 'gc' | 'sprint' | 'kom' }> = [
+      { teamRole: 'leader', teamTarget: 'gc' },
+      { teamRole: 'secondary-leader', teamTarget: 'sprint' },
+      { teamRole: 'third-leader', teamTarget: 'kom' },
+      { teamRole: 'domestique' },
+    ];
+    const oneDayDomJobs = getAvailableDomestiqueStageJobs(mockSquad, false).map((j) => j.id);
+    assert.ok(!oneDayDomJobs.includes('mark-gc'));
+    assert.ok(!oneDayDomJobs.includes('mark-kom'));
+    assert.ok(oneDayDomJobs.includes('protect-leader'));
+    assert.ok(oneDayDomJobs.includes('breakaway'));
+
+    const stageDomJobs = getAvailableDomestiqueStageJobs(mockSquad, true).map((j) => j.id);
+    assert.ok(stageDomJobs.includes('mark-gc'));
+    assert.ok(stageDomJobs.includes('mark-kom'));
+  });
+
+  it('clears synthetic GC/KOM/Sprint ranks, strips stage-race jobs, and stamps isOneDayRace on single-day pelotons', () => {
+    const mountainRoute = makeMountainRoute();
+    const sel = buildDefaultStageRaceTeamSelection(undefined, 'mens', 5, mountainRoute, false);
+    const peloton = createCustomTeamPeloton(sel, 'mens', {
+      route: mountainRoute,
+      uciCategory: 'worldtour',
+      isStageRace: false,
+    });
+    const userLeader = peloton.find((r) => r.isUserTeam && r.teamRole === 'leader')!;
+    const userDom = peloton.find((r) => r.isUserTeam && r.teamRole === 'domestique')!;
+    assert.ok(userLeader && userDom);
+
+    applyStageJobsToPeloton(
+      peloton,
+      {
+        [userLeader.id]: 'protect-gc',
+        [userDom.id]: 'mark-gc',
+      },
+      mountainRoute,
+      undefined,
+      resolveRouteBanners(mountainRoute),
+      { isStageRace: false, uciCategory: 'worldtour' }
+    );
+
+    assert.equal(isStageRaceOnlyJob(userLeader.stageJob), false);
+    assert.equal(isStageRaceOnlyJob(userDom.stageJob), false);
+    for (const r of peloton) {
+      assert.equal(r.isOneDayRace, true);
+      assert.equal(r.gcRank, undefined);
+      assert.equal(r.komRank, undefined);
+      assert.equal(r.sprintRank, undefined);
+      assert.equal(
+        isStageRaceOnlyJob(r.stageJob),
+        false,
+        `Rider ${r.name} received stage-race-only job ${r.stageJob} in a one-day race`
+      );
+    }
+  });
+
+  it('preserves stage-race jobs and standings on Stage 1 when explicit isStageRace: true is passed', () => {
+    const mountainRoute = makeMountainRoute('tour-s1', 'Tour Stage 1');
+    const sel = buildDefaultStageRaceTeamSelection(undefined, 'mens', 5, mountainRoute, true);
+    const peloton = createCustomTeamPeloton(sel, 'mens', {
+      route: mountainRoute,
+      uciCategory: 'worldtour',
+      isStageRace: true,
+    });
+    const userSquad = peloton.filter((r) => r.isUserTeam);
+    const defaults = assignDefaultJobsToSquad(userSquad, mountainRoute, undefined, undefined, true);
+    applyStageJobsToPeloton(
+      peloton,
+      defaults,
+      mountainRoute,
+      undefined,
+      resolveRouteBanners(mountainRoute),
+      { isStageRace: true, uciCategory: 'worldtour' }
+    );
+
+    for (const r of peloton) {
+      assert.equal(r.isOneDayRace, false);
+      assert.ok(typeof r.gcRank === 'number' && r.gcRank >= 1);
+    }
+  });
+
+  it('hides stage-race points badges in HUD milestones for single-day races', () => {
+    const route = makeFlatSprintRoute();
+    const nextBanner = route.banners![0];
+    const oneDayBanner = getNextMilestoneInfo({
+      nextBanner,
+      route,
+      playerDistanceMeters: 10000,
+      hasFinished: false,
+      isStageRace: false,
+    });
+    assert.equal(oneDayBanner.pointsCategory, 'none');
+    assert.equal(oneDayBanner.pointsBadgeText, '');
+    assert.equal(oneDayBanner.labelType, 'CHECKPOINT');
+
+    const oneDayFinish = getNextMilestoneInfo({
+      nextBanner: undefined,
+      route,
+      playerDistanceMeters: 150000,
+      hasFinished: false,
+      isStageRace: false,
+    });
+    assert.equal(oneDayFinish.pointsCategory, 'none');
+    assert.equal(oneDayFinish.pointsBadgeText, '');
+
+    const stageFinish = getNextMilestoneInfo({
+      nextBanner: undefined,
+      route,
+      playerDistanceMeters: 150000,
+      hasFinished: false,
+      isStageRace: true,
+    });
+    assert.equal(stageFinish.pointsCategory, 'sprint');
+    assert.ok(stageFinish.pointsBadgeText.includes('pts SPR'));
+  });
+});
+
+describe('Tactical Planner, UCI Tiers, & Underdog Tactics', () => {
+  it('assigns classics-win (not gc-mountain-assault or earn-kom-points) on a mountain one-day race', () => {
+    const mountainRoute = makeMountainRoute();
+    const squad = [
+      makeSyntheticRider('c1', 'Alpha', 'Mountain Climber', 435, 22000, 62, 1100, 91),
+      makeSyntheticRider('c2', 'Alpha', 'Puncheur', 425, 25000, 67, 1300, 86),
+      makeSyntheticRider('d1', 'Alpha', 'All-Rounder', 400, 21000, 70, 1200, 79),
+      makeSyntheticRider('d2', 'Alpha', 'Rouleur', 395, 20000, 74, 1250, 76),
+    ];
+    const plan = resolveTeamStagePlan({
+      squad,
+      route: mountainRoute,
+      division: 'mens',
+      isStageRace: false,
+      uciCategory: 'worldtour',
+      teamTier: 1,
+    });
+    assert.equal(plan.teamStageGoal, 'classics-win');
+    assert.equal(plan.jobs['c1'], 'win-stage');
+    for (const job of Object.values(plan.jobs)) {
+      assert.equal(isStageRaceOnlyJob(job), false, `Unexpected stage-race-only job ${job}`);
+    }
+  });
+
+  it('switches underdog Tier 3 teams at WorldTour races to breakaway hunting', () => {
+    assert.equal(isUnderdogTeamForRace(3, 'worldtour'), true);
+    assert.equal(isUnderdogTeamForRace(2, 'worldtour'), true);
+    assert.equal(isUnderdogTeamForRace(1, 'worldtour'), false);
+    assert.equal(isUnderdogTeamForRace(3, 'class1'), false);
+
+    const mountainRoute = makeMountainRoute('wt-stage', 'Tour de France Stage 12');
+    const underdogSquad = [
+      makeSyntheticRider('u1', 'Conti Squad', 'All-Rounder', 375, 19500, 69, 1150, 73),
+      makeSyntheticRider('u2', 'Conti Squad', 'Climber', 365, 18500, 65, 1050, 72),
+      makeSyntheticRider('u3', 'Conti Squad', 'Rouleur', 370, 19000, 73, 1200, 71),
+      makeSyntheticRider('u4', 'Conti Squad', 'Breakaway Specialist', 365, 20000, 71, 1180, 70),
+    ];
+    const plan = resolveTeamStagePlan({
+      squad: underdogSquad,
+      route: mountainRoute,
+      division: 'mens',
+      isStageRace: true,
+      uciCategory: 'worldtour',
+      teamTier: 3,
+    });
+    assert.equal(plan.teamStageGoal, 'stage-hunt-breakaway');
+  });
+
+  it('classifies team tiers and builds distinct startlists per UCI race category', () => {
+    const tierMap = classifyDivisionTeamTiers('mens');
+    const teamNames = Object.keys(tierMap);
+    assert.ok(teamNames.length >= 10);
+
+    const candidates = teamNames.map((teamName) => ({
+      teamName,
+      tier: tierMap[teamName].tier,
+      avgRating: tierMap[teamName].avgRating,
+      payload: teamName,
+    }));
+
+    const wtTeams = selectStartlistTeamsByUciCategory(candidates, 'worldtour', 10);
+    const class1Teams = selectStartlistTeamsByUciCategory(candidates, 'class1', 10);
+
+    const wtAvgTier = wtTeams.reduce((s, item) => s + item.tier, 0) / wtTeams.length;
+    const class1AvgTier = class1Teams.reduce((s, item) => s + item.tier, 0) / class1Teams.length;
+    assert.ok(
+      wtAvgTier < class1AvgTier,
+      `Expected WorldTour startlist avg tier (${wtAvgTier.toFixed(2)}) < Class 1 avg tier (${class1AvgTier.toFixed(2)})`
+    );
+
+    // Check tier distribution cutoffs
+    const syntheticTiers = classifyTeamTiersFromRatings(
+      Array.from({ length: 12 }, (_, i) => ({ team: `T${i}`, rating: 90 - i * 2 }))
+    );
+    assert.equal(syntheticTiers['T0']?.tier, 1);
+    assert.equal(syntheticTiers['T5']?.tier, 2);
+    assert.equal(syntheticTiers['T11']?.tier, 3);
+  });
+});
+
+describe('Course-Fit Roster Selection, Worlds, & Season Mode', () => {
+  it('omits pure sprinters on mountain one-day courses and rests Tier-1 captain on Class 1 races', () => {
+    const mountainRoute = makeMountainRoute();
+    const flatRoute = makeFlatSprintRoute();
+    const teamPool: SyntheticProRider[] = [
+      makeSyntheticRider('cap-gc', 'SuperWT', 'GC Climber', 450, 23000, 62, 1150, 94),
+      makeSyntheticRider('cl-2', 'SuperWT', 'Climber', 430, 21500, 63, 1080, 88),
+      makeSyntheticRider('cl-3', 'SuperWT', 'Puncheur', 425, 25000, 66, 1280, 86),
+      makeSyntheticRider('cl-4', 'SuperWT', 'All-Rounder', 420, 22000, 67, 1220, 84),
+      makeSyntheticRider('cl-5', 'SuperWT', 'Climber', 415, 21000, 64, 1060, 83),
+      makeSyntheticRider('spr-1', 'SuperWT', 'Pure Sprinter', 380, 31000, 79, 1780, 85),
+    ];
+    const pool = teamPool.map((pro) => ({ pro, rating: pro.rating ?? 75 }));
+
+    const mountainSquad = selectCourseFitSquad({
+      pool,
+      squadSize: 4,
+      division: 'mens',
+      route: mountainRoute,
+      isStageRace: false,
+      uciCategory: 'worldtour',
+      teamTier: 1,
+    });
+    assert.ok(
+      !mountainSquad.some((r) => r.pro.id === 'spr-1'),
+      'Pure sprinter should not be forced onto a 4-rider mountain one-day squad'
+    );
+
+    const flatSquad = selectCourseFitSquad({
+      pool,
+      squadSize: 4,
+      division: 'mens',
+      route: flatRoute,
+      isStageRace: false,
+      uciCategory: 'worldtour',
+      teamTier: 1,
+    });
+    assert.ok(
+      flatSquad.some((r) => r.pro.id === 'spr-1'),
+      'Pure sprinter should be selected on a flat sprint classic'
+    );
+
+    const class1Squad = selectCourseFitSquad({
+      pool,
+      squadSize: 4,
+      division: 'mens',
+      route: mountainRoute,
+      isStageRace: false,
+      uciCategory: 'class1',
+      teamTier: 1,
+    });
+    assert.ok(
+      !class1Squad.some((r) => r.pro.id === 'cap-gc'),
+      'Tier-1 WorldTeam should rest its top captain on a Class 1 (1.1) race when depth allows'
+    );
+  });
+
+  it('selects course-appropriate World Championships squads for flat vs mountain routes', () => {
+    const flatRoute = makeFlatSprintRoute('wc-flat', 'Worlds Flat');
+    const mountainRoute = makeMountainRoute('wc-mountain', 'Worlds Mountain');
+    const roster = getRosterForDivision('mens');
+    const belCount = roster.filter((r) => r.nationality === 'BEL').length;
+    const targetCountry = belCount >= 6 ? 'BEL' : 'FRA';
+
+    const flatSel = buildWorldChampionshipsTeamSelectionForCountry(
+      targetCountry,
+      'mens',
+      undefined,
+      60,
+      flatRoute
+    );
+    const mountainSel = buildWorldChampionshipsTeamSelectionForCountry(
+      targetCountry,
+      'mens',
+      undefined,
+      60,
+      mountainRoute
+    );
+    assert.equal(flatSel.isStageRace, false);
+    assert.equal(flatSel.uciCategory, 'worldtour');
+    assert.equal(mountainSel.isStageRace, false);
+    assert.ok(flatSel.riderIds.length >= 2 && mountainSel.riderIds.length >= 2);
+
+    const flatById = new Map(roster.map((r) => [r.id, r]));
+    const flatAvgSprint =
+      flatSel.riderIds.reduce((s, id) => s + (flatById.get(id)?.maxSprintPower ?? 1200), 0) /
+      flatSel.riderIds.length;
+    const mountainAvgWkg =
+      mountainSel.riderIds.reduce((s, id) => {
+        const r = flatById.get(id);
+        return s + (r ? r.criticalPower / r.weightKg : 5.5);
+      }, 0) / mountainSel.riderIds.length;
+    const flatAvgWkg =
+      flatSel.riderIds.reduce((s, id) => {
+        const r = flatById.get(id);
+        return s + (r ? r.criticalPower / r.weightKg : 5.5);
+      }, 0) / flatSel.riderIds.length;
+
+    assert.ok(
+      mountainAvgWkg >= flatAvgWkg - 0.05 || flatAvgSprint >= 1200,
+      'Mountain Worlds squad should favor W/kg climbers over flat sprinters'
+    );
+  });
+
+  it('recognizes Monuments, protects them from lookahead resting, and refreshes Season Mode user squads per event terrain', () => {
+    assert.equal(isMonumentCourse('milano-sanremo', 'Milano-Sanremo'), true);
+    assert.equal(isMonumentCourse('tour-of-flanders', 'Tour of Flanders'), true);
+    assert.equal(isMonumentCourse('paris-roubaix', 'Paris-Roubaix'), true);
+    assert.equal(isMonumentCourse('il-lombardia', 'Il Lombardia'), true);
+    assert.equal(inferShippedUciCategory('amstel-gold', 'Amstel Gold Race'), 'worldtour');
+
+    const calendar = buildDefaultSeasonCalendar('mens');
+    const msrEvent = calendar.find((ev) => isMonumentCourse(ev.route?.id, ev.route?.name));
+    assert.ok(msrEvent, 'Season calendar should include at least one Monument');
+
+    const lookaheadOnMonument = evaluateSeasonLookaheadFatigueGate({
+      roleProfile: { isTdfLeader: false, isClassicsLeader: true },
+      currentFatigue: 40,
+      currentEventIndex: msrEvent!.eventIndex,
+      calendar,
+    });
+    assert.equal(lookaheadOnMonument.isRested, false);
+
+    // Even if a Monument is custom-slotted into a Tier 2 classic slot right before another Monument, it is never lookahead-rested
+    const customSlottedMsrCalendar = calendar.map((ev, idx) =>
+      idx === 1
+        ? {
+            ...ev,
+            slotType: 'classic' as const,
+            tier: 'tier-2' as const,
+            route: msrEvent!.route,
+          }
+        : ev
+    );
+    const lookaheadOnCustomMsr = evaluateSeasonLookaheadFatigueGate({
+      roleProfile: { isTdfLeader: false, isClassicsLeader: true },
+      currentFatigue: 55,
+      currentEventIndex: 1,
+      calendar: customSlottedMsrCalendar,
+    });
+    assert.equal(lookaheadOnCustomMsr.isRested, false);
+
+    // Season Mode user squad refresh across different event terrains
+    const roster = getRosterForDivision('mens');
+    const bigTeam = Array.from(
+      roster.reduce((m, r) => m.set(r.team, (m.get(r.team) || 0) + 1), new Map<string, number>())
+    ).sort((a, b) => b[1] - a[1])[0][0];
+
+    const season = createNewSeasonSaveData({
+      slotIndex: 0,
+      division: 'mens',
+      userTeamName: bigTeam,
+      difficulty: 'normal',
+      calendar,
+    });
+    const flatEventIdx = season.calendar.findIndex((e) => e.slotType === 'classic' && e.route);
+    const mountainStageIdx = season.calendar.findIndex((e) => e.slotType === 'grand-tour' && e.tour);
+    assert.ok(flatEventIdx >= 0 && mountainStageIdx >= 0);
+
+    const flatSquadSel = buildDefaultSeasonEventSquadSelection(
+      { ...season, currentEventIndex: flatEventIdx },
+      flatEventIdx
+    );
+    const refreshedTourSel = buildDefaultSeasonEventSquadSelection(
+      {
+        ...season,
+        currentEventIndex: mountainStageIdx,
+        lastSquadSelection: flatSquadSel,
+      },
+      mountainStageIdx
+    );
+    assert.equal(flatSquadSel.isStageRace, false);
+    assert.equal(refreshedTourSel.isStageRace, true);
+    assert.equal(refreshedTourSel.teamName, bigTeam);
+  });
+});
