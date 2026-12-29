@@ -1522,7 +1522,7 @@ export class PackPositioning3D {
         Math.abs(roadCurvMid) > CORNER_LANE_LOCK_CURV_RAD_PER_M;
       const inBrakingOrApex =
         !st.isNeutralized &&
-        (cornerSeverity >= 0.30 ||
+        ((cornerSeverity >= 0.30 && peakBendCurv >= 0.0055) ||
           Math.abs(roadCurvNow) >= 0.014 ||
           Math.abs(upcomingCurv) >= 0.018);
       if (inBrakingOrApex) {
