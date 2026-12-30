@@ -259,13 +259,17 @@ test('fastSimEvent on Monument and 10-stage Grand Tour is deterministic, awards 
 test('parallel-block calendar collapses gracefully on shipped-only pool and unlocks custom-first concurrent tracks', () => {
   const calendar = buildDefaultSeasonCalendar('mens');
 
-  // 1. Shipped-only pool: zero duplicate routes/tours across all 9 blocks + concurrent siblings
+  // 1. Shipped-only pool: zero duplicate routes/tours/names across all 9 blocks + concurrent siblings
   const shippedBlocks = buildCareerParallelCalendarBlocks('mens', calendar, [], []);
   assert.equal(shippedBlocks.length, 9);
   const usedRoutes = new Set<string>();
   const usedTours = new Set<string>();
+  const usedNames = new Set<string>();
   for (const b of shippedBlocks) {
     for (const track of [b.primary, b.concurrent].filter(Boolean)) {
+      const normName = track!.eventName.trim().toLowerCase().replace(/\s+/g, ' ');
+      assert.ok(!usedNames.has(normName), `duplicate event name ${track!.eventName}`);
+      usedNames.add(normName);
       if (track!.routeId) {
         assert.ok(!usedRoutes.has(track!.routeId), `duplicate routeId ${track!.routeId}`);
         usedRoutes.add(track!.routeId);
@@ -276,6 +280,11 @@ test('parallel-block calendar collapses gracefully on shipped-only pool and unlo
       }
     }
   }
+  // All non-Monument classic blocks (2, 3, 6, 7) populate alternate tracks from shipped classics
+  assert.ok(shippedBlocks[1].concurrent, 'Block 2 should have concurrent classic');
+  assert.ok(shippedBlocks[2].concurrent, 'Block 3 should have concurrent classic');
+  assert.ok(shippedBlocks[5].concurrent, 'Block 6 should have concurrent classic');
+  assert.ok(shippedBlocks[6].concurrent, 'Block 7 should have concurrent classic');
   // Monuments (blocks 4 and 8) never get concurrent tracks
   assert.equal(shippedBlocks[3].concurrent, null);
   assert.equal(shippedBlocks[7].concurrent, null);

@@ -358,11 +358,33 @@ export function buildCareerParallelCalendarBlocks(
   const customRoutes = savedRoutes.filter(
     (r) => r && r.id && !isExhibitionCategory(r.uciCategory)
   );
-  const shippedClassics = SHIPPED_COURSE_ROUTES.filter(
-    (r) =>
-      !isExhibitionCategory(r.uciCategory) &&
-      (r.raceClassification === 'classic' || r.id.toLowerCase().startsWith('classic-'))
-  );
+  const shippedClassicCandidates = SHIPPED_COURSE_ROUTES.filter((r) => {
+    if (isExhibitionCategory(r.uciCategory)) return false;
+    if (r.raceClassification === 'stage-race') return false;
+    if (r.raceClassification === 'classic') return true;
+    const idLower = r.id.toLowerCase();
+    const isClassicId =
+      idLower.startsWith('classic-') || idLower.startsWith('shipped-classic-');
+    if (isClassicId) return true;
+    // Also admit shipped one-day routes whose raceClassification wasn't set,
+    // while excluding multi-stage tour stages (e.g. "Stage 1 - ...", "Tour of the Alps Stage 1")
+    const isStageName = /^stage\s+\d+\b|\bstage\s+\d+$/i.test(r.name.trim());
+    return !isStageName;
+  });
+  // Deduplicate same-name shipped classics (e.g. legacy attachment copy ending in "-route")
+  const shippedClassicByName = new Map<string, CourseRoute>();
+  for (const r of shippedClassicCandidates) {
+    const normName = r.name.trim().toLowerCase().replace(/\s+/g, ' ');
+    const existing = shippedClassicByName.get(normName);
+    if (!existing) {
+      shippedClassicByName.set(normName, r);
+    } else if (existing.id.endsWith('-route') && !r.id.endsWith('-route')) {
+      shippedClassicByName.set(normName, r);
+    } else if (!existing.raceClassification && r.raceClassification === 'classic') {
+      shippedClassicByName.set(normName, r);
+    }
+  }
+  const shippedClassics = Array.from(shippedClassicByName.values());
   const customTours = savedCustomTours.filter(
     (t) =>
       t &&

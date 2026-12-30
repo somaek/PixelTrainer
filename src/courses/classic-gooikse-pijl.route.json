@@ -13633,6 +13633,7 @@
         }
       ]
     },
+    "raceClassification": "classic",
     "uciCategory": "class1",
     "isGpxDefault": false,
     "updatedAt": 1797897082199,

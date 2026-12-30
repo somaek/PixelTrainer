@@ -9969,6 +9969,7 @@
         }
       ]
     },
+    "raceClassification": "classic",
     "uciCategory": "proseries",
     "isGpxDefault": false,
     "updatedAt": 1797898708106,
