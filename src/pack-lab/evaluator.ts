@@ -178,9 +178,19 @@ export function evaluateSingleRun(
   riderCount: number,
   durationSec: number,
   warmupSec: number,
-  roadConfig: PackLabRoadConfig
+  roadConfig: PackLabRoadConfig,
+  tuningOverride?: Partial<PackTuningConfig>
 ): ScenarioEvalMetrics {
-  const sim = new PackLabSimulation(situation, riderCount, seed, roadConfig);
+  const sim = new PackLabSimulation(
+    situation,
+    riderCount,
+    seed,
+    roadConfig,
+    [],
+    false,
+    undefined,
+    tuningOverride
+  );
   const pos = sim.positioning;
   const rls = createRacingLineSample3D();
 

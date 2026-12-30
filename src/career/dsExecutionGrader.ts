@@ -65,6 +65,7 @@ export type DomestiqueCommandFamily =
   | 'breakaway'
   | 'mark-rival'
   | 'win'
+  | 'own-result'
   | 'protect';
 
 export type ProtectedLeaderRole = Exclude<StageRaceTeamRole, 'domestique'>;
@@ -74,6 +75,8 @@ export type ActiveDsOrderSnapshot = Pick<
   'id' | 'targetRole' | 'showWattMeter' | 'targetWatts' | 'pctCp' | 'urgency'
 > & {
   urgency?: DomestiqueOrderUrgency;
+  targetLeaderId?: string;
+  isPivot?: boolean;
 };
 
 export interface DsExecutionTrackerConfig {
@@ -119,6 +122,7 @@ export interface DsExecutionTickSample {
   protectedLeaderRank?: number;
   gapToMarkedRivalMeters?: number;
   gapToBreakawayMeters?: number;
+  gapToNextGroupMeters?: number;
 }
 
 export interface DsExecutionTrackerState {
@@ -641,6 +645,7 @@ const DOMESTIQUE_COMMAND_FAMILIES: ReadonlySet<string> = new Set<DomestiqueComma
   'breakaway',
   'mark-rival',
   'win',
+  'own-result',
   'protect',
 ]);
 
@@ -672,17 +677,26 @@ export function resolveDomestiqueCommandFamily(
   if (
     orderId === 'bonk-recover' ||
     orderId === 'wprime-recover' ||
-    orderId === 'breakaway-prep'
+    orderId === 'breakaway-prep' ||
+    orderId === 'win-finale-prep'
   ) {
     return 'recover';
   }
   if (orderId === 'second-half-hold-g1') {
     return 'hold-g1';
   }
-  if (orderId === 'drop-back-protector' || orderId === 'wait-35m-leader') {
+  if (
+    orderId === 'drop-back-protector' ||
+    orderId === 'wait-35m-leader' ||
+    orderId === 'pivot-wait-leader'
+  ) {
     return 'wait-leader';
   }
-  if (orderId === 'second-half-rescue-bridge' || orderId === 'bridge-to-leader') {
+  if (
+    orderId === 'second-half-rescue-bridge' ||
+    orderId === 'bridge-to-leader' ||
+    orderId === 'pivot-bridge-leader'
+  ) {
     return 'bridge-leader';
   }
   if (
@@ -740,6 +754,17 @@ export function resolveDomestiqueCommandFamily(
     orderId === 'win-finale-attack'
   ) {
     return 'win';
+  }
+  if (
+    orderId === 'own-result-draft' ||
+    orderId === 'own-result-solo-pace' ||
+    orderId === 'own-result-move-up' ||
+    orderId === 'own-result-sprint'
+  ) {
+    return 'own-result';
+  }
+  if (orderId === 'pivot-escort-leader') {
+    return 'protect';
   }
   return 'protect';
 }
@@ -801,7 +826,8 @@ function evaluateUnifiedDomestiqueCommand(params: {
   if (
     orderId === 'bonk-recover' ||
     orderId === 'wprime-recover' ||
-    orderId === 'breakaway-prep'
+    orderId === 'breakaway-prep' ||
+    orderId === 'win-finale-prep'
   ) {
     if (
       emaWPrimeDeltaPerSec > 0.0005 ||
@@ -827,22 +853,39 @@ function evaluateUnifiedDomestiqueCommand(params: {
   }
 
   // 4. Drop Back / Wait
-  if (orderId === 'drop-back-protector' || orderId === 'wait-35m-leader') {
+  if (
+    orderId === 'drop-back-protector' ||
+    orderId === 'wait-35m-leader' ||
+    orderId === 'pivot-wait-leader'
+  ) {
     if (emaGapToLeaderDeltaMps <= 0.3) {
-      return { ratePerMin: 0.0, reason: `WAITING FOR ${leaderLabel}` };
+      return {
+        ratePerMin: 0.0,
+        reason: orderId === 'pivot-wait-leader' ? 'WAITING FOR TEAMMATE' : `WAITING FOR ${leaderLabel}`,
+      };
     }
     return { ratePerMin: -2.0, reason: 'PULLING AWAY' };
   }
 
-  // 5. Bridge Up to L1
-  if (orderId === 'second-half-rescue-bridge' || orderId === 'bridge-to-leader') {
+  // 5. Bridge Up to Leader (including pivot rescue)
+  if (
+    orderId === 'second-half-rescue-bridge' ||
+    orderId === 'bridge-to-leader' ||
+    orderId === 'pivot-bridge-leader'
+  ) {
     if (emaGapToLeaderDeltaMps < -0.3) {
-      return { ratePerMin: 2.0, reason: `CLOSING TO ${leaderLabel}` };
+      return {
+        ratePerMin: 2.0,
+        reason: orderId === 'pivot-bridge-leader' ? 'RESCUE BRIDGE' : `CLOSING TO ${leaderLabel}`,
+      };
     }
     if (emaGapToLeaderDeltaMps <= 0.3) {
       return { ratePerMin: 0.0, reason: 'HOLDING GAP' };
     }
-    return { ratePerMin: -2.0, reason: `LOSING ${leaderLabel}` };
+    return {
+      ratePerMin: -2.0,
+      reason: orderId === 'pivot-bridge-leader' ? 'LOSING LEADER' : `LOSING ${leaderLabel}`,
+    };
   }
 
   // 8. Control Paceline
@@ -994,7 +1037,59 @@ function evaluateUnifiedDomestiqueCommand(params: {
     return { ratePerMin: -2.0, reason: 'PASSIVE' };
   }
 
-  // 6. Protect & Escort L1 (widened gap bands on descents without pausing penalties)
+  // 14. Own Result (full credit after mid-stage pivot)
+  if (orderId === 'own-result-sprint') {
+    if (
+      sample.isAttackingOrOffFront ||
+      sample.isFrontOfGroupPuller ||
+      pctCp >= 1.05
+    ) {
+      return { ratePerMin: 4.0, reason: 'OWN RESULT SPRINT' };
+    }
+    if (pctCp >= 0.80 || draftEfficiency >= 0.25) {
+      return { ratePerMin: 0.0, reason: 'HOLDING' };
+    }
+    return { ratePerMin: -2.0, reason: 'PASSIVE' };
+  }
+  if (orderId === 'own-result-move-up') {
+    if (
+      sample.isAttackingOrOffFront ||
+      pctCp >= 0.95 ||
+      (sample.gapToBreakawayMeters !== undefined && emaGapToBreakDeltaMps < -0.3)
+    ) {
+      return { ratePerMin: 4.0, reason: 'CLOSING GROUP' };
+    }
+    if (pctCp >= 0.82 || (sample.gapToNextGroupMeters !== undefined && pctCp >= 0.78)) {
+      return { ratePerMin: 2.0, reason: 'CHASING UP' };
+    }
+    if (draftEfficiency >= 0.25 || pctCp >= 0.68) {
+      return { ratePerMin: 0.0, reason: 'HOLDING' };
+    }
+    return { ratePerMin: -2.0, reason: 'SOFT-PEDAL' };
+  }
+  if (orderId === 'own-result-solo-pace') {
+    if (pctCp >= 0.72 && pctCp <= 1.12) {
+      return { ratePerMin: 2.0, reason: 'SOLO TEMPO' };
+    }
+    if (pctCp >= 0.55 || draftEfficiency >= 0.25) {
+      return { ratePerMin: 0.0, reason: 'PACING' };
+    }
+    return { ratePerMin: -1.5, reason: 'DRIFTING' };
+  }
+  if (orderId === 'own-result-draft') {
+    if (
+      (draftEfficiency >= 0.25 && !sample.isAttackingOrOffFront) ||
+      (pctCp >= 0.78 && pctCp <= 1.08)
+    ) {
+      return { ratePerMin: 2.0, reason: 'OWN RESULT' };
+    }
+    if (draftEfficiency >= 0.15 || pctCp >= 0.60) {
+      return { ratePerMin: 0.0, reason: 'HOLDING' };
+    }
+    return { ratePerMin: -1.5, reason: 'EXPOSED' };
+  }
+
+  // 6. Protect & Escort L1 (or pivoted dropped leader L2/L3; widened gap bands on descents)
   const { gainMaxGapM, steadyMaxGapM, isDescentWidened } = getEffectiveProtectGapThresholds(
     sample.gradePct
   );
@@ -1007,13 +1102,18 @@ function evaluateUnifiedDomestiqueCommand(params: {
       gapToLeader !== undefined &&
       gapToLeader <= gainMaxGapM
   );
+  const isPivotEscort = orderId === 'pivot-escort-leader';
   if (
     orderId === 'protect-escort' ||
+    isPivotEscort ||
     (orderId === null && isProtectStageJob(state.stageJob) && !sample.inTrain)
   ) {
     if (!sameGroup) return { ratePerMin: -4.0, reason: 'SPLIT GROUP' };
     if (sample.isPilotingLeader && leaderActivelyDrafted) {
-      return { ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN, reason: `PILOTING ${leaderLabel}` };
+      return {
+        ratePerMin: PROTECT_DRAFT_SHIELD_RATE_PER_MIN,
+        reason: isPivotEscort ? 'PILOTING LEADER' : `PILOTING ${leaderLabel}`,
+      };
     }
     if (
       (sample.isAttackingOrOffFront || sample.inBreakaway) &&
@@ -1237,7 +1337,12 @@ export function stepDsExecutionTracker(
       orderGraceRemainingSeconds = 0;
       orderGracePenaltyBlocked = false;
 
-      const sameGroupForOvertime = sample.inSameGroupAsProtectedLeader === true;
+      const activePivotOrder =
+        sample.activeDsOrder?.isPivot === true ||
+        currentFamily === 'own-result' ||
+        (sample.activeDsOrder?.id != null && sample.activeDsOrder.id.startsWith('pivot-'));
+      const sameGroupForOvertime =
+        sample.inSameGroupAsProtectedLeader === true || activePivotOrder;
       if (sameGroupForOvertime) {
         const evaluated = evaluateUnifiedDomestiqueCommand({
           state,

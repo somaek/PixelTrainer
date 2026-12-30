@@ -5,6 +5,8 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   buildRacingLineLUT,
   buildRacingLineLUTFromArrays,
@@ -14,7 +16,7 @@ import {
 } from './racingLineSolver.ts';
 import type { CourseRoute, GpxTrackPoint, RiderState } from '../game/types.ts';
 import { stepPhysics } from '../game/physics.ts';
-import { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
+import { CourseSpline3D, createRoadFrame3D } from '../game/render3d/courseSpline3d.ts';
 import { PackPositioning3D } from '../game/render3d/packPositioning3d.ts';
 import { CorneringPhysicsSolver } from '../game/corneringPhysics.ts';
 import { PelotonRenderer3D } from '../game/render3d/pelotonRenderer3d.ts';
@@ -946,3 +948,368 @@ test('Step 3 Integration: 12.5% switchback climb (~15 km/h) keeps blendLambda ne
 
   renderer.dispose();
 });
+
+test('Wiggly Straight-Corridor: solver straight-lines ±1.1m 35-90m road wiggles in both dShort & dFast and solo 12 m/s leader holds straight world path with calm lean/steer', () => {
+  const halfWidth = 3.25; // 6.5m wide road
+  const margin = 0.60;
+  const totalLenM = 560;
+  const ds = 2.0;
+
+  // Tapered ±1.1m multi-wavelength (44m + 84m) lateral road oscillation inside a straight corridor
+  const wiggleX = (s: number): number => {
+    const fadeIn = Math.max(0, Math.min(1, (s - 60) / 50));
+    const fadeOut = Math.max(0, Math.min(1, (totalLenM - 60 - s) / 50));
+    const env = fadeIn * fadeIn * (3 - 2 * fadeIn) * fadeOut * fadeOut * (3 - 2 * fadeOut);
+    return env * 1.1 * (0.6 * Math.sin((2 * Math.PI * (s - 60)) / 44) + 0.4 * Math.sin((2 * Math.PI * (s - 60)) / 84));
+  };
+
+  // 1. Direct RacingLineSolver test
+  const rawPts: RawCoursePoint[] = [];
+  for (let s = 0; s <= totalLenM; s += ds) {
+    const x = wiggleX(s);
+    const z = -s;
+    rawPts.push({ x, y: 100, z, halfWidthL: halfWidth, halfWidthR: halfWidth });
+  }
+
+  const lut = buildRacingLineLUT(rawPts, { ds: 2.0, edgeMargin: margin });
+  let peakRoadCurv = 0;
+  let maxShortWorldCurv = 0;
+  let maxFastWorldCurv = 0;
+  let maxBoundViolation = 0;
+  const totalDistM = (lut.sampleCount - 1) * lut.ds;
+
+  for (let i = 0; i < lut.sampleCount; i++) {
+    const dM = i * lut.ds;
+    const bound = halfWidth - margin;
+    const viol = Math.max(Math.abs(lut.dShort[i]) - bound, Math.abs(lut.dFast[i]) - bound, 0);
+    if (viol > maxBoundViolation) maxBoundViolation = viol;
+    if (dM >= 110 && dM <= totalDistM - 110) {
+      const kr = Math.abs(lut.curvature[i]);
+      const ks = Math.abs(lut.kappaShort[i]);
+      const kf = Math.abs(lut.kappaFast[i]);
+      if (kr > peakRoadCurv) peakRoadCurv = kr;
+      if (ks > maxShortWorldCurv) maxShortWorldCurv = ks;
+      if (kf > maxFastWorldCurv) maxFastWorldCurv = kf;
+    }
+  }
+
+  const shortReductionPct = ((peakRoadCurv - maxShortWorldCurv) / Math.max(1e-6, peakRoadCurv)) * 100;
+  const fastReductionPct = ((peakRoadCurv - maxFastWorldCurv) / Math.max(1e-6, peakRoadCurv)) * 100;
+
+  assert.ok(peakRoadCurv > 0.008, `Wiggly test road must have real centerline curvature (peakRoadCurv=${peakRoadCurv.toFixed(5)})`);
+  assert.ok(
+    maxBoundViolation <= 1e-4,
+    `Solved lines must stay inside corridor bounds (maxViolation=${maxBoundViolation.toFixed(5)}m)`
+  );
+  assert.ok(
+    maxShortWorldCurv < 0.001,
+    `dShort must straight-line road wiggles (max |κ_short|=${maxShortWorldCurv.toFixed(5)} rad/m)`
+  );
+  assert.ok(
+    maxFastWorldCurv < 0.001,
+    `dFast must straight-line road wiggles (max |κ_fast|=${maxFastWorldCurv.toFixed(5)} rad/m)`
+  );
+  assert.ok(
+    shortReductionPct > 85 && fastReductionPct > 85,
+    `Peak road curvature must drop >85% in both lines (dShort=${shortReductionPct.toFixed(1)}%, dFast=${fastReductionPct.toFixed(1)}%)`
+  );
+
+  // 2. End-to-end CourseSpline3D + PackPositioning3D + PelotonRenderer3D solo leader at 12 m/s
+  const metersPerDegLat = 111195;
+  const lat0 = 45.0;
+  const lon0 = 6.0;
+  const cosLat = Math.cos((lat0 * Math.PI) / 180);
+  const gpxPts: GpxTrackPoint[] = [];
+  let gpxDist = 0;
+  let px = wiggleX(0);
+  let pz = 0;
+  for (let s = 0; s <= totalLenM; s += 2.0) {
+    const x = wiggleX(s);
+    const z = s;
+    if (s > 0) gpxDist += Math.hypot(x - px, z - pz);
+    gpxPts.push({
+      lat: lat0 + z / metersPerDegLat,
+      lon: lon0 + x / (metersPerDegLat * cosLat),
+      ele: 100,
+      cumulativeDistanceMeters: gpxDist,
+    });
+    px = x;
+    pz = z;
+  }
+  const wiggleCourse: CourseRoute = {
+    id: 'wiggly-straight-corridor',
+    name: 'Wiggly Straight Corridor',
+    description: '6.5m road oscillating ±1.1m across 44m/84m wavelengths',
+    theme: 'alpine',
+    totalDistanceKm: gpxDist / 1000,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [
+      {
+        id: 'sec-wiggle',
+        name: 'Wiggly Straight',
+        startKm: 0,
+        endKm: gpxDist / 1000,
+        description: '',
+        avgGradient: 0,
+        maxGradient: 0,
+        roadType: 'tarmac',
+        terrainStyle: 'steady',
+      },
+    ],
+    gpxTrackPoints: gpxPts,
+  };
+
+  const spline = new CourseSpline3D(wiggleCourse, {
+    stepMeters: 2.0,
+    leadInMeters: 0,
+    leadOutMeters: 0,
+  });
+  const pack = new PackPositioning3D();
+  const renderer = new PelotonRenderer3D(4);
+  const leader = makeIntegrationRider({
+    id: 'wiggle-leader',
+    isPlayer: true,
+    distance: 40,
+    speed: 12.0,
+    power: 260,
+    targetPower: 260,
+    cadence: 90,
+    currentGradient: 0,
+    lane3dM: 0,
+  });
+
+  const dt = 1 / 60;
+  const rf = createRoadFrame3D();
+  const worldXs: number[] = [];
+  const centerXs: number[] = [];
+  let maxLeanDeg = 0;
+  let maxSteerDeg = 0;
+  const RAD_TO_DEG = 180 / Math.PI;
+
+  for (let f = 0; f < 2400 && leader.distance < gpxDist - 80; f++) {
+    leader.distance += leader.speed * dt;
+    leader.pedalAngle = (leader.pedalAngle + (90 / 60) * Math.PI * 2 * dt) % (Math.PI * 2);
+    pack.update([leader], spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0, wiggleCourse);
+    renderer.update([leader], spline, leader.id, dt, false, null, spline.totalDistanceM, [], null, wiggleCourse, null, null, 0, pack);
+
+    const d = leader.dist3dM ?? leader.distance;
+    if (d >= 120 && d <= gpxDist - 120) {
+      const lane = leader.lane3dM ?? 0;
+      spline.sampleRoadFrame(d, lane, rf);
+      worldXs.push(rf.position.x);
+      spline.sampleRoadFrame(d, 0, rf);
+      centerXs.push(rf.position.x);
+
+      const vis = renderer.getRiderVisualState(leader.id)!;
+      const leanDeg = Math.abs(vis.currentLean) * RAD_TO_DEG;
+      const steerDeg = Math.abs(vis.smoothSteerAngleRad) * RAD_TO_DEG;
+      if (leanDeg > maxLeanDeg) maxLeanDeg = leanDeg;
+      if (steerDeg > maxSteerDeg) maxSteerDeg = steerDeg;
+    }
+  }
+  renderer.dispose();
+
+  const meanWorldX = worldXs.reduce((acc, v) => acc + v, 0) / Math.max(1, worldXs.length);
+  let maxWorldWobbleM = 0;
+  for (const wx of worldXs) {
+    const dev = Math.abs(wx - meanWorldX);
+    if (dev > maxWorldWobbleM) maxWorldWobbleM = dev;
+  }
+  const roadPeakToPeakM = Math.max(...centerXs) - Math.min(...centerXs);
+
+  console.log(
+    `[WiggleTest] peakRoadCurv=${peakRoadCurv.toFixed(5)} rad/m | ` +
+    `dShort max|κ|=${maxShortWorldCurv.toFixed(5)} (-${shortReductionPct.toFixed(1)}%) | ` +
+    `dFast max|κ|=${maxFastWorldCurv.toFixed(5)} (-${fastReductionPct.toFixed(1)}%) | ` +
+    `roadP2P=${roadPeakToPeakM.toFixed(2)}m | leaderMaxWobble=${maxWorldWobbleM.toFixed(3)}m | ` +
+    `maxLean=${maxLeanDeg.toFixed(2)}° | maxSteer=${maxSteerDeg.toFixed(2)}°`
+  );
+
+  assert.ok(roadPeakToPeakM > 1.7, `Road centerline must actually wiggle (peakToPeak=${roadPeakToPeakM.toFixed(2)}m)`);
+  assert.ok(
+    maxWorldWobbleM < 0.25,
+    `Solo 12 m/s leader must track straight world-space path through wiggles (maxWorldWobble=${maxWorldWobbleM.toFixed(3)}m vs roadPeakToPeak=${roadPeakToPeakM.toFixed(2)}m)`
+  );
+  assert.ok(
+    maxLeanDeg < 2.0,
+    `Bike lean must stay calm while straight-lining road wiggles (maxLeanDeg=${maxLeanDeg.toFixed(2)}°)`
+  );
+  assert.ok(
+    maxSteerDeg < 1.5,
+    `Fork steer must stay calm without twitching through road wiggles (maxSteerDeg=${maxSteerDeg.toFixed(2)}°)`
+  );
+});
+
+test('90° Bend & S-Curve Preservation: world-space solver carves full out-in-out apex arcs, cuts peak curvature, and stays strictly within [lMin, lMax]', () => {
+  const halfWidth = 3.25;
+  const margin = 0.60;
+  const maxBound = halfWidth - margin;
+
+  // 1. 90-degree right bend (R=30m)
+  const bend90Pts = generatePolyline({
+    segments: [
+      { type: 'straight', lengthM: 120, halfWidth },
+      { type: 'arc', radiusM: 30, angleRad: Math.PI * 0.5, dir: 1, halfWidth },
+      { type: 'straight', lengthM: 120, halfWidth },
+    ],
+    stepM: 2.0,
+  });
+  const lut90 = buildRacingLineLUT(bend90Pts, { ds: 2.0, edgeMargin: margin });
+
+  let minEntry90 = 0;
+  let maxApex90 = -99;
+  let minExit90 = 0;
+  let peakRoad90 = 0;
+  let peakFast90 = 0;
+  for (let i = 0; i < lut90.sampleCount; i++) {
+    const dM = i * lut90.ds;
+    assert.ok(
+      Math.abs(lut90.dShort[i]) <= maxBound + 1e-4 && Math.abs(lut90.dFast[i]) <= maxBound + 1e-4,
+      `90° bend idx ${i} exceeded corridor bounds (dShort=${lut90.dShort[i].toFixed(3)}, dFast=${lut90.dFast[i].toFixed(3)}, bound=${maxBound})`
+    );
+    if (dM >= 75 && dM <= 122 && lut90.dFast[i] < minEntry90) minEntry90 = lut90.dFast[i];
+    if (dM >= 132 && dM <= 156 && lut90.dFast[i] > maxApex90) maxApex90 = lut90.dFast[i];
+    if (dM >= 165 && dM <= 215 && lut90.dFast[i] < minExit90) minExit90 = lut90.dFast[i];
+    if (Math.abs(lut90.curvature[i]) > peakRoad90) peakRoad90 = Math.abs(lut90.curvature[i]);
+    if (Math.abs(lut90.kappaFast[i]) > peakFast90) peakFast90 = Math.abs(lut90.kappaFast[i]);
+  }
+  assert.ok(minEntry90 < -0.8, `90° bend must swing outside on entry (minEntry=${minEntry90.toFixed(2)}m)`);
+  assert.ok(maxApex90 > 1.8, `90° bend must clip inside apex (maxApex=${maxApex90.toFixed(2)}m)`);
+  assert.ok(minExit90 < -0.8, `90° bend must track outside on exit (minExit=${minExit90.toFixed(2)}m)`);
+  assert.ok(
+    peakFast90 < peakRoad90 * 0.85,
+    `90° bend out-in-out arc must cut peak curvature >15% (fast=${peakFast90.toFixed(4)} vs road=${peakRoad90.toFixed(4)})`
+  );
+
+  // 2. Linked S-curve (R=35m right -> 12m transition -> R=35m left)
+  const sCurvePts = generatePolyline({
+    segments: [
+      { type: 'straight', lengthM: 120, halfWidth },
+      { type: 'arc', radiusM: 35, angleRad: Math.PI * 0.45, dir: 1, halfWidth },
+      { type: 'straight', lengthM: 12, halfWidth },
+      { type: 'arc', radiusM: 35, angleRad: Math.PI * 0.45, dir: -1, halfWidth },
+      { type: 'straight', lengthM: 120, halfWidth },
+    ],
+    stepM: 2.0,
+  });
+  const lutS = buildRacingLineLUT(sCurvePts, { ds: 2.0, edgeMargin: margin });
+
+  let maxRightApex = -99;
+  let minLeftApex = 99;
+  let peakRoadS = 0;
+  let peakFastS = 0;
+  for (let i = 0; i < lutS.sampleCount; i++) {
+    const dM = i * lutS.ds;
+    assert.ok(
+      Math.abs(lutS.dShort[i]) <= maxBound + 1e-4 && Math.abs(lutS.dFast[i]) <= maxBound + 1e-4,
+      `S-curve idx ${i} exceeded corridor bounds (dShort=${lutS.dShort[i].toFixed(3)}, dFast=${lutS.dFast[i].toFixed(3)}, bound=${maxBound})`
+    );
+    if (dM >= 130 && dM <= 165 && lutS.dFast[i] > maxRightApex) maxRightApex = lutS.dFast[i];
+    if (dM >= 185 && dM <= 225 && lutS.dFast[i] < minLeftApex) minLeftApex = lutS.dFast[i];
+    if (Math.abs(lutS.curvature[i]) > peakRoadS) peakRoadS = Math.abs(lutS.curvature[i]);
+    if (Math.abs(lutS.kappaFast[i]) > peakFastS) peakFastS = Math.abs(lutS.kappaFast[i]);
+  }
+  assert.ok(maxRightApex > 1.5, `S-curve Turn 1 must clip right inside apex (maxRightApex=${maxRightApex.toFixed(2)}m)`);
+  assert.ok(minLeftApex < -1.5, `S-curve Turn 2 must clip left inside apex (minLeftApex=${minLeftApex.toFixed(2)}m)`);
+  assert.ok(
+    peakFastS < peakRoadS * 0.91,
+    `S-curve must cut peak curvature >9% (fast=${peakFastS.toFixed(4)} vs road=${peakRoadS.toFixed(4)})`
+  );
+});
+
+test('Byron Bay Lap 2 (40 km/h): blendLambda=1, idealLineOffsetNowM === dFast(s) within 0.02m, and solo/group riders track dFast cleanly through bends', () => {
+  const byronPath = path.resolve('public/assets/aistudio/byron-bay-australia.route_1e86efa6.json');
+  if (!fs.existsSync(byronPath)) {
+    return;
+  }
+  const raw = JSON.parse(fs.readFileSync(byronPath, 'utf8'));
+  assert.ok(raw?.route, 'Byron Bay fixture must contain raw.route');
+  const course = { ...(raw.route as CourseRoute), laps: 10 };
+  const spline = new CourseSpline3D(course);
+  const lut = spline.getRacingLineLUT();
+  const invDs = 1 / Math.max(1e-4, lut.ds);
+  const maxIdx = lut.sampleCount - 1;
+  const sampleLut = (arr: Float32Array, distM: number): number => {
+    const wrapped = spline.wrapCourseDistance(distM);
+    const fIdx = (wrapped - spline.minDistM) * invDs;
+    const i0 = fIdx <= 0 ? 0 : fIdx >= maxIdx ? maxIdx : Math.floor(fIdx);
+    const i1 = i0 < maxIdx ? i0 + 1 : maxIdx;
+    const t = fIdx <= 0 ? 0 : fIdx >= maxIdx ? 0 : fIdx - i0;
+    return arr[i0] * (1 - t) + arr[i1] * t;
+  };
+
+  const speedMps = 40 / 3.6;
+  const dt = 1 / 60;
+  const gs = createGuidanceScratch();
+
+  const runScenario = (count: number) => {
+    const pack = new PackPositioning3D();
+    const riders = Array.from({ length: count }, (_, i) =>
+      makeIntegrationRider({
+        id: `byron-r-${i}`,
+        isPlayer: i === 0,
+        distance: 1580 - i * 2.2,
+        speed: speedMps,
+        power: 250,
+        targetPower: 250,
+        targetRole: i === 0 ? 'pull' : 'draft',
+        pacelinePhase: i === 0 ? 'pulling' : 'following',
+        lane3dM: 0,
+      })
+    );
+
+    let minLambda = 1;
+    let maxIdealErr = 0;
+    let maxApproachErr = 0;
+    let maxCornerErr = 0;
+    let maxTargetRenderErr = 0;
+
+    for (let step = 0; step < 1400; step++) {
+      for (const r of riders) {
+        r.distance += speedMps * dt;
+        r.speed = speedMps;
+      }
+      pack.update(riders, spline, dt, spline.totalDistanceM, false, undefined, null, null, null, 0, course);
+      const st = pack.getRiderSpatialState(riders[0].id);
+      if (!st) continue;
+      const d = st.smoothBaseDistM;
+      if (d >= 1665 && d <= 1765) {
+        spline.sampleRacingLineGuidance(d, speedMps, 1.0, gs);
+        const dFast = sampleLut(lut.dFast, d);
+        const idealErr = Math.abs(st.idealLineOffsetNowM - dFast);
+        const dfErr = Math.abs(st.renderLaneM - dFast);
+        const trErr = Math.abs(st.renderLaneM - st.targetLaneM);
+
+        if (gs.blendLambda < minLambda) minLambda = gs.blendLambda;
+        if (idealErr > maxIdealErr) maxIdealErr = idealErr;
+        if (d <= 1690 && dfErr > maxApproachErr) maxApproachErr = dfErr;
+        if (dfErr > maxCornerErr) maxCornerErr = dfErr;
+        if (trErr > maxTargetRenderErr) maxTargetRenderErr = trErr;
+      }
+      if (d > 1770) break;
+    }
+
+    assert.ok(
+      minLambda >= 0.99,
+      `Byron Bay Lap 2 @ 40 km/h (n=${count}) must keep blendLambda >= 0.99 (got ${minLambda.toFixed(3)})`
+    );
+    assert.ok(
+      maxIdealErr <= 0.02,
+      `Byron Bay Lap 2 @ 40 km/h (n=${count}) must keep idealLineOffsetNowM === dFast(s) within 0.02m (got ${maxIdealErr.toFixed(4)}m)`
+    );
+    assert.ok(
+      maxApproachErr < 0.25,
+      `Byron Bay Lap 2 @ 40 km/h (n=${count}) approach (1665-1690m) must track dFast within 0.25m (got ${maxApproachErr.toFixed(3)}m)`
+    );
+    assert.ok(
+      maxCornerErr < 0.60 && maxTargetRenderErr < 0.60,
+      `Byron Bay Lap 2 @ 40 km/h (n=${count}) hairpin exit (1665-1765m) must track dFast/target within 0.60m (df=${maxCornerErr.toFixed(3)}m, tr=${maxTargetRenderErr.toFixed(3)}m)`
+    );
+  };
+
+  runScenario(1);
+  runScenario(6);
+});
+
+

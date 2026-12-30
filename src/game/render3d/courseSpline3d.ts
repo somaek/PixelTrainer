@@ -3401,145 +3401,25 @@ export class CourseSpline3D {
       }
     }
 
-    // Detect pure straightaway stations (>55m from any bend) so straight sections stay cleanly centered
-    const bendProximity = new Float32Array(n);
-    const straightWinSteps = Math.max(2, Math.round(55 / stepM));
-    for (let i = 0; i < n; i++) {
-      const c = Math.abs(this.roadCurvatureArr[i]);
-      if (c > 0.0018) {
-        const startJ = Math.max(0, i - straightWinSteps);
-        const endJ = Math.min(lastIdx, i + straightWinSteps);
-        for (let j = startJ; j <= endJ; j++) {
-          if (c > bendProximity[j]) bendProximity[j] = c;
-        }
-      }
+    // 3. Unify CourseSpline3D idealOffsetArr / idealCurvatureArr directly onto the world-space
+    //    RacingLineLUT (eliminating the duplicate legacy curvilinear FISTA pass & straightaway centering pull).
+    const lutUnified = this.racingLineLUT;
+    const syncCount = Math.min(n, lutUnified.sampleCount);
+    for (let i = 0; i < syncCount; i++) {
+      this.idealOffsetArr[i] = Math.max(minOff[i], Math.min(maxOff[i], lutUnified.dFast[i]));
+      this.idealCurvatureArr[i] = lutUnified.kappaFast[i];
     }
-
-    // 3. Multi-scale curvilinear projected FISTA minimum-curvature racing-line solver (O(N) at route load)
-    // Minimizes E(o) = 0.5 * ∑ κ_i(o)² with exact offset-curve arc-length scaling:
-    //   d_i = max(0.45, 1 - κ_r,i * o_i)
-    //   κ_i = (κ_r,i * d_i + o''_i) / d_i²
-    // Adaptive-restart Nesterov momentum converges cleanly on 90° bends, linked S-bends, and
-    // 180° Alpine hairpins into true outside -> single-point apex kiss -> outside trajectories.
-    const off = new Float64Array(n);
-    const prevOff = new Float64Array(n);
-    const yOff = new Float64Array(n);
-    const curKappa = new Float64Array(n);
-    const lineX = new Float64Array(n);
-    const lineZ = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      const initO = Math.max(minOff[i], Math.min(maxOff[i], 0));
-      off[i] = initO;
-      prevOff[i] = initO;
-      yOff[i] = initO;
-    }
-
-    const strideCoarse = Math.max(3, Math.round(18 / stepM));
-    const strideMed = Math.max(2, Math.round(9 / stepM));
-    const stages: Array<{ h: number; passes: number }> = [
-      { h: strideCoarse, passes: 30 },
-      { h: strideMed, passes: 35 },
-      { h: 1, passes: 65 },
-    ];
-
-    for (let stg = 0; stg < stages.length; stg++) {
-      const { h, passes } = stages[stg];
-      const L = h * stepM;
-      const L2 = L * L;
-      const invL2 = 1.0 / L2;
-      const alpha = (L2 * L2) / 22.0;
-      let tNest = 1.0;
-      for (let i = 0; i < n; i++) {
-        prevOff[i] = off[i];
-        yOff[i] = off[i];
-      }
-
-      for (let pass = 0; pass < passes; pass++) {
-        for (let i = 0; i < n; i++) {
-          const iM1 = wrapSampleIdx(i - h);
-          const iP1 = wrapSampleIdx(i + h);
-          const kr = this.roadCurvatureArr[i];
-          const o = yOff[i];
-          const d = Math.max(0.45, 1.0 - kr * o);
-          const oDD = (yOff[iM1] - 2.0 * o + yOff[iP1]) * invL2;
-          curKappa[i] = (kr * d + oDD) / (d * d);
-        }
-
-        let restartDot = 0;
-        for (let i = 0; i < n; i++) {
-          const iM1 = wrapSampleIdx(i - h);
-          const iP1 = wrapSampleIdx(i + h);
-          const d = Math.max(0.45, 1.0 - this.roadCurvatureArr[i] * yOff[i]);
-          const dM = Math.max(0.45, 1.0 - this.roadCurvatureArr[iM1] * yOff[iM1]);
-          const dP = Math.max(0.45, 1.0 - this.roadCurvatureArr[iP1] * yOff[iP1]);
-          const grad =
-            (curKappa[iM1] / (dM * dM) -
-              (2.0 * curKappa[i]) / (d * d) +
-              curKappa[iP1] / (dP * dP)) *
-            invL2;
-          // Local Lipschitz-safe step scaling: the adjoint biharmonic Hessian scales as 1 / d^4,
-          // so damping alpha by min(1, dMin)^4 eliminates sharp-vertex oscillation/ringing while
-          // keeping full convergence speed on smooth sweeping curves.
-          const dMin = dM < d ? (dM < dP ? dM : dP) : d < dP ? d : dP;
-          const dScale = dMin < 1.0 ? dMin : 1.0;
-          const dScale2 = dScale * dScale;
-          let candidateOff = yOff[i] - alpha * dScale2 * dScale2 * grad;
-
-          // Gentle centering decay only on pure straightaways far from any bend
-          if (bendProximity[i] < 0.0018) {
-            const centerO = 0.5 * (minOff[i] + maxOff[i]);
-            candidateOff = candidateOff + (centerO - candidateOff) * 0.08;
-          }
-
-          if (candidateOff < minOff[i]) candidateOff = minOff[i];
-          else if (candidateOff > maxOff[i]) candidateOff = maxOff[i];
-
-          restartDot += (yOff[i] - candidateOff) * (candidateOff - off[i]);
-          prevOff[i] = off[i];
-          off[i] = candidateOff;
-        }
-
-        if (restartDot > 0) {
-          tNest = 1.0;
-          for (let i = 0; i < n; i++) yOff[i] = off[i];
-        } else {
-          const tNext = 0.5 * (1.0 + Math.sqrt(1.0 + 4.0 * tNest * tNest));
-          const beta = Math.min(0.90, (tNest - 1.0) / tNext);
-          tNest = tNext;
-          for (let i = 0; i < n; i++) {
-            const extrap = off[i] + beta * (off[i] - prevOff[i]);
-            yOff[i] = extrap < minOff[i] ? minOff[i] : extrap > maxOff[i] ? maxOff[i] : extrap;
-          }
-        }
-      }
-    }
-
-    // Light 1-pass 3-tap polish removes any residual single-sample kink at hard boundary clamps
-    // on sharp angular vertices without blunting the outside -> apex -> outside geometry.
-    for (let i = 0; i < n; i++) {
-      const iM1 = wrapSampleIdx(i - 1);
-      const iP1 = wrapSampleIdx(i + 1);
-      const smoothed = 0.15 * off[iM1] + 0.70 * off[i] + 0.15 * off[iP1];
-      const clamped = Math.max(minOff[i], Math.min(maxOff[i], smoothed));
-      this.idealOffsetArr[i] = clamped;
-      lineX[i] = this.posX[i] + clamped * this.rightX[i];
-      lineZ[i] = this.posZ[i] + clamped * this.rightZ[i];
-    }
-
-    // Match closed-loop / approach-circuit seam cleanly on idealOffsetArr
     if (isClosedLoop || isApproachCircuit) {
       const targetIdx = isClosedLoop ? coreStart : rejoinIdx;
       const copyEnd = Math.min(coreEnd, endCoreIdx + 1);
       for (let i = endCoreIdx; i <= copyEnd; i++) {
         const src = Math.min(coreEnd, targetIdx + (i - endCoreIdx));
-        this.idealOffsetArr[i] = this.idealOffsetArr[src];
-        lineX[i] = this.posX[i] + this.idealOffsetArr[i] * this.rightX[i];
-        lineZ[i] = this.posZ[i] + this.idealOffsetArr[i] * this.rightZ[i];
+        if (i < n && src < n) {
+          this.idealOffsetArr[i] = this.idealOffsetArr[src];
+          this.idealCurvatureArr[i] = this.idealCurvatureArr[src];
+        }
       }
     }
-
-    // 4. Compute signed curvature along the final smoothed 2D racing line
-    computeSignedPathCurvature(lineX, lineZ, this.idealCurvatureArr);
   }
 
   /**
@@ -5248,10 +5128,15 @@ export class CourseSpline3D {
     const isClosedLoop = this.circuitMode === 'closed-loop' && this.circuitLoopLengthM > 0;
     const isApproachCircuit =
       this.circuitMode === 'approach-circuit' && this.circuitLoopLengthM > 0;
+    const lut = this.racingLineLUT;
+    const syncN = Math.min(this.sampleCount, lut.sampleCount);
+    for (let i = 0; i < syncN; i++) {
+      this.idealOffsetArr[i] = lut.dFast[i];
+      this.idealCurvatureArr[i] = lut.kappaFast[i];
+    }
     if (isClosedLoop || isApproachCircuit) {
       const targetIdx = isClosedLoop ? this.coreStartIdx : this.circuitRejoinSampleIdx;
       const copyEnd = Math.min(this.coreEndIdx, this.endCoreSampleIdx + 1);
-      const lut = this.racingLineLUT;
       for (let i = this.endCoreSampleIdx; i <= copyEnd; i++) {
         const src = Math.min(this.coreEndIdx, targetIdx + (i - this.endCoreSampleIdx));
         if (i < lut.sampleCount && src < lut.sampleCount) {
@@ -5261,6 +5146,8 @@ export class CourseSpline3D {
           lut.kappaShort[i] = lut.kappaShort[src];
           lut.maxSpeedFast[i] = lut.maxSpeedFast[src];
           lut.maxSpeedShort[i] = lut.maxSpeedShort[src];
+          this.idealOffsetArr[i] = this.idealOffsetArr[src];
+          this.idealCurvatureArr[i] = this.idealCurvatureArr[src];
         }
       }
     }
@@ -5307,6 +5194,26 @@ export class CourseSpline3D {
     const dFast = lut.dFast[i0] * invT + lut.dFast[i1] * t;
     const lam = blendLambda < 0 ? 0 : blendLambda > 1 ? 1 : blendLambda;
     return dShort * (1 - lam) + dFast * lam;
+  }
+
+  /**
+   * Zero-allocation O(1) lookup of the speed-blended world-space path curvature
+   * `(1 - lambda) * kappaShort + lambda * kappaFast` at exact course station `distM`.
+   */
+  public sampleBlendedRacingCurvature(distM: number, blendLambda: number): number {
+    const lut = this.racingLineLUT;
+    const maxIdx = lut.sampleCount - 1;
+    if (maxIdx <= 0) return 0;
+    const wrapped = this.wrapCourseDistance(distM);
+    const fIdx = (wrapped - this.minDistM) / lut.ds;
+    const i0 = fIdx <= 0 ? 0 : fIdx >= maxIdx ? maxIdx : Math.floor(fIdx);
+    const i1 = i0 < maxIdx ? i0 + 1 : maxIdx;
+    const t = fIdx <= 0 ? 0 : fIdx >= maxIdx ? 0 : fIdx - i0;
+    const invT = 1 - t;
+    const kShort = lut.kappaShort[i0] * invT + lut.kappaShort[i1] * t;
+    const kFast = lut.kappaFast[i0] * invT + lut.kappaFast[i1] * t;
+    const lam = blendLambda < 0 ? 0 : blendLambda > 1 ? 1 : blendLambda;
+    return kShort * (1 - lam) + kFast * lam;
   }
 
   /**

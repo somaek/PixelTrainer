@@ -7,3 +7,4 @@ coverage/
 .env*
 !.env.example
 .tmp_flicker/
+.pack-bench/

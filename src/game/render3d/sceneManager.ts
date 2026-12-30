@@ -26,6 +26,11 @@ import {
   type PelotonUpdateTimings3D,
 } from './pelotonRenderer3d.ts';
 import {
+  RacingLineDebugOverlay3D,
+  type RacingLineDebugMode,
+  type RacingLineDebugTelemetry,
+} from './racingLineDebugOverlay3d.ts';
+import {
   evalSingleRiderWake3D,
   REALISTIC_3D_MAX_GAP_M,
   REALISTIC_3D_WAKE_BASE_HALF_WIDTH_M,
@@ -362,6 +367,7 @@ export class ThreeSceneRenderer {
   private paceCarRenderer: PaceCarRenderer3D;
   private dustPlumeSystem: DustPlumeSystem3D;
   private teamBusCooldown: TeamBusCooldown3D;
+  private racingLineDebugOverlay: RacingLineDebugOverlay3D;
   private teamBusCooldownActive = false;
   private terrain: Terrain3D | null = null;
   private terrainReady = false;
@@ -541,6 +547,10 @@ export class ThreeSceneRenderer {
     // Post-race 3D Team Bus ERG cooldown diorama
     this.teamBusCooldown = new TeamBusCooldown3D();
     this.scene.add(this.teamBusCooldown.root);
+
+    // Zero-GC 3D Racing-Line Debug Overlay (default OFF, hotkey Shift+D)
+    this.racingLineDebugOverlay = new RacingLineDebugOverlay3D(ROAD_SURFACE_ELEV_M);
+    this.scene.add(this.racingLineDebugOverlay.root);
 
     this.draftConeTexture = createDraftConeTexture();
     this.draftConeGeometry = createDraftConeGeometry();
@@ -736,6 +746,27 @@ export class ThreeSceneRenderer {
       this.renderOverlayHud();
     }
     this.refreshCameraPreviewIfPaused();
+  }
+
+  public getRacingLineDebugMode(): RacingLineDebugMode {
+    return this.racingLineDebugOverlay.getMode();
+  }
+
+  public setRacingLineDebugMode(mode: RacingLineDebugMode): void {
+    if (this.racingLineDebugOverlay.getMode() === mode) return;
+    this.racingLineDebugOverlay.setMode(mode);
+    this.refreshCameraPreviewIfPaused();
+  }
+
+  public cycleRacingLineDebugMode(): RacingLineDebugMode {
+    const next = this.racingLineDebugOverlay.cycleMode();
+    this.refreshCameraPreviewIfPaused();
+    return next;
+  }
+
+  public getRacingLineDebugTelemetry(): Readonly<RacingLineDebugTelemetry> | null {
+    if (this.racingLineDebugOverlay.getMode() === 0) return null;
+    return this.racingLineDebugOverlay.getTelemetry();
   }
 
   public isProfilerEnabled(): boolean {
@@ -1457,6 +1488,9 @@ export class ThreeSceneRenderer {
     this.scene.remove(this.teamBusCooldown.root);
     this.teamBusCooldown.dispose();
 
+    this.scene.remove(this.racingLineDebugOverlay.root);
+    this.racingLineDebugOverlay.dispose();
+
     this.detachContextListeners();
     if (this.renderer) {
       this.renderer.dispose();
@@ -1758,6 +1792,20 @@ export class ThreeSceneRenderer {
     this.updateSunShadowFrustum();
     this.updateDraftVisualizer(riders, hideRiderId);
     const camDistM = this.cameraRig.getSmoothedDistM();
+    if (this.racingLineDebugOverlay.getMode() !== 0) {
+      const anchorDistM =
+        activeRider && Number.isFinite(activeRider.distance) && !this.cameraRig.isInitialized()
+          ? activeRider.distance
+          : camDistM;
+      this.racingLineDebugOverlay.update(
+        anchorDistM,
+        this.courseSpline,
+        this.activeCourse,
+        riders,
+        activeRider || playerRider || null,
+        this.pelotonRenderer
+      );
+    }
     const safeAtmoDt = simVisualDt > 0 ? simVisualDt : 0.001;
     this.updateValleyMistBaseline(safeAtmoDt);
     this.skySystem.update(this.camera.position, safeAtmoDt);

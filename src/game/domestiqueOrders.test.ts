@@ -754,4 +754,259 @@ test('Queue and rotate-off DS orders emit draft/recover targetRole with showWatt
   assert.equal(order?.showWattMeter, false);
 });
 
+test('Breakaway job auto-pivots when dropped or break is out of reach, prioritizes dropped L2/L3, and keeps W\' copy accurate', () => {
+  const baseSelection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens');
+  const domSelection = setPlayerDomestiqueMode(baseSelection, true);
+  const peloton = createCustomTeamPeloton(domSelection, 'mens');
+  const route = makeFlatRoute(50);
+  const profile = analyzeStageProfile(route);
+
+  const player = peloton.find((r) => r.isPlayer)!;
+  const userL1 = peloton.find((r) => r.isUserTeam && r.teamRole === 'leader')!;
+  const userL2 =
+    peloton.find((r) => r.isUserTeam && r.teamRole === 'secondary-leader') ||
+    (() => {
+      const mate = peloton.find((r) => r.isUserTeam && r.id !== player.id && r.id !== userL1.id)!;
+      mate.teamRole = 'secondary-leader';
+      return mate;
+    })();
+  player.stageJob = 'breakaway';
+  player.isTrainerControlled = true;
+
+  // 1. In Group 1 with W' at 42% -> breakaway-prep with live "42%" copy (never claims <55% when higher)
+  for (const r of peloton) {
+    r.distance = 8000;
+  }
+  player.wPrimeBal = player.wPrimeMax * 0.42;
+  let groups = partitionPelotonGroups(peloton, []);
+  let order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'breakaway-prep');
+  assert.match(order?.message || '', /42%/);
+
+  // 2. Dropped far behind the peloton (large front group) with HIGH W' (82%) and L2 also dropped in same group -> pivot to escort L2
+  const trailingCompanions = peloton.filter((r) => !r.isUserTeam).slice(0, 4);
+  for (const r of peloton) {
+    r.distance = 12000;
+  }
+  player.distance = 11200;
+  player.wPrimeBal = player.wPrimeMax * 0.82;
+  userL2.distance = 11198;
+  for (const comp of trailingCompanions) {
+    comp.distance = 11200;
+  }
+  groups = partitionPelotonGroups(peloton, []);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'pivot-escort-leader');
+  assert.equal(order?.isPivot, true);
+  assert.equal(order?.targetLeaderId, userL2.id);
+  assert.match(order?.directiveTitle || '', /L2/);
+
+  // 3. Dropped far behind the peloton with high W' (82%) and NO dropped leaders (L1 & L2 safe in G1) -> own-result-draft
+  userL1.distance = 12000;
+  userL2.distance = 12000;
+  groups = partitionPelotonGroups(peloton, []);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'own-result-draft');
+  assert.equal(order?.isPivot, true);
+  assert.doesNotMatch(order?.message || '', /55%/);
+
+  // 4. Dropped behind a swollen (> 6 riders) breakaway -> pivots cleanly instead of stuck W' prep
+  const swollenBreak = peloton.filter((r) => !r.isUserTeam).slice(0, 8);
+  for (const r of peloton) {
+    r.distance = 12000;
+  }
+  for (const r of swollenBreak) {
+    r.distance = 12250;
+  }
+  userL1.distance = 12250;
+  userL2.distance = 12250;
+  player.distance = 12000;
+  player.wPrimeBal = player.wPrimeMax * 0.90;
+  groups = partitionPelotonGroups(peloton, []);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.ok(order?.id.startsWith('own-result-'), `Expected own-result pivot behind >6-rider break, got ${order?.id}`);
+  assert.notEqual(order?.id, 'breakaway-prep');
+
+  // 5. Bridge hysteresis: at 350m behind a small breakaway, recovering from pivot stays pivoted; at 300m re-enters bridge
+  const smallBreak = peloton.filter((r) => !r.isUserTeam).slice(0, 3);
+  for (const r of peloton) {
+    r.distance = 12000;
+  }
+  for (const r of smallBreak) {
+    r.distance = 12350;
+  }
+  player.distance = 12000;
+  player.wPrimeBal = player.wPrimeMax * 0.85;
+  groups = partitionPelotonGroups(peloton, []);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+    previousOrderId: 'own-result-draft',
+  });
+  assert.equal(order?.isPivot, true, `Hysteresis should keep pivot at 350m when recovering from pivot, got ${order?.id}`);
+  assert.notEqual(order?.id, 'breakaway-bridge');
+
+  for (const r of smallBreak) {
+    r.distance = 12300;
+  }
+  groups = partitionPelotonGroups(peloton, []);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+    previousOrderId: 'own-result-draft',
+  });
+  assert.equal(order?.id, 'breakaway-bridge');
+
+  // 6. Inside final 3km in Group 1 with >6 riders -> own-result finale instead of breakaway-prep
+  for (const r of peloton) {
+    r.distance = 48500;
+  }
+  player.distance = 48500;
+  player.wPrimeBal = player.wPrimeMax * 0.90;
+  groups = partitionPelotonGroups(peloton, []);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.ok(order?.id.startsWith('own-result-'), `Expected own-result inside final 3km, got ${order?.id}`);
+  assert.notEqual(order?.id, 'breakaway-prep');
+});
+
+test('Go-For-Win job uses win-finale-prep in G1 with low W\' and pivots when dropped out of finale', () => {
+  const baseSelection = buildDefaultStageRaceTeamSelection('pro-tadej-pogacar', 'mens');
+  const domSelection = setPlayerDomestiqueMode(baseSelection, true);
+  const peloton = createCustomTeamPeloton(domSelection, 'mens');
+  const route = makeFlatRoute(50);
+  const profile = analyzeStageProfile(route);
+
+  const player = peloton.find((r) => r.isPlayer)!;
+  const userL1 = peloton.find((r) => r.isUserTeam && r.teamRole === 'leader')!;
+  const userL2 =
+    peloton.find((r) => r.isUserTeam && r.teamRole === 'secondary-leader') ||
+    (() => {
+      const mate = peloton.find((r) => r.isUserTeam && r.id !== player.id && r.id !== userL1.id)!;
+      mate.teamRole = 'secondary-leader';
+      return mate;
+    })();
+  player.stageJob = 'go-for-win';
+  player.isTrainerControlled = true;
+
+  // 1. In G1 in finale (44km / 50km) with W' at 38% -> win-finale-prep showing live 38% copy
+  for (const r of peloton) {
+    r.distance = 44000;
+  }
+  player.wPrimeBal = player.wPrimeMax * 0.38;
+  let groups = partitionPelotonGroups(peloton, []);
+  let order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'win-finale-prep');
+  assert.match(order?.message || '', /38%/);
+
+  // 2. Dropped >350m behind G1 in finale with no dropped leader -> own-result pivot
+  const tail = peloton.filter((r) => !r.isUserTeam).slice(0, 4);
+  for (const r of peloton) {
+    r.distance = 44000;
+  }
+  player.distance = 43400;
+  player.wPrimeBal = player.wPrimeMax * 0.75;
+  for (const r of tail) {
+    r.distance = 43400;
+  }
+  groups = partitionPelotonGroups(peloton, []);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'own-result-draft');
+  assert.equal(order?.isPivot, true);
+
+  // 3. Dropped >350m behind G1 in finale with L2 also dropped in same group -> pivot-escort-leader targeting L2
+  userL2.distance = 43400;
+  userL1.distance = 44000;
+  groups = partitionPelotonGroups(peloton, []);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'pivot-escort-leader');
+  assert.equal(order?.targetLeaderId, userL2.id);
+
+  // 4. Dropped far back inside final 1km -> own-result-sprint instead of win-finale-sprint
+  userL2.distance = 49600;
+  userL1.distance = 49600;
+  for (const r of peloton) {
+    r.distance = 49600;
+  }
+  player.distance = 49200;
+  for (const r of tail) {
+    r.distance = 49200;
+  }
+  groups = partitionPelotonGroups(peloton, []);
+  order = evaluatePlayerDomestiqueDsOrder({
+    player,
+    allRiders: peloton,
+    groups,
+    playerTeamOrder: 'sit-in',
+    totalDistanceKm: 50,
+    stageProfile: profile,
+  });
+  assert.equal(order?.id, 'own-result-sprint');
+  assert.equal(order?.isPivot, true);
+});
+
+
 

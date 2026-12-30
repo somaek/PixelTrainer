@@ -2714,6 +2714,34 @@ export class PelotonRenderer3D {
         speed > 11.0 && Math.abs(rawBlendedLook) < 0.0022
           ? rawBlendedLook * smoothstep01Unit((Math.abs(rawBlendedLook) - 0.0008) / 0.0014)
           : rawBlendedLook;
+      // Detect straight-lined wiggly corridors (small world-space racing-line curvature |κ_path| < ~0.002
+      // despite nonzero road centerline curvature) so lean & steer reflect true world-space path curvature.
+      const placementIdealSlopeMps =
+        placement && typeof placement.idealLineSlopeMps === 'number'
+          ? placement.idealLineSlopeMps
+          : 0;
+      const idealPathCurvNow =
+        placement && typeof placement.idealPathCurvRadPerM === 'number'
+          ? placement.idealPathCurvRadPerM
+          : typeof spline.sampleIdealCurvature === 'function'
+          ? spline.sampleIdealCurvature(state.smoothDistM)
+          : roadCurvNow;
+      const idealPathCurvLook =
+        typeof spline.sampleIdealCurvature === 'function'
+          ? spline.sampleIdealCurvature(state.smoothDistM + leanLookaheadDist)
+          : idealPathCurvNow;
+      const peakIdealPathCurv = Math.max(Math.abs(idealPathCurvNow), Math.abs(idealPathCurvLook));
+      const straightRibbonCancel =
+        1 - smoothstep01Unit((peakIdealPathCurv - 0.0012) / 0.0028);
+      const slopeTrackErrMps = Math.abs(effectiveLatVelMps - placementIdealSlopeMps);
+      const ribbonTrackMatch =
+        Math.abs(placementIdealSlopeMps) >= 0.04 ||
+        Math.abs(roadCurvNow) > 0.0015 ||
+        Math.abs(roadCurvLook) > 0.0015
+          ? 1 - smoothstep01Unit((slopeTrackErrMps - 0.25) / 0.65)
+          : 0;
+      const straightRibbonTrack = straightRibbonCancel * ribbonTrackMatch;
+
       let leanTargetCurvature: number;
       if (hasEffectiveKappa) {
         const roadCurvAhead = spline.sampleRoadCurvature(state.smoothDistM + CORNER_TUCK_LOOKAHEAD_M);
@@ -2724,11 +2752,12 @@ export class PelotonRenderer3D {
           // (never divide by near-zero entry/overshoot curvature or amplify an upcoming peak).
           const hasReliableNow = absNow >= 0.008 && turnCurvature * roadCurvNow > 0;
           const hasReliableAhead = absAhead >= 0.008 && aheadCurvature * roadCurvAhead > 0;
+          const effScaleMin = 0.35 * (1 - straightRibbonTrack);
           let effScale = 1.0;
           if (hasReliableNow) {
-            effScale = clamp(turnCurvature / roadCurvNow, 0.35, 1.55);
+            effScale = clamp(turnCurvature / roadCurvNow, effScaleMin, 1.55);
           } else if (hasReliableAhead) {
-            effScale = clamp(aheadCurvature / roadCurvAhead, 0.35, 1.40);
+            effScale = clamp(aheadCurvature / roadCurvAhead, effScaleMin, 1.40);
           }
           // Avoid multiplying a sharp upcoming peak by >1.0 when still entering the bend
           if (effScale > 1.0 && Math.abs(roadCurvLook) > absNow * 1.15) {
@@ -2778,20 +2807,50 @@ export class PelotonRenderer3D {
           ? roadCurvBack
           : 0;
       const opposesBend = refBendCurv !== 0 && pathCurvTerm * refBendCurv < 0;
-      const effPathCurv = opposesBend ? 0 : pathCurvTerm * pathCurvWeight;
-      leanTargetCurvature = clamp(
+      let effPathCurv: number;
+      if (opposesBend) {
+        // When straight-lining through a wiggly corridor, allow opposing d²(renderLaneM)/ds²
+        // to cancel road curvature cleanly toward 0 (never overshooting into wrong-side lean).
+        if (straightRibbonCancel > 0.05 && leanTargetCurvature * pathCurvTerm < 0) {
+          const maxCancel = Math.abs(leanTargetCurvature);
+          effPathCurv =
+            Math.sign(pathCurvTerm) *
+            Math.min(maxCancel, Math.abs(pathCurvTerm) * straightRibbonCancel);
+        } else {
+          effPathCurv = 0;
+        }
+      } else {
+        effPathCurv = pathCurvTerm * pathCurvWeight;
+      }
+      const rawCombinedCurv = clamp(
         leanTargetCurvature + effPathCurv,
         -0.095,
         0.095
       );
+      // When actively tracking a straight-lined world-space ribbon (|κ_path| ≈ 0), use true
+      // world-space ribbon curvature directly so finite-difference lag between roadCurv and
+      // d²l/ds² cannot inject phantom lean/roll oscillations at wiggle crests or crossings.
+      const trueWorldPathCurv = clamp(idealPathCurvLook, -0.095, 0.095);
+      leanTargetCurvature =
+        rawCombinedCurv * (1 - straightRibbonTrack) + trueWorldPathCurv * straightRibbonTrack;
 
       const rawLatAccelMps2 = placement ? placement.latAccelMps2 : 0;
-      const absCornerK = Math.max(Math.abs(roadCurvNow), Math.abs(leanTargetCurvature));
+      // On wiggly straights, road-relative latAccelMps2 ≈ -v²*κ_road cancels centerline curvature
+      // to keep world-space lateral acceleration near 0; cancel that geometric component and
+      // suppress the small velocity-filter phase-beat residual when tightly tracking the ribbon
+      // (real lane changes/bumps spike slopeTrackErrMps, dropping straightRibbonTrack toward 0).
+      const effLatAccelForRollMps2 =
+        (rawLatAccelMps2 + speed * speed * roadCurvNow * straightRibbonTrack) *
+        (1 - straightRibbonTrack * 0.85);
+      const absCornerK = Math.max(
+        Math.abs(roadCurvNow) * (1 - straightRibbonTrack),
+        Math.abs(leanTargetCurvature)
+      );
       const pathRollAtten = 1 - 0.70 * clamp(Math.abs(effPathCurv) / 0.008, 0, 1);
       const straightRollWeight =
         (1 - 0.8 * smoothstep01Unit((absCornerK - 0.008) / 0.02)) * pathRollAtten;
       const targetLatAccelRoll =
-        computeLateralAccelRollRad(rawLatAccelMps2) * speedBlend * straightRollWeight;
+        computeLateralAccelRollRad(effLatAccelForRollMps2) * speedBlend * straightRollWeight;
       if (safeDt > 0) {
         const alphaLatRoll = 1 - Math.exp(-LAT_ACCEL_ROLL_SMOOTH_RATE * safeDt);
         state.smoothLatAccelRollRad +=
@@ -2803,12 +2862,14 @@ export class PelotonRenderer3D {
         state.smoothLatAccelRollRad = targetLatAccelRoll;
       }
 
+      const residualLatVelForLean =
+        effectiveLatVelMps - placementIdealSlopeMps * straightRibbonTrack;
       const curvTargetLean = computeExitAlignedTargetLeanRad(
         speed,
         leanTargetCurvature,
-        roadCurvNow,
-        roadCurvLook,
-        effectiveLatVelMps
+        roadCurvNow * (1 - straightRibbonTrack),
+        roadCurvLook * (1 - straightRibbonTrack),
+        residualLatVelForLean
       );
       const targetLean = clamp(
         curvTargetLean + state.smoothLatAccelRollRad,
@@ -2892,8 +2953,17 @@ export class PelotonRenderer3D {
       // BEFORE frustum culling or first-person hiding so culled/FP riders re-enter view with zero pops.
       // Front wheel steers via existing articulated forkSteerPivot (atan(1.0 * κ_target), ±24° cap;
       // fork blades/handlebars stay merged in instanced bikeFrameMesh with zero extra draw calls).
+      const residualForkLatVelMps =
+        effectiveLatVelMps - placementIdealSlopeMps * straightRibbonTrack;
+      const residualForkYaw = clamp(
+        (applySteerVelocityDeadband(residualForkLatVelMps) / Math.max(4.5, speed)) * speedBlend,
+        -0.20,
+        0.20
+      );
+      const effSteerYaw =
+        steerYaw * (1 - straightRibbonTrack) + residualForkYaw * straightRibbonTrack;
       const targetSteerAngle = clamp(
-        Math.atan(BIKE_WHEELBASE_M * leanTargetCurvature) + steerYaw * FRONT_STEER_LANE_GAIN,
+        Math.atan(BIKE_WHEELBASE_M * leanTargetCurvature) + effSteerYaw * FRONT_STEER_LANE_GAIN,
         -MAX_FRONT_STEER_RAD,
         MAX_FRONT_STEER_RAD
       );

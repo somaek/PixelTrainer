@@ -16,6 +16,7 @@ import {
   Dumbbell,
   Flag,
   Play,
+  RefreshCw,
   Shield,
   SkipForward,
   Trophy,
@@ -56,8 +57,10 @@ import {
   buildCareerSeasonSchedule,
   evaluateScheduleAction,
   fastSimEvent,
+  previewFutureCalendarUpdate,
   refreshWorldsEligibility,
   settleCareerBlockSiblings,
+  type FutureCalendarUpdateResult,
 } from '../career/careerCalendarAndFastSim.ts';
 import { runOffSeasonWorldTick } from '../career/worldEvolution.ts';
 import {
@@ -189,6 +192,9 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const [confirmRestartMidStage, setConfirmRestartMidStage] = useState<boolean>(false);
   const [fallbackSummaryItem, setFallbackSummaryItem] = useState<CareerScheduleItem | null>(null);
   const [showShootoutPredictions, setShowShootoutPredictions] = useState<boolean>(false);
+  const [calendarUpdatePreview, setCalendarUpdatePreview] =
+    useState<FutureCalendarUpdateResult | null>(null);
+  const [calendarUpdateNotice, setCalendarUpdateNotice] = useState<string | null>(null);
 
   const tourDiv = career ? toTourDivision(career.division) : 'mens';
   const baseRoster = useMemo(
@@ -291,6 +297,19 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const nextUpcomingEvent = career.schedule.find((s) => s.status === 'upcoming') ?? null;
   const allEventsFinished =
     career.schedule.length > 0 && career.schedule.every((s) => s.status !== 'upcoming');
+  const activeEventIds = [
+    ...(activeMidRace?.eventId ? [activeMidRace.eventId] : []),
+    ...(activeTour?.eventId ? [activeTour.eventId] : []),
+  ];
+  const activeEventIdSet = new Set(activeEventIds);
+  const rebuildableFutureCount = career.schedule.filter(
+    (s) =>
+      s.status === 'upcoming' &&
+      s.eventId !== nextUpcomingEvent?.eventId &&
+      !activeEventIdSet.has(s.eventId)
+  ).length;
+  const canUpdateFutureCalendar =
+    !career.retired && !allEventsFinished && rebuildableFutureCount > 0;
 
   const currentBlockUsed = nextUpcomingEvent?.trainingSessionsUsedInBlock ?? 0;
   const dimReturnLabel =
@@ -696,6 +715,54 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
       updatedAt: Date.now(),
     });
     setActiveTab('calendar');
+  };
+
+  const handlePreviewFutureCalendarUpdate = () => {
+    soundManager.playClick();
+    setCalendarUpdateNotice(null);
+    const riderPtsLookup: Record<string, number> = {};
+    if (career.activeSeasonState?.riderStandings) {
+      for (const [rid, st] of Object.entries(career.activeSeasonState.riderStandings)) {
+        riderPtsLookup[rid] = st.points;
+      }
+    }
+    const preview = previewFutureCalendarUpdate({
+      career,
+      liveRoster,
+      seasonCalendar,
+      currentSeasonRiderPoints: riderPtsLookup,
+      options: {
+        savedRoutes,
+        savedCustomTours,
+        activeEventIds,
+      },
+    });
+    setCalendarUpdatePreview(preview);
+  };
+
+  const handleConfirmFutureCalendarUpdate = () => {
+    if (!calendarUpdatePreview) return;
+    soundManager.playClick();
+    const changeCount = calendarUpdatePreview.changes.length;
+    const nextSeasonState = career.activeSeasonState
+      ? {
+          ...career.activeSeasonState,
+          calendar: calendarUpdatePreview.nextSeasonCalendar,
+        }
+      : null;
+
+    onUpdateCareer({
+      ...career,
+      schedule: calendarUpdatePreview.nextSchedule,
+      activeSeasonState: nextSeasonState,
+      updatedAt: Date.now(),
+    });
+    setCalendarUpdatePreview(null);
+    setCalendarUpdateNotice(
+      changeCount > 0
+        ? `Updated ${changeCount} future calendar ${changeCount === 1 ? 'slot' : 'slots'} using the latest routes. Past events, next race, decisions, and training were preserved.`
+        : 'Future calendar is already up to date with the latest routes.'
+    );
   };
 
   const handleRetireToHallOfFame = () => {
@@ -1396,6 +1463,166 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   {activeMidRace
                     ? `Resume or discard your saved ${activeMidRace.eventName} race (${midRaceRemainingKm} km left) before entering, lobbying, skipping other events, or entering the off-season.`
                     : 'Complete or abandon your active stage race above before entering, lobbying, skipping other events, or entering the off-season.'}
+                </div>
+              )}
+
+              {!career.retired && !allEventsFinished && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#1A2234] border border-[#2C3B59]">
+                  <div className="text-[11px] text-slate-300 leading-snug">
+                    <span className="font-bold text-slate-100 tabular-nums">
+                      {rebuildableFutureCount}
+                    </span>{' '}
+                    future {rebuildableFutureCount === 1 ? 'slot' : 'slots'} after{' '}
+                    <span className="text-[#00E5FF] font-semibold">
+                      {nextUpcomingEvent?.eventName ?? 'next event'}
+                    </span>{' '}
+                    can be refreshed with newly shipped or saved routes.
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="career-update-future-calendar-btn"
+                    disabled={!canUpdateFutureCalendar}
+                    title={
+                      canUpdateFutureCalendar
+                        ? 'Rebuild remaining future calendar slots from the latest shipped and saved routes (keeps past events, next race, decisions, and training)'
+                        : 'No future events remaining after your next race'
+                    }
+                    onClick={handlePreviewFutureCalendarUpdate}
+                    className={`px-3 py-1.5 font-pixel text-[9px] font-bold border-2 inline-flex items-center gap-1.5 transition-colors ${
+                      canUpdateFutureCalendar
+                        ? 'bg-[#121824] border-[#00E5FF]/80 text-[#00E5FF] hover:bg-[#00E5FF] hover:text-[#121824] cursor-pointer'
+                        : 'bg-[#121824]/60 border-[#2C3B59] text-slate-500 cursor-not-allowed'
+                    }`}
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    UPDATE FUTURE CALENDAR
+                  </button>
+                </div>
+              )}
+
+              {calendarUpdateNotice && !calendarUpdatePreview && (
+                <div
+                  data-testid="career-update-future-calendar-notice"
+                  className="px-3 py-2 bg-emerald-500/10 border border-emerald-400/60 text-emerald-200 text-xs flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                    <span>{calendarUpdateNotice}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCalendarUpdateNotice(null)}
+                    className="text-emerald-300/80 hover:text-emerald-200 cursor-pointer shrink-0"
+                    aria-label="Dismiss notice"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              {calendarUpdatePreview && (
+                <div
+                  data-testid="career-update-future-calendar-preview"
+                  className="p-3 bg-[#1A2234] border-2 border-[#FFD700] space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="font-pixel text-[10px] text-[#FFD700] font-bold uppercase tracking-wide">
+                        {calendarUpdatePreview.changes.length > 0
+                          ? `Confirm Future Calendar Update (${calendarUpdatePreview.changes.length} ${calendarUpdatePreview.changes.length === 1 ? 'Change' : 'Changes'})`
+                          : 'Future Calendar Already Up To Date'}
+                      </div>
+                      <div className="text-[11px] text-slate-300 mt-0.5">
+                        Keeping{' '}
+                        <span className="font-bold text-slate-100 tabular-nums">
+                          {calendarUpdatePreview.lockedCount}
+                        </span>{' '}
+                        locked {calendarUpdatePreview.lockedCount === 1 ? 'event' : 'events'} (past + next race).{' '}
+                        {calendarUpdatePreview.changes.length > 0
+                          ? 'Player decisions, roles, eligibility, and block training stay preserved.'
+                          : 'Your remaining future slots already match the latest shipped and saved routes.'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {calendarUpdatePreview.changes.length > 0 && (
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                      {calendarUpdatePreview.changes.map((chg) => (
+                        <div
+                          key={`${chg.slotLabel}-${chg.eventId}`}
+                          className="px-2.5 py-1.5 bg-[#121824] border border-[#2C3B59] text-[11px]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                            <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                              <span className="text-[10px] font-bold uppercase tracking-wider text-[#00E5FF] shrink-0">
+                                {chg.slotLabel}
+                              </span>
+                              <span className="text-slate-400 line-through truncate max-w-[180px]">
+                                {chg.oldEventName}
+                              </span>
+                              <span className="text-slate-500">→</span>
+                              <span className="text-slate-100 font-bold">
+                                {chg.newEventName}
+                              </span>
+                              {chg.oldStageCount !== chg.newStageCount && (
+                                <span className="text-[10px] text-slate-400 tabular-nums">
+                                  ({chg.oldStageCount} → {chg.newStageCount} stg)
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {chg.preservedDecision && (
+                                <span className="text-[9.5px] font-bold uppercase tracking-wide text-emerald-300 border border-emerald-400/50 px-1.5 py-0.5 bg-emerald-500/10">
+                                  Decision Kept
+                                </span>
+                              )}
+                              {chg.preservedTraining && (
+                                <span className="text-[9.5px] font-bold uppercase tracking-wide text-[#FFD700] border border-[#FFD700]/50 px-1.5 py-0.5 bg-[#FFD700]/10">
+                                  Training Kept
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          {chg.siblingChange && (
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              Parallel track:{' '}
+                              <span className="line-through">
+                                {chg.siblingChange.oldName ?? 'None'}
+                              </span>{' '}
+                              →{' '}
+                              <span className="text-slate-200 font-semibold">
+                                {chg.siblingChange.newName ?? 'None'}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      data-testid="career-update-future-calendar-cancel"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setCalendarUpdatePreview(null);
+                      }}
+                      className="px-3 py-1.5 bg-[#121824] border border-[#2C3B59] text-slate-200 hover:border-slate-400 font-pixel text-[9px] font-bold cursor-pointer"
+                    >
+                      {calendarUpdatePreview.changes.length > 0 ? 'CANCEL' : 'CLOSE'}
+                    </button>
+                    {calendarUpdatePreview.changes.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="career-update-future-calendar-confirm"
+                        onClick={handleConfirmFutureCalendarUpdate}
+                        className="px-3.5 py-1.5 bg-[#FFD700] border-2 border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] font-pixel text-[9px] font-bold cursor-pointer"
+                      >
+                        CONFIRM UPDATE
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

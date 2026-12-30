@@ -14,7 +14,10 @@ export type PackLabSituationId =
   | 'tight-bend'
   | 's-curve'
   | 'road-narrowing'
-  | 'boxed-in-sprint';
+  | 'boxed-in-sprint'
+  | 'trainer-z2-wheel-hold'
+  | 'trainer-climb-punch-moveup'
+  | 'trainer-bias-and-command';
 
 export type PackLabSurfaceOverride = 'preset' | 'tarmac' | 'cobbles' | 'sterrato';
 
@@ -104,8 +107,48 @@ export const PACK_LAB_SITUATIONS: readonly PackLabSituationMeta[] = [
   },
 ] as const;
 
+export const TRAINER_FEEL_SITUATIONS: readonly PackLabSituationMeta[] = [
+  {
+    id: 'trainer-z2-wheel-hold',
+    label: 'Trainer Z2 wheel hold',
+    description: 'Mid-pack human on a rolling road holding steady 0.72x CP with low-pass power jitter to measure draft retention and phantom braking.',
+    initialSpeedMps: 11.4,
+    startDistanceM: 45,
+    hasBends: false,
+  },
+  {
+    id: 'trainer-climb-punch-moveup',
+    label: 'Trainer climb punch',
+    description: '48-rider pack on a 6% climb where the mid-pack player cruises, punches 1.45x CP for 12s to move up, then settles.',
+    initialSpeedMps: 6.2,
+    startDistanceM: 45,
+    hasBends: false,
+  },
+  {
+    id: 'trainer-bias-and-command',
+    label: 'Trainer bias & command',
+    description: 'Mid-pack player toggles road-side bias (Left -> Right -> Center) with a tactical move-up approaching a sweeping bend.',
+    initialSpeedMps: 11.6,
+    startDistanceM: 45,
+    hasBends: true,
+  },
+] as const;
+
+export const ALL_PACK_LAB_SITUATIONS: readonly PackLabSituationMeta[] = [
+  ...PACK_LAB_SITUATIONS,
+  ...TRAINER_FEEL_SITUATIONS,
+] as const;
+
+export function isTrainerFeelSituation(id: PackLabSituationId): boolean {
+  return (
+    id === 'trainer-z2-wheel-hold' ||
+    id === 'trainer-climb-punch-moveup' ||
+    id === 'trainer-bias-and-command'
+  );
+}
+
 export function getSituationMeta(id: PackLabSituationId): PackLabSituationMeta {
-  return PACK_LAB_SITUATIONS.find((s) => s.id === id) ?? PACK_LAB_SITUATIONS[0];
+  return ALL_PACK_LAB_SITUATIONS.find((s) => s.id === id) ?? PACK_LAB_SITUATIONS[0];
 }
 
 export interface SeededRng {
@@ -130,6 +173,67 @@ export function createSeededRng(seed: number): SeededRng {
       state = nextState >>> 0;
     },
   };
+}
+
+export interface HumanPowerJitterState {
+  rngState: number;
+  stage1: number;
+  stage2: number;
+}
+
+/**
+ * Deterministic 2-pole low-pass-filtered human smart-trainer power jitter.
+ * Cutoff ~0.75 Hz, strictly clamped to [-maxWatts, +maxWatts] (default +-12 W).
+ */
+export class HumanPowerJitterFilter {
+  private readonly rng: SeededRng;
+  private readonly cutoffHz: number;
+  private readonly maxWatts: number;
+  private stage1 = 0;
+  private stage2 = 0;
+
+  constructor(seed: number, maxWatts = 12, cutoffHz = 0.75) {
+    this.rng = createSeededRng((seed ^ 0x9e3779b9) >>> 0);
+    this.maxWatts = maxWatts;
+    this.cutoffHz = cutoffHz;
+  }
+
+  public next(dtSeconds: number): number {
+    const dt = Math.max(1 / 240, Math.min(0.05, dtSeconds));
+    const u1 = Math.max(1e-7, this.rng.next());
+    const u2 = this.rng.next();
+    // Box-Muller unit normal sample
+    const z = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+    // Cascaded 1-pole low-pass at ~0.75 Hz (smooth human pedal torque wobble)
+    const alpha = 1 - Math.exp(-2 * Math.PI * this.cutoffHz * dt);
+    // Scale normal white noise so steady-state RMS is ~5.5 W with natural excursions near +-12 W
+    const input = z * 42.0;
+    this.stage1 += (input - this.stage1) * alpha;
+    this.stage2 += (this.stage1 - this.stage2) * alpha;
+    if (this.stage2 > this.maxWatts) return this.maxWatts;
+    if (this.stage2 < -this.maxWatts) return -this.maxWatts;
+    return this.stage2;
+  }
+
+  public getState(): HumanPowerJitterState {
+    return {
+      rngState: this.rng.getState(),
+      stage1: this.stage1,
+      stage2: this.stage2,
+    };
+  }
+
+  public setState(state: HumanPowerJitterState): void {
+    this.rng.setState(state.rngState);
+    this.stage1 = state.stage1;
+    this.stage2 = state.stage2;
+  }
+
+  public reset(seed: number): void {
+    this.rng.setState(((Math.floor(Number.isFinite(seed) ? seed : 1) ^ 0x9e3779b9) >>> 0) || 1);
+    this.stage1 = 0;
+    this.stage2 = 0;
+  }
 }
 
 const METERS_PER_DEGREE_LAT = 111194.92664455873;
@@ -345,6 +449,64 @@ export function buildSyntheticCourse(
       break;
     }
 
+    case 'trainer-z2-wheel-hold': {
+      // Smooth rolling road (+-2.5% rollers) on a straight tarmac boulevard
+      segments = [
+        { kind: 'straight', lengthM: 100, grade: 0.0 },
+        { kind: 'straight', lengthM: 110, grade: 0.025 },
+        { kind: 'straight', lengthM: 100, grade: -0.02 },
+        { kind: 'straight', lengthM: 110, grade: 0.02 },
+        { kind: 'straight', lengthM: 120, grade: -0.015 },
+        { kind: 'straight', lengthM: 3200, grade: 0.0 },
+      ];
+      name = 'Pack Lab — Trainer Z2 Wheel Hold';
+      sectors = [
+        {
+          id: 'pl-trainer-z2',
+          name: 'Rolling Z2 Boulevard',
+          description: 'Gentle rolling terrain for steady mid-pack Z2 wheel holding.',
+          startKm: 0,
+          endKm: 4.0,
+          avgGradient: 0.005,
+          maxGradient: 0.025,
+          terrainStyle: 'undulated',
+          roadType: 'tarmac',
+        },
+      ];
+      break;
+    }
+
+    case 'trainer-climb-punch-moveup': {
+      const climbGrade = 0.06;
+      segments = [{ kind: 'straight', lengthM: 2400, grade: climbGrade }];
+      name = 'Pack Lab — Trainer Climb Punch Move-Up';
+      sectors = [
+        {
+          id: 'pl-trainer-climb',
+          name: 'Steady 6% Climb',
+          description: 'Sustained 6% tarmac climb for mid-pack punch & move-up testing.',
+          startKm: 0,
+          endKm: 2.5,
+          avgGradient: climbGrade,
+          maxGradient: climbGrade,
+          terrainStyle: 'steady',
+          roadType: 'tarmac',
+        },
+      ];
+      break;
+    }
+
+    case 'trainer-bias-and-command': {
+      segments = [
+        { kind: 'straight', lengthM: 220 },
+        arcSeg(70, 52),
+        { kind: 'straight', lengthM: 2600 },
+      ];
+      name = 'Pack Lab — Trainer Bias & Command';
+      sectors = [];
+      break;
+    }
+
     case 'straight-flat':
     default: {
       segments = [{ kind: 'straight', lengthM: 4500 }];
@@ -438,7 +600,9 @@ export function createScenarioRiders(
       ? 2
       : situation === 'road-narrowing'
       ? Math.min(5, Math.max(3, Math.ceil(Math.sqrt(safeCount) * 1.1)))
-      : situation === 'boxed-in-sprint'
+      : situation === 'boxed-in-sprint' || situation === 'trainer-climb-punch-moveup'
+      ? 4
+      : situation === 'trainer-z2-wheel-hold' || situation === 'trainer-bias-and-command'
       ? 4
       : Math.min(4, Math.max(2, Math.round(Math.sqrt(safeCount) * 0.85)));
 
@@ -447,6 +611,8 @@ export function createScenarioRiders(
       ? 2.75
       : situation === 'boxed-in-sprint'
       ? 2.25
+      : situation === 'trainer-climb-punch-moveup'
+      ? 2.45
       : 2.55;
   let featuredRiderId: string | null = null;
 
@@ -557,6 +723,55 @@ export function createScenarioRiders(
     frontLeftWall.dist3dM = frontLeftWall.distance;
     frontLeftWall.lane3dM = -0.95;
     frontLeftWall.speed = baseSpeed - 0.2;
+  }
+
+  // Configure mid-pack human smart-trainer rider for Trainer-Feel scenarios
+  if (isTrainerFeelSituation(situation) && peloton.length >= 16) {
+    // Deterministic start rank: P14-P18 (0-based 13..17) for 32-rider scenarios, P24-P28 (23..27) for 48-rider climb
+    const seedOffset = ((Math.floor(Math.abs(seed)) % 5) + 5) % 5;
+    const targetIdx =
+      situation === 'trainer-climb-punch-moveup'
+        ? Math.min(peloton.length - 4, 23 + seedOffset)
+        : Math.min(peloton.length - 4, 13 + seedOffset);
+    const player = peloton[targetIdx];
+    featuredRiderId = player.id;
+    player.isPlayer = true;
+    player.isTrainerControlled = true;
+    player.controlMode = 'tactical';
+    player.playerLaneSide = null;
+    player.playerLaneSideTimer = 0;
+    player.wPrimeMax = Math.max(22000, player.wPrimeMax);
+    player.wPrimeBal = player.wPrimeMax;
+    const initFrac =
+      situation === 'trainer-z2-wheel-hold'
+        ? 0.72
+        : situation === 'trainer-climb-punch-moveup'
+        ? 0.75
+        : 0.80;
+    const initWatts = Math.round(player.criticalPower * initFrac);
+    player.power = initWatts;
+    player.targetPower = initWatts;
+    player.desiredPowerWatts = initWatts;
+    player.unclampedPowerWatts = initWatts;
+    player.targetRole = 'draft';
+    player.posture = 'hoods';
+    player.isMovingUp = false;
+    if (situation === 'trainer-bias-and-command') {
+      player.lane3dM = 0.0;
+    }
+    if (situation === 'trainer-climb-punch-moveup') {
+      // Give the climbing bunch consistent aerobic pacing so the climb speed stays realistic
+      for (let i = 0; i < peloton.length; i++) {
+        if (i === targetIdx) continue;
+        const r = peloton[i];
+        const climbW = Math.round(r.criticalPower * 0.82);
+        r.power = climbW;
+        r.targetPower = climbW;
+        r.desiredPowerWatts = climbW;
+        r.unclampedPowerWatts = climbW;
+        r.posture = 'hoods';
+      }
+    }
   }
 
   // Apply custom user drag placements (from Place riders tool or URL ?placed=...)

@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import type { CourseRoute, GpxTrackPoint, PelotonGroup, RiderState } from './types.ts';
-import { stepPhysics } from './physics.ts';
+import { stepPhysics, computeLaneArcScale } from './physics.ts';
 import { updateAiRiderDecisions, stepAiPowerRamp } from './ai.ts';
 import { apply3DSoftWheelLockAndBlocking, applyBlockedPowerGovernor } from './drafting.ts';
 import { setActiveRoute } from './track.ts';
@@ -39,8 +39,17 @@ function buildBendCourse(params: {
   sBend?: boolean;
   roadType?: 'tarmac' | 'cobbles' | 'sterrato';
   grade?: number;
+  postStraightM?: number;
 }): CourseRoute {
-  const { id, radiusM, arcAngleRad, sBend = false, roadType = 'tarmac', grade = 0 } = params;
+  const {
+    id,
+    radiusM,
+    arcAngleRad,
+    sBend = false,
+    roadType = 'tarmac',
+    grade = 0,
+    postStraightM = 180,
+  } = params;
   const metersPerDegLat = 111195;
   const lat0 = 45.0;
   const lon0 = 6.0;
@@ -96,7 +105,7 @@ function buildBendCourse(params: {
     addStraight(16);
     addArc(radiusM, arcAngleRad, -1); // Linked left turn
   }
-  addStraight(180);
+  addStraight(postStraightM);
 
   return {
     id,
@@ -1706,5 +1715,324 @@ test('Pass 2A: faster shoulder overtakers and gentle climbing sweepers never tri
   assert.ok(
     solver.getFollowLimitAt(0) >= rMid.speed - 0.35 - 1e-6,
     `tail follow limit (${solver.getFollowLimitAt(0).toFixed(2)}) must stay >= vAhead - 0.35 (${(rMid.speed - 0.35).toFixed(2)})`
+  );
+});
+
+test('Checkpoint 3B.1: 2D lane arc-length sign convention on left and right 90° bends advances outside rider strictly less station distance', () => {
+  // Direct sign-convention check: inside lane (< 1.0), centerline (=== 1.0), outside lane (> 1.0)
+  assert.equal(computeLaneArcScale(0, 2.5), 1.0);
+  assert.ok(computeLaneArcScale(0.05, 2.5) < 1.0, 'right turn (+κ) inside lane (+laneM) must have arcScale < 1.0');
+  assert.ok(computeLaneArcScale(0.05, -2.5) > 1.0, 'right turn (+κ) outside lane (-laneM) must have arcScale > 1.0');
+  assert.ok(computeLaneArcScale(-0.05, -2.5) < 1.0, 'left turn (-κ) inside lane (-laneM) must have arcScale < 1.0');
+  assert.ok(computeLaneArcScale(-0.05, 2.5) > 1.0, 'left turn (-κ) outside lane (+laneM) must have arcScale > 1.0');
+
+  const rightCourse = buildBendCourse({
+    id: 'cp3b-right-90',
+    radiusM: 22,
+    arcAngleRad: Math.PI / 2,
+    roadType: 'tarmac',
+  });
+  const lon0 = 6.0;
+  const leftCourse: CourseRoute = {
+    ...rightCourse,
+    id: 'cp3b-left-90',
+    gpxTrackPoints: (rightCourse.gpxTrackPoints ?? []).map((p) => ({
+      ...p,
+      lon: lon0 - (p.lon - lon0),
+    })),
+  };
+
+  for (const { label, course, insideLane, outsideLane } of [
+    { label: 'right 90° bend', course: rightCourse, insideLane: 2.5, outsideLane: -2.5 },
+    { label: 'left 90° bend', course: leftCourse, insideLane: -2.5, outsideLane: 2.5 },
+  ]) {
+    const spline = new CourseSpline3D(course, { stepMeters: 3.0, leadInMeters: 0, leadOutMeters: 0 });
+    let dInside = 160;
+    let dOutside = 160;
+    const speedMps = 12.0;
+    const dt = 0.05;
+    for (let tick = 0; tick < 120; tick++) {
+      const kIn = spline.sampleRoadCurvature(dInside);
+      const kOut = spline.sampleRoadCurvature(dOutside);
+      dInside += (speedMps * dt) / computeLaneArcScale(kIn, insideLane);
+      dOutside += (speedMps * dt) / computeLaneArcScale(kOut, outsideLane);
+    }
+    const stationGapM = dInside - dOutside;
+    assert.ok(
+      stationGapM > 5.0,
+      `${label}: at identical ground speed, outside rider must advance strictly less station distance than inside rider (gap=${stationGapM.toFixed(2)}m)`
+    );
+  }
+});
+
+test('Checkpoint 3B.2: Emergent 3-lane race through 90° bend — ideal out-in-out line exits strictly ahead of both inside-curb and outside-curb riders', () => {
+  const bendCourse = buildBendCourse({
+    id: 'cp3b-3lane-90',
+    radiusM: 18,
+    arcAngleRad: Math.PI / 2,
+    roadType: 'tarmac',
+  });
+  setActiveRoute(bendCourse);
+  const spline = new CourseSpline3D(bendCourse, { stepMeters: 3.0, leadInMeters: 0, leadOutMeters: 0 });
+  const solver = new CorneringPhysicsSolver();
+
+  let apexDist = 180;
+  let peakK = 0;
+  for (let d = 140; d <= 250; d += 1.0) {
+    const k = spline.sampleRoadCurvature(d);
+    if (k > peakK) {
+      peakK = k;
+      apexDist = d;
+    }
+  }
+
+  const startDist = Math.max(40, apexDist - 60);
+  const idealRider = makeCornerTestRider({
+    id: 'cp3b-ideal',
+    distance: startDist,
+    dist3dM: startDist,
+    speed: 14.5,
+    lane3dM: spline.sampleIdealLateralOffset(startDist),
+  });
+  const insideCurb = makeCornerTestRider({
+    id: 'cp3b-inside-curb',
+    distance: startDist,
+    dist3dM: startDist,
+    speed: 14.5,
+    lane3dM: 2.5,
+  });
+  const outsideCurb = makeCornerTestRider({
+    id: 'cp3b-outside-curb',
+    distance: startDist,
+    dist3dM: startDist,
+    speed: 14.5,
+    lane3dM: -2.5,
+  });
+
+  // Evaluate each rider independently against the same road geometry (no artificial lateral blocking
+  // between them; lane choice alone drives effective curvature + 2D arc-length station progress).
+  const racers = [idealRider, insideCurb, outsideCurb];
+  let idealMinSpd = Infinity;
+  let insideMinSpd = Infinity;
+  const dt = 0.05;
+
+  for (let tick = 0; tick < 220 && idealRider.distance < apexDist + 55; tick++) {
+    idealRider.lane3dM = spline.sampleIdealLateralOffset(idealRider.distance);
+    insideCurb.lane3dM = 2.5;
+    outsideCurb.lane3dM = -2.5;
+
+    for (const r of racers) {
+      r.dist3dM = r.distance;
+      solver.evaluateRiders({
+        riders: [r],
+        spline,
+        getRoadTypeAtDistance: () => 'tarmac',
+        isWetRoad: false,
+        dtSeconds: dt,
+      });
+      const bDecel = solver.getBrakeDecelAt(0);
+      const propW = bDecel > 0.05 ? 0 : (r.cornerExitSurgeTimerSec ?? 0) > 0 ? r.criticalPower * 1.32 : 310;
+      const phys = stepPhysics({
+        speedMps: r.speed,
+        powerWatts: propW,
+        totalMassKg: r.weightKg + r.bikeWeightKg,
+        gradient: 0,
+        cdaBase: r.cdaBase,
+        draftReduction: 0,
+        posture: 'drops',
+        dtSeconds: dt,
+        crr: 0.0045,
+        brakeDecelMps2: bDecel,
+      });
+      const roadK = spline.sampleRoadCurvature(r.distance);
+      const dsStation = phys.distanceTraveledMeters / computeLaneArcScale(roadK, r.lane3dM ?? 0);
+      r.speed = phys.nextSpeedMps;
+      r.distance += dsStation;
+      r.dist3dM = r.distance;
+    }
+
+    if (idealRider.speed < idealMinSpd) idealMinSpd = idealRider.speed;
+    if (insideCurb.speed < insideMinSpd) insideMinSpd = insideCurb.speed;
+  }
+
+  assert.ok(
+    insideMinSpd < idealMinSpd - 0.5,
+    `inside-curb rider must roll slower through apex due to tighter effective path radius (insideMin=${insideMinSpd.toFixed(2)} vs idealMin=${idealMinSpd.toFixed(2)} m/s)`
+  );
+  assert.ok(
+    idealRider.distance > insideCurb.distance + 1.0,
+    `ideal out-in-out rider must exit strictly ahead of inside-curb rider (ideal=${idealRider.distance.toFixed(2)}m vs inside=${insideCurb.distance.toFixed(2)}m)`
+  );
+  assert.ok(
+    idealRider.distance > outsideCurb.distance + 1.0,
+    `ideal out-in-out rider must exit strictly ahead of outside-curb rider (ideal=${idealRider.distance.toFixed(2)}m vs outside=${outsideCurb.distance.toFixed(2)}m)`
+  );
+});
+
+test('Checkpoint 3B.3: Immediate apex brake release, post-apex power-on (>= CP & accel > 0 within <= 0.4s), and smooth outward exit drift', () => {
+  const bendCourse = buildBendCourse({
+    id: 'cp3b-apex-exit-90',
+    radiusM: 15,
+    arcAngleRad: Math.PI / 2,
+    roadType: 'tarmac',
+    postStraightM: 1200,
+  });
+  setActiveRoute(bendCourse);
+  const spline = new CourseSpline3D(bendCourse, { stepMeters: 3.0, leadInMeters: 0, leadOutMeters: 0 });
+  const solver = new CorneringPhysicsSolver();
+  const pack = new PackPositioning3D();
+
+  let apexDist = 180;
+  let peakK = 0;
+  for (let d = 140; d <= 250; d += 0.5) {
+    const k = spline.sampleRoadCurvature(d);
+    if (k > peakK) {
+      peakK = k;
+      apexDist = d;
+    }
+  }
+
+  const rider = makeCornerTestRider({
+    id: 'cp3b-exit-rider',
+    distance: Math.max(40, apexDist - 85),
+    dist3dM: Math.max(40, apexDist - 85),
+    speed: 14.5,
+    power: 300,
+    targetPower: 300,
+    criticalPower: 380,
+    pacelinePhase: 'pulling',
+    targetRole: 'pull',
+    lane3dM: 0,
+  });
+  const groups: PelotonGroup[] = [
+    {
+      id: 'g-solo',
+      name: 'Solo Exit Group',
+      riderIds: [rider.id],
+      leaderId: rider.id,
+      leadDistance: rider.distance,
+      avgSpeed: rider.speed,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+    },
+  ];
+
+  const dt = 1 / 30;
+  let maxEntryBrakeDecel = 0;
+  let apexCrossTimeSec: number | null = null;
+  let apexUnderLimitTimeSec: number | null = null;
+  let brakeReleaseTimeSec: number | null = null;
+  let powerAboveCpTimeSec: number | null = null;
+  let posAccelTimeSec: number | null = null;
+  let laneAtApex = 0;
+  let minExitLaneAfterApex = Infinity;
+  let simTime = 0;
+
+  for (let f = 0; f < 450 && rider.distance < apexDist + 55; f++) {
+    simTime += dt;
+    groups[0].leadDistance = rider.distance;
+    groups[0].avgSpeed = rider.speed;
+
+    solver.evaluateRiders({
+      riders: [rider],
+      spline,
+      getRoadTypeAtDistance: () => 'tarmac',
+      isWetRoad: false,
+      dtSeconds: dt,
+    });
+    const bDecel = solver.getBrakeDecelAt(0);
+    const localLimit = solver.getCornerLimitAt(0);
+    if (rider.distance < apexDist && bDecel > maxEntryBrakeDecel) {
+      maxEntryBrakeDecel = bDecel;
+    }
+
+    const aiDecision = updateAiRiderDecisions(rider, [rider], groups, dt, undefined, undefined, undefined, 1.0);
+    rider.targetPower = aiDecision.targetPower;
+    rider.posture = aiDecision.posture;
+    rider.targetRole = aiDecision.role;
+
+    const isCornerExitActive =
+      (rider.cornerExitBoostTimerSec ?? 0) > 0 || (rider.cornerExitSurgeTimerSec ?? 0) > 0;
+    const isActivelyBraking = Boolean(rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15);
+    if (isActivelyBraking) {
+      rider.targetPower = 0;
+      rider.power = 0;
+    } else {
+      rider.power = stepAiPowerRamp({
+        currentPowerWatts: rider.power,
+        targetPowerWatts: rider.targetPower,
+        dtSeconds: dt,
+        criticalPowerWatts: rider.criticalPower,
+        maxSprintPowerWatts: rider.maxSprintPower,
+        targetRole: rider.targetRole,
+        posture: rider.posture,
+        isSprinting: false,
+        isBonked: false,
+        isCornerExit: isCornerExitActive,
+      });
+    }
+
+    const phys = stepPhysics({
+      speedMps: rider.speed,
+      powerWatts: rider.power,
+      totalMassKg: rider.weightKg + rider.bikeWeightKg,
+      gradient: 0,
+      cdaBase: rider.cdaBase,
+      draftReduction: 0,
+      posture: rider.posture,
+      dtSeconds: dt,
+      crr: 0.0045,
+      brakeDecelMps2: bDecel,
+    });
+    const roadK = spline.sampleRoadCurvature(rider.distance);
+    const dsStation = phys.distanceTraveledMeters / computeLaneArcScale(roadK, rider.lane3dM ?? 0);
+    rider.lastAccelMps2 = phys.acceleration;
+    rider.speed = phys.nextSpeedMps;
+    rider.distance += dsStation;
+    rider.dist3dM = rider.distance;
+
+    pack.update([rider], spline, dt, spline.totalDistanceM);
+
+    if (apexCrossTimeSec === null && rider.distance >= apexDist) {
+      apexCrossTimeSec = simTime;
+      laneAtApex = rider.lane3dM ?? 0;
+    }
+    if (apexCrossTimeSec !== null) {
+      if (apexUnderLimitTimeSec === null && rider.speed <= localLimit) {
+        apexUnderLimitTimeSec = simTime;
+      }
+      if (brakeReleaseTimeSec === null && bDecel === 0) {
+        brakeReleaseTimeSec = simTime;
+      }
+      if (brakeReleaseTimeSec !== null && powerAboveCpTimeSec === null && rider.power >= rider.criticalPower) {
+        powerAboveCpTimeSec = simTime;
+      }
+      if (brakeReleaseTimeSec !== null && posAccelTimeSec === null && phys.acceleration > 0.05) {
+        posAccelTimeSec = simTime;
+      }
+      if (rider.distance >= apexDist + 8 && rider.distance <= apexDist + 50) {
+        const l = rider.lane3dM ?? 0;
+        if (l < minExitLaneAfterApex) minExitLaneAfterApex = l;
+      }
+    }
+  }
+
+  assert.ok(maxEntryBrakeDecel > 0.5, `rider must brake on entry to sharp 90° bend (maxDecel=${maxEntryBrakeDecel.toFixed(2)})`);
+  assert.ok(apexCrossTimeSec !== null && apexUnderLimitTimeSec !== null, 'rider must cross apex within corner limit');
+  assert.ok(
+    brakeReleaseTimeSec !== null && brakeReleaseTimeSec - apexUnderLimitTimeSec <= 0.05,
+    `crossing apex under local limit must immediately release brakes (brakeDecel === 0; lag=${brakeReleaseTimeSec === null ? 'never' : (brakeReleaseTimeSec - apexUnderLimitTimeSec).toFixed(3)}s)`
+  );
+  assert.ok(
+    powerAboveCpTimeSec !== null && powerAboveCpTimeSec - brakeReleaseTimeSec <= 0.40,
+    `propulsive power must restore >= CP within <=0.4s of apex release (got ${powerAboveCpTimeSec === null ? 'never' : (powerAboveCpTimeSec - brakeReleaseTimeSec).toFixed(3)}s)`
+  );
+  assert.ok(
+    posAccelTimeSec !== null && posAccelTimeSec - brakeReleaseTimeSec <= 0.40,
+    `acceleration must turn positive within <=0.4s of apex release (got ${posAccelTimeSec === null ? 'never' : (posAccelTimeSec - brakeReleaseTimeSec).toFixed(3)}s)`
+  );
+  assert.ok(
+    laneAtApex > 1.0 && minExitLaneAfterApex < laneAtApex - 0.8,
+    `laneM must drift smoothly from inside apex back toward outside exit edge (laneAtApex=${laneAtApex.toFixed(2)}m -> minExitLane=${minExitLaneAfterApex.toFixed(2)}m)`
   );
 });

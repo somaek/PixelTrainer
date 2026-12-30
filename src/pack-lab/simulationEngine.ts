@@ -5,7 +5,7 @@
 
 import type { CourseRoute, PelotonGroup, RiderState } from '../game/types.ts';
 import { setActiveRoute, getSectorAtDistance, getGradientAtDistance } from '../game/track.ts';
-import { stepPhysics, getCrrForRoadType, computePackAirBrakeModulation } from '../game/physics.ts';
+import { stepPhysics, getCrrForRoadType, computePackAirBrakeModulation, computeLaneArcScale } from '../game/physics.ts';
 import { updateWPrimeBalance, updateMetabolism } from '../game/physiology.ts';
 import {
   updateAllRidersDraft,
@@ -34,13 +34,22 @@ import {
 import {
   DEFAULT_PACK_TUNING,
   PACK_TUNING,
+  hasPackTuningOverrides,
+  withPackTuningOverride,
   type PackTuningConfig,
 } from '../game/packTuningConfig.ts';
 import {
+  setPlayerLaneSideExplicit,
+  stepPlayerLaneSideTimer,
+} from '../game/playerLaneSide.ts';
+import {
   DEFAULT_PACK_LAB_ROAD_CONFIG,
+  HumanPowerJitterFilter,
   buildSyntheticCourse,
   createScenarioRiders,
   createSeededRng,
+  isTrainerFeelSituation,
+  type HumanPowerJitterState,
   type PackLabRoadConfig,
   type PackLabSituationId,
   type PlacedRiderOverride,
@@ -72,6 +81,7 @@ interface SimSnapshot {
   elapsedSec: number;
   tickCount: number;
   rngState: number;
+  jitterState: HumanPowerJitterState;
   riders: RiderState[];
   groups: PelotonGroup[];
   timingState: RaceTimingState;
@@ -105,7 +115,8 @@ export class PackLabSimulation {
 
   /** Parallel shadow baseline simulation (runs under DEFAULT_PACK_TUNING when Ghost mode = 'baseline') */
   public ghostRiders: RiderState[] | null = null;
-  public readonly positioning = new PackPositioning3D();
+  public readonly positioning: PackPositioning3D;
+  private readonly tuningOverride: Partial<PackTuningConfig> | null;
   private ghostSim: PackLabSimulation | null = null;
   private ghostMode: PackLabGhostMode = 'none';
   private readonly isShadowGhost: boolean;
@@ -119,6 +130,7 @@ export class PackLabSimulation {
   public totalLatReversals = 0;
 
   private rng: SeededRng;
+  private humanJitter: HumanPowerJitterFilter;
   private timingState: RaceTimingState;
   private readonly corneringSolver = new CorneringPhysicsSolver();
   private snapshots: SimSnapshot[] = [];
@@ -132,7 +144,8 @@ export class PackLabSimulation {
     roadConfig: PackLabRoadConfig = DEFAULT_PACK_LAB_ROAD_CONFIG,
     placedOverrides: readonly PlacedRiderOverride[] = [],
     isShadowGhost = false,
-    sharedCourse?: { course: CourseRoute; spline: CourseSpline3D }
+    sharedCourse?: { course: CourseRoute; spline: CourseSpline3D },
+    tuningOverride?: Partial<PackTuningConfig>
   ) {
     this.situation = situation;
     this.riderCount = riderCount;
@@ -140,7 +153,10 @@ export class PackLabSimulation {
     this.roadConfig = { ...roadConfig };
     this.placedOverrides = placedOverrides.map((p) => ({ ...p }));
     this.isShadowGhost = isShadowGhost;
+    this.tuningOverride = hasPackTuningOverrides(tuningOverride) ? { ...tuningOverride! } : null;
+    this.positioning = new PackPositioning3D(this.tuningOverride);
     this.rng = createSeededRng(seed);
+    this.humanJitter = new HumanPowerJitterFilter(seed, 12, 0.75);
 
     if (sharedCourse) {
       this.course = sharedCourse.course;
@@ -235,6 +251,7 @@ export class PackLabSimulation {
     setActiveRoute(this.course);
 
     this.rng = createSeededRng(this.seed);
+    this.humanJitter.reset(this.seed);
     const spawned = createScenarioRiders(
       this.situation,
       this.riderCount,
@@ -260,21 +277,23 @@ export class PackLabSimulation {
     this.totalLatReversals = 0;
     this.positioning.reset();
 
-    updateAllRidersDraft(this.riders, { instant: true, crosswindSkew: 0 });
-    this.groups = clusterGroupsWithHysteresis(this.timingState, this.riders, [], 0, null);
-    this.positioning.update(
-      this.riders,
-      this.spline,
-      0,
-      this.course.totalDistanceKm * 1000,
-      false,
-      [],
-      null,
-      null,
-      (dM) => sampleRoadProfileAtDistance(dM, this.course, this.tmpProfile).usableHalfWidthM,
-      0,
-      this.course
-    );
+    withPackTuningOverride(this.tuningOverride, () => {
+      updateAllRidersDraft(this.riders, { instant: true, crosswindSkew: 0 });
+      this.groups = clusterGroupsWithHysteresis(this.timingState, this.riders, [], 0, null);
+      this.positioning.update(
+        this.riders,
+        this.spline,
+        0,
+        this.course.totalDistanceKm * 1000,
+        false,
+        [],
+        null,
+        null,
+        (dM) => sampleRoadProfileAtDistance(dM, this.course, this.tmpProfile).usableHalfWidthM,
+        0,
+        this.course
+      );
+    });
     this.captureSnapshot();
     this.nextSnapshotSec = SNAPSHOT_INTERVAL_SEC;
 
@@ -336,6 +355,7 @@ export class PackLabSimulation {
       elapsedSec: this.elapsedSec,
       tickCount: this.tickCount,
       rngState: this.rng.getState(),
+      jitterState: this.humanJitter.getState(),
       riders: deepClone(this.riders),
       groups: deepClone(this.groups),
       timingState: deepClone(this.timingState),
@@ -347,6 +367,14 @@ export class PackLabSimulation {
   }
 
   public step(dt: number = PACK_LAB_FIXED_DT): void {
+    if (this.tuningOverride) {
+      withPackTuningOverride(this.tuningOverride, () => this.stepInner(dt));
+      return;
+    }
+    this.stepInner(dt);
+  }
+
+  private stepInner(dt: number = PACK_LAB_FIXED_DT): void {
     const simDt = Math.max(1 / 240, Math.min(0.05, dt));
     const riders = this.riders;
     if (riders.length === 0) return;
@@ -359,6 +387,8 @@ export class PackLabSimulation {
     try {
       this.elapsedSec += simDt;
       this.tickCount += 1;
+      const isTrainerScenario = isTrainerFeelSituation(this.situation);
+      const trainerJitterW = isTrainerScenario ? this.humanJitter.next(simDt) : 0;
 
       updateAllRidersDraft(riders, { dtSeconds: simDt, crosswindSkew: 0 });
       this.groups = clusterGroupsWithHysteresis(
@@ -421,6 +451,56 @@ export class PackLabSimulation {
           rider.isMovingUp = true;
           rider.sprintElapsedSeconds = (rider.sprintElapsedSeconds ?? 0) + simDt;
           rider.targetPower = Math.round(Math.min(rider.maxSprintPower, rider.criticalPower * 2.15));
+        } else if (isTrainerScenario && this.featuredRiderId === rider.id) {
+          // Human rider on a smart trainer with low-pass-filtered +-12W (~0.75 Hz) power jitter
+          if (this.situation === 'trainer-z2-wheel-hold') {
+            rider.targetRole = 'draft';
+            rider.posture = 'hoods';
+            rider.isMovingUp = false;
+            rider.targetPower = Math.max(0, Math.round(rider.criticalPower * 0.72 + trainerJitterW));
+          } else if (this.situation === 'trainer-climb-punch-moveup') {
+            const isPunching = this.elapsedSec >= 5.0 && this.elapsedSec < 17.0;
+            if (isPunching) {
+              rider.targetRole = 'attack';
+              rider.posture = 'standing';
+              rider.isMovingUp = true;
+              rider.targetPower = Math.max(
+                0,
+                Math.round(rider.criticalPower * 1.45 + trainerJitterW)
+              );
+            } else {
+              rider.targetRole = 'draft';
+              rider.posture = 'hoods';
+              rider.isMovingUp = false;
+              rider.targetPower = Math.max(
+                0,
+                Math.round(rider.criticalPower * 0.75 + trainerJitterW)
+              );
+            }
+          } else if (this.situation === 'trainer-bias-and-command') {
+            const desiredSide: 'left' | 'right' | null =
+              this.elapsedSec < 4.0
+                ? null
+                : this.elapsedSec < 10.0
+                ? 'left'
+                : this.elapsedSec < 16.0
+                ? 'right'
+                : null;
+            if ((rider.playerLaneSide ?? null) !== desiredSide) {
+              setPlayerLaneSideExplicit(rider, desiredSide);
+            }
+            stepPlayerLaneSideTimer(rider, simDt);
+
+            const isMoveUp = this.elapsedSec >= 10.0 && this.elapsedSec < 16.0;
+            rider.isMovingUp = isMoveUp;
+            rider.targetRole = 'draft';
+            rider.posture = isMoveUp ? 'drops' : 'hoods';
+            const baseFrac = isMoveUp ? 1.12 : 0.80;
+            rider.targetPower = Math.max(
+              0,
+              Math.round(rider.criticalPower * baseFrac + trainerJitterW)
+            );
+          }
         } else {
           const aiDecision = updateAiRiderDecisions(
             rider,
@@ -437,6 +517,9 @@ export class PackLabSimulation {
           rider.targetRole = aiDecision.role;
         }
 
+        const isCornerExitActive =
+          (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
+          (rider.cornerExitSurgeTimerSec ?? 0) > 0;
         const baseUnclampedW = Number.isFinite(rider.unclampedPowerWatts)
           ? rider.unclampedPowerWatts!
           : rider.power;
@@ -450,17 +533,31 @@ export class PackLabSimulation {
           posture: rider.posture,
           isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0,
           isBonked: rider.isBonked,
-          isCornerExit:
-            (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
-            (rider.cornerExitSurgeTimerSec ?? 0) > 0,
+          isCornerExit: isCornerExitActive,
         });
+        const isActivelyBrakingOrCoasting = Boolean(
+          rider.isCornerCoasting || (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+        );
         const wasGovernedOrBraking = Boolean(
-          rider.isBlockedPowerGoverned ||
-            rider.isCornerCoasting ||
-            (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+          rider.isBlockedPowerGoverned || isActivelyBrakingOrCoasting
         );
         rider.unclampedPowerWatts = rampedUnclampedW;
-        if (wasGovernedOrBraking) {
+        if (isCornerExitActive && !rider.isBlockedPowerGoverned && !isActivelyBrakingOrCoasting) {
+          // Single-stage crisp post-apex power-on without double-filtering lag
+          rider.power = stepAiPowerRamp({
+            currentPowerWatts: rider.power,
+            targetPowerWatts: rider.targetPower,
+            dtSeconds: simDt,
+            criticalPowerWatts: rider.criticalPower,
+            maxSprintPowerWatts: rider.maxSprintPower,
+            targetRole: rider.targetRole,
+            posture: rider.posture,
+            isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0,
+            isBonked: rider.isBonked,
+            isCornerExit: true,
+          });
+          rider.unclampedPowerWatts = Math.max(rampedUnclampedW, rider.power);
+        } else if (wasGovernedOrBraking) {
           rider.power = stepAiPowerRamp({
             currentPowerWatts: rider.power,
             targetPowerWatts: rampedUnclampedW,
@@ -471,9 +568,7 @@ export class PackLabSimulation {
             posture: rider.posture,
             isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0,
             isBonked: rider.isBonked,
-            isCornerExit:
-              (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
-              (rider.cornerExitSurgeTimerSec ?? 0) > 0,
+            isCornerExit: isCornerExitActive,
           });
         } else if (rider.power < rampedUnclampedW) {
           const recAlpha = 1 - Math.exp(-simDt / 0.25);
@@ -618,11 +713,16 @@ export class PackLabSimulation {
           airBrakeCdaMultiplier: airMod.airBrakeCdaMult,
         });
 
+        const roadCurvForArc = this.spline.sampleRoadCurvature(rider.distance);
+        const laneForArc =
+          typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM) ? rider.lane3dM : 0;
+        const stationDeltaM =
+          phys.distanceTraveledMeters / computeLaneArcScale(roadCurvForArc, laneForArc);
         rider.lastAccelMps2 = phys.acceleration;
         rider.speed = phys.nextSpeedMps;
-        rider.distance += phys.distanceTraveledMeters;
+        rider.distance += stationDeltaM;
         if (typeof rider.dist3dM === 'number' && Number.isFinite(rider.dist3dM)) {
-          rider.dist3dM += phys.distanceTraveledMeters;
+          rider.dist3dM += stationDeltaM;
         } else {
           rider.dist3dM = rider.distance;
         }
@@ -778,20 +878,23 @@ export class PackLabSimulation {
     this.elapsedSec = snap.elapsedSec;
     this.tickCount = snap.tickCount;
     this.rng.setState(snap.rngState);
+    this.humanJitter.setState(snap.jitterState);
     this.positioning.reset();
-    this.positioning.update(
-      this.riders,
-      this.spline,
-      0,
-      this.course.totalDistanceKm * 1000,
-      false,
-      [],
-      null,
-      null,
-      (dM) => sampleRoadProfileAtDistance(dM, this.course, this.tmpProfile).usableHalfWidthM,
-      0,
-      this.course
-    );
+    withPackTuningOverride(this.tuningOverride, () => {
+      this.positioning.update(
+        this.riders,
+        this.spline,
+        0,
+        this.course.totalDistanceKm * 1000,
+        false,
+        [],
+        null,
+        null,
+        (dM) => sampleRoadProfileAtDistance(dM, this.course, this.tmpProfile).usableHalfWidthM,
+        0,
+        this.course
+      );
+    });
     this.eventCallouts.clear();
     this.prevRiderFlags.clear();
     this.prevLatSign.fill(0);

@@ -1663,6 +1663,166 @@ test('Downhill domestique scoring widens leader gap bands with descent steepness
   assert.equal(dhSplit.lastMeterReason, 'SPLIT GROUP');
 });
 
+test('DS execution grader awards full credit and overtime bonus XP for pivoted own-result and leader-rescue orders', () => {
+  const mkOrder = (id: string, targetRole: any, isPivot = false) => ({
+    id,
+    targetRole,
+    showWattMeter: false,
+    targetWatts: 280,
+    pctCp: 85,
+    urgency: 'normal' as const,
+    isPivot,
+  });
+
+  const baseBreak = createDsExecutionTracker({
+    role: 'domestique',
+    stageJob: 'breakaway',
+    referenceCpWatts: 330,
+    protectedLeaderLabel: 'L1',
+    releaseDistanceKm: 30,
+  });
+
+  // 1. Own-result draft rewards drafting (+2.0/m) and steady pacing without "BURNING W'" penalty
+  const ownDraft = stepDsExecutionTracker(
+    baseBreak,
+    {
+      powerWatts: 270,
+      distanceRemainingKm: 25,
+      distanceCompletedKm: 15,
+      draftEfficiency: 0.55,
+      inSameGroupAsProtectedLeader: false,
+      activeDsOrder: mkOrder('own-result-draft', 'draft', true),
+    },
+    10
+  );
+  assert.equal(ownDraft.lastOrderFamily, 'own-result');
+  assert.equal(ownDraft.lastMeterRatePerMin, 2.0);
+  assert.equal(ownDraft.lastMeterReason, 'OWN RESULT');
+
+  // 2. Own-result move-up rewards hard bridging effort (+4.0/m)
+  const ownMoveUp = stepDsExecutionTracker(
+    baseBreak,
+    {
+      powerWatts: 350,
+      distanceRemainingKm: 22,
+      distanceCompletedKm: 18,
+      isAttackingOrOffFront: true,
+      gapToNextGroupMeters: 160,
+      inSameGroupAsProtectedLeader: false,
+      activeDsOrder: mkOrder('own-result-move-up', 'bridge', true),
+    },
+    10
+  );
+  assert.equal(ownMoveUp.lastMeterRatePerMin, 4.0);
+  assert.equal(ownMoveUp.lastMeterReason, 'CLOSING GROUP');
+
+  // 3. Own-result sprint rewards final-km push (+4.0/m) before release lock
+  const ownSprint = stepDsExecutionTracker(
+    baseBreak,
+    {
+      powerWatts: 430,
+      distanceRemainingKm: 0.7,
+      distanceCompletedKm: 29.3,
+      isAttackingOrOffFront: true,
+      inSameGroupAsProtectedLeader: false,
+      activeDsOrder: mkOrder('own-result-sprint', 'attack', true),
+    },
+    10
+  );
+  assert.equal(ownSprint.lastMeterRatePerMin, 4.0);
+  assert.equal(ownSprint.lastMeterReason, 'OWN RESULT SPRINT');
+
+  // 4. Pivot escort leader grants full protect credit when riding alongside rescued L2
+  const pivotEscort = stepDsExecutionTracker(
+    baseBreak,
+    {
+      powerWatts: 250,
+      distanceRemainingKm: 20,
+      distanceCompletedKm: 20,
+      inSameGroupAsProtectedLeader: true,
+      gapToProtectedLeaderMeters: 3.0,
+      activeDsOrder: { ...mkOrder('pivot-escort-leader', 'draft', true), targetLeaderId: 'l2-id' },
+    },
+    10
+  );
+  assert.equal(pivotEscort.lastOrderFamily, 'protect');
+  assert.equal(pivotEscort.lastMeterRatePerMin, 2.0);
+
+  // 5. win-finale-prep maps to recover family and rewards recharging W' (pre-release)
+  let winPrep = stepDsExecutionTracker(
+    baseBreak,
+    {
+      powerWatts: 200,
+      distanceRemainingKm: 6,
+      distanceCompletedKm: 28,
+      wPrimeFraction: 0.38,
+      activeDsOrder: mkOrder('win-finale-prep', 'draft', false),
+    },
+    1
+  );
+  winPrep = stepDsExecutionTracker(
+    winPrep,
+    {
+      powerWatts: 200,
+      distanceRemainingKm: 6,
+      distanceCompletedKm: 28,
+      wPrimeFraction: 0.44,
+      activeDsOrder: mkOrder('win-finale-prep', 'draft', false),
+    },
+    2
+  );
+  assert.equal(winPrep.lastOrderFamily, 'recover');
+  assert.equal(winPrep.lastMeterRatePerMin, 1.0);
+  assert.equal(winPrep.lastMeterReason, "RECHARGING W'");
+
+  // 6. Post-release overtime bonus XP earns while executing an active own-result pivot even when L1 is far ahead
+  const released = stepDsExecutionTracker(
+    baseBreak,
+    {
+      powerWatts: 270,
+      distanceRemainingKm: 10,
+      distanceCompletedKm: 30,
+      draftEfficiency: 0.5,
+      inSameGroupAsProtectedLeader: false,
+      activeDsOrder: mkOrder('own-result-draft', 'draft', true),
+    },
+    10
+  );
+  assert.equal(released.dutyReleased, true);
+  assert.equal(released.overtimeCurrentlyEarning, true);
+  assert.ok(released.overtimeBonusFlexXp > 0, 'Expected overtime bonus XP while executing active own-result pivot');
+
+  // 7. Family switch from breakaway -> own-result triggers grace period blocking negative ticks
+  const fromBreak = stepDsExecutionTracker(
+    baseBreak,
+    {
+      powerWatts: 380,
+      distanceRemainingKm: 30,
+      distanceCompletedKm: 10,
+      inBreakaway: true,
+      activeDsOrder: mkOrder('breakaway-launch', 'attack', false),
+    },
+    5
+  );
+  assert.equal(fromBreak.lastOrderFamily, 'breakaway');
+  const pivotedPassive = stepDsExecutionTracker(
+    fromBreak,
+    {
+      powerWatts: 120,
+      distanceRemainingKm: 29,
+      distanceCompletedKm: 11,
+      draftEfficiency: 0.0,
+      inSameGroupAsProtectedLeader: false,
+      activeDsOrder: mkOrder('own-result-draft', 'draft', true),
+    },
+    5
+  );
+  assert.equal(pivotedPassive.lastOrderFamily, 'own-result');
+  assert.equal(pivotedPassive.orderGracePenaltyBlocked, true);
+  assert.equal(pivotedPassive.lastMeterRatePerMin, 0.0);
+});
+
+
 
 
 

@@ -6,6 +6,8 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { FpsCounter } from './components/FpsCounter.tsx';
 import { PerfProfiler3DOverlay } from './components/PerfProfiler3DOverlay.tsx';
+import { RacingLineDebugOverlay } from './components/RacingLineDebugOverlay.tsx';
+import type { RacingLineDebugMode } from './game/render3d/racingLineDebugOverlay3d.ts';
 import {
   BannerCrossingRecord,
   BluetoothTelemetryState,
@@ -169,6 +171,7 @@ import {
   getRoadSurfaceLabel,
   calculateRequiredPowerForSpeed,
   computePackAirBrakeModulation,
+  computeLaneArcScale,
 } from './game/physics.ts';
 import { CorneringPhysicsSolver } from './game/corneringPhysics.ts';
 import {
@@ -3157,6 +3160,13 @@ export default function App() {
   showPerfProfilerRef.current = showPerfProfiler;
   const getPerfProfilerSnapshot = useCallback(
     () => threeRendererRef.current?.getProfilerSnapshot() ?? null,
+    []
+  );
+  const [racingLineDebugMode, setRacingLineDebugMode] = useState<RacingLineDebugMode>(0);
+  const racingLineDebugModeRef = useRef<RacingLineDebugMode>(0);
+  racingLineDebugModeRef.current = racingLineDebugMode;
+  const getRacingLineDebugTelemetry = useCallback(
+    () => threeRendererRef.current?.getRacingLineDebugTelemetry() ?? null,
     []
   );
   const [hudHiddenToast, setHudHiddenToast] = useState<{ text: string; fading: boolean } | null>(null);
@@ -10477,6 +10487,28 @@ export default function App() {
         showCornerToast(next ? 'Draft Cone: On' : 'Draft Cone: Off', 2200);
       } else if (
         e.code === 'KeyD' &&
+        e.shiftKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        const prev = racingLineDebugModeRef.current;
+        const next: RacingLineDebugMode = prev === 0 ? 1 : prev === 1 ? 2 : 0;
+        racingLineDebugModeRef.current = next;
+        setRacingLineDebugMode(next);
+        threeRendererRef.current?.setRacingLineDebugMode(next);
+        showCornerToast(
+          next === 0
+            ? 'RaceLine Debug: Off'
+            : next === 1
+            ? 'RaceLine Debug: Ribbon + Tracking'
+            : 'RaceLine Debug: Ribbon + Corridor Edges',
+          2200
+        );
+      } else if (
+        e.code === 'KeyD' &&
+        !e.shiftKey &&
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey
@@ -11212,6 +11244,7 @@ export default function App() {
                       0,
                       (simRef.current.paceCar.neutralEndMeters - simPlayerForPull.distance) / 1000
                     ),
+                    previousOrderId: simPlayerForPull.activeDomestiqueDsOrderId ?? null,
                   })
                 : null;
             simPlayerForPull.activeDomestiqueDsOrderId =
@@ -11490,14 +11523,19 @@ export default function App() {
               simPlayerForPull.careerFreeRoleUnlocked = Boolean(
                 careerDsTrackerRef.current.freeRoleUnlocked
               );
-              const leaderGroupIdx = leaderRider
-                ? groups.findIndex((g) => g.riderIds.includes(leaderRider.id))
+              const pivotTargetLeader =
+                simDomestiqueDsOrder?.targetLeaderId
+                  ? riders.find((r) => r.id === simDomestiqueDsOrder.targetLeaderId && !r.hasFinished)
+                  : undefined;
+              const gradingLeaderRider = pivotTargetLeader ?? leaderRider;
+              const leaderGroupIdx = gradingLeaderRider
+                ? groups.findIndex((g) => g.riderIds.includes(gradingLeaderRider.id))
                 : -1;
-              const gapToLeader = leaderRider
-                ? Math.abs(simPlayerForPull.distance - leaderRider.distance)
+              const gapToLeader = gradingLeaderRider
+                ? Math.abs(simPlayerForPull.distance - gradingLeaderRider.distance)
                 : undefined;
               const inSameGroupAsProtectedLeader = Boolean(
-                leaderRider &&
+                gradingLeaderRider &&
                   ((playerGroupIdx >= 0 && leaderGroupIdx === playerGroupIdx) ||
                     (gapToLeader !== undefined && gapToLeader <= PROTECT_STEADY_MAX_GAP_METERS))
               );
@@ -11505,19 +11543,19 @@ export default function App() {
                 0,
                 (liveRoute.totalDistanceKm * 1000 - simPlayerForPull.distance) / 1000
               );
-              const leaderBehindM = leaderRider
-                ? simPlayerForPull.distance - leaderRider.distance
+              const leaderBehindM = gradingLeaderRider
+                ? simPlayerForPull.distance - gradingLeaderRider.distance
                 : -1;
               const playerLane = simPlayerForPull.lane3dM ?? 0;
-              const leaderLane = leaderRider?.lane3dM ?? 0;
+              const leaderLane = gradingLeaderRider?.lane3dM ?? 0;
               const protectedLeaderInPlayerDraft = Boolean(
                 inSameGroupAsProtectedLeader &&
-                  leaderRider &&
+                  gradingLeaderRider &&
                   leaderBehindM >= 0.4 &&
                   leaderBehindM <= PROTECT_GAIN_MAX_GAP_METERS &&
-                  (leaderRider.wheelLockLeaderId === simPlayerForPull.id ||
+                  (gradingLeaderRider.wheelLockLeaderId === simPlayerForPull.id ||
                     (Math.abs(playerLane - leaderLane) <= 1.05 &&
-                      (leaderRider.draftBenefit ?? 0) >= 0.12))
+                      (gradingLeaderRider.draftBenefit ?? 0) >= 0.12))
               );
               const leaderCracked = Boolean(
                 leaderRider &&
@@ -11645,6 +11683,8 @@ export default function App() {
                         targetWatts: simDomestiqueDsOrder.targetWatts,
                         pctCp: simDomestiqueDsOrder.pctCp,
                         urgency: simDomestiqueDsOrder.urgency,
+                        targetLeaderId: simDomestiqueDsOrder.targetLeaderId,
+                        isPivot: simDomestiqueDsOrder.isPivot,
                       }
                     : null,
                   activeTrainMode: activePlayerTrain?.trainMode ?? null,
@@ -11663,20 +11703,24 @@ export default function App() {
                   inFrontPullingQueue,
                   gapToProtectedLeaderMeters: gapToLeader,
                   aheadOfProtectedLeader: Boolean(
-                    leaderRider && simPlayerForPull.distance >= leaderRider.distance
+                    gradingLeaderRider && simPlayerForPull.distance >= gradingLeaderRider.distance
                   ),
                   inSameGroupAsProtectedLeader,
                   protectedLeaderInPlayerDraft,
                   isPilotingLeader: Boolean(
                     domestiquePilotStateRef.current.active &&
                       simPlayerForPull.pilotedLeaderId != null &&
-                      (!leaderRider || simPlayerForPull.pilotedLeaderId === leaderRider.id)
+                      (!gradingLeaderRider || simPlayerForPull.pilotedLeaderId === gradingLeaderRider.id)
                   ),
                   protectedLeaderActive: Boolean(leaderRider && !leaderRider.hasFinished),
                   protectedLeaderCracked: leaderCracked,
                   protectedLeaderRank,
                   gapToMarkedRivalMeters,
                   gapToBreakawayMeters,
+                  gapToNextGroupMeters:
+                    playerGroupIdx > 0 && groups[playerGroupIdx - 1]
+                      ? Math.max(0, groups[playerGroupIdx - 1].leadDistance - simPlayerForPull.distance)
+                      : undefined,
                 },
                 simDt
               );
@@ -12494,6 +12538,9 @@ export default function App() {
                   }
                 }
 
+                const isCornerExitActive =
+                  (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
+                  (rider.cornerExitSurgeTimerSec ?? 0) > 0;
                 const baseAiW = Number.isFinite(rider.unclampedPowerWatts)
                   ? rider.unclampedPowerWatts!
                   : rider.power;
@@ -12508,18 +12555,38 @@ export default function App() {
                   posture: rider.posture,
                   isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0 || Boolean(rider.contestingBannerId),
                   isBonked: rider.isBonked,
-                  isCornerExit:
-                    (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
-                    (rider.cornerExitSurgeTimerSec ?? 0) > 0,
+                  isCornerExit: isCornerExitActive,
                   isPiloted: isPilotedLeaderNow,
                 });
-                const wasAiGovernedOrBraking = Boolean(
-                  rider.isBlockedPowerGoverned ||
-                    rider.isCornerCoasting ||
+                const isActivelyBrakingOrCoasting = Boolean(
+                  rider.isCornerCoasting ||
                     (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
                 );
+                const wasAiGovernedOrBraking = Boolean(
+                  rider.isBlockedPowerGoverned || isActivelyBrakingOrCoasting
+                );
                 rider.unclampedPowerWatts = rampedAiW;
-                if (wasAiGovernedOrBraking) {
+                if (
+                  isCornerExitActive &&
+                  !rider.isBlockedPowerGoverned &&
+                  !isActivelyBrakingOrCoasting
+                ) {
+                  rider.power = stepAiPowerRamp({
+                    currentPowerWatts: rider.power,
+                    targetPowerWatts: rider.targetPower,
+                    dtSeconds: simDt,
+                    criticalPowerWatts: rider.criticalPower,
+                    maxSprintPowerWatts: rider.maxSprintPower,
+                    targetRole: rider.targetRole,
+                    posture: rider.posture,
+                    isSprinting:
+                      (rider.sprintElapsedSeconds ?? 0) > 0 || Boolean(rider.contestingBannerId),
+                    isBonked: rider.isBonked,
+                    isCornerExit: true,
+                    isPiloted: isPilotedLeaderNow,
+                  });
+                  rider.unclampedPowerWatts = Math.max(rampedAiW, rider.power);
+                } else if (wasAiGovernedOrBraking) {
                   rider.power = stepAiPowerRamp({
                     currentPowerWatts: rider.power,
                     targetPowerWatts: rampedAiW,
@@ -12530,9 +12597,7 @@ export default function App() {
                     posture: rider.posture,
                     isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0 || Boolean(rider.contestingBannerId),
                     isBonked: rider.isBonked,
-                    isCornerExit:
-                      (rider.cornerExitBoostTimerSec ?? 0) > 0 ||
-                      (rider.cornerExitSurgeTimerSec ?? 0) > 0,
+                    isCornerExit: isCornerExitActive,
                     isPiloted: isPilotedLeaderNow,
                   });
                 } else if (rider.power < rampedAiW) {
@@ -12874,9 +12939,18 @@ export default function App() {
               airBrakeCdaMultiplier: airMod.airBrakeCdaMult,
             });
 
+            const roadCurvForArc = activeCourseSpline
+              ? activeCourseSpline.sampleRoadCurvature(rider.distance)
+              : 0;
+            const laneForArc =
+              typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM)
+                ? rider.lane3dM
+                : 0;
+            const stationDeltaM =
+              physStep.distanceTraveledMeters / computeLaneArcScale(roadCurvForArc, laneForArc);
             rider.lastAccelMps2 = physStep.acceleration;
             rider.speed = physStep.nextSpeedMps;
-            rider.distance += physStep.distanceTraveledMeters;
+            rider.distance += stationDeltaM;
 
             // Check Feed Zone musette pickup (+1 Gel refill up to 2/2 maxGels when effort <= 125% CP)
             if (simRef.current.feedStationsMeters.length > 0) {
@@ -13665,6 +13739,7 @@ export default function App() {
       renderer3D.setDraftVisualizerEnabled(show3DDraftConeRef.current);
       renderer3D.setPacelineDebugEnabled(pacelineDebugEnabledRef.current);
       renderer3D.setProfilerEnabled(showPerfProfilerRef.current);
+      renderer3D.setRacingLineDebugMode(racingLineDebugModeRef.current);
       const liveRoute = getActiveRoute();
       renderer3D.setCourse(liveRoute, liveRoute.theme);
       setIs3DRendererReady(true);
@@ -14038,6 +14113,7 @@ export default function App() {
                         0,
                         (paceCarState.neutralEndMeters - activePlayerRider.distance) / 1000
                       ),
+                      previousOrderId: activePlayerRider.activeDomestiqueDsOrderId ?? null,
                     })
                   : null;
               const domestiqueLeaderProximity =
@@ -17611,6 +17687,10 @@ export default function App() {
       <PerfProfiler3DOverlay
         visible={showPerfProfiler}
         getSnapshot={getPerfProfilerSnapshot}
+      />
+      <RacingLineDebugOverlay
+        mode={racingLineDebugMode}
+        getTelemetry={getRacingLineDebugTelemetry}
       />
       <FpsCounter visible={showFpsCounter} />
     </div>

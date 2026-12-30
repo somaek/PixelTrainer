@@ -339,10 +339,10 @@ function solveRacingLineLUTCore(
     };
   }
 
-  // 1. Fused pass: copy Float32 positions, compute up-locked right vectors, raw grade,
+  // 1. Fused pass: copy Float32 positions, compute raw up-locked right vectors, raw grade,
   //    centerline Float64 curvature (skipping atan2 on straight segments), and active bend spans.
   const margin = Math.max(0, cfg.edgeMargin);
-  const padSteps = Math.max(30, Math.ceil(70 / ds));
+  const padSteps = Math.max(36, Math.ceil(80 / ds));
   const rawSpans: number[] = [];
   let inSpan = false;
   let spanStart = 0;
@@ -422,14 +422,14 @@ function solveRacingLineLUTCore(
     }
     curvature[i] = k;
 
-    // Check active bend / asymmetric-width trigger
+    // Check active bend / wiggle / asymmetric-width trigger
     const ak = k < 0 ? -k : k;
     const wl = halfWidthL[i];
     const wr = halfWidthR[i];
     const widthAsym = wl - wr > 0.05 || wr - wl > 0.05;
     const widthGrad =
       Math.abs(wl - halfWidthL[i - 1]) > 0.02 || Math.abs(wr - halfWidthR[i - 1]) > 0.02;
-    if (ak > 0.00045 || widthAsym || widthGrad) {
+    if (ak > 0.00035 || widthAsym || widthGrad) {
       const s0 = i - padSteps > 1 ? i - padSteps : 1;
       const s1 = i + padSteps < n - 2 ? i + padSteps : n - 2;
       if (!inSpan) {
@@ -510,47 +510,325 @@ function solveRacingLineLUTCore(
     const len = activeSpans[sp + 1] - activeSpans[sp] + 1;
     if (len > maxSpanLen) maxSpanLen = len;
   }
-  const strideWide = Math.max(4, Math.round(22 / ds));
-  const strideCoarse = Math.max(3, Math.round(14 / ds));
-  const strideMed = Math.max(2, Math.round(7 / ds));
-  const localCap = maxSpanLen + strideWide * 2 + 16;
+
+  // Coarse-to-fine multigrid strides (~24m -> 12m -> 6m -> ds)
+  const stride24 = Math.max(4, Math.round(24 / ds));
+  const stride12 = Math.max(2, Math.round(12 / ds));
+  const stride6 = Math.max(2, Math.round(6 / ds));
+  const mgStridesRaw = [stride24, stride12, stride6, 1];
+  const mgStrides: number[] = [];
+  for (let k = 0; k < mgStridesRaw.length; k++) {
+    const s = mgStridesRaw[k];
+    if (mgStrides.length === 0 || s < mgStrides[mgStrides.length - 1]) {
+      mgStrides.push(s);
+    }
+  }
+  const envHalfWin = Math.max(1, Math.round(3.5 / ds)); // ~7 m rolling inner corridor envelope
+  const maxPad = Math.max(stride24, envHalfWin) + 4;
+  const localCap = maxSpanLen + maxPad * 2 + 16;
 
   const qxLocal = new Float64Array(localCap);
   const qzLocal = new Float64Array(localCap);
+  const cXLocal = new Float64Array(localCap);
+  const cZLocal = new Float64Array(localCap);
+  const nxLocal = new Float64Array(localCap);
+  const nzLocal = new Float64Array(localCap);
+  const lCoarse = new Float64Array(localCap);
+  const kxLocal = new Float64Array(localCap);
+  const kzLocal = new Float64Array(localCap);
+  const s1Local = new Float64Array(localCap);
+  const s2Local = new Float64Array(localCap);
+  const t1xLocal = new Float64Array(localCap);
+  const t1zLocal = new Float64Array(localCap);
+  const t2xLocal = new Float64Array(localCap);
+  const t2zLocal = new Float64Array(localCap);
+  const qLocal = new Float64Array(localCap);
   const scratchLocal = new Float32Array(localCap);
+  const rawMinLocal = new Float32Array(localCap);
+  const rawMaxLocal = new Float32Array(localCap);
   const minDLocal = new Float32Array(localCap);
   const maxDLocal = new Float32Array(localCap);
   const minDShortLocal = new Float32Array(localCap);
   const maxDShortLocal = new Float32Array(localCap);
-  const prevOffLocal = new Float32Array(localCap);
-  const yOffLocal = new Float32Array(localCap);
-  const curKappaLocal = new Float32Array(localCap);
-
-  const shortStages: ReadonlyArray<readonly [number, number]> = [
-    [4, 14],
-    [2, 10],
-  ];
-  const fastStages: ReadonlyArray<readonly [number, number]> = [
-    [strideWide, 14],
-    [strideCoarse, 14],
-    [strideMed, 14],
-    [1, 22],
-  ];
+  const minDCoarse = new Float32Array(localCap);
+  const maxDCoarse = new Float32Array(localCap);
   const invDs = 1.0 / ds;
 
-  // 2. Solve each active bend span completely in L1 cache (smooth grade/curv -> dShort -> dFast -> late apex -> kappa)
+  const coarseIdxLocal = new Int32Array(localCap);
+
+  // Helper: build exact coarse index array covering [solveStartIdx, solveEndIdx] inclusive
+  const buildCoarseIndices = (startIdx: number, endIdx: number, stride: number): number => {
+    let ck = 0;
+    for (let fi = startIdx; fi < endIdx; fi += stride) {
+      coarseIdxLocal[ck++] = fi;
+    }
+    if (ck > 1 && endIdx - coarseIdxLocal[ck - 1] < Math.floor(stride * 0.45)) {
+      coarseIdxLocal[ck - 1] = endIdx;
+    } else {
+      coarseIdxLocal[ck++] = endIdx;
+    }
+    return ck;
+  };
+
+  // Helper: update exact world-space elastica turning-angle vector
+  // K_k = stageH * (t2_k - t1_k). Strictly 0 on any collinear world-space points,
+  // scale-balanced across inside/outside radii so 90°/S-bends sweep wide -> apex -> wide
+  // AND 150°–180° hairpins clip the inside apex cleanly without wall collapse.
+  let extHasPrev = false;
+  let extPrevX = 0;
+  let extPrevZ = 0;
+  let extHasNext = false;
+  let extNextX = 0;
+  let extNextZ = 0;
+  let stageScaleH = ds;
+
+  const updateCurvNode = (k: number, m: number): void => {
+    let prevX: number;
+    let prevZ: number;
+    let nextX: number;
+    let nextZ: number;
+    if (k === 0) {
+      if (!extHasPrev || m < 2) {
+        kxLocal[0] = 0;
+        kzLocal[0] = 0;
+        qLocal[0] = 0;
+        return;
+      }
+      prevX = extPrevX;
+      prevZ = extPrevZ;
+      nextX = qxLocal[1];
+      nextZ = qzLocal[1];
+    } else if (k === m - 1) {
+      if (!extHasNext || m < 2) {
+        kxLocal[k] = 0;
+        kzLocal[k] = 0;
+        qLocal[k] = 0;
+        return;
+      }
+      prevX = qxLocal[m - 2];
+      prevZ = qzLocal[m - 2];
+      nextX = extNextX;
+      nextZ = extNextZ;
+    } else {
+      prevX = qxLocal[k - 1];
+      prevZ = qzLocal[k - 1];
+      nextX = qxLocal[k + 1];
+      nextZ = qzLocal[k + 1];
+    }
+    const px = qxLocal[k];
+    const pz = qzLocal[k];
+    const dx1 = px - prevX;
+    const dz1 = pz - prevZ;
+    const dx2 = nextX - px;
+    const dz2 = nextZ - pz;
+    const s1 = Math.sqrt(dx1 * dx1 + dz1 * dz1);
+    const s2 = Math.sqrt(dx2 * dx2 + dz2 * dz2);
+    if (s1 <= 1e-4 || s2 <= 1e-4) {
+      kxLocal[k] = 0;
+      kzLocal[k] = 0;
+      qLocal[k] = 0;
+      return;
+    }
+    const invS1 = 1.0 / s1;
+    const invS2 = 1.0 / s2;
+    const t1x = dx1 * invS1;
+    const t1z = dz1 * invS1;
+    const t2x = dx2 * invS2;
+    const t2z = dz2 * invS2;
+    // Exact continuous bending energy integral: |K_k|^2 = h^3 * |t2-t1|^2 / ds_k = h^3 * kappa^2 * ds_k
+    const q = stageScaleH * Math.sqrt((2.0 * stageScaleH) / (s1 + s2));
+    s1Local[k] = s1;
+    s2Local[k] = s2;
+    t1xLocal[k] = t1x;
+    t1zLocal[k] = t1z;
+    t2xLocal[k] = t2x;
+    t2zLocal[k] = t2z;
+    qLocal[k] = q;
+    kxLocal[k] = q * (t2x - t1x);
+    kzLocal[k] = q * (t2z - t1z);
+  };
+
+  // World-space linear prolongation from coarse grid directly onto target offset array.
+  // Places every fine station on the straight world-space chord between coarse points,
+  // avoiding road-relative wiggle re-injection during prolongation.
+  const prolongateWorldSpace = (
+    coarseLen: number,
+    padStart: number,
+    minArr: Float32Array,
+    maxArr: Float32Array,
+    outOffset: Float32Array
+  ): void => {
+    for (let ck = 0; ck < coarseLen - 1; ck++) {
+      const i0 = coarseIdxLocal[ck];
+      const i1 = coarseIdxLocal[ck + 1];
+      const span = i1 - i0;
+      const x0 = qxLocal[ck];
+      const z0 = qzLocal[ck];
+      const x1 = qxLocal[ck + 1];
+      const z1 = qzLocal[ck + 1];
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const segLen = Math.sqrt(dx * dx + dz * dz);
+      outOffset[i0] = clamp(lCoarse[ck], minArr[i0 - padStart], maxArr[i0 - padStart]);
+      if (span <= 1) continue;
+      const ux = -dz;
+      const uz = dx;
+      for (let j = i0 + 1; j < i1; j++) {
+        const li = j - padStart;
+        const rx = rightX[j];
+        const rz = rightZ[j];
+        const denom = rx * ux + rz * uz;
+        let cand: number;
+        if (segLen > 1e-4 && Math.abs(denom) > 0.25 * segLen) {
+          cand = ((x0 - posX64[j]) * ux + (z0 - posZ64[j]) * uz) / denom;
+        } else {
+          const frac = (j - i0) / span;
+          const mx = x0 + dx * frac;
+          const mz = z0 + dz * frac;
+          cand = (mx - posX64[j]) * rx + (mz - posZ64[j]) * rz;
+        }
+        outOffset[j] = clamp(cand, minArr[li], maxArr[li]);
+      }
+    }
+    const lastFine = coarseIdxLocal[coarseLen - 1];
+    outOffset[lastFine] = clamp(
+      lCoarse[coarseLen - 1],
+      minArr[lastFine - padStart],
+      maxArr[lastFine - padStart]
+    );
+  };
+
+  // C1 Cubic Hermite world-space prolongation for `dFast`.
+  // Exact to machine precision on straight lines (zero wiggle re-injection) AND C1 curvature-continuous
+  // on bends (zero coarse-grid vertex kinks when refining 24m -> 12m -> 6m -> 2m).
+  const prolongateWorldSpaceCubic = (
+    coarseLen: number,
+    padStart: number,
+    minArr: Float32Array,
+    maxArr: Float32Array,
+    outOffset: Float32Array
+  ): void => {
+    for (let ck = 0; ck < coarseLen - 1; ck++) {
+      const i0 = coarseIdxLocal[ck];
+      const i1 = coarseIdxLocal[ck + 1];
+      const h = i1 - i0;
+      const x0 = qxLocal[ck];
+      const z0 = qzLocal[ck];
+      const x1 = qxLocal[ck + 1];
+      const z1 = qzLocal[ck + 1];
+      outOffset[i0] = clamp(lCoarse[ck], minArr[i0 - padStart], maxArr[i0 - padStart]);
+      if (h <= 1) continue;
+
+      // 3-point Lagrange world-space derivatives w.r.t. station index (exact on lines & quadratics)
+      let t0x: number;
+      let t0z: number;
+      if (ck > 0) {
+        const hp = i0 - coarseIdxLocal[ck - 1];
+        const invSum = 1.0 / (hp + h);
+        const w1 = h / hp;
+        const w2 = hp / h;
+        t0x = h * ((x0 - qxLocal[ck - 1]) * w1 + (x1 - x0) * w2) * invSum;
+        t0z = h * ((z0 - qzLocal[ck - 1]) * w1 + (z1 - z0) * w2) * invSum;
+      } else if (extHasPrev) {
+        const hp = h;
+        t0x = 0.5 * (x1 - extPrevX);
+        t0z = 0.5 * (z1 - extPrevZ);
+        void hp;
+      } else {
+        t0x = x1 - x0;
+        t0z = z1 - z0;
+      }
+
+      let t1x: number;
+      let t1z: number;
+      if (ck + 2 < coarseLen) {
+        const hn = coarseIdxLocal[ck + 2] - i1;
+        const invSum = 1.0 / (h + hn);
+        const w1 = hn / h;
+        const w2 = h / hn;
+        t1x = h * ((x1 - x0) * w1 + (qxLocal[ck + 2] - x1) * w2) * invSum;
+        t1z = h * ((z1 - z0) * w1 + (qzLocal[ck + 2] - z1) * w2) * invSum;
+      } else if (extHasNext) {
+        t1x = 0.5 * (extNextX - x0);
+        t1z = 0.5 * (extNextZ - z0);
+      } else {
+        t1x = x1 - x0;
+        t1z = z1 - z0;
+      }
+
+      const invH = 1.0 / h;
+      for (let j = i0 + 1; j < i1; j++) {
+        const li = j - padStart;
+        const t = (j - i0) * invH;
+        const t2 = t * t;
+        const t3 = t2 * t;
+        const h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+        const h10 = t3 - 2.0 * t2 + t;
+        const h01 = -2.0 * t3 + 3.0 * t2;
+        const h11 = t3 - t2;
+        const mx = h00 * x0 + h10 * t0x + h01 * x1 + h11 * t1x;
+        const mz = h00 * z0 + h10 * t0z + h01 * z1 + h11 * t1z;
+
+        const dh00 = 6.0 * t2 - 6.0 * t;
+        const dh10 = 3.0 * t2 - 4.0 * t + 1.0;
+        const dh01 = -dh00;
+        const dh11 = 3.0 * t2 - 2.0 * t;
+        const dx = dh00 * x0 + dh10 * t0x + dh01 * x1 + dh11 * t1x;
+        const dz = dh00 * z0 + dh10 * t0z + dh01 * z1 + dh11 * t1z;
+        const segLen = Math.sqrt(dx * dx + dz * dz);
+        const rx = rightX[j];
+        const rz = rightZ[j];
+        const ux = -dz;
+        const uz = dx;
+        const denom = rx * ux + rz * uz;
+        let cand: number;
+        if (segLen > 1e-4 && Math.abs(denom) > 0.25 * segLen) {
+          cand = ((mx - posX64[j]) * ux + (mz - posZ64[j]) * uz) / denom;
+        } else {
+          cand = (mx - posX64[j]) * rx + (mz - posZ64[j]) * rz;
+        }
+        outOffset[j] = clamp(cand, minArr[li], maxArr[li]);
+      }
+    }
+    const lastFine = coarseIdxLocal[coarseLen - 1];
+    outOffset[lastFine] = clamp(
+      lCoarse[coarseLen - 1],
+      minArr[lastFine - padStart],
+      maxArr[lastFine - padStart]
+    );
+  };
+
+  // 2. Solve each active bend/wiggle span completely in L1 cache
   for (let sp = 0; sp < spanCount; sp += 2) {
     const sStart = activeSpans[sp];
     const sEnd = activeSpans[sp + 1];
-    const padStart = sStart - strideWide > 0 ? sStart - strideWide : 0;
-    const padEnd = sEnd + strideWide < n - 1 ? sEnd + strideWide : n - 1;
+    const padStart = sStart - maxPad > 0 ? sStart - maxPad : 0;
+    const padEnd = sEnd + maxPad < n - 1 ? sEnd + maxPad : n - 1;
+    const freeStart = sStart === 1;
+    const freeEnd = sEnd === n - 2;
+
+    // 2.0 Corridor & Normal Hygiene:
+    // Lightly smooth road normals within the span so isolated GPX vertex kinks do not spike N_i,
+    // then re-normalize to strict unit length.
+    gaussianSmooth5Range(rightX, padStart, padEnd, scratchLocal);
+    gaussianSmooth5Range(rightZ, padStart, padEnd, scratchLocal);
+    for (let i = padStart; i <= padEnd; i++) {
+      const rx = rightX[i];
+      const rz = rightZ[i];
+      const len = Math.sqrt(rx * rx + rz * rz);
+      if (len > 1e-6) {
+        const inv = 1.0 / len;
+        rightX[i] = rx * inv;
+        rightZ[i] = rz * inv;
+      }
+    }
 
     // Smooth grade & curvature within span (two passes diffuse localized GPX kinks cleanly)
     gaussianSmooth5Range(grade, sStart, sEnd, scratchLocal);
     gaussianSmooth5Range(curvature, sStart, sEnd, scratchLocal);
     gaussianSmooth5Range(curvature, sStart, sEnd, scratchLocal);
 
-    // Local bounds for this span (indexed by i - padStart)
+    // Compute raw usable bounds, then apply tight ~7 m rolling inner corridor envelope
     for (let i = padStart; i <= padEnd; i++) {
       const li = i - padStart;
       let bLo = -halfWidthL[i] + margin;
@@ -560,11 +838,30 @@ function solveRacingLineLUTCore(
         bLo = mid;
         bHi = mid;
       }
-      minDLocal[li] = bLo;
-      maxDLocal[li] = bHi;
+      rawMinLocal[li] = bLo;
+      rawMaxLocal[li] = bHi;
+    }
+    const padLen = padEnd - padStart + 1;
+    for (let li = 0; li < padLen; li++) {
+      const w0 = li - envHalfWin > 0 ? li - envHalfWin : 0;
+      const w1 = li + envHalfWin < padLen - 1 ? li + envHalfWin : padLen - 1;
+      let innerLo = rawMinLocal[li];
+      let innerHi = rawMaxLocal[li];
+      for (let w = w0; w <= w1; w++) {
+        if (rawMinLocal[w] > innerLo) innerLo = rawMinLocal[w];
+        if (rawMaxLocal[w] < innerHi) innerHi = rawMaxLocal[w];
+      }
+      if (innerLo > innerHi) {
+        const mid = 0.5 * (innerLo + innerHi);
+        innerLo = mid;
+        innerHi = mid;
+      }
+      minDLocal[li] = innerLo;
+      maxDLocal[li] = innerHi;
 
-      let sLo = bLo;
-      let sHi = bHi;
+      const i = padStart + li;
+      let sLo = innerLo;
+      let sHi = innerHi;
       const k = curvature[i];
       if (grade[i] > 0.10 && (k > 0.04 || k < -0.04)) {
         if (k > 0 && sHi > 0) {
@@ -578,235 +875,339 @@ function solveRacingLineLUTCore(
       minDShortLocal[li] = sLo;
       maxDShortLocal[li] = sHi;
 
-      const initOff = clamp(0, bLo, bHi);
+      const initOff = clamp(0, innerLo, innerHi);
       dShort[i] = clamp(initOff, sLo, sHi);
       dFast[i] = initOff;
     }
 
-    // 2A. Shortest-path `dShort`: 2nd-order in-place Gauss-Seidel chord relaxation
-    for (let stg = 0; stg < shortStages.length; stg++) {
-      const h = shortStages[stg][0];
-      const iters = shortStages[stg][1];
-      if (sEnd - sStart < 2 * h + 1) continue;
+    // 2A. Coarse-to-Fine 2D World-Space `dShort` (flattens 35-150m wiggles & hugs real apexes)
+    const solveStartIdx = freeStart ? 0 : sStart;
+    const solveEndIdx = freeEnd ? n - 1 : sEnd;
+    for (let stg = 0; stg < mgStrides.length; stg++) {
+      const stride = mgStrides[stg];
+      const spanDistIdx = solveEndIdx - solveStartIdx;
+      if (spanDistIdx < 2 * stride && stride > 1) continue;
+      const coarseCount = buildCoarseIndices(solveStartIdx, solveEndIdx, stride);
+      if (coarseCount < 3) continue;
 
-      const qStart = sStart - h > 0 ? sStart - h : 0;
-      const qEnd = sEnd + h < n - 1 ? sEnd + h : n - 1;
-      const loopStart = sStart > h ? sStart : h;
-      const loopEnd = sEnd < n - 1 - h ? sEnd : n - 1 - h;
-
-      for (let i = qStart; i <= qEnd; i++) {
-        const qi = i - qStart;
-        const d = dShort[i];
-        qxLocal[qi] = posX64[i] + d * rightX[i];
-        qzLocal[qi] = posZ64[i] + d * rightZ[i];
+      for (let ck = 0; ck < coarseCount; ck++) {
+        const fi = coarseIdxLocal[ck];
+        const li = fi - padStart;
+        const cx = posX64[fi];
+        const cz = posZ64[fi];
+        const rx = rightX[fi];
+        const rz = rightZ[fi];
+        const lo = minDShortLocal[li];
+        const hi = maxDShortLocal[li];
+        const lv =
+          (ck === 0 && !freeStart) || (ck === coarseCount - 1 && !freeEnd)
+            ? clamp(0, lo, hi)
+            : clamp(dShort[fi], lo, hi);
+        cXLocal[ck] = cx;
+        cZLocal[ck] = cz;
+        nxLocal[ck] = rx;
+        nzLocal[ck] = rz;
+        minDCoarse[ck] = lo;
+        maxDCoarse[ck] = hi;
+        lCoarse[ck] = lv;
+        qxLocal[ck] = cx + lv * rx;
+        qzLocal[ck] = cz + lv * rz;
       }
+
+      const iters = stride >= stride24 ? 56 : stride >= stride12 ? 36 : stride >= stride6 ? 24 : 14;
+      const omega = stride > 1 ? 1.28 : 1.05;
+      const kFirst = freeStart ? 0 : 1;
+      const kLast = freeEnd ? coarseCount - 1 : coarseCount - 2;
+
       for (let it = 0; it < iters; it++) {
-        for (let i = loopStart; i <= loopEnd; i++) {
-          const qi = i - qStart;
-          const li = i - padStart;
-          const rx = rightX[i];
-          const rz = rightZ[i];
-          const midX = 0.5 * (qxLocal[qi - h] + qxLocal[qi + h]);
-          const midZ = 0.5 * (qzLocal[qi - h] + qzLocal[qi + h]);
-          const delta = (midX - qxLocal[qi]) * rx + (midZ - qzLocal[qi]) * rz;
-          let cand = dShort[i] + 0.65 * delta;
-          const lo = minDShortLocal[li];
-          const hi = maxDShortLocal[li];
-          if (cand < lo) cand = lo;
-          else if (cand > hi) cand = hi;
-          dShort[i] = cand;
-          qxLocal[qi] = posX64[i] + cand * rx;
-          qzLocal[qi] = posZ64[i] + cand * rz;
+        // Interior chord-normal intersection (exact collinearity in 1 step)
+        for (let ck = 1; ck < coarseCount - 1; ck++) {
+          const xPrev = qxLocal[ck - 1];
+          const zPrev = qzLocal[ck - 1];
+          const dx = qxLocal[ck + 1] - xPrev;
+          const dz = qzLocal[ck + 1] - zPrev;
+          const segLen = Math.sqrt(dx * dx + dz * dz);
+          const rx = nxLocal[ck];
+          const rz = nzLocal[ck];
+          const ux = -dz;
+          const uz = dx;
+          const denom = rx * ux + rz * uz;
+          let targetL: number;
+          if (segLen > 1e-4 && Math.abs(denom) > 0.25 * segLen) {
+            targetL = ((xPrev - cXLocal[ck]) * ux + (zPrev - cZLocal[ck]) * uz) / denom;
+          } else {
+            const midX = 0.5 * (xPrev + qxLocal[ck + 1]);
+            const midZ = 0.5 * (zPrev + qzLocal[ck + 1]);
+            targetL = (midX - cXLocal[ck]) * rx + (midZ - cZLocal[ck]) * rz;
+          }
+          const cand = clamp(
+            lCoarse[ck] + omega * (targetL - lCoarse[ck]),
+            minDCoarse[ck],
+            maxDCoarse[ck]
+          );
+          lCoarse[ck] = cand;
+          qxLocal[ck] = cXLocal[ck] + cand * rx;
+          qzLocal[ck] = cZLocal[ck] + cand * rz;
         }
-        if (sStart === 1) {
-          const edgeVal = dShort[loopStart];
-          for (let j = 0; j < loopStart; j++) {
-            dShort[j] = edgeVal;
-            if (j >= qStart && j <= qEnd) {
-              const qj = j - qStart;
-              qxLocal[qj] = posX64[j] + edgeVal * rightX[j];
-              qzLocal[qj] = posZ64[j] + edgeVal * rightZ[j];
-            }
+        // Free-endpoint tangent extrapolation so routes starting/ending mid-wiggle stay straight
+        if (kFirst === 0 && coarseCount >= 3) {
+          const dx = qxLocal[2] - qxLocal[1];
+          const dz = qzLocal[2] - qzLocal[1];
+          const segLen = Math.sqrt(dx * dx + dz * dz);
+          const ux = -dz;
+          const uz = dx;
+          const rx = nxLocal[0];
+          const rz = nzLocal[0];
+          const denom = rx * ux + rz * uz;
+          if (segLen > 1e-4 && Math.abs(denom) > 0.25 * segLen) {
+            const targetL = ((qxLocal[1] - cXLocal[0]) * ux + (qzLocal[1] - cZLocal[0]) * uz) / denom;
+            const cand = clamp(lCoarse[0] + 0.85 * (targetL - lCoarse[0]), minDCoarse[0], maxDCoarse[0]);
+            lCoarse[0] = cand;
+            qxLocal[0] = cXLocal[0] + cand * rx;
+            qzLocal[0] = cZLocal[0] + cand * rz;
           }
         }
-        if (sEnd === n - 2) {
-          const edgeVal = dShort[loopEnd];
-          for (let j = loopEnd + 1; j < n; j++) {
-            dShort[j] = edgeVal;
-            if (j >= qStart && j <= qEnd) {
-              const qj = j - qStart;
-              qxLocal[qj] = posX64[j] + edgeVal * rightX[j];
-              qzLocal[qj] = posZ64[j] + edgeVal * rightZ[j];
-            }
+        if (kLast === coarseCount - 1 && coarseCount >= 3) {
+          const lastC = coarseCount - 1;
+          const dx = qxLocal[lastC - 1] - qxLocal[lastC - 2];
+          const dz = qzLocal[lastC - 1] - qzLocal[lastC - 2];
+          const segLen = Math.sqrt(dx * dx + dz * dz);
+          const ux = -dz;
+          const uz = dx;
+          const rx = nxLocal[lastC];
+          const rz = nzLocal[lastC];
+          const denom = rx * ux + rz * uz;
+          if (segLen > 1e-4 && Math.abs(denom) > 0.25 * segLen) {
+            const targetL =
+              ((qxLocal[lastC - 1] - cXLocal[lastC]) * ux +
+                (qzLocal[lastC - 1] - cZLocal[lastC]) * uz) /
+              denom;
+            const cand = clamp(
+              lCoarse[lastC] + 0.85 * (targetL - lCoarse[lastC]),
+              minDCoarse[lastC],
+              maxDCoarse[lastC]
+            );
+            lCoarse[lastC] = cand;
+            qxLocal[lastC] = cXLocal[lastC] + cand * rx;
+            qzLocal[lastC] = cZLocal[lastC] + cand * rz;
           }
         }
       }
+
+      prolongateWorldSpace(
+        coarseCount,
+        padStart,
+        minDShortLocal,
+        maxDShortLocal,
+        dShort
+      );
     }
-    if (sStart === 1) dShort[0] = dShort[1];
-    if (sEnd === n - 2) dShort[n - 1] = dShort[n - 2];
-    gaussianSmooth5Range(dShort, sStart, sEnd, scratchLocal);
-    for (let i = sStart; i <= sEnd; i++) {
+
+    // 2B. Coarse-to-Fine 2D World-Space Minimum-Curvature + Jerk Projected SOR for `dFast`
+    // Minimizes 0.5 * sum ||K_k||^2 + 0.5 * wJerk * sum ||K_{k+1} - K_k||^2 + 0.5 * wCenter * sum (l_k - mid)^2
+    // over 2D world-space trajectory points P_k(l_k) = C_k + l_k * N_k clamped to [lMin_k, lMax_k].
+    // Warm-start from coarse straight-line chord solution (clamped to dFast bounds) so straight corridors
+    // converge immediately while real bends sweep outside -> apex -> outside under the 4th+6th-order objective.
+    for (let i = solveStartIdx; i <= solveEndIdx; i++) {
       const li = i - padStart;
-      dShort[i] = clamp(dShort[i], minDShortLocal[li], maxDShortLocal[li]);
+      dFast[i] = clamp(dShort[i], minDLocal[li], maxDLocal[li]);
     }
-    if (sStart === 1) dShort[0] = dShort[1];
-    if (sEnd === n - 2) dShort[n - 1] = dShort[n - 2];
 
-    // 2B. Minimum-curvature `dFast`: multi-scale projected FISTA biharmonic solver
-    for (let stg = 0; stg < fastStages.length; stg++) {
-      const h = fastStages[stg][0];
-      const passes = fastStages[stg][1];
-      if (sEnd - sStart < 2 * h + 1) continue;
+    const JERK_LEN_M = 8.0; // Physical jerk-smoothing length L_j in integral(kappa^2 + L_j^2 * (dkappa/ds)^2) ds
+    const W_CENTER = 1e-6; // Ultra-tiny flat-corridor tie-breaker (<= 1e-5); zero pull on curved/wiggly roads
 
-      const L = h * ds;
-      const L2 = L * L;
-      const invL2 = 1.0 / L2;
-      const alpha = (L2 * L2) / 22.0;
-      let tNest = 1.0;
+    for (let stg = 0; stg < mgStrides.length; stg++) {
+      const stride = mgStrides[stg];
+      const spanDistIdx = solveEndIdx - solveStartIdx;
+      if (spanDistIdx < 2 * stride && stride > 1) continue;
+      const coarseCount = buildCoarseIndices(solveStartIdx, solveEndIdx, stride);
+      if (coarseCount < 4) continue;
+      const stageH = stride * ds;
+      stageScaleH = stageH;
+      const wJerkRatio = JERK_LEN_M / stageH;
+      const W_JERK = clamp(wJerkRatio * wJerkRatio, 0.2, 5.0);
 
-      for (let i = padStart; i <= padEnd; i++) {
-        const li = i - padStart;
-        const v = dFast[i];
-        prevOffLocal[li] = v;
-        yOffLocal[li] = v;
-        curKappaLocal[li] = 0;
+      for (let ck = 0; ck < coarseCount; ck++) {
+        const fi = coarseIdxLocal[ck];
+        const li = fi - padStart;
+        const cx = posX64[fi];
+        const cz = posZ64[fi];
+        const rx = rightX[fi];
+        const rz = rightZ[fi];
+        const lo = minDLocal[li];
+        const hi = maxDLocal[li];
+        const lv =
+          (ck === 0 && !freeStart) || (ck === coarseCount - 1 && !freeEnd)
+            ? clamp(0, lo, hi)
+            : clamp(dFast[fi], lo, hi);
+        cXLocal[ck] = cx;
+        cZLocal[ck] = cz;
+        nxLocal[ck] = rx;
+        nzLocal[ck] = rz;
+        minDCoarse[ck] = lo;
+        maxDCoarse[ck] = hi;
+        lCoarse[ck] = lv;
+        qxLocal[ck] = cx + lv * rx;
+        qzLocal[ck] = cz + lv * rz;
       }
 
-      for (let pass = 0; pass < passes; pass++) {
-        // Natural zero-slope Neumann boundary when bend touches course endpoints (e.g. closed loops)
-        if (sStart === 1) {
-          yOffLocal[0] = yOffLocal[1];
-        }
-        if (sEnd === n - 2) {
-          yOffLocal[padEnd - padStart] = yOffLocal[sEnd - padStart];
-        }
+      // Attach outer straightaway anchors when span meets an uncurved straightaway so dFast joins C1-smoothly
+      extHasPrev = !freeStart && solveStartIdx >= stride;
+      if (extHasPrev) {
+        const prevAnchor = solveStartIdx - stride;
+        extPrevX = posX64[prevAnchor];
+        extPrevZ = posZ64[prevAnchor];
+      }
+      extHasNext = !freeEnd && solveEndIdx + stride < n;
+      if (extHasNext) {
+        const nextAnchor = solveEndIdx + stride;
+        extNextX = posX64[nextAnchor];
+        extNextZ = posZ64[nextAnchor];
+      }
 
-        for (let i = sStart; i <= sEnd; i++) {
-          const li = i - padStart;
-          const iM1 = i - h >= padStart ? i - h : padStart;
-          const iP1 = i + h <= padEnd ? i + h : padEnd;
-          const kr = curvature[i];
-          const o = yOffLocal[li];
-          let d = 1.0 - kr * o;
-          if (d < 0.45) d = 0.45;
-          const oDD = (yOffLocal[iM1 - padStart] - 2.0 * o + yOffLocal[iP1 - padStart]) * invL2;
-          curKappaLocal[li] = (kr * d + oDD) / (d * d);
-        }
-        if (sStart === 1) curKappaLocal[0] = curKappaLocal[1];
-        if (sEnd === n - 2) curKappaLocal[padEnd - padStart] = curKappaLocal[sEnd - padStart];
+      for (let ck = 0; ck < coarseCount; ck++) {
+        updateCurvNode(ck, coarseCount);
+      }
 
-        let restartDot = 0;
-        for (let i = sStart; i <= sEnd; i++) {
-          const li = i - padStart;
-          const iM1 = i - h >= padStart ? i - h : padStart;
-          const iP1 = i + h <= padEnd ? i + h : padEnd;
-          const lM = iM1 - padStart;
-          const lP = iP1 - padStart;
+      const iters = stride >= stride24 ? 72 : stride >= stride12 ? 48 : stride >= stride6 ? 36 : 20;
+      const omega = stride >= stride12 ? 1.25 : stride >= stride6 ? 1.18 : 1.15;
+      const kBegin = freeStart ? 0 : 1;
+      const kEnd = freeEnd ? coarseCount - 1 : coarseCount - 2;
+      const bMinIdx = extHasPrev ? 0 : 1;
+      const bMaxIdx = extHasNext ? coarseCount - 1 : coarseCount - 2;
 
-          let d = 1.0 - curvature[i] * yOffLocal[li];
-          if (d < 0.45) d = 0.45;
-          let dM = 1.0 - curvature[iM1] * yOffLocal[lM];
-          if (dM < 0.45) dM = 0.45;
-          let dP = 1.0 - curvature[iP1] * yOffLocal[lP];
-          if (dP < 0.45) dP = 0.45;
-
-          const grad =
-            (curKappaLocal[lM] / (dM * dM) -
-              (2.0 * curKappaLocal[li]) / (d * d) +
-              curKappaLocal[lP] / (dP * dP)) *
-            invL2;
-
-          let dMin = dM < d ? dM : d;
-          if (dP < dMin) dMin = dP;
-          const dScale = dMin < 1.0 ? dMin : 1.0;
-          const dScale2 = dScale * dScale;
-          let cand = yOffLocal[li] - alpha * dScale2 * dScale2 * grad;
-
-          const lo = minDLocal[li];
-          const hi = maxDLocal[li];
-          if (cand < lo) cand = lo;
-          else if (cand > hi) cand = hi;
-
-          const oldO = dFast[i];
-          restartDot += (yOffLocal[li] - cand) * (cand - oldO);
-          prevOffLocal[li] = oldO;
-          dFast[i] = cand;
-        }
-        if (sStart === 1) dFast[0] = dFast[1];
-        if (sEnd === n - 2) dFast[n - 1] = dFast[n - 2];
-
-        if (restartDot > 0) {
-          tNest = 1.0;
-          for (let i = sStart; i <= sEnd; i++) {
-            yOffLocal[i - padStart] = dFast[i];
+      for (let it = 0; it < iters; it++) {
+        for (let ck = kBegin; ck <= kEnd; ck++) {
+          const rx = nxLocal[ck];
+          const rz = nzLocal[ck];
+          // Exact analytical directional derivatives d(K_j)/d(l_ck) for continuous bending energy
+          // K_j = h * sqrt(2*h / (s1+s2)) * (t2_j - t1_j)
+          let dKmX = 0;
+          let dKmZ = 0;
+          const jm = ck - 1;
+          if (jm >= bMinIdx && qLocal[jm] > 0) {
+            const s2 = s2Local[jm];
+            const sSum = s1Local[jm] + s2;
+            const q = qLocal[jm];
+            const qInvS2 = q / s2;
+            const t2x = t2xLocal[jm];
+            const t2z = t2zLocal[jm];
+            const dot = rx * t2x + rz * t2z;
+            const dq = (-0.5 * dot) / sSum;
+            dKmX = dq * kxLocal[jm] + (rx - dot * t2x) * qInvS2;
+            dKmZ = dq * kzLocal[jm] + (rz - dot * t2z) * qInvS2;
           }
-        } else {
-          const tNext = 0.5 * (1.0 + Math.sqrt(1.0 + 4.0 * tNest * tNest));
-          const beta = Math.min(0.90, (tNest - 1.0) / tNext);
-          tNest = tNext;
-          for (let i = sStart; i <= sEnd; i++) {
-            const li = i - padStart;
-            let extrap = dFast[i] + beta * (dFast[i] - prevOffLocal[li]);
-            const lo = minDLocal[li];
-            const hi = maxDLocal[li];
-            if (extrap < lo) extrap = lo;
-            else if (extrap > hi) extrap = hi;
-            yOffLocal[li] = extrap;
+
+          let dK0X = 0;
+          let dK0Z = 0;
+          if (ck >= bMinIdx && ck <= bMaxIdx && qLocal[ck] > 0) {
+            const s1 = s1Local[ck];
+            const s2 = s2Local[ck];
+            const sSum = s1 + s2;
+            const q = qLocal[ck];
+            const qInvS1 = q / s1;
+            const qInvS2 = q / s2;
+            const t1x = t1xLocal[ck];
+            const t1z = t1zLocal[ck];
+            const t2x = t2xLocal[ck];
+            const t2z = t2zLocal[ck];
+            const dot1 = rx * t1x + rz * t1z;
+            const dot2 = rx * t2x + rz * t2z;
+            const dq = (-0.5 * (dot1 - dot2)) / sSum;
+            dK0X = dq * kxLocal[ck] - (rx - dot2 * t2x) * qInvS2 - (rx - dot1 * t1x) * qInvS1;
+            dK0Z = dq * kzLocal[ck] - (rz - dot2 * t2z) * qInvS2 - (rz - dot1 * t1z) * qInvS1;
+          }
+
+          let dKpX = 0;
+          let dKpZ = 0;
+          const jp = ck + 1;
+          if (jp <= bMaxIdx && qLocal[jp] > 0) {
+            const s1 = s1Local[jp];
+            const sSum = s1 + s2Local[jp];
+            const q = qLocal[jp];
+            const qInvS1 = q / s1;
+            const t1x = t1xLocal[jp];
+            const t1z = t1zLocal[jp];
+            const dot = rx * t1x + rz * t1z;
+            const dq = (0.5 * dot) / sSum;
+            dKpX = dq * kxLocal[jp] + (rx - dot * t1x) * qInvS1;
+            dKpZ = dq * kzLocal[jp] + (rz - dot * t1z) * qInvS1;
+          }
+
+          // Exact Gauss-Newton gradient & positive-definite diagonal Hessian
+          const lo = minDCoarse[ck];
+          const hi = maxDCoarse[ck];
+          const midL = 0.5 * (lo + hi);
+          let gradL = W_CENTER * (lCoarse[ck] - midL);
+          let diagH = W_CENTER;
+
+          if (jm >= bMinIdx) {
+            gradL += kxLocal[jm] * dKmX + kzLocal[jm] * dKmZ;
+            diagH += dKmX * dKmX + dKmZ * dKmZ;
+          }
+          if (ck >= bMinIdx && ck <= bMaxIdx) {
+            gradL += kxLocal[ck] * dK0X + kzLocal[ck] * dK0Z;
+            diagH += dK0X * dK0X + dK0Z * dK0Z;
+          }
+          if (jp <= bMaxIdx) {
+            gradL += kxLocal[jp] * dKpX + kzLocal[jp] * dKpZ;
+            diagH += dKpX * dKpX + dKpZ * dKpZ;
+          }
+
+          if (ck - 2 >= bMinIdx) {
+            const jx = kxLocal[jm] - kxLocal[ck - 2];
+            const jz = kzLocal[jm] - kzLocal[ck - 2];
+            gradL += W_JERK * (jx * dKmX + jz * dKmZ);
+            diagH += W_JERK * (dKmX * dKmX + dKmZ * dKmZ);
+          }
+          if (jm >= bMinIdx && ck <= bMaxIdx) {
+            const jx = kxLocal[ck] - kxLocal[jm];
+            const jz = kzLocal[ck] - kzLocal[jm];
+            const dx = dK0X - dKmX;
+            const dz = dK0Z - dKmZ;
+            gradL += W_JERK * (jx * dx + jz * dz);
+            diagH += W_JERK * (dx * dx + dz * dz);
+          }
+          if (ck >= bMinIdx && jp <= bMaxIdx) {
+            const jx = kxLocal[jp] - kxLocal[ck];
+            const jz = kzLocal[jp] - kzLocal[ck];
+            const dx = dKpX - dK0X;
+            const dz = dKpZ - dK0Z;
+            gradL += W_JERK * (jx * dx + jz * dz);
+            diagH += W_JERK * (dx * dx + dz * dz);
+          }
+          if (ck + 2 <= bMaxIdx) {
+            const jx = kxLocal[ck + 2] - kxLocal[jp];
+            const jz = kzLocal[ck + 2] - kzLocal[jp];
+            gradL -= W_JERK * (jx * dKpX + jz * dKpZ);
+            diagH += W_JERK * (dKpX * dKpX + dKpZ * dKpZ);
+          }
+
+          if (diagH <= 1e-6) continue;
+          const step = -omega * (gradL / diagH);
+          const cand = clamp(lCoarse[ck] + step, lo, hi);
+          if (cand !== lCoarse[ck]) {
+            lCoarse[ck] = cand;
+            qxLocal[ck] = cXLocal[ck] + cand * rx;
+            qzLocal[ck] = cZLocal[ck] + cand * rz;
+            if (jm >= bMinIdx) updateCurvNode(jm, coarseCount);
+            if (ck >= bMinIdx && ck <= bMaxIdx) updateCurvNode(ck, coarseCount);
+            if (jp <= bMaxIdx) updateCurvNode(jp, coarseCount);
           }
         }
       }
+
+      prolongateWorldSpaceCubic(
+        coarseCount,
+        padStart,
+        minDLocal,
+        maxDLocal,
+        dFast
+      );
     }
 
-    if (sStart === 1) dFast[0] = dFast[1];
-    if (sEnd === n - 2) dFast[n - 1] = dFast[n - 2];
-    gaussianSmooth5Range(dFast, sStart, sEnd, scratchLocal);
-    gaussianSmooth5Range(dFast, sStart, sEnd, scratchLocal);
-    for (let i = sStart; i <= sEnd; i++) {
-      const li = i - padStart;
-      dFast[i] = clamp(dFast[i], minDLocal[li], maxDLocal[li]);
-    }
-    if (sStart === 1) dFast[0] = dFast[1];
-    if (sEnd === n - 2) dFast[n - 1] = dFast[n - 2];
-
-    // 2C. Subtle downhill late-apex shift (up to 3.0m backward lookup on descents)
-    for (let i = padStart; i <= padEnd; i++) {
-      scratchLocal[i - padStart] = dFast[i];
-    }
-    for (let i = sStart; i <= sEnd; i++) {
-      const g = grade[i];
-      if (g < -0.005) {
-        const shiftM = clamp(-g * 30.0, 0.0, 3.0);
-        const srcF = i - shiftM * invDs;
-        const clampedF = srcF < padStart ? padStart : srcF > padEnd ? padEnd : srcF;
-        const i0 = Math.floor(clampedF);
-        const i1 = i0 < padEnd ? i0 + 1 : padEnd;
-        const frac = clampedF - i0;
-        const shifted =
-          scratchLocal[i0 - padStart] * (1.0 - frac) + scratchLocal[i1 - padStart] * frac;
-        const li = i - padStart;
-        dFast[i] = clamp(shifted, minDLocal[li], maxDLocal[li]);
-      }
-    }
-    if (sStart === 1) dFast[0] = dFast[1];
-    if (sEnd === n - 2) dFast[n - 1] = dFast[n - 2];
-
-    // 2D. Effective curvature along dShort and dFast within span
-    computeSpanOffsetCurvature64(
-      posX64,
-      posZ64,
-      rightX,
-      rightZ,
-      dShort,
-      kappaShort,
-      sStart,
-      sEnd,
-      qxLocal,
-      qzLocal
-    );
-    gaussianSmooth5Range(kappaShort, sStart, sEnd, scratchLocal);
-    if (sStart === 1) kappaShort[0] = kappaShort[1];
-    if (sEnd === n - 2) kappaShort[n - 1] = kappaShort[n - 2];
-
+    // 2C. Compute pre-shift world-space curvature along dFast so downhill late-apex shift applies
+    // ONLY on genuine bends (never shifting a straight-lined downhill wiggly road out of phase).
     computeSpanOffsetCurvature64(
       posX64,
       posZ64,
@@ -819,10 +1220,179 @@ function solveRacingLineLUTCore(
       qxLocal,
       qzLocal
     );
-    gaussianSmooth5Range(kappaFast, sStart, sEnd, scratchLocal);
-    gaussianSmooth5Range(kappaFast, sStart, sEnd, scratchLocal);
-    if (sStart === 1) kappaFast[0] = kappaFast[1];
-    if (sEnd === n - 2) kappaFast[n - 1] = kappaFast[n - 2];
+
+    // Subtle downhill late-apex shift (up to 3.0m backward lookup on real curved descents)
+    for (let i = padStart; i <= padEnd; i++) {
+      scratchLocal[i - padStart] = dFast[i];
+    }
+    let shiftedAny = false;
+    for (let i = sStart; i <= sEnd; i++) {
+      const g = grade[i];
+      if (g < -0.005) {
+        const pathCurveBlend = smoothstep(0.0025, 0.0085, Math.abs(kappaFast[i]));
+        if (pathCurveBlend > 1e-4) {
+          const shiftM = clamp(-g * 30.0, 0.0, 3.0) * pathCurveBlend;
+          const srcF = i - shiftM * invDs;
+          const clampedF = srcF < padStart ? padStart : srcF > padEnd ? padEnd : srcF;
+          const i0 = Math.floor(clampedF);
+          const i1 = i0 < padEnd ? i0 + 1 : padEnd;
+          const frac = clampedF - i0;
+          const shifted =
+            scratchLocal[i0 - padStart] * (1.0 - frac) + scratchLocal[i1 - padStart] * frac;
+          const li = i - padStart;
+          dFast[i] = clamp(shifted, minDLocal[li], maxDLocal[li]);
+          shiftedAny = true;
+        }
+      }
+    }
+
+    // 2D. Final world-space curvature along dShort and dFast within span
+    computeSpanOffsetCurvature64(
+      posX64,
+      posZ64,
+      rightX,
+      rightZ,
+      dShort,
+      kappaShort,
+      sStart,
+      sEnd,
+      qxLocal,
+      qzLocal
+    );
+    if (freeStart) kappaShort[0] = kappaShort[1];
+    if (freeEnd) kappaShort[n - 1] = kappaShort[n - 2];
+
+    if (shiftedAny) {
+      // Brief anchored world-space polish after downhill late-apex shift so tight hairpin entries
+      // remain curvature-monotone while preserving the macro late-apex geometry.
+      const fineCount = solveEndIdx - solveStartIdx + 1;
+      if (fineCount >= 4) {
+        stageScaleH = ds;
+        for (let ck = 0; ck < fineCount; ck++) {
+          const fi = solveStartIdx + ck;
+          const li = fi - padStart;
+          const lo = minDLocal[li];
+          const hi = maxDLocal[li];
+          const lv =
+            (ck === 0 && !freeStart) || (ck === fineCount - 1 && !freeEnd)
+              ? clamp(0, lo, hi)
+              : clamp(dFast[fi], lo, hi);
+          cXLocal[ck] = posX64[fi];
+          cZLocal[ck] = posZ64[fi];
+          nxLocal[ck] = rightX[fi];
+          nzLocal[ck] = rightZ[fi];
+          minDCoarse[ck] = lo;
+          maxDCoarse[ck] = hi;
+          lCoarse[ck] = lv;
+          scratchLocal[ck] = lv;
+          qxLocal[ck] = cXLocal[ck] + lv * nxLocal[ck];
+          qzLocal[ck] = cZLocal[ck] + lv * nzLocal[ck];
+        }
+        extHasPrev = !freeStart && solveStartIdx >= 1;
+        if (extHasPrev) {
+          extPrevX = posX64[solveStartIdx - 1];
+          extPrevZ = posZ64[solveStartIdx - 1];
+        }
+        extHasNext = !freeEnd && solveEndIdx + 1 < n;
+        if (extHasNext) {
+          extNextX = posX64[solveEndIdx + 1];
+          extNextZ = posZ64[solveEndIdx + 1];
+        }
+        for (let ck = 0; ck < fineCount; ck++) {
+          updateCurvNode(ck, fineCount);
+        }
+        const kBeginP = freeStart ? 0 : 1;
+        const kEndP = freeEnd ? fineCount - 1 : fineCount - 2;
+        const bMinP = extHasPrev ? 0 : 1;
+        const bMaxP = extHasNext ? fineCount - 1 : fineCount - 2;
+        const W_ANCHOR = 0.08;
+        for (let it = 0; it < 14; it++) {
+          for (let ck = kBeginP; ck <= kEndP; ck++) {
+            const rx = nxLocal[ck];
+            const rz = nzLocal[ck];
+            let gradL = W_ANCHOR * (lCoarse[ck] - scratchLocal[ck]);
+            let diagH = W_ANCHOR;
+            const jm = ck - 1;
+            if (jm >= bMinP && qLocal[jm] > 0) {
+              const s2 = s2Local[jm];
+              const sSum = s1Local[jm] + s2;
+              const q = qLocal[jm];
+              const qInvS2 = q / s2;
+              const t2x = t2xLocal[jm];
+              const t2z = t2zLocal[jm];
+              const dot = rx * t2x + rz * t2z;
+              const dq = (-0.5 * dot) / sSum;
+              const dX = dq * kxLocal[jm] + (rx - dot * t2x) * qInvS2;
+              const dZ = dq * kzLocal[jm] + (rz - dot * t2z) * qInvS2;
+              gradL += kxLocal[jm] * dX + kzLocal[jm] * dZ;
+              diagH += dX * dX + dZ * dZ;
+            }
+            if (ck >= bMinP && ck <= bMaxP && qLocal[ck] > 0) {
+              const s1 = s1Local[ck];
+              const s2 = s2Local[ck];
+              const sSum = s1 + s2;
+              const q = qLocal[ck];
+              const qInvS1 = q / s1;
+              const qInvS2 = q / s2;
+              const t1x = t1xLocal[ck];
+              const t1z = t1zLocal[ck];
+              const t2x = t2xLocal[ck];
+              const t2z = t2zLocal[ck];
+              const dot1 = rx * t1x + rz * t1z;
+              const dot2 = rx * t2x + rz * t2z;
+              const dq = (-0.5 * (dot1 - dot2)) / sSum;
+              const dX = dq * kxLocal[ck] - (rx - dot2 * t2x) * qInvS2 - (rx - dot1 * t1x) * qInvS1;
+              const dZ = dq * kzLocal[ck] - (rz - dot2 * t2z) * qInvS2 - (rz - dot1 * t1z) * qInvS1;
+              gradL += kxLocal[ck] * dX + kzLocal[ck] * dZ;
+              diagH += dX * dX + dZ * dZ;
+            }
+            const jp = ck + 1;
+            if (jp <= bMaxP && qLocal[jp] > 0) {
+              const s1 = s1Local[jp];
+              const sSum = s1 + s2Local[jp];
+              const q = qLocal[jp];
+              const qInvS1 = q / s1;
+              const t1x = t1xLocal[jp];
+              const t1z = t1zLocal[jp];
+              const dot = rx * t1x + rz * t1z;
+              const dq = (0.5 * dot) / sSum;
+              const dX = dq * kxLocal[jp] + (rx - dot * t1x) * qInvS1;
+              const dZ = dq * kzLocal[jp] + (rz - dot * t1z) * qInvS1;
+              gradL += kxLocal[jp] * dX + kzLocal[jp] * dZ;
+              diagH += dX * dX + dZ * dZ;
+            }
+            if (diagH <= 1e-6) continue;
+            const cand = clamp(lCoarse[ck] - 1.05 * (gradL / diagH), minDCoarse[ck], maxDCoarse[ck]);
+            if (cand !== lCoarse[ck]) {
+              lCoarse[ck] = cand;
+              qxLocal[ck] = cXLocal[ck] + cand * rx;
+              qzLocal[ck] = cZLocal[ck] + cand * rz;
+              if (jm >= bMinP) updateCurvNode(jm, fineCount);
+              if (ck >= bMinP && ck <= bMaxP) updateCurvNode(ck, fineCount);
+              if (jp <= bMaxP) updateCurvNode(jp, fineCount);
+            }
+          }
+        }
+        for (let ck = 0; ck < fineCount; ck++) {
+          dFast[solveStartIdx + ck] = lCoarse[ck];
+        }
+      }
+
+      computeSpanOffsetCurvature64(
+        posX64,
+        posZ64,
+        rightX,
+        rightZ,
+        dFast,
+        kappaFast,
+        sStart,
+        sEnd,
+        qxLocal,
+        qzLocal
+      );
+    }
+    if (freeStart) kappaFast[0] = kappaFast[1];
+    if (freeEnd) kappaFast[n - 1] = kappaFast[n - 2];
   }
 
   if (n > 2) {
@@ -1157,9 +1727,14 @@ export function sampleRacingLineGuidance(
     if (weightedTrailAk > peakAbsKappaForBlend) peakAbsKappaForBlend = weightedTrailAk;
   }
 
-  // 3. Speed-dependent blend between shortest-path (dShort) and minimum-curvature (dFast)
+  // 3. Speed & lateral-demand blend between shortest-path (dShort) and minimum-curvature (dFast).
+  //    Slow climbs (<~22 km/h) stay driven by lateral-acceleration demand (favoring dShort), while
+  //    moderate-to-fast riding (~22->34 km/h+) smoothly transitions onto dFast so 45 km/h rollers
+  //    and gentle bends track the minimum-curvature ribbon instead of snapping onto the inside edge.
   const latDemand = (v * v * peakAbsKappaForBlend) / (lut.aLatMax > 1e-3 ? lut.aLatMax : 1e-3);
-  const lambda = smoothstep(0.14, 0.42, latDemand);
+  const demandLambda = smoothstep(0.14, 0.42, latDemand);
+  const speedLambda = smoothstep(6.2, 9.5, v);
+  const lambda = demandLambda > speedLambda ? demandLambda : speedLambda;
   const invLambda = 1.0 - lambda;
 
   // 4. Lateral target at s + L_steer

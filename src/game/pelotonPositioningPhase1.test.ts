@@ -1705,3 +1705,177 @@ test('Checkpoint 2B-1: straight-road left-edge pinch move-up produces zero telep
   assert.equal(snaps, 0, `expected 0 straight-road lateral snaps, got ${snaps} (${worstInfo})`);
 });
 
+test('Checkpoint 3A: inelastic zero-bounce shoulder rub separates cleanly without overshoot or ripple into adjacent rider', () => {
+  const pos = new PackPositioning3D();
+  const straightRoute: CourseRoute = {
+    ...FLAT_ROUTE,
+    id: 'checkpoint-3a-straight',
+    totalDistanceKm: 4,
+    gpxTrackPoints: Array.from({ length: 41 }, (_, idx) => ({
+      lat: 45.0,
+      lon: 6.0 + (idx * 100) / (111194.9266 * Math.cos((45 * Math.PI) / 180)),
+      ele: 100,
+      cumulativeDistanceMeters: idx * 100,
+    })),
+  };
+  const spline = new CourseSpline3D(straightRoute);
+  const dt = 1 / 60;
+
+  // Build a straight-road peloton (3 rows ahead + our 3-rider test row: A, B converging into a
+  // close shoulder rub while C rides calmly in the adjacent lane on the right side of the pack).
+  const buildPeloton = () => {
+    const arr: RiderState[] = [];
+    const frontLanes = [-1.26, -0.42, 0.42, 1.42];
+    for (let row = 0; row < 3; row++) {
+      for (let col = 0; col < frontLanes.length; col++) {
+        arr.push(
+          makeRider({
+            id: `pack-lead-${row}-${col}`,
+            team: `Team-${col}`,
+            distance: 206.6 - row * 2.2,
+            speed: 12.0,
+            power: 260,
+            targetPower: 260,
+            currentGradient: 0,
+            lane3dM: frontLanes[col],
+            targetRole: 'draft',
+          })
+        );
+      }
+    }
+    arr.push(
+      makeRider({
+        id: 'rub-a',
+        team: 'Team-1',
+        distance: 200.0,
+        speed: 12.0,
+        power: 260,
+        targetPower: 260,
+        currentGradient: 0,
+        lane3dM: -0.42,
+        targetRole: 'draft',
+      }),
+      makeRider({
+        id: 'rub-b',
+        team: 'Team-2',
+        distance: 200.0,
+        speed: 12.0,
+        power: 260,
+        targetPower: 260,
+        currentGradient: 0,
+        lane3dM: 0.42,
+        targetRole: 'draft',
+      }),
+      makeRider({
+        id: 'rub-c',
+        team: 'Team-3',
+        distance: 200.0,
+        speed: 12.0,
+        power: 260,
+        targetPower: 260,
+        currentGradient: 0,
+        lane3dM: 1.42,
+        targetRole: 'draft',
+      })
+    );
+    return arr;
+  };
+
+  const riders = buildPeloton();
+  const ctrlPos = new PackPositioning3D();
+  const ctrlRiders = buildPeloton();
+
+  // Settle both pelotons identically for 4.0 s
+  const settleTicks = Math.round(4.0 / dt);
+  for (let tick = 0; tick < settleTicks; tick++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    for (const r of ctrlRiders) r.distance += r.speed * dt;
+    pos.update(riders, spline, dt, 20000, false);
+    ctrlPos.update(ctrlRiders, spline, dt, 20000, false);
+  }
+
+  const stA = pos.getRiderSpatialState('rub-a')! as any;
+  const stB = pos.getRiderSpatialState('rub-b')! as any;
+  const stC = pos.getRiderSpatialState('rub-c')! as any;
+  const ctrlC = ctrlPos.getRiderSpatialState('rub-c')! as any;
+
+  // Converge A and B inward toward their midpoint into a close shoulder rub
+  const initialCLane = stC.renderLaneM;
+  const rubCenter = 0.5 * (stA.renderLaneM + stB.renderLaneM);
+  stA.laneM = rubCenter - 0.36;
+  stA.renderLaneM = rubCenter - 0.36;
+  stA.prevLaneM = rubCenter - 0.36;
+  stA.prevRenderLaneM = rubCenter - 0.36;
+  stA.laneVelMps = 0.45;
+  stA.renderLaneVelMps = 0.45;
+
+  stB.laneM = rubCenter + 0.36;
+  stB.renderLaneM = rubCenter + 0.36;
+  stB.prevLaneM = rubCenter + 0.36;
+  stB.prevRenderLaneM = rubCenter + 0.36;
+  stB.laneVelMps = -0.45;
+  stB.renderLaneVelMps = -0.45;
+
+  let minABSep = Infinity;
+  let maxABSepAfterContact = 0;
+  let maxOutwardReboundVel = 0;
+  let maxCausalCRippleM = 0;
+  let maxOutwardCRippleM = 0;
+  let contactResolvedTick = -1;
+
+  const totalTicks = Math.round(2.5 / dt);
+  for (let tick = 0; tick < totalTicks; tick++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    for (const r of ctrlRiders) r.distance += r.speed * dt;
+    pos.update(riders, spline, dt, 20000, false);
+    ctrlPos.update(ctrlRiders, spline, dt, 20000, false);
+
+    const sepAB = Math.abs(stB.renderLaneM - stA.renderLaneM);
+    if (tick >= 12) {
+      if (sepAB < minABSep) minABSep = sepAB;
+    }
+    if (sepAB >= 0.72 && contactResolvedTick < 0) {
+      contactResolvedTick = tick;
+    }
+    if (contactResolvedTick >= 0) {
+      if (sepAB > maxABSepAfterContact) maxABSepAfterContact = sepAB;
+      const dirAB = stB.renderLaneM >= stA.renderLaneM ? 1 : -1;
+      const relSepVel = (stB.renderLaneVelMps - stA.renderLaneVelMps) * dirAB;
+      if (relSepVel > maxOutwardReboundVel) maxOutwardReboundVel = relSepVel;
+    }
+
+    const causalRipple = Math.abs(stC.renderLaneM - ctrlC.renderLaneM);
+    if (causalRipple > maxCausalCRippleM) maxCausalCRippleM = causalRipple;
+    const outwardRipple = stC.renderLaneM - initialCLane;
+    if (outwardRipple > maxOutwardCRippleM) maxOutwardCRippleM = outwardRipple;
+  }
+
+  const finalSepAB = Math.abs(stB.renderLaneM - stA.renderLaneM);
+  const minBufferM = 0.82;
+
+  // (a) Clean separation with zero hard-core overlap spike
+  assert.ok(
+    minABSep >= 0.46,
+    `expected clean shoulder separation with no hard-core overlap spike (>= 0.46m), got minABSep=${minABSep.toFixed(3)}m`
+  );
+  assert.ok(
+    finalSepAB >= 0.62,
+    `expected settled separation >= 0.62m (clear of 0.48m hard-core envelope), got finalSepAB=${finalSepAB.toFixed(3)}m`
+  );
+  // (b) Zero outward velocity rebound / overshoot past minBuffer + 0.15m
+  assert.ok(
+    maxABSepAfterContact <= minBufferM + 0.15,
+    `expected zero overshoot past ${(minBufferM + 0.15).toFixed(2)}m, got maxABSep=${maxABSepAfterContact.toFixed(3)}m`
+  );
+  assert.ok(
+    maxOutwardReboundVel <= 0.35,
+    `expected zero outward bounce velocity rebound (<= 0.35 m/s), got ${maxOutwardReboundVel.toFixed(3)} m/s`
+  );
+  // (c) Zero ripple into third adjacent rider C compared to paired control without A/B rub
+  assert.ok(
+    maxCausalCRippleM <= 0.08,
+    `expected zero causal ripple into third adjacent rider C (<= 0.08m vs control), got ${maxCausalCRippleM.toFixed(3)}m`
+  );
+});
+
+

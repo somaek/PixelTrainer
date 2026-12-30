@@ -16,6 +16,22 @@ export const DRIVETRAIN_EFFICIENCY = 0.975; // 97.5% power transfer
 export const WHEEL_ROTATIONAL_INERTIA_MASS = 1.4; // kg equivalent rotational mass
 export const BIKE_LENGTH = 1.75; // Standard road bicycle length in meters (wheelbase + wheel radii)
 
+/**
+ * Ratio of 2D path arc-length at lateral offset `laneM` to road centerline station step `ds_station`:
+ *   ds_path / ds_station = clamp(1 - roadCurvatureRadPerM * laneM, 0.55, 1.65)
+ *
+ * Sign convention (`CourseSpline3D` & `RacingLineSolver`):
+ *   +laneM = right of centerline, -laneM = left of centerline
+ *   +roadCurvatureRadPerM = right-hand turn, -roadCurvatureRadPerM = left-hand turn
+ * Inside lane (`kappa * laneM > 0`) yields `< 1.0` (shorter inner radius -> more station progress per meter of ground travel);
+ * outside lane (`kappa * laneM < 0`) yields `> 1.0` (longer outer arc -> less station progress per meter of ground travel).
+ */
+export function computeLaneArcScale(roadCurvatureRadPerM: number, laneM: number): number {
+  if (!Number.isFinite(roadCurvatureRadPerM) || !Number.isFinite(laneM)) return 1.0;
+  const raw = 1.0 - roadCurvatureRadPerM * laneM;
+  return raw < 0.55 ? 0.55 : raw > 1.65 ? 1.65 : raw;
+}
+
 export function getCrrForRoadType(roadType?: 'tarmac' | 'cobbles' | 'sterrato' | 'ribinou'): number {
   if (roadType === 'cobbles') return CRR_COBBLES;
   if (roadType === 'ribinou') return CRR_RIBINOU;

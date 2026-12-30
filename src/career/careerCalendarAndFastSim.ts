@@ -348,7 +348,12 @@ export function buildCareerParallelCalendarBlocks(
   division: TourDivision,
   baseCalendar: ReadonlyArray<SeasonCalendarEvent>,
   savedRoutes: ReadonlyArray<CourseRoute> = [],
-  savedCustomTours: ReadonlyArray<StageRaceDefinition> = []
+  savedCustomTours: ReadonlyArray<StageRaceDefinition> = [],
+  options?: {
+    reservedRouteIds?: ReadonlySet<string>;
+    reservedTourIds?: ReadonlySet<string>;
+    lockedBlockIndices?: ReadonlySet<number>;
+  }
 ): CareerParallelCalendarBlock[] {
   const customRoutes = savedRoutes.filter(
     (r) => r && r.id && !isExhibitionCategory(r.uciCategory)
@@ -369,13 +374,28 @@ export function buildCareerParallelCalendarBlocks(
     (t) => !isExhibitionCategory(t.uciCategory)
   );
 
-  const usedRouteIds = new Set<string>();
-  const usedTourIds = new Set<string>();
+  const usedRouteIds = new Set<string>(options?.reservedRouteIds ?? []);
+  const usedTourIds = new Set<string>(options?.reservedTourIds ?? []);
+  const lockedBlockIndices = options?.lockedBlockIndices;
   const primaries: CareerParallelTrackCandidate[] = [];
 
   // Pass 1: Primary tracks
   for (const bp of CAREER_PARALLEL_BLOCK_BLUEPRINT) {
     const calEvt = baseCalendar[bp.eventIndex];
+    if (lockedBlockIndices?.has(bp.blockIndex)) {
+      const placeholderName = calEvt?.title ?? `Block ${bp.blockIndex}`;
+      primaries.push({
+        eventId: calEvt ? getSeasonEventId(calEvt) : slugifyEventId(`season-${bp.eventIndex}`, placeholderName),
+        eventName: placeholderName,
+        slotType: bp.slotType,
+        uciCategory: bp.primaryCategory,
+        tier: uciCategoryToTier(bp.primaryCategory),
+        stageCount: calEvt?.tour?.stages?.length ?? 1,
+        isPrimaryTrack: true,
+        source: 'calendar',
+      });
+      continue;
+    }
     const isTourSlot = bp.slotType === 'stage-race' || bp.slotType === 'grand-tour';
     const isMonument = bp.slotType === 'monument';
     const isGrandTour = bp.slotType === 'grand-tour';
@@ -543,7 +563,11 @@ export function buildCareerParallelCalendarBlocks(
     const primary = primaries[idx];
     let concurrent: CareerParallelTrackCandidate | null = null;
 
-    if (bp.concurrentCategories && bp.concurrentCategories.length > 0) {
+    if (
+      !lockedBlockIndices?.has(bp.blockIndex) &&
+      bp.concurrentCategories &&
+      bp.concurrentCategories.length > 0
+    ) {
       const isTourSlot = bp.slotType === 'stage-race' || bp.slotType === 'grand-tour';
       for (const targetCat of bp.concurrentCategories) {
         if (isTourSlot) {
@@ -644,6 +668,9 @@ export function buildCareerSeasonSchedule(
   options?: {
     savedRoutes?: ReadonlyArray<CourseRoute>;
     savedCustomTours?: ReadonlyArray<StageRaceDefinition>;
+    reservedRouteIds?: ReadonlySet<string>;
+    reservedTourIds?: ReadonlySet<string>;
+    lockedBlockIndices?: ReadonlySet<number>;
   }
 ): CareerScheduleItem[] {
   const tourDiv = toTourDivision(careerState.division);
@@ -673,7 +700,12 @@ export function buildCareerSeasonSchedule(
     tourDiv,
     seasonCalendar,
     options?.savedRoutes ?? [],
-    options?.savedCustomTours ?? []
+    options?.savedCustomTours ?? [],
+    {
+      reservedRouteIds: options?.reservedRouteIds,
+      reservedTourIds: options?.reservedTourIds,
+      lockedBlockIndices: options?.lockedBlockIndices,
+    }
   );
 
   // Target 5-7 of the 9 core season blocks based on DS Trust
@@ -2015,4 +2047,321 @@ export function settleCareerBlockSiblings(params: {
     settledSiblingResults,
   };
 }
+
+export interface FutureCalendarChange {
+  slotLabel: string;
+  eventId: string;
+  oldEventName: string;
+  newEventName: string;
+  oldUciCategory: UciRaceCategory;
+  newUciCategory: UciRaceCategory;
+  oldStageCount: number;
+  newStageCount: number;
+  siblingChange: {
+    oldName: string | null;
+    newName: string | null;
+  } | null;
+  preservedDecision: boolean;
+  preservedTraining: boolean;
+}
+
+export interface FutureCalendarUpdateResult {
+  nextSchedule: CareerScheduleItem[];
+  nextSeasonCalendar: SeasonCalendarEvent[];
+  lockedCount: number;
+  futureCount: number;
+  changes: FutureCalendarChange[];
+}
+
+export function previewFutureCalendarUpdate(params: {
+  career: CareerSaveState;
+  liveRoster: ReadonlyArray<ProRiderDefinition>;
+  seasonCalendar: ReadonlyArray<SeasonCalendarEvent>;
+  currentSeasonRiderPoints?: Record<string, number>;
+  options?: {
+    savedRoutes?: ReadonlyArray<CourseRoute>;
+    savedCustomTours?: ReadonlyArray<StageRaceDefinition>;
+    activeEventIds?: ReadonlyArray<string>;
+  };
+}): FutureCalendarUpdateResult {
+  const { career, liveRoster, seasonCalendar, currentSeasonRiderPoints, options } = params;
+  const activeSet = new Set(options?.activeEventIds ?? []);
+  const schedule = career.schedule ?? [];
+
+  // Lock all past events, the very next upcoming event, and any active mid-race/tour events
+  const nextUpcomingIdx = schedule.findIndex((item) => item.status === 'upcoming');
+  const lockedIdxSet = new Set<number>();
+  const reservedRouteIds = new Set<string>();
+  const reservedTourIds = new Set<string>();
+  const lockedBlockIndices = new Set<number>();
+
+  // Infer blockIndex for legacy season items missing explicit blockIndex
+  const seasonOrderBlockByScheduleIdx = new Map<number, number>();
+  let seasonCounter = 0;
+  for (let i = 0; i < schedule.length; i++) {
+    const item = schedule[i];
+    if (item.kind === 'season') {
+      seasonCounter += 1;
+      seasonOrderBlockByScheduleIdx.set(i, item.blockIndex ?? seasonCounter);
+    }
+  }
+
+  for (let i = 0; i < schedule.length; i++) {
+    const item = schedule[i];
+    const isLocked =
+      item.status !== 'upcoming' ||
+      i === nextUpcomingIdx ||
+      activeSet.has(item.eventId);
+
+    if (!isLocked) continue;
+    lockedIdxSet.add(i);
+
+    if (item.routeId) reservedRouteIds.add(item.routeId);
+    if (item.tourId) reservedTourIds.add(item.tourId);
+    for (const sib of item.parallelEvents ?? []) {
+      if (sib.routeId) reservedRouteIds.add(sib.routeId);
+      if (sib.tourId) reservedTourIds.add(sib.tourId);
+    }
+    if (item.kind === 'season') {
+      const bIdx = seasonOrderBlockByScheduleIdx.get(i);
+      if (bIdx !== undefined) lockedBlockIndices.add(bIdx);
+    }
+  }
+
+  const lockedCount = lockedIdxSet.size;
+  const futureCount = Math.max(0, schedule.length - lockedCount);
+  const existingCalendar = career.activeSeasonState?.calendar ?? [];
+
+  if (futureCount === 0) {
+    return {
+      nextSchedule: schedule.map((s) => s),
+      nextSeasonCalendar: existingCalendar.map((c) => c),
+      lockedCount,
+      futureCount: 0,
+      changes: [],
+    };
+  }
+
+  const freshSchedule = buildCareerSeasonSchedule(
+    career,
+    liveRoster,
+    seasonCalendar,
+    currentSeasonRiderPoints,
+    {
+      savedRoutes: options?.savedRoutes,
+      savedCustomTours: options?.savedCustomTours,
+      reservedRouteIds,
+      reservedTourIds,
+      lockedBlockIndices,
+    }
+  );
+
+  // Build fresh lookup maps
+  const freshByBlockIndex = new Map<number, CareerScheduleItem>();
+  const freshByEventId = new Map<string, CareerScheduleItem>();
+  let freshNationals: CareerScheduleItem | undefined;
+  let freshWorlds: CareerScheduleItem | undefined;
+
+  for (const f of freshSchedule) {
+    freshByEventId.set(f.eventId, f);
+    if (f.kind === 'nationals') freshNationals = f;
+    else if (f.kind === 'worlds') freshWorlds = f;
+    else if (f.blockIndex !== undefined) freshByBlockIndex.set(f.blockIndex, f);
+  }
+
+  const changes: FutureCalendarChange[] = [];
+  const rebuiltBlockIndices = new Set<number>();
+
+  const nextSchedule: CareerScheduleItem[] = schedule.map((item, idx) => {
+    if (lockedIdxSet.has(idx)) return item;
+
+    let fresh: CareerScheduleItem | undefined;
+    let resolvedBlockIndex = item.blockIndex;
+    if (item.kind === 'nationals') {
+      fresh = freshNationals;
+    } else if (item.kind === 'worlds') {
+      fresh = freshWorlds;
+    } else {
+      resolvedBlockIndex = seasonOrderBlockByScheduleIdx.get(idx);
+      fresh =
+        (resolvedBlockIndex !== undefined ? freshByBlockIndex.get(resolvedBlockIndex) : undefined) ??
+        freshByEventId.get(item.eventId);
+    }
+
+    if (!fresh) return item;
+    if (item.kind === 'season' && resolvedBlockIndex !== undefined) {
+      rebuiltBlockIndices.add(resolvedBlockIndex);
+    }
+
+    // Preserve player track choice if they had previously switched primary <-> concurrent sibling
+    let freshPrimaryEventId = fresh.eventId;
+    let freshPrimaryName = fresh.eventName;
+    let freshPrimaryTier = fresh.tier;
+    let freshPrimaryCategory = fresh.uciCategory;
+    let freshPrimaryStageCount = fresh.stageCount;
+    let freshPrimaryRouteId = fresh.routeId;
+    let freshPrimaryTourId = fresh.tourId;
+    let freshParallelEvents = fresh.parallelEvents;
+
+    if (
+      item.parallelEvents &&
+      item.parallelEvents.length > 0 &&
+      fresh.parallelEvents &&
+      fresh.parallelEvents.length > 0 &&
+      (item.eventId === fresh.parallelEvents[0].eventId ||
+        (item.routeId && item.routeId === fresh.parallelEvents[0].routeId) ||
+        (item.tourId && item.tourId === fresh.parallelEvents[0].tourId))
+    ) {
+      const sib = fresh.parallelEvents[0];
+      const demoted: CareerParallelEventRef = {
+        eventId: fresh.eventId,
+        eventName: fresh.eventName,
+        slotType: sib.slotType,
+        uciCategory: fresh.uciCategory ?? 'worldtour',
+        tier: fresh.tier,
+        stageCount: fresh.stageCount,
+        ...(fresh.routeId ? { routeId: fresh.routeId } : {}),
+        ...(fresh.tourId ? { tourId: fresh.tourId } : {}),
+        isPrimaryTrack: !sib.isPrimaryTrack,
+        status: 'upcoming',
+      };
+      freshPrimaryEventId = sib.eventId;
+      freshPrimaryName = sib.eventName;
+      freshPrimaryTier = sib.tier;
+      freshPrimaryCategory = sib.uciCategory;
+      freshPrimaryStageCount = sib.stageCount;
+      freshPrimaryRouteId = sib.routeId;
+      freshPrimaryTourId = sib.tourId;
+      freshParallelEvents = [demoted];
+    }
+
+    const hasExplicitDecision =
+      item.playerDecision === 'enter' || item.playerDecision === 'skip';
+    const hasTraining =
+      (item.trainingSessionsUsedInBlock ?? 0) > 0 || Boolean(item.reconBuffActive);
+
+    const merged: CareerScheduleItem = {
+      ...item,
+      eventId: freshPrimaryEventId,
+      eventName: freshPrimaryName,
+      tier: freshPrimaryTier,
+      uciCategory: freshPrimaryCategory,
+      stageCount: freshPrimaryStageCount,
+      blockIndex: fresh.blockIndex ?? resolvedBlockIndex ?? item.blockIndex,
+      status: 'upcoming',
+      // Preserve player decisions, role, eligibility, and current-block training
+      mandatoryByDs: item.mandatoryByDs,
+      nominated: item.nominated,
+      inviteEligible: item.inviteEligible,
+      playerDecision: item.playerDecision,
+      assignedRole: item.assignedRole,
+      trainingSessionsUsedInBlock: item.trainingSessionsUsedInBlock ?? 0,
+      reconBuffActive: Boolean(item.reconBuffActive),
+    };
+
+    if (freshPrimaryRouteId) merged.routeId = freshPrimaryRouteId;
+    else delete merged.routeId;
+
+    if (freshPrimaryTourId) merged.tourId = freshPrimaryTourId;
+    else delete merged.tourId;
+
+    if (freshParallelEvents && freshParallelEvents.length > 0) {
+      merged.parallelEvents = freshParallelEvents;
+    } else {
+      delete merged.parallelEvents;
+    }
+
+    const oldSib = item.parallelEvents?.[0] ?? null;
+    const newSib = merged.parallelEvents?.[0] ?? null;
+    const siblingChanged =
+      (oldSib?.eventName ?? null) !== (newSib?.eventName ?? null) ||
+      (oldSib?.routeId ?? null) !== (newSib?.routeId ?? null) ||
+      (oldSib?.tourId ?? null) !== (newSib?.tourId ?? null);
+
+    const primaryChanged =
+      item.eventId !== merged.eventId ||
+      item.eventName !== merged.eventName ||
+      (item.routeId ?? null) !== (merged.routeId ?? null) ||
+      (item.tourId ?? null) !== (merged.tourId ?? null) ||
+      getScheduleItemUciCategory(item) !== getScheduleItemUciCategory(merged) ||
+      item.stageCount !== merged.stageCount;
+
+    if (primaryChanged || siblingChanged) {
+      const slotLabel =
+        item.kind === 'nationals'
+          ? 'Nationals'
+          : item.kind === 'worlds'
+            ? 'Worlds'
+            : resolvedBlockIndex !== undefined
+              ? `Block ${resolvedBlockIndex}`
+              : item.eventName;
+
+      changes.push({
+        slotLabel,
+        eventId: merged.eventId,
+        oldEventName: item.eventName,
+        newEventName: merged.eventName,
+        oldUciCategory: getScheduleItemUciCategory(item),
+        newUciCategory: getScheduleItemUciCategory(merged),
+        oldStageCount: item.stageCount,
+        newStageCount: merged.stageCount,
+        siblingChange: siblingChanged
+          ? { oldName: oldSib?.eventName ?? null, newName: newSib?.eventName ?? null }
+          : null,
+        preservedDecision: hasExplicitDecision,
+        preservedTraining: hasTraining,
+      });
+    }
+
+    return merged;
+  });
+
+  // Sync rebuilt future entries in activeSeasonState.calendar without touching past/current events
+  const currentEventIndex = career.activeSeasonState?.currentEventIndex ?? 0;
+  const tourDiv = toTourDivision(career.division);
+  const freshBlocks = buildCareerParallelCalendarBlocks(
+    tourDiv,
+    seasonCalendar,
+    options?.savedRoutes ?? [],
+    options?.savedCustomTours ?? [],
+    {
+      reservedRouteIds,
+      reservedTourIds,
+      lockedBlockIndices,
+    }
+  );
+  const freshBlockByEventIdx = new Map<number, CareerParallelCalendarBlock>();
+  for (const b of freshBlocks) {
+    if (rebuiltBlockIndices.has(b.blockIndex)) {
+      freshBlockByEventIdx.set(b.eventIndex, b);
+    }
+  }
+
+  const nextSeasonCalendar: SeasonCalendarEvent[] = existingCalendar.map((entry, idx) => {
+    if (idx <= currentEventIndex) return entry;
+    const rebuiltBlock = freshBlockByEventIdx.get(idx);
+    if (!rebuiltBlock) return entry;
+    const p = rebuiltBlock.primary;
+    const seasonTier =
+      p.slotType === 'monument' || p.slotType === 'grand-tour' ? 'tier-1' : 'tier-2';
+    return {
+      ...entry,
+      title: p.eventName,
+      tier: seasonTier,
+      uciCategory: p.uciCategory,
+      totalDays: p.stageCount,
+      route: p.route,
+      tour: p.tour,
+    };
+  });
+
+  return {
+    nextSchedule,
+    nextSeasonCalendar,
+    lockedCount,
+    futureCount,
+    changes,
+  };
+}
+
 

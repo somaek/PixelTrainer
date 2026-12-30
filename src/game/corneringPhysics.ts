@@ -4,7 +4,8 @@
  */
 
 import type { RiderState } from './types.ts';
-import { BIKE_LENGTH } from './physics.ts';
+import { BIKE_LENGTH, computeLaneArcScale } from './physics.ts';
+export { computeLaneArcScale };
 import {
   getPacelineRotationState,
   isRiderRotatingOff,
@@ -255,6 +256,7 @@ export class CorneringPhysicsSolver {
   private cornerLimitOut = new Float64Array(64);
   private followLimitOut = new Float64Array(64);
   private handlingCache = new Map<string, number>();
+  private readonly smoothEntryAlignById = new Map<string, number>();
 
   private readonly tmpLine: RacingLineSample3D = createRacingLineSample3D();
   private readonly tmpGuidance: RacingLineGuidance = createGuidanceScratch();
@@ -330,6 +332,7 @@ export class CorneringPhysicsSolver {
       this.cornerLimitOut[i] = 99;
       this.followLimitOut[i] = 99;
     }
+    this.smoothEntryAlignById.clear();
   }
 
   /**
@@ -593,10 +596,12 @@ export class CorneringPhysicsSolver {
 
       // 2B. Current station effective curvature (d = 0) & anticipation station (d = 12.5m) for 3D rig lean/tuck
       const lineNow = spline.sampleRacingLineData(dist, this.tmpLine);
+      const roadCurvNow = lineNow.roadCurvature;
+      const idealOffNow = lineNow.idealOffset;
       const blockedNow =
-        lineNow.idealOffset < lane - 0.12
+        idealOffNow < lane - 0.12
           ? blockedLeft
-          : lineNow.idealOffset > lane + 0.12
+          : idealOffNow > lane + 0.12
           ? blockedRight
           : 0;
       computeEffectiveCurvature(
@@ -617,11 +622,26 @@ export class CorneringPhysicsSolver {
 
       // Track whether the rider is properly aligned with the entry/approach of the racing line
       // (a rider trapped on the inside rail entering a bend cannot claim full outside-in-outside
-      // idealCurvature when passing the apex).
+      // idealCurvature when passing the apex — they ride the tighter inner arc R_center - |l|).
       const entryLatGap = Math.abs(lineNow.idealOffset - lane);
       const entryBlockPenalty = Math.max(blockedNow, (blockedLeft + blockedRight) * 0.35);
-      const entryAlignQuality =
+      const instantAlignQuality =
         clamp(1 - entryLatGap / 2.6, 0.12, 1.0) * (1 - 0.45 * clamp(entryBlockPenalty, 0, 1));
+      const inCornerApproachOrArc =
+        Math.abs(lineNow.roadCurvature) >= 0.004 || Math.abs(lineNow.idealOffset) >= 0.35;
+      let smoothEntryAlign = this.smoothEntryAlignById.get(rider.id);
+      if (smoothEntryAlign === undefined) {
+        smoothEntryAlign = instantAlignQuality;
+      } else if (inCornerApproachOrArc) {
+        const alignTau = instantAlignQuality < smoothEntryAlign ? 0.85 : 1.85;
+        const alignAlpha = 1 - Math.exp(-evalDt / alignTau);
+        smoothEntryAlign += (instantAlignQuality - smoothEntryAlign) * alignAlpha;
+      } else {
+        const relaxAlpha = 1 - Math.exp(-evalDt / 0.45);
+        smoothEntryAlign += (1.0 - smoothEntryAlign) * relaxAlpha;
+      }
+      this.smoothEntryAlignById.set(rider.id, smoothEntryAlign);
+      const entryAlignQuality = Math.min(instantAlignQuality, smoothEntryAlign);
       const nowEffKappa =
         this.tmpEff.laneKappa +
         (lineNow.idealCurvature - this.tmpEff.laneKappa) *
@@ -661,6 +681,37 @@ export class CorneringPhysicsSolver {
       rider.effectiveCurvatureAheadRadPerM = aheadEffKappa;
       rider.cornerLineQuality = Math.min(currentLineQuality, entryAlignQuality);
 
+      // Asymmetric entry vs. exit (d|κ|/ds): distinguish corner entry/approach from past-apex exit.
+      const absRoadNow = Math.abs(roadCurvNow);
+      const roadCurvBack6 = spline.sampleRoadCurvature(dist - 6.0);
+      const roadCurvAhead6 = spline.sampleRoadCurvature(dist + 6.0);
+      const absRoadBack6 = Math.abs(roadCurvBack6);
+      const absRoadAhead6 = Math.abs(roadCurvAhead6);
+      const absRoadAhead12 = Math.abs(lineAnticip.roadCurvature);
+      const turnSignNow =
+        absRoadNow >= 0.004
+          ? roadCurvNow > 0
+            ? 1
+            : -1
+          : absRoadBack6 >= 0.006
+          ? roadCurvBack6 > 0
+            ? 1
+            : -1
+          : 0;
+      const idealOffAhead6 =
+        turnSignNow !== 0 ? spline.sampleIdealLateralOffset(dist + 6.0) : 0;
+      const idealUnwindingAtApex =
+        turnSignNow !== 0 &&
+        idealOffNow * turnSignNow > 0.25 &&
+        (idealOffAhead6 - idealOffNow) * turnSignNow <= 0.02;
+      const isPastApex =
+        turnSignNow !== 0 &&
+        absRoadAhead6 <= absRoadNow + 0.0008 &&
+        (absRoadAhead6 < absRoadNow - 0.0008 ||
+          absRoadAhead12 < absRoadNow * 0.94 ||
+          absRoadNow < absRoadBack6 - 0.0008 ||
+          idealUnwindingAtApex);
+
       // 2C. Lookahead Corner Braking Envelope: d = 5m .. lookaheadDist
       const riderGrade = Number.isFinite(rider.currentGradient) ? rider.currentGradient : 0;
       const downhillDecelPenalty =
@@ -674,6 +725,8 @@ export class CorneringPhysicsSolver {
       const lookaheadDist = clamp((speed * speed) / lookaheadDiv, CORNER_LOOKAHEAD_MIN_M, lookaheadMaxM);
       const isFarFromCamera = hasFocus && Math.abs(dist - focusDistM!) > coarseHorizonDistM;
       const scanStepM = lowQuality || isFarFromCamera ? CORNER_STEP_COARSE_M : CORNER_STEP_FINE_M;
+      const absNowEffKappa = Math.abs(nowEffKappa);
+      let hasTighterUpcomingBend = false;
 
       for (let d = 5.0; d <= lookaheadDist + 0.01; d += scanStepM) {
         const sampleDist = dist + (d > lookaheadDist ? lookaheadDist : d);
@@ -708,6 +761,21 @@ export class CorneringPhysicsSolver {
           this.tmpEff.laneKappa +
           (stLine.idealCurvature - this.tmpEff.laneKappa) * effLineQuality;
 
+        // Instant apex brake release: once past peak |κ| (d|κ|/ds <= 0), skip the unwinding tail
+        // of the current bend so braking releases immediately at the apex, while still detecting
+        // any distinct upcoming bend (opposite-sign S-bend or strictly tighter curvature ahead).
+        if (isPastApex) {
+          const isSameBendExitingTail =
+            stLine.roadCurvature * turnSignNow >= -0.001 &&
+            Math.abs(stLine.roadCurvature) <= absRoadNow + 0.0015;
+          if (isSameBendExitingTail) {
+            continue;
+          }
+          if (Math.abs(stLine.roadCurvature) > 0.005) {
+            hasTighterUpcomingBend = true;
+          }
+        }
+
         const stRoadType = getRoadTypeAtDistance(sampleDist);
         const stMu = resolveCornerGripMu(stRoadType, isWetRoad, handlingMult, trafficDensity);
         const vMaxStation = computeMaxCornerSpeedMps(stationEffKappa, stMu);
@@ -720,9 +788,10 @@ export class CorneringPhysicsSolver {
       }
 
       // 2C-bis. World Engine v1 Precomputed Backward Feathered Braking Envelope (zero allocations):
-      // Smoothly integrates grade-adjusted, traction-circle-tapered speed limits across L_brake
-      // without overriding compromised-line inside-rail penalties computed above.
+      // Applied on entry/approach (or when a tighter bend looms ahead), never holding brakes past
+      // the apex once d|κ|/ds <= 0 and v <= vCornerLimit(localPathCurvature).
       if (
+        (!isPastApex || hasTighterUpcomingBend) &&
         typeof spline.sampleRacingLineGuidance === 'function' &&
         typeof spline.getRacingLineLUT === 'function'
       ) {
@@ -744,8 +813,10 @@ export class CorneringPhysicsSolver {
       // Straight-road traffic overtaking and speed-matching are owned by Pass-First lateral steering
       // and the blocked power governor rather than hard brake cascades. Enforce longitudinal corridor
       // braking strictly when approaching a real corner or behind an actively braking rider.
-      const latAccelApproachCheck = Math.abs(nowEffKappa) * speed * speed;
-      const approachingCorner = vCornerLimit < speed + 3.0 || latAccelApproachCheck >= 1.8;
+      const latAccelApproachCheck = absNowEffKappa * speed * speed;
+      const approachingCorner =
+        (!isPastApex || hasTighterUpcomingBend) &&
+        (vCornerLimit < speed + 3.0 || latAccelApproachCheck >= 1.8);
       const corridorFollowLimit = approachingCorner
         ? vCornerCorridorFollowLimit
         : vStraightFollowLimit;
@@ -771,32 +842,36 @@ export class CorneringPhysicsSolver {
       rider.isBraking = brakeIntensity > 0.05;
 
       // 2E. Corner-Exit Surge State Machine (works identically in headless eval and 3D render):
-      //     Arm while braking, coasting, or pulling significant lateral cornering load;
-      //     trigger an out-of-the-corner acceleration surge once unwinding onto an open exit.
+      //     Arm while braking, coasting, or entering a real corner;
+      //     fire an immediate post-apex power-on surge (1.8-3.5s) the moment the rider crosses the
+      //     apex (d|κ|/ds <= 0) with brakes released and clear exit runway.
       if (rider.hasFinished) {
         rider.cornerInTurnArmed = false;
         rider.cornerExitSurgeTimerSec = 0;
         continue;
       }
 
-      const absNowK = Math.abs(nowEffKappa);
+      const absNowK = absNowEffKappa;
       const absAheadK = Math.abs(aheadEffKappa);
       const latAccelNow = absNowK * speed * speed;
       const isActivelyCornerBraking = rider.isBraking && brakeIntensity > 0.10;
-      const isInCornerLoad =
-        Boolean(rider.isCornerCoasting) || isActivelyCornerBraking || latAccelNow >= 3.0;
+      const isInCornerEntryLoad =
+        Boolean(rider.isCornerCoasting) ||
+        isActivelyCornerBraking ||
+        (!isPastApex &&
+          (latAccelNow >= 2.2 || (absRoadNow >= 0.018 && speed >= 6.5)));
 
       if (!rider.cornerInTurnArmed) {
         if (!Number.isFinite(rider.cornerPreEntrySpeedMps)) {
           rider.cornerPreEntrySpeedMps = speed;
-        } else if (!isInCornerLoad && vCornerLimit > speed + 2.0) {
+        } else if (!isInCornerEntryLoad && !isPastApex && vCornerLimit > speed + 2.0) {
           const pre = rider.cornerPreEntrySpeedMps!;
           const tau = speed > pre ? 0.85 : 2.6;
           rider.cornerPreEntrySpeedMps = pre + (speed - pre) * (1 - Math.exp(-evalDt / tau));
         }
       }
 
-      if (isInCornerLoad) {
+      if (isInCornerEntryLoad) {
         if (!rider.cornerInTurnArmed) {
           rider.cornerInTurnArmed = true;
           rider.cornerPreEntrySpeedMps = Math.max(rider.cornerPreEntrySpeedMps ?? speed, speed);
@@ -806,31 +881,34 @@ export class CorneringPhysicsSolver {
           rider.cornerMinSpeedMps = Math.min(rider.cornerMinSpeedMps ?? speed, speed);
           rider.cornerPeakLatAccelMps2 = Math.max(rider.cornerPeakLatAccelMps2 ?? 0, latAccelNow);
         }
-        if (isActivelyCornerBraking || rider.isCornerCoasting || vSafeLimit <= speed + 0.9) {
+        if (isActivelyCornerBraking || rider.isCornerCoasting || vSafeLimit <= speed + 0.05) {
           rider.cornerExitSurgeTimerSec = 0;
         }
       } else if (rider.cornerInTurnArmed) {
-        const isUnwinding = absAheadK <= absNowK * 0.88 + 0.004 && latAccelNow < 3.6;
-        const hasExitRunway = vSafeLimit > speed + 1.35;
+        const apexClearedNow =
+          isPastApex && !hasTighterUpcomingBend && vSafeLimit >= speed + 0.05;
+        const legacyUnwinding =
+          absAheadK <= absNowK * 0.88 + 0.004 && latAccelNow < 3.6 && vSafeLimit > speed + 1.15;
 
-        if (isUnwinding && hasExitRunway) {
+        if (apexClearedNow || legacyUnwinding) {
           const entrySpeed = rider.cornerPreEntrySpeedMps ?? speed;
           const minSpeed = Math.min(rider.cornerMinSpeedMps ?? speed, speed);
           const speedLost = Math.max(0, entrySpeed - minSpeed);
           const speedDeficit = Math.max(0, entrySpeed - speed);
-          const peakLatAccel = rider.cornerPeakLatAccelMps2 ?? 0;
+          const peakLatAccel = Math.max(rider.cornerPeakLatAccelMps2 ?? 0, latAccelNow);
 
           if (
-            speedLost >= 0.90 ||
-            (speedDeficit >= 0.80 && minSpeed < 13.5) ||
-            peakLatAccel >= 3.8
+            speedLost >= 0.55 ||
+            (speedDeficit >= 0.55 && minSpeed < 14.0) ||
+            peakLatAccel >= 2.8 ||
+            (apexClearedNow && absRoadNow >= 0.018)
           ) {
             const targetExitSpeed =
               riderGrade < -0.025
-                ? Math.max(speed + 1.6, Math.min(Math.max(entrySpeed, 14.5), 16.0))
-                : Math.max(speed + 1.2, Math.min(Math.max(entrySpeed + 0.5, 11.8), 14.2));
-            const effectiveIntensityScale = Math.max(speedLost, peakLatAccel * 0.22);
-            const surgeDur = clamp(1.25 + effectiveIntensityScale * 0.24, 1.35, 3.4);
+                ? Math.max(speed + 1.8, Math.min(Math.max(entrySpeed, 14.5), 16.2))
+                : Math.max(speed + 1.6, Math.min(Math.max(entrySpeed + 0.5, 12.2), 14.5));
+            const effectiveIntensityScale = Math.max(speedLost, peakLatAccel * 0.25);
+            const surgeDur = clamp(1.8 + effectiveIntensityScale * 0.35, 1.8, 3.5);
             rider.cornerExitTargetSpeedMps = targetExitSpeed;
             rider.cornerExitSurgeTimerSec = surgeDur;
             rider.cornerExitBoostTimerSec = Math.max(rider.cornerExitBoostTimerSec ?? 0, surgeDur);
@@ -839,7 +917,7 @@ export class CorneringPhysicsSolver {
           rider.cornerInTurnArmed = false;
           rider.cornerMinSpeedMps = undefined;
           rider.cornerPeakLatAccelMps2 = undefined;
-        } else if (!hasExitRunway) {
+        } else {
           rider.cornerMinSpeedMps = Math.min(rider.cornerMinSpeedMps ?? speed, speed);
           rider.cornerPeakLatAccelMps2 = Math.max(rider.cornerPeakLatAccelMps2 ?? 0, latAccelNow);
         }
@@ -851,7 +929,7 @@ export class CorneringPhysicsSolver {
         if (
           rider.isCornerCoasting ||
           isActivelyCornerBraking ||
-          vSafeLimit < speed + 0.55 ||
+          vSafeLimit < speed - 0.15 ||
           speed >= targetExit - 0.20
         ) {
           rider.cornerExitSurgeTimerSec = 0;

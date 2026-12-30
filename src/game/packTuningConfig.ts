@@ -134,3 +134,62 @@ export function getModifiedPackTuning(
   }
   return diff;
 }
+
+/**
+ * Returns a fresh PackTuningConfig merging any valid finite overrides onto defaults
+ * (or onto an optional base config) without mutating module-level globals.
+ */
+export function resolvePackTuningConfig(
+  override?: Partial<PackTuningConfig> | null,
+  base: Readonly<PackTuningConfig> = DEFAULT_PACK_TUNING
+): PackTuningConfig {
+  const resolved: PackTuningConfig = { ...base };
+  if (!override) return resolved;
+  for (const key of Object.keys(DEFAULT_PACK_TUNING) as Array<keyof PackTuningConfig>) {
+    const val = override[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      resolved[key] = val;
+    }
+  }
+  return resolved;
+}
+
+/**
+ * Returns true if the partial override specifies at least one valid finite numeric key.
+ */
+export function hasPackTuningOverrides(
+  override?: Partial<PackTuningConfig> | null
+): boolean {
+  if (!override) return false;
+  for (const key of Object.keys(DEFAULT_PACK_TUNING) as Array<keyof PackTuningConfig>) {
+    const val = override[key];
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Executes `fn` with `override` applied onto defaults for the duration of the call,
+ * restoring the previous `PACK_TUNING` snapshot unconditionally in `finally`.
+ * When `override` is omitted/empty, calls `fn` directly with zero global writes.
+ */
+export function withPackTuningOverride<T>(
+  override: Partial<PackTuningConfig> | undefined | null,
+  fn: () => T,
+  base: Readonly<PackTuningConfig> = DEFAULT_PACK_TUNING
+): T {
+  if (!hasPackTuningOverrides(override)) {
+    return fn();
+  }
+  const saved: PackTuningConfig = { ...PACK_TUNING };
+  const merged = resolvePackTuningConfig(override, base);
+  Object.assign(PACK_TUNING, merged);
+  try {
+    return fn();
+  } finally {
+    Object.assign(PACK_TUNING, saved);
+  }
+}
+

@@ -212,17 +212,22 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
       params.posture === 'standing' ||
       target >= maxSprint * 0.72 ||
       target >= cp * 1.75;
+    const isCornerExitSurge = params.isCornerExit === true && !params.isBonked;
     const isAttackSurge =
       !isSprintSurge &&
+      !isCornerExitSurge &&
       (params.targetRole === 'attack' ||
         params.targetRole === 'bridge' ||
         params.targetRole === 'follow-attack' ||
         target >= cp * 1.25);
-    const isPilotedSurge = !isSprintSurge && !isAttackSurge && params.isPiloted === true && !params.isBonked;
-    const isCornerExitSurge =
-      !isSprintSurge && !isAttackSurge && !isPilotedSurge && params.isCornerExit === true;
+    const isPilotedSurge =
+      !isSprintSurge && !isCornerExitSurge && !isAttackSurge && params.isPiloted === true && !params.isBonked;
 
-    if (isSprintSurge) {
+    if (isCornerExitSurge) {
+      // Immediate post-apex power-on kick: restores >= CP within <= 0.4s bypassing slow cruise ramps
+      tauSec = 0.12;
+      maxRateWps = Math.max(1100, cp * 3.2);
+    } else if (isSprintSurge) {
       // Explosive standing sprint / banner launch: ~1.0–1.4s neuromuscular ramp
       tauSec = 0.38;
       maxRateWps = Math.max(780, maxSprint * 0.85);
@@ -234,10 +239,6 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
       // Explicit Pilot Lock tracking: crisp response to follow domestique surges immediately
       tauSec = pilotCfg.aiRampUpTauSec;
       maxRateWps = Math.max(540, cp * 1.75);
-    } else if (isCornerExitSurge) {
-      // Crisp corner exit acceleration: ~0.4s neuromuscular surge to get back up to pack speed
-      tauSec = 0.40;
-      maxRateWps = Math.max(480, cp * 1.45);
     } else {
       // Steady peloton pacing, draft closing, rotating onto front: ~2.0–3.0s smooth ramp
       tauSec = 0.90;
@@ -2350,22 +2351,29 @@ function applyCornerExitAccelerationDecision(
     closestAheadGapM >= 2.5 ||
     closestAhead.speed > speed + 0.35;
 
-  const deficitFactor = Math.min(1.0, deficitMps / 4.2);
-  const taperScale = Math.min(1.0, 0.78 + 0.22 * Math.min(1.0, surgeRem / 1.35));
+  const deficitFactor = Math.min(1.0, deficitMps / 3.6);
+  const taperScale = Math.min(1.0, 0.84 + 0.16 * Math.min(1.0, surgeRem / 1.5));
   const wReserveScale = rider.isRecoveringWPrime
-    ? 0.65
+    ? 0.68
     : wPrimeRatio >= 0.38
     ? 1.0
-    : Math.max(0.50, (wPrimeRatio - 0.16) / 0.22);
+    : Math.max(0.55, (wPrimeRatio - 0.16) / 0.22);
+  const fatigueNorm = Math.max(0, Math.min(1, Number.isFinite(rider.fatigueIndex) ? rider.fatigueIndex : 0));
+  const fatigueScale = 1.0 - 0.16 * fatigueNorm;
+  const freshScale = taperScale * wReserveScale * fatigueScale;
 
   let surgeWatts: number;
   if (isFrontOrOpen) {
-    // Lead & clear-lane riders kick decisively out of the apex (1.36–1.74x CP) to get back up to speed.
-    const baseRatio = 1.36 + 0.38 * deficitFactor;
-    const effRatio = Math.max(rider.isRecoveringWPrime ? 0.90 : 1.08, baseRatio * taperScale * wReserveScale);
+    // Lead & clear-lane riders kick decisively out of the apex (~1.15-1.50x CP) to snap back onto the gas.
+    const posScale =
+      rider.groupPosition !== undefined && rider.groupPosition > 3
+        ? Math.min(1.08, 1.0 + (rider.groupPosition - 3) * 0.008)
+        : 1.0;
+    const baseRatio = (1.20 + 0.30 * deficitFactor) * posScale;
+    const effRatio = Math.max(rider.isRecoveringWPrime ? 0.92 : 1.15, baseRatio * freshScale);
     const maxCap = rider.isRecoveringWPrime
       ? Math.round(cp * 1.12)
-      : Math.round(Math.min(maxSprint * 0.86, cp * 1.76));
+      : Math.round(Math.min(maxSprint * 0.84, cp * 1.52));
     surgeWatts = Math.min(maxCap, Math.round(cp * effRatio));
   } else {
     // Closely tucked drafting followers accelerate crisply with the wheel ahead without bumping into it.
@@ -2383,18 +2391,22 @@ function applyCornerExitAccelerationDecision(
       draftReduction: rider.draftBenefit || 0,
       posture: 'drops',
       crr: rider.currentCrr,
-      accelTimeConstantSec: 0.72,
-      maxAccelMps2: 1.55,
+      accelTimeConstantSec: 0.68,
+      maxAccelMps2: 1.65,
     });
     const aheadAccelerating =
       (closestAhead!.lastAccelMps2 ?? 0) > 0.08 ||
       (closestAhead!.cornerExitSurgeTimerSec ?? 0) > 0 ||
       closestAheadGapM > 2.05;
-    const followFloor = aheadAccelerating
-      ? Math.round(cp * (1.10 + 0.28 * deficitFactor) * taperScale * wReserveScale)
-      : Math.round(cp * 0.85 * wReserveScale);
+    const leaderPullingAway = closestAhead!.speed > speed + 0.20;
+    const hasOpenFollowRoom = closestAheadGapM >= 1.55 || leaderPullingAway;
+    const gapBoost = Math.min(0.14, Math.max(0, (closestAheadGapM - 1.2) * 0.08));
+    const followFloor =
+      aheadAccelerating && hasOpenFollowRoom
+        ? Math.round(cp * (1.15 + 0.24 * deficitFactor + gapBoost) * freshScale)
+        : Math.round(cp * 0.72 * freshScale);
     const followCap = Math.round(
-      Math.min(maxSprint * 0.78, cp * (rider.isRecoveringWPrime ? 1.08 : 1.52))
+      Math.min(maxSprint * 0.78, cp * (rider.isRecoveringWPrime ? 1.08 : 1.50))
     );
     surgeWatts = Math.min(followCap, Math.max(followFloor, Math.round(physMatchWatts)));
   }
@@ -2406,12 +2418,12 @@ function applyCornerExitAccelerationDecision(
   const finalWatts = Math.max(decision.targetPower, surgeWatts);
   const grad = Number.isFinite(rider.currentGradient) ? rider.currentGradient : 0;
   const shouldStandKick =
-    finalWatts >= cp * 1.52 &&
-    deficitMps >= 1.9 &&
+    finalWatts >= cp * 1.26 &&
+    deficitMps >= 1.2 &&
     surgeRem >= 0.75 &&
     grad > -0.14 &&
     wPrimeRatio >= 0.24 &&
-    (isFrontOrOpen || closestAheadGapM >= 2.35);
+    (isFrontOrOpen || closestAheadGapM >= 2.20);
 
   let nextPosture: AeroPosture = decision.posture;
   if (decision.posture !== 'standing') {

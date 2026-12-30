@@ -55,6 +55,10 @@ export interface DomestiqueDsOrder {
   jobTitle: string;
   leaderLabel: string;
   leaderStatusText: string;
+  /** Optional teammate leader ID targeted by a dynamic pivot order (e.g. rescuing L2/L3). */
+  targetLeaderId?: string;
+  /** True when the DS pivoted away from the rider's original stage job. */
+  isPivot?: boolean;
 }
 
 export interface EvaluateDomestiqueDsOrderParams {
@@ -69,6 +73,8 @@ export interface EvaluateDomestiqueDsOrderParams {
   isNeutralized?: boolean;
   neutralPaceCarWatts?: number;
   neutralRemainingKm?: number;
+  /** Optional prior order ID used for bridge-range hysteresis to avoid flicker near pivot thresholds. */
+  previousOrderId?: string | null;
 }
 
 function getLastName(name: string): string {
@@ -635,6 +641,7 @@ export function evaluatePlayerDomestiqueDsOrder(
     isNeutralized = false,
     neutralPaceCarWatts,
     neutralRemainingKm,
+    previousOrderId = null,
   } = params;
 
   if (
@@ -684,6 +691,8 @@ export function evaluatePlayerDomestiqueDsOrder(
     message: string | ((zone: string) => string);
     urgency: DomestiqueOrderUrgency;
     zoneOverride?: string;
+    targetLeaderId?: string;
+    isPivot?: boolean;
   }): DomestiqueDsOrder => {
     const clampedWatts = Math.max(40, Math.round(spec.targetWatts));
     const pctCp = Math.round((clampedWatts / cp) * 100);
@@ -705,7 +714,236 @@ export function evaluatePlayerDomestiqueDsOrder(
       jobTitle: jobMeta.label,
       leaderLabel,
       leaderStatusText,
+      targetLeaderId: spec.targetLeaderId,
+      isPivot: spec.isPivot,
     };
+  };
+
+  const wPrimePct = Math.round(Math.max(0, Math.min(1, wPrimeRatio)) * 100);
+
+  const computeApproxRank = (): number => {
+    let ahead = 0;
+    for (const r of allRiders) {
+      if (r.id === player.id) continue;
+      if (r.hasFinished || r.distance > player.distance) {
+        ahead += 1;
+      }
+    }
+    return ahead + 1;
+  };
+
+  const makeOwnResultOrder = (reasonSuffix?: string): DomestiqueDsOrder => {
+    const approxRank = computeApproxRank();
+    const posTag = approxRank >= 1 ? `P${approxRank}` : '';
+    const groupAhead = myGroupIdx > 0 ? groups[myGroupIdx - 1] : undefined;
+    const gapToGroupAheadM = groupAhead
+      ? Math.max(0, groupAhead.leadDistance - player.distance)
+      : null;
+    const reasonClause = reasonSuffix ? `${reasonSuffix} — ` : '';
+
+    if (distToGoMeters <= 1000) {
+      return makeOrder({
+        id: 'own-result-sprint',
+        directiveTitle: 'FINAL KILOMETER · SPRINT FOR BEST FINISH!',
+        roleBadge: 'OWN RESULT · SPRINT',
+        targetRole: 'attack',
+        showWattMeter: false,
+        targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.55)),
+        urgency: 'urgent',
+        zoneOverride: 'Z6',
+        isPivot: true,
+        message: `${reasonClause}Inside the final kilometer (${posTag}). Give everything in the sprint for your best possible result!`,
+      });
+    }
+
+    if (myGroupRiders.length <= 1) {
+      if (groupAhead && gapToGroupAheadM !== null && gapToGroupAheadM <= 320 && wPrimeRatio >= 0.38) {
+        const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+        return makeOrder({
+          id: 'own-result-move-up',
+          directiveTitle: 'CLOSE UP TO GROUP AHEAD',
+          roleBadge: 'OWN RESULT · BRIDGE',
+          targetRole: 'bridge',
+          showWattMeter: false,
+          targetWatts: bridgeEval.calculatedWatts,
+          urgency: 'action',
+          isPivot: true,
+          message: `${reasonClause}You are solo (${posTag}) with a group ${Math.round(gapToGroupAheadM)}m ahead. Bridge across for draft and a better finish.`,
+        });
+      }
+
+      const tempoFactor = wPrimeRatio >= 0.50 ? 0.90 : 0.80;
+      return makeOrder({
+        id: 'own-result-solo-pace',
+        directiveTitle: 'RIDE STEADY TEMPO FOR OWN RESULT',
+        roleBadge: 'OWN RESULT · TEMPO',
+        targetRole: 'pull',
+        showWattMeter: true,
+        targetWatts: Math.round(cp * tempoFactor),
+        urgency: 'normal',
+        isPivot: true,
+        message: (z) =>
+          `${reasonClause}Riding solo (${posTag}). Hold a smooth ${z} pace to limit losses or link up with a nearby group for your own result.`,
+      });
+    }
+
+    if (groupAhead && gapToGroupAheadM !== null && gapToGroupAheadM <= 260 && wPrimeRatio >= 0.50) {
+      const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+      return makeOrder({
+        id: 'own-result-move-up',
+        directiveTitle: 'BRIDGE TO NEXT GROUP FOR RESULT',
+        roleBadge: 'OWN RESULT · CHASE',
+        targetRole: 'bridge',
+        showWattMeter: false,
+        targetWatts: bridgeEval.calculatedWatts,
+        urgency: 'action',
+        isPivot: true,
+        message: `${reasonClause}Fresh legs (${wPrimePct}% W', ${posTag}) and the next group is ${Math.round(gapToGroupAheadM)}m up the road. Jump across to move up the standings.`,
+      });
+    }
+
+    const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+    return makeOrder({
+      id: 'own-result-draft',
+      directiveTitle: 'RIDE FOR OWN RESULT · SAVE LEGS',
+      roleBadge: 'OWN RESULT · DRAFT',
+      targetRole: 'draft',
+      showWattMeter: false,
+      targetWatts: draftEval.calculatedWatts,
+      urgency: 'normal',
+      isPivot: true,
+      message: `${reasonClause}Pivoting to your own result (${posTag}). Stay sheltered in the wheels, save energy for the finish, and take opportunities if they open up.`,
+    });
+  };
+
+  const resolveTacticalPivotOrder = (reasonContext: string): DomestiqueDsOrder => {
+    const rolePriority = (role?: RiderState['teamRole']): number => {
+      if (role === 'leader') return 0;
+      if (role === 'secondary-leader') return 1;
+      if (role === 'third-leader') return 2;
+      return 3;
+    };
+
+    const droppedLeaders = allRiders
+      .filter((r) => {
+        if (r.id === player.id || r.team !== player.team || r.hasFinished) return false;
+        if (!isLeaderTeamRole(r.teamRole)) return false;
+        const rGrpIdx = lookup.groupIdxByRiderId.get(r.id) ?? -1;
+        return rGrpIdx > 0;
+      })
+      .map((leader) => {
+        const lGrpIdx = lookup.groupIdxByRiderId.get(leader.id) ?? -1;
+        const signedGap = player.distance - leader.distance;
+        return { leader, lGrpIdx, signedGap, absGap: Math.abs(signedGap) };
+      });
+
+    // 1. Same group as a dropped leader (L1/L2/L3) -> Escort & pace them
+    const sameGroupDropped = droppedLeaders
+      .filter((entry) => entry.lGrpIdx === myGroupIdx)
+      .sort(
+        (a, b) =>
+          rolePriority(a.leader.teamRole) - rolePriority(b.leader.teamRole) ||
+          a.absGap - b.absGap
+      )[0];
+
+    if (sameGroupDropped) {
+      const target = sameGroupDropped.leader;
+      const tName = getLastName(target.name);
+      const tPrefix = getRoleShortPrefix(target.teamRole);
+      const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+      let escortWatts = draftEval.calculatedWatts;
+      let escortMsg = `${tPrefix} ${tName} is also dropped here — pivot to shielding ${tName} in the draft and pacing them to the finish.`;
+      if (sameGroupDropped.signedGap > 2.0) {
+        escortWatts = Math.max(Math.round(cp * 0.78), Math.round(draftEval.calculatedWatts * 0.90));
+        escortMsg = `Pivot to helping ${tPrefix} ${tName}: ease slightly (${Math.round(sameGroupDropped.signedGap)}m ahead) so they can latch onto your wheel.`;
+      } else if (sameGroupDropped.signedGap < -3.5) {
+        escortWatts = Math.min(Math.round(cp * 0.96), draftEval.calculatedWatts + 22);
+        escortMsg = `Pivot to helping ${tPrefix} ${tName}: move up ${Math.round(Math.abs(sameGroupDropped.signedGap))}m in the group to ride alongside them.`;
+      }
+      return makeOrder({
+        id: 'pivot-escort-leader',
+        directiveTitle: `PIVOT · ESCORT ${tPrefix} ${tName.toUpperCase()}`,
+        roleBadge: `PIVOT · ${tPrefix}`,
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: escortWatts,
+        urgency: 'action',
+        targetLeaderId: target.id,
+        isPivot: true,
+        message: escortMsg,
+      });
+    }
+
+    // 2. Dropped leader close ahead (within 420m) and enough W' to bridge
+    const aheadDropped = droppedLeaders
+      .filter(
+        (entry) =>
+          entry.lGrpIdx < myGroupIdx &&
+          entry.signedGap < 0 &&
+          entry.absGap <= 420 &&
+          wPrimeRatio >= 0.35
+      )
+      .sort(
+        (a, b) =>
+          rolePriority(a.leader.teamRole) - rolePriority(b.leader.teamRole) ||
+          a.absGap - b.absGap
+      )[0];
+
+    if (aheadDropped) {
+      const target = aheadDropped.leader;
+      const tName = getLastName(target.name);
+      const tPrefix = getRoleShortPrefix(target.teamRole);
+      const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+      return makeOrder({
+        id: 'pivot-bridge-leader',
+        directiveTitle: `PIVOT · BRIDGE TO ${tPrefix} ${tName.toUpperCase()}!`,
+        roleBadge: 'PIVOT · RESCUE',
+        targetRole: 'bridge',
+        showWattMeter: false,
+        targetWatts: bridgeEval.calculatedWatts,
+        urgency: 'urgent',
+        targetLeaderId: target.id,
+        isPivot: true,
+        message: `${reasonContext} — pivot to rescuing ${tPrefix} ${tName}, stranded ${Math.round(aheadDropped.absGap)}m up the road!`,
+      });
+    }
+
+    // 3. Dropped leader just behind (within 120m) -> ease up and wait
+    const behindDropped = droppedLeaders
+      .filter(
+        (entry) =>
+          entry.lGrpIdx > myGroupIdx &&
+          entry.signedGap > 0 &&
+          entry.absGap <= 120 &&
+          distToGoMeters > 800
+      )
+      .sort(
+        (a, b) =>
+          rolePriority(a.leader.teamRole) - rolePriority(b.leader.teamRole) ||
+          a.absGap - b.absGap
+      )[0];
+
+    if (behindDropped) {
+      const target = behindDropped.leader;
+      const tName = getLastName(target.name);
+      const tPrefix = getRoleShortPrefix(target.teamRole);
+      return makeOrder({
+        id: 'pivot-wait-leader',
+        directiveTitle: `PIVOT · WAIT FOR ${tPrefix} ${tName.toUpperCase()} (-${Math.round(behindDropped.absGap)}M)`,
+        roleBadge: 'PIVOT · WAIT',
+        targetRole: 'recover',
+        showWattMeter: false,
+        targetWatts: Math.round(cp * 0.60),
+        urgency: 'action',
+        zoneOverride: 'Z1',
+        targetLeaderId: target.id,
+        isPivot: true,
+        message: `${reasonContext} — ${tPrefix} ${tName} is ${Math.round(behindDropped.absGap)}m behind you. Soft-pedal so they reconnect to your wheel.`,
+      });
+    }
+
+    // 4. No dropped leader needs rescue nearby -> ride for own result
+    return makeOwnResultOrder(reasonContext);
   };
 
   // 1. Neutralized start behind Pace Car
@@ -798,7 +1036,10 @@ export function evaluatePlayerDomestiqueDsOrder(
   }
 
   // 4. Second-Half Domestique Rules (raceProgress >= 0.50) when behind leader's group
+  // Breakaway and Go-For-Win jobs handle dropped-leader rescue (L1/L2/L3) and own-result pivots in their own evaluators.
   if (
+    assignedJob !== 'breakaway' &&
+    assignedJob !== 'go-for-win' &&
     raceProgress >= 0.50 &&
     anchorLeader &&
     !anchorLeader.hasFinished &&
@@ -1319,52 +1560,76 @@ export function evaluatePlayerDomestiqueDsOrder(
       });
     }
 
-    const canBridgeSmallBreak =
-      myGroupIdx > 0 &&
-      groups[0] &&
-      groups[0].riderIds.length <= 6 &&
-      groups[0].leadDistance - player.distance > 18 &&
-      groups[0].leadDistance - player.distance <= 380 &&
-      wPrimeRatio >= 0.48;
+    // Hysteresis: tighten bridge re-entry range slightly when recovering from a pivot/own-result order
+    const wasBreakPivot =
+      previousOrderId != null &&
+      (previousOrderId.startsWith('pivot-') || previousOrderId.startsWith('own-result-'));
+    const maxBreakBridgeM = wasBreakPivot ? 320 : 380;
 
-    if (canBridgeSmallBreak) {
-      const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+    if (myGroupIdx > 0 && groups[0] && groups[0].riderIds.length <= 6) {
+      const gapAheadM = groups[0].leadDistance - player.distance;
+      if (gapAheadM > 18 && gapAheadM <= maxBreakBridgeM) {
+        if (wPrimeRatio >= 0.48) {
+          const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+          return makeOrder({
+            id: 'breakaway-bridge',
+            directiveTitle: 'BRIDGE ACROSS TO THE BREAKAWAY!',
+            roleBadge: 'BRIDGE · ESCAPE',
+            targetRole: 'bridge',
+            showWattMeter: false,
+            targetWatts: bridgeEval.calculatedWatts,
+            urgency: 'urgent',
+            message: `A ${groups[0].riderIds.length}-rider breakaway is ${Math.round(gapAheadM)}m up the road! Close the gap across now.`,
+          });
+        }
+        const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+        return makeOrder({
+          id: 'breakaway-prep',
+          directiveTitle: "RECHARGE W' TO BRIDGE BREAKAWAY",
+          roleBadge: 'SIT IN · READY',
+          targetRole: 'draft',
+          showWattMeter: false,
+          targetWatts: draftEval.calculatedWatts,
+          urgency: 'normal',
+          message: `A ${groups[0].riderIds.length}-rider breakaway is ${Math.round(gapAheadM)}m ahead. Your W' is at ${wPrimePct}% — sit in the wheels to recharge above 48%, then bridge across.`,
+        });
+      }
+
+      // Missed the breakaway (> maxBreakBridgeM behind) -> auto-pivot to dropped leader rescue or own result
+      return resolveTacticalPivotOrder('Breakaway gone up the road');
+    }
+
+    if (myGroupIdx === 0 && myGroupRiders.length > 6) {
+      if (distToGoMeters <= 3000) {
+        return makeOwnResultOrder('Too late to form a breakaway');
+      }
+      if (wPrimeRatio >= 0.55) {
+        return makeOrder({
+          id: 'breakaway-launch',
+          directiveTitle: 'ATTACK TO FORM THE BREAKAWAY!',
+          roleBadge: 'ATTACK · ESCAPE',
+          targetRole: 'attack',
+          showWattMeter: false,
+          targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.44)),
+          urgency: 'urgent',
+          message: `The peloton is still together and your stage job is Breakaway! Attack hard off the front to establish the escape.`,
+        });
+      }
+      const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
       return makeOrder({
-        id: 'breakaway-bridge',
-        directiveTitle: 'BRIDGE ACROSS TO THE BREAKAWAY!',
-        roleBadge: 'BRIDGE · ESCAPE',
-        targetRole: 'bridge',
+        id: 'breakaway-prep',
+        directiveTitle: "RECOVER W' & WATCH FOR BREAKAWAY MOVES",
+        roleBadge: 'SIT IN · READY',
+        targetRole: 'draft',
         showWattMeter: false,
-        targetWatts: bridgeEval.calculatedWatts,
-        urgency: 'urgent',
-        message: `A ${groups[0].riderIds.length}-rider breakaway is ${Math.round(groups[0].leadDistance - player.distance)}m up the road! Close the gap across now.`,
+        targetWatts: draftEval.calculatedWatts,
+        urgency: 'normal',
+        message: `Your W' is at ${wPrimePct}%. Sit in the wheels to recharge above 55%, then jump on the next breakaway move off the front.`,
       });
     }
 
-    if (myGroupIdx === 0 && myGroupRiders.length > 6 && wPrimeRatio >= 0.55 && distToGoMeters > 3000) {
-      return makeOrder({
-        id: 'breakaway-launch',
-        directiveTitle: 'ATTACK TO FORM THE BREAKAWAY!',
-        roleBadge: 'ATTACK · ESCAPE',
-        targetRole: 'attack',
-        showWattMeter: false,
-        targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.44)),
-        urgency: 'urgent',
-        message: `The peloton is still together and your stage job is Breakaway! Attack hard off the front to establish the escape.`,
-      });
-    }
-
-    const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
-    return makeOrder({
-      id: 'breakaway-prep',
-      directiveTitle: "RECOVER W' & WATCH FOR BREAKAWAY MOVES",
-      roleBadge: 'SIT IN · READY',
-      targetRole: 'draft',
-      showWattMeter: false,
-      targetWatts: draftEval.calculatedWatts,
-      urgency: 'normal',
-      message: `Sit in the wheels to recharge W' above 55%, then jump on the next breakaway move off the front.`,
-    });
+    // Dropped behind a large front group (> 6 riders) -> auto-pivot instead of stuck W' loop
+    return resolveTacticalPivotOrder('Dropped from the front group');
   }
 
   // JOB 3: 'mark-gc' | 'mark-kom'
@@ -1452,34 +1717,61 @@ export function evaluatePlayerDomestiqueDsOrder(
         stageProfile?.biggestClimbStartKm != null &&
           player.distance / 1000 >= stageProfile.biggestClimbStartKm - 0.5
       );
+    const wasWinPivot =
+      previousOrderId != null &&
+      (previousOrderId.startsWith('pivot-') || previousOrderId.startsWith('own-result-'));
+    const maxWinBridgeM = wasWinPivot ? 290 : 350;
 
     if (distToGoMeters <= 1000) {
-      return makeOrder({
-        id: 'win-finale-sprint',
-        directiveTitle: 'FINAL KILOMETER · FULL SPRINT FOR THE WIN!',
-        roleBadge: 'SPRINT · MAX',
-        targetRole: 'attack',
-        showWattMeter: false,
-        targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.55)),
-        urgency: 'urgent',
-        zoneOverride: 'Z6',
-        message: `Inside the final kilometer with free-role privilege! Go all-out and sprint for the stage victory!`,
-      });
+      const closeEnoughToContest =
+        myGroupIdx === 0 || (groups[0] && groups[0].leadDistance - player.distance <= 120);
+      if (closeEnoughToContest) {
+        return makeOrder({
+          id: 'win-finale-sprint',
+          directiveTitle: 'FINAL KILOMETER · FULL SPRINT FOR THE WIN!',
+          roleBadge: 'SPRINT · MAX',
+          targetRole: 'attack',
+          showWattMeter: false,
+          targetWatts: Math.round(Math.min(player.maxSprintPower, cp * 1.55)),
+          urgency: 'urgent',
+          zoneOverride: 'Z6',
+          message: `Inside the final kilometer with free-role privilege! Go all-out and sprint for the stage victory!`,
+        });
+      }
+      return resolveTacticalPivotOrder('Out of reach of the stage win');
     }
 
     if (inFinale) {
-      if (myGroupIdx > 0 && groups[0] && groups[0].leadDistance - player.distance <= 350 && wPrimeRatio >= 0.42) {
-        const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
-        return makeOrder({
-          id: 'win-finale-bridge',
-          directiveTitle: 'BRIDGE TO LEAD GROUP FOR STAGE WIN!',
-          roleBadge: 'BRIDGE · WIN',
-          targetRole: 'bridge',
-          showWattMeter: false,
-          targetWatts: bridgeEval.calculatedWatts,
-          urgency: 'urgent',
-          message: `We are in the finale and Group 1 is ${Math.round(groups[0].leadDistance - player.distance)}m ahead! Bridge across to contest the stage win.`,
-        });
+      if (myGroupIdx > 0 && groups[0]) {
+        const gapAheadM = groups[0].leadDistance - player.distance;
+        if (gapAheadM <= maxWinBridgeM) {
+          if (wPrimeRatio >= 0.42) {
+            const bridgeEval = calculateTacticalWattage(player, 'bridge', allRiders, groups);
+            return makeOrder({
+              id: 'win-finale-bridge',
+              directiveTitle: 'BRIDGE TO LEAD GROUP FOR STAGE WIN!',
+              roleBadge: 'BRIDGE · WIN',
+              targetRole: 'bridge',
+              showWattMeter: false,
+              targetWatts: bridgeEval.calculatedWatts,
+              urgency: 'urgent',
+              message: `We are in the finale and Group 1 is ${Math.round(gapAheadM)}m ahead! Bridge across to contest the stage win.`,
+            });
+          }
+          const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+          return makeOrder({
+            id: 'win-finale-prep',
+            directiveTitle: "FINALE · RECHARGE W' TO BRIDGE",
+            roleBadge: "SIT IN · RECHARGE",
+            targetRole: 'draft',
+            showWattMeter: false,
+            targetWatts: draftEval.calculatedWatts,
+            urgency: 'normal',
+            message: `Group 1 is ${Math.round(gapAheadM)}m ahead and your W' is at ${wPrimePct}%. Recover above 42% in the wheels, then bridge for the win.`,
+          });
+        }
+        // Dropped beyond bridgeable range in the finale -> pivot to rescue or own result
+        return resolveTacticalPivotOrder('Out of contention for the stage win');
       }
 
       if (myGroup && myGroupIdx === 0 && myGroupRiders.length <= 5) {
@@ -1509,6 +1801,26 @@ export function evaluatePlayerDomestiqueDsOrder(
           message: `You have the green light to go for the stage win today! Look for an opening and launch a decisive attack.`,
         });
       }
+
+      const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);
+      return makeOrder({
+        id: 'win-finale-prep',
+        directiveTitle: "FINALE · RECHARGE W' FOR ATTACK",
+        roleBadge: "SIT IN · RECHARGE",
+        targetRole: 'draft',
+        showWattMeter: false,
+        targetWatts: draftEval.calculatedWatts,
+        urgency: 'normal',
+        message: `You are in the front group in the finale, with W' at ${wPrimePct}%. Hold the wheels to recharge above 55%, then launch your move.`,
+      });
+    }
+
+    // Outside finale: if clearly dropped behind the main peloton (> 350m), pivot instead of saying "save legs for finale"
+    const behindMainPack =
+      myGroupIdx > 0 &&
+      groups.some((g, idx) => idx < myGroupIdx && g.riderIds.length > 6 && g.leadDistance - player.distance > maxWinBridgeM);
+    if (behindMainPack) {
+      return resolveTacticalPivotOrder('Dropped behind the peloton');
     }
 
     const draftEval = calculateTacticalWattage(player, 'draft', allRiders, groups);

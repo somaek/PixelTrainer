@@ -14,6 +14,7 @@ import {
   evaluateScheduleAction,
   fastSimEvent,
   partitionDisjointBlockStarters,
+  previewFutureCalendarUpdate,
   refreshWorldsEligibility,
   settleCareerBlockSiblings,
 } from './careerCalendarAndFastSim.ts';
@@ -522,3 +523,284 @@ test('Career Mode parallel calendar never picks Exhibition routes or custom stag
   }
 });
 
+test('previewFutureCalendarUpdate locks past + next upcoming + active events, avoids duplicates, preserves player state, and syncs season calendar', () => {
+  const baseCalendar = buildDefaultSeasonCalendar('mens');
+  const careerBase = createNewCareer({
+    slotId: 'future-cal-test',
+    division: 'men',
+    playerName: 'Calendar Updater',
+    nationality: 'BEL',
+    phenotype: 'All-Rounder',
+    originTier: 'worldtour_prospect',
+    heightCm: 179,
+    weightKg: 69,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+  const liveRoster = materializeWorldRoster(PRO_ROSTER, careerBase.worldRosterOverlay, careerBase);
+  const initialSchedule = buildCareerSeasonSchedule(careerBase, liveRoster, baseCalendar);
+
+  // Mark event 0 completed, leave event 1 as next upcoming (locked),
+  // and customize future upcoming events to verify preservation.
+  const modifiedSchedule = initialSchedule.map((item, idx) => {
+    if (idx === 0) {
+      return { ...item, status: 'completed' as const };
+    }
+    if (idx === 1) {
+      return {
+        ...item,
+        status: 'upcoming' as const,
+        playerDecision: 'enter' as const,
+        trainingSessionsUsedInBlock: 2,
+        reconBuffActive: true,
+      };
+    }
+    if (idx === 2) {
+      return {
+        ...item,
+        status: 'upcoming' as const,
+        playerDecision: 'skip' as const,
+        assignedRole: 'domestique' as const,
+        mandatoryByDs: false,
+        nominated: false,
+        trainingSessionsUsedInBlock: 1,
+        reconBuffActive: true,
+      };
+    }
+    if (idx === 4) {
+      return {
+        ...item,
+        status: 'upcoming' as const,
+        playerDecision: 'enter' as const,
+        assignedRole: 'leader' as const,
+        mandatoryByDs: true,
+        nominated: true,
+      };
+    }
+    if (item.kind === 'nationals') {
+      return {
+        ...item,
+        inviteEligible: true,
+        nominated: true,
+        playerDecision: 'enter' as const,
+      };
+    }
+    if (item.kind === 'worlds') {
+      return {
+        ...item,
+        inviteEligible: true,
+        nominated: true,
+        playerDecision: 'enter' as const,
+      };
+    }
+    return item;
+  });
+
+  const activeSeasonState = {
+    version: 1 as const,
+    slotIndex: 0 as const,
+    seasonName: '2026 Test Season',
+    division: 'mens' as const,
+    userTeamName: careerBase.currentTeam,
+    difficulty: 'normal' as const,
+    status: 'in-progress' as const,
+    currentEventIndex: 1,
+    calendar: baseCalendar.map((e) => ({ ...e })),
+    riderStandings: {},
+    teamStandings: {},
+    fatiguedRiderIds: {},
+    eventResultsLog: [],
+    activeStageRaceSave: null,
+    updatedAt: 1,
+  };
+
+  const careerWithState = {
+    ...careerBase,
+    schedule: modifiedSchedule,
+    activeSeasonState,
+  };
+
+  // 1. Rebuilding against the exact same route library yields 0 changes
+  const noOp = previewFutureCalendarUpdate({
+    career: careerWithState,
+    liveRoster,
+    seasonCalendar: baseCalendar,
+    options: { savedRoutes: [], savedCustomTours: [] },
+  });
+  assert.equal(noOp.lockedCount, 2); // idx 0 (completed) + idx 1 (next upcoming)
+  assert.equal(noOp.futureCount, modifiedSchedule.length - 2);
+  assert.equal(noOp.changes.length, 0);
+
+  // 2. Add new custom routes & tours (including a duplicate routeId matching locked idx 1 if present)
+  const baseClassic = SHIPPED_COURSE_ROUTES[0];
+  const lockedRouteId = modifiedSchedule[1].routeId;
+  const lockedTourId = modifiedSchedule[0].tourId;
+  const newCustomRoutes: CourseRoute[] = [
+    {
+      ...baseClassic,
+      id: 'upd-1pro-alpha',
+      name: 'Updated ProSeries Classic Alpha',
+      isCustom: true,
+      raceClassification: 'classic',
+      uciCategory: 'proseries',
+    },
+    {
+      ...baseClassic,
+      id: 'upd-11-beta',
+      name: 'Updated Class 1 Classic Beta',
+      isCustom: true,
+      raceClassification: 'classic',
+      uciCategory: 'class1',
+    },
+    {
+      ...baseClassic,
+      id: 'upd-11-gamma',
+      name: 'Updated Class 1 Classic Gamma',
+      isCustom: true,
+      raceClassification: 'classic',
+      uciCategory: 'class1',
+    },
+  ];
+  const newCustomTours: StageRaceDefinition[] = [
+    {
+      id: 'upd-2pro-tour',
+      name: 'Updated 2.Pro Stage Tour',
+      description: 'New custom 2.Pro tour for mid-season calendar update',
+      isCustom: true,
+      uciCategory: 'proseries',
+      stages: [
+        { id: 'u-s1', stageNumber: 1, name: 'S1', route: baseClassic },
+        { id: 'u-s2', stageNumber: 2, name: 'S2', route: baseClassic },
+        { id: 'u-s3', stageNumber: 3, name: 'S3', route: baseClassic },
+      ],
+    },
+    {
+      id: 'upd-21-tour',
+      name: 'Updated 2.1 Stage Tour',
+      description: 'New custom 2.1 tour for mid-season calendar update',
+      isCustom: true,
+      uciCategory: 'class1',
+      stages: [
+        { id: 'u2-s1', stageNumber: 1, name: 'S1', route: baseClassic },
+        { id: 'u2-s2', stageNumber: 2, name: 'S2', route: baseClassic },
+      ],
+    },
+  ];
+
+  const updated = previewFutureCalendarUpdate({
+    career: careerWithState,
+    liveRoster,
+    seasonCalendar: baseCalendar,
+    options: {
+      savedRoutes: newCustomRoutes,
+      savedCustomTours: newCustomTours,
+    },
+  });
+
+  // Past (idx 0) and next upcoming (idx 1) remain byte-for-byte unchanged
+  assert.deepEqual(updated.nextSchedule[0], modifiedSchedule[0]);
+  assert.deepEqual(updated.nextSchedule[1], modifiedSchedule[1]);
+
+  // At least one future block changed and changes diff matches
+  assert.ok(updated.changes.length > 0, 'expected future calendar changes after adding custom routes/tours');
+  const allUpdatedIds = new Set<string>();
+  for (let i = 2; i < updated.nextSchedule.length; i++) {
+    const item = updated.nextSchedule[i];
+    if (item.routeId) {
+      assert.notEqual(item.routeId, lockedRouteId, 'future slot must not reuse locked next-upcoming routeId');
+      assert.ok(!allUpdatedIds.has(`r:${item.routeId}`), `duplicate future routeId ${item.routeId}`);
+      allUpdatedIds.add(`r:${item.routeId}`);
+    }
+    if (item.tourId) {
+      assert.notEqual(item.tourId, lockedTourId, 'future slot must not reuse locked completed tourId');
+      assert.ok(!allUpdatedIds.has(`t:${item.tourId}`), `duplicate future tourId ${item.tourId}`);
+      allUpdatedIds.add(`t:${item.tourId}`);
+    }
+    for (const sib of item.parallelEvents ?? []) {
+      if (sib.routeId) {
+        assert.notEqual(sib.routeId, lockedRouteId, 'future sibling must not reuse locked routeId');
+        assert.ok(!allUpdatedIds.has(`r:${sib.routeId}`), `duplicate future sibling routeId ${sib.routeId}`);
+        allUpdatedIds.add(`r:${sib.routeId}`);
+      }
+      if (sib.tourId) {
+        assert.notEqual(sib.tourId, lockedTourId, 'future sibling must not reuse locked tourId');
+        assert.ok(!allUpdatedIds.has(`t:${sib.tourId}`), `duplicate future sibling tourId ${sib.tourId}`);
+        allUpdatedIds.add(`t:${sib.tourId}`);
+      }
+    }
+  }
+
+  // Newly added custom routes/tours actually slotted into future events (primary or concurrent sibling)
+  const usedNames = new Set<string>();
+  for (let i = 2; i < updated.nextSchedule.length; i++) {
+    usedNames.add(updated.nextSchedule[i].eventName);
+    for (const sib of updated.nextSchedule[i].parallelEvents ?? []) {
+      usedNames.add(sib.eventName);
+    }
+  }
+  assert.ok(
+    usedNames.has('Updated ProSeries Classic Alpha') ||
+      usedNames.has('Updated 2.Pro Stage Tour') ||
+      usedNames.has('Updated Class 1 Classic Beta'),
+    `expected at least one newly added custom event in future schedule, got: ${Array.from(usedNames).join(', ')}`
+  );
+
+  // Player decisions, roles, mandatory/nominated flags, training, and Nationals/Worlds eligibility preserved
+  assert.equal(updated.nextSchedule[2].playerDecision, 'skip');
+  assert.equal(updated.nextSchedule[2].assignedRole, 'domestique');
+  assert.equal(updated.nextSchedule[2].mandatoryByDs, false);
+  assert.equal(updated.nextSchedule[2].nominated, false);
+  assert.equal(updated.nextSchedule[2].trainingSessionsUsedInBlock, 1);
+  assert.equal(updated.nextSchedule[2].reconBuffActive, true);
+
+  assert.equal(updated.nextSchedule[4].playerDecision, 'enter');
+  assert.equal(updated.nextSchedule[4].assignedRole, 'leader');
+  assert.equal(updated.nextSchedule[4].mandatoryByDs, true);
+  assert.equal(updated.nextSchedule[4].nominated, true);
+
+  const updatedNationals = updated.nextSchedule.find((s) => s.kind === 'nationals')!;
+  const updatedWorlds = updated.nextSchedule.find((s) => s.kind === 'worlds')!;
+  assert.equal(updatedNationals.inviteEligible, true);
+  assert.equal(updatedNationals.playerDecision, 'enter');
+  assert.equal(updatedWorlds.inviteEligible, true);
+  assert.equal(updatedWorlds.playerDecision, 'enter');
+
+  // Verify diff badges reflect preserved state on changed items
+  for (const ch of updated.changes) {
+    assert.ok(ch.slotLabel.length > 0);
+    assert.ok(ch.oldEventName.length > 0 && ch.newEventName.length > 0);
+  }
+
+  // activeSeasonState.calendar leaves past & current eventIndex untouched, updates rebuilt future primary entries
+  assert.deepEqual(updated.nextSeasonCalendar[0], activeSeasonState.calendar[0]);
+  assert.deepEqual(updated.nextSeasonCalendar[1], activeSeasonState.calendar[1]);
+  assert.equal(updated.nextSeasonCalendar.length, activeSeasonState.calendar.length);
+  for (let idx = 2; idx < updated.nextSeasonCalendar.length; idx++) {
+    const matchSchedule = updated.nextSchedule.find(
+      (s) => s.kind === 'season' && s.blockIndex === idx + 1
+    );
+    if (matchSchedule) {
+      const primaryRef = matchSchedule.parallelEvents?.find((p) => p.isPrimaryTrack);
+      const expectedPrimaryName = primaryRef ? primaryRef.eventName : matchSchedule.eventName;
+      const expectedPrimaryStages = primaryRef ? primaryRef.stageCount : matchSchedule.stageCount;
+      assert.equal(updated.nextSeasonCalendar[idx].title, expectedPrimaryName);
+      assert.equal(updated.nextSeasonCalendar[idx].totalDays, expectedPrimaryStages);
+    }
+  }
+  assert.equal(updated.nextSeasonCalendar[5].title, 'Updated ProSeries Classic Alpha');
+
+  // 3. Active mid-race/tour event IDs extend the locked window
+  const activeEventId = modifiedSchedule[2].eventId;
+  const withActiveLock = previewFutureCalendarUpdate({
+    career: careerWithState,
+    liveRoster,
+    seasonCalendar: baseCalendar,
+    options: {
+      savedRoutes: newCustomRoutes,
+      savedCustomTours: newCustomTours,
+      activeEventIds: [activeEventId],
+    },
+  });
+  assert.equal(withActiveLock.lockedCount, 3);
+  assert.deepEqual(withActiveLock.nextSchedule[2], modifiedSchedule[2]);
+});

@@ -31,6 +31,7 @@ import {
   getCrrForRoadType,
   BIKE_LENGTH,
   computePackAirBrakeModulation,
+  computeLaneArcScale,
 } from '../src/game/physics.ts';
 import { updateWPrimeBalance, updateMetabolism } from '../src/game/physiology.ts';
 import {
@@ -516,9 +517,13 @@ function runClimbPilotAudit() {
           accordionDragMultiplier: rider.accordionSurgeDragMultiplier,
           airBrakeCdaMultiplier: airMod.airBrakeCdaMult,
         });
+        const roadCurvForArc = spline.sampleRoadCurvature(rider.distance);
+        const laneForArc =
+          typeof rider.lane3dM === 'number' && Number.isFinite(rider.lane3dM) ? rider.lane3dM : 0;
         rider.lastAccelMps2 = phys.acceleration;
         rider.speed = phys.nextSpeedMps;
-        rider.distance += phys.distanceTraveledMeters;
+        rider.distance +=
+          phys.distanceTraveledMeters / computeLaneArcScale(roadCurvForArc, laneForArc);
       }
 
       apply3DSoftWheelLockAndBlocking(riders, simDt, {
