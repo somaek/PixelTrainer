@@ -182,6 +182,7 @@ const DEFAULT_ZONE_BANDS: Record<TrainingSessionType, TrainingZoneBand> = {
   intervals_threshold: { minPctCp: 0.88, maxPctCp: 1.02, surgeCeilingPctCp: 1.15 },
   intervals_vo2: { minPctCp: 1.08, maxPctCp: 1.25, surgeCeilingPctCp: 1.40 },
   intervals_sprint: { minPctCp: 1.40, maxPctCp: 2.50, surgeCeilingPctCp: 3.00 },
+  team_shootout: { minPctCp: 0.70, maxPctCp: 1.25, surgeCeilingPctCp: 2.50 },
 };
 
 export function resolveReferenceCpWatts(params: {

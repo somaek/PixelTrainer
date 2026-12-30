@@ -413,6 +413,17 @@ import {
 } from './career/customRiderVault.ts';
 import { CareerTrainingHud } from './components/CareerTrainingHud.tsx';
 import { CareerDsHud, type CareerDsHudSnapshot } from './components/CareerDsHud.tsx';
+import {
+  TeamShootoutHud,
+  type TeamShootoutHudSnapshot,
+} from './components/TeamShootoutHud.tsx';
+import {
+  buildShootoutDebriefRows,
+  buildShootoutRiderStates,
+  calculateShootoutReward,
+  evaluateShootoutPredictions,
+  type ActiveTeamShootoutSession,
+} from './career/teamShootout.ts';
 import type {
   CareerRaceDebriefData,
   CareerTrainingDebriefData,
@@ -1320,6 +1331,9 @@ export default function App() {
   const throttledUiTimerRef = useRef<number>(0);
   const syncHudSnapshotRef = useRef<(() => void) | null>(null);
   const handleSetTeamOrder = useCallback((order: TeamOrder) => {
+    if (activeCareerSessionRef.current?.kind === 'team_shootout') {
+      return;
+    }
     const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
     if (activePlayer && !canIssueTeamOrders(activePlayer)) {
       return;
@@ -1948,6 +1962,13 @@ export default function App() {
     eventId: string;
     route: CourseRoute;
   } | null>(null);
+  const [careerShootoutCourseOverride, setCareerShootoutCourseOverride] =
+    useState<CourseRoute | null>(null);
+  const [careerShootoutCoursePickerTarget, setCareerShootoutCoursePickerTarget] = useState<{
+    route: CourseRoute;
+  } | null>(null);
+  const [teamShootoutHudSnapshot, setTeamShootoutHudSnapshot] =
+    useState<TeamShootoutHudSnapshot | null>(null);
 
   // Stage Race (Tour) State & Persistence — 3 Shared Save Slots across Men's & Women's Tours
   const [savedTourSlots, setSavedTourSlots] = useState<StageRaceSaveSlots>(() =>
@@ -2046,6 +2067,7 @@ export default function App() {
         expectedRank: number;
         isStageRace: boolean;
       }
+    | ActiveTeamShootoutSession
   >(null);
   const careerTrainingTrackerRef = useRef<TrainingTrackerState | null>(null);
   const careerDsTrackerRef = useRef<DsExecutionTrackerState | null>(null);
@@ -3674,6 +3696,28 @@ export default function App() {
         resetTeamTacticsContextState(teamTacticsContextRef.current);
         autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
         domestiquePilotStateRef.current = createInitialDomestiquePilotState();
+      } else if (activeCareerSessionRef.current?.kind === 'team_shootout') {
+        const shootoutSess = activeCareerSessionRef.current;
+        const cSlot = careerSlotsRef.current[shootoutSess.slotIndex];
+        const baseRoster = getDefaultRosterForDivision(raceDivision);
+        const liveRoster = cSlot
+          ? materializeWorldRoster(baseRoster, cSlot.worldRosterOverlay, cSlot)
+          : baseRoster;
+        const shootoutSquad = cSlot
+          ? liveRoster.filter((r) => r.team === cSlot.currentTeam)
+          : liveRoster.filter((r) => shootoutSess.predictions.some((p) => p.riderId === r.id));
+        resetTeamTacticsContextState(teamTacticsContextRef.current);
+        initial = buildShootoutRiderStates({
+          squad: shootoutSquad,
+          playerRiderId: shootoutSess.predictions.find((p) => p.isPlayer)?.riderId ?? riderId,
+          predictions: shootoutSess.predictions,
+          division: raceDivision,
+        });
+        setPlayerTeamOrder('sit-in');
+        playerTeamOrderRef.current = 'sit-in';
+        hasExplicitPlayerTeamOrderRef.current = false;
+        autonomousDsStateRef.current = createInitialAutonomousDsState('sit-in');
+        domestiquePilotStateRef.current = createInitialDomestiquePilotState();
       } else {
         resetTeamTacticsContextState(teamTacticsContextRef.current);
         initial = createConfiguredPeloton({
@@ -4629,6 +4673,7 @@ export default function App() {
     careerSettledForSessionRef.current = false;
     setCareerTrainingHudSnapshot(null);
     setCareerDsHudSnapshot(null);
+    setTeamShootoutHudSnapshot(null);
     setLatestCareerTrainingDebrief(null);
     setLatestCareerRaceDebrief(null);
     if (!options?.keepActiveSlot) {
@@ -6219,6 +6264,81 @@ export default function App() {
             dsTrustDelta: finalized.reward.dsTrustDelta,
             reconBuffEarned,
           });
+        } else if (cSess.kind === 'team_shootout') {
+          careerSettledForSessionRef.current = true;
+          const pFin = simRef.current.finishers.find((f) => f.isPlayer);
+          const pRank = Math.max(1, Math.min(cSess.teamSize, pFin?.rank ?? cSess.teamSize));
+          const nextEvent =
+            cState.schedule.find((s) => s.eventId === cSess.eventId) ??
+            cState.schedule.find((s) => s.status === 'upcoming');
+          const reward = calculateShootoutReward({
+            distanceKm: cSess.distanceKm,
+            finishRank: pRank,
+            expectedRank: cSess.playerExpectedRank,
+            teamSize: cSess.teamSize,
+            archetype: cSess.archetype,
+            sessionsAlreadyInBlock: nextEvent?.trainingSessionsUsedInBlock ?? 0,
+            trainingFocus: cState.trainingFocus,
+          });
+          const payout = applyCareerXpPayout({
+            stats: cState.playerStats,
+            xpBank: cState.xpBank,
+            specificXpPools: cState.specificXpPools,
+            flexXp: reward.flexXp,
+            specificXp: reward.specificXp,
+            targetStat: reward.targetStat,
+            focusStat: reward.focusStat,
+            focusBonusXp: reward.focusBonusXp,
+          });
+          const updatedSchedule = cState.schedule.map((s) =>
+            nextEvent && s.eventId === nextEvent.eventId
+              ? { ...s, trainingSessionsUsedInBlock: s.trainingSessionsUsedInBlock + 1 }
+              : s
+          );
+          const updatedCareer: CareerSaveState = {
+            ...cState,
+            xpBank: payout.xpBank,
+            specificXpPools: payout.specificXpPools,
+            dsTrust: Math.max(0, Math.min(100, cState.dsTrust + reward.dsTrustDelta)),
+            schedule: updatedSchedule,
+            updatedAt: Date.now(),
+          };
+          const nextCareerSlots = saveCareerSlot(cSess.slotIndex, updatedCareer);
+          careerSlotsRef.current = nextCareerSlots;
+          setCareerSlots(nextCareerSlots);
+          void flushAppStorageWrites();
+
+          const shootoutResults = buildShootoutDebriefRows({
+            predictions: cSess.predictions,
+            finishers: simRef.current.finishers,
+          });
+          setTeamShootoutHudSnapshot(null);
+          setLatestCareerTrainingDebrief({
+            sessionLabel: 'TEAM SHOOTOUT',
+            inZoneRatio: 1,
+            activeMinutes: Math.max(1, Math.round(simRef.current.elapsedSeconds / 60)),
+            completedGoals: [],
+            targetStat: reward.targetStat,
+            specificXp: reward.specificXp,
+            flexXp: reward.flexXp,
+            totalXp: reward.grandTotalXp,
+            focusBonusXp: payout.creditedFocusXp,
+            focusStat: reward.focusStat,
+            focusSpilledToFlex: payout.focusSpilledToFlex,
+            fatigueDelta: 0,
+            dsTrustDelta: reward.dsTrustDelta,
+            reconBuffEarned: false,
+            isTeamShootout: true,
+            actualRank: pRank,
+            expectedRank: cSess.playerExpectedRank,
+            playerBibLabel: cSess.playerBibLabel,
+            teamSize: cSess.teamSize,
+            baseXp: reward.baseXp,
+            performanceMultiplier: reward.performanceMultiplier,
+            blockMultiplier: reward.blockMultiplier,
+            shootoutOutcome: reward.outcome,
+            shootoutResults,
+          });
         } else if (cSess.kind === 'race' && careerDsTrackerRef.current) {
           careerSettledForSessionRef.current = true;
           const pFin = simRef.current.finishers.find((f) => f.isPlayer);
@@ -7172,6 +7292,36 @@ export default function App() {
         .filter((r) => r.team === career.currentTeam && r.id !== career.playerRiderId)
         .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
       const routeToUse = req.reconRoute || activeRoute;
+      if (req.type === 'team_shootout') {
+        const fullSquad = liveRoster.filter((r) => r.team === career.currentTeam);
+        const evalRes = evaluateShootoutPredictions({
+          squad: fullSquad,
+          playerRiderId: career.playerRiderId,
+          playerFatigue: career.playerFatigue,
+          route: routeToUse,
+          division: tourDiv,
+        });
+        setIsCareerHubOpen(false);
+        requestRideLaunchRef.current?.({
+          kind: 'career-team-shootout',
+          slotIndex: slotIdx,
+          playerRiderId: career.playerRiderId,
+          route: routeToUse,
+          difficulty,
+          division: tourDiv,
+          targetEventId: req.targetEventId,
+          archetype: evalRes.archetype,
+          archetypeLabel: evalRes.archetypeLabel,
+          distanceKm: evalRes.distanceKm,
+          ascentMeters: evalRes.ascentMeters,
+          baseXp: evalRes.baseXp,
+          targetStat: evalRes.targetStat,
+          predictions: evalRes.predictions,
+          squadRiderIds: evalRes.predictions.map((p) => p.riderId),
+          returnTo: 'career-hub',
+        });
+        return;
+      }
       let riderIds: string[];
       if (req.type === 'recon') {
         const targetItem =
@@ -8654,6 +8804,60 @@ export default function App() {
           });
           return;
         }
+        case 'career-team-shootout': {
+          const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
+          if (stale) return;
+          activeTourSaveRef.current = null;
+          setActiveTourSave(null);
+          careerTrainingTrackerRef.current = null;
+          careerDsTrackerRef.current = null;
+          careerEscortStateRef.current = null;
+          careerEscortModeRef.current = null;
+          setCareerEscortHudMode(null);
+          careerBotErgStateRef.current = null;
+          setCareerBotErgHudSnapshot(null);
+          setCareerTrainingHudSnapshot(null);
+          setCareerDsHudSnapshot(null);
+
+          const playerPred = launch.predictions.find((p) => p.isPlayer);
+          const playerExpectedRank = playerPred?.predictedRank ?? launch.predictions.length;
+          const playerBibLabel = playerPred?.bibLabel ?? '01';
+          activeCareerSessionRef.current = {
+            kind: 'team_shootout',
+            slotIndex: launch.slotIndex,
+            eventId: launch.targetEventId,
+            routeName: alignedRoute.name,
+            distanceKm: launch.distanceKm,
+            ascentMeters: launch.ascentMeters,
+            archetype: launch.archetype,
+            archetypeLabel: launch.archetypeLabel,
+            teamSize: launch.predictions.length,
+            baseXp: launch.baseXp,
+            targetStat: launch.targetStat,
+            playerExpectedRank,
+            playerBibLabel,
+            predictions: launch.predictions,
+          };
+          setTeamShootoutHudSnapshot({
+            routeName: alignedRoute.name,
+            archetypeLabel: launch.archetypeLabel,
+            liveRank: playerExpectedRank,
+            expectedRank: playerExpectedRank,
+            playerBibLabel,
+            teamSize: launch.predictions.length,
+            distanceRemainingKm: launch.distanceKm,
+            baseXp: launch.baseXp,
+          });
+
+          startGame({
+            playerRiderId: launch.playerRiderId,
+            route: alignedRoute,
+            pelotonSize: launch.predictions.length,
+            makeup: 'rivals',
+            difficulty: launch.difficulty,
+          });
+          return;
+        }
         case 'career-single-day-race': {
           const { route: alignedRoute, stale } = await prepareRouteWithDem(launch.route);
           if (stale) return;
@@ -9468,6 +9672,7 @@ export default function App() {
     : null;
 
   const handleYellToPull = useCallback(() => {
+    if (activeCareerSessionRef.current?.kind === 'team_shootout') return;
     if (isGroupRideField(simRef.current.riders)) return;
     if (simRef.current.yellCooldownSec > 0) return;
     const player = simRef.current.riders.find((r) => r.isPlayer);
@@ -9601,6 +9806,7 @@ export default function App() {
   }, []);
 
   const handleToggleDomestiquePilot = useCallback(() => {
+    if (activeCareerSessionRef.current?.kind === 'team_shootout') return;
     const riders = simRef.current.riders;
     const activePlayer = riders.find((r) => r.isPlayer);
     const isGrp = isGroupRideField(riders);
@@ -9643,6 +9849,7 @@ export default function App() {
   }, [pushSimCommentary, showHudActionToast]);
 
   const handleFormSprintTrain = useCallback(() => {
+    if (activeCareerSessionRef.current?.kind === 'team_shootout') return;
     const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
     if (isSoloRaceMode(activeRideMakeupRef.current) || isSoloRaceMode(activePlayer?.raceMode)) {
       return;
@@ -9703,6 +9910,7 @@ export default function App() {
   }, [showHudActionToast]);
 
   const handleFullGasSprintTrain = useCallback(() => {
+    if (activeCareerSessionRef.current?.kind === 'team_shootout') return;
     const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
     if (isSoloRaceMode(activeRideMakeupRef.current) || isSoloRaceMode(activePlayer?.raceMode)) {
       return;
@@ -9994,6 +10202,9 @@ export default function App() {
             }
           }
         } else {
+          if (activeCareerSessionRef.current?.kind === 'team_shootout') {
+            return;
+          }
           const activePlayer = simRef.current.riders.find((r) => r.isPlayer);
           const isSoloShortcuts =
             isSoloRaceMode(activeRideMakeupRef.current) ||
@@ -12870,7 +13081,10 @@ export default function App() {
             isGroupRideNow &&
               shouldAutoReverseUnfinishedWorkout({
                 cooldownPhase: cooldownStateRef.current.phase,
-                sessionKind: activeCareerForTurnaround?.kind ?? null,
+                sessionKind:
+                  activeCareerForTurnaround?.kind === 'team_shootout'
+                    ? null
+                    : activeCareerForTurnaround?.kind ?? null,
                 hasStructuredWorkout: Boolean(
                   activeCareerForTurnaround?.kind === 'training' &&
                     activeCareerForTurnaround.structuredWorkout
@@ -13239,6 +13453,27 @@ export default function App() {
               ) {
                 setSimTargetWatts(simTargetWattsRef.current);
               }
+            } else if (activeCareerSessionRef.current.kind === 'team_shootout') {
+              const sSess = activeCareerSessionRef.current;
+              const sorted = [...simRef.current.riders].sort((a, b) => b.distance - a.distance);
+              const playerIdx = sorted.findIndex((r) => r.isPlayer);
+              const pFin = simRef.current.finishers.find((f) => f.isPlayer);
+              const liveRank = pFin
+                ? pFin.rank
+                : playerIdx >= 0
+                ? playerIdx + 1
+                : sSess.playerExpectedRank;
+              const pDist = sorted.find((r) => r.isPlayer)?.distance ?? 0;
+              setTeamShootoutHudSnapshot({
+                routeName: sSess.routeName,
+                archetypeLabel: sSess.archetypeLabel,
+                liveRank,
+                expectedRank: sSess.playerExpectedRank,
+                playerBibLabel: sSess.playerBibLabel,
+                teamSize: sSess.teamSize,
+                distanceRemainingKm: Math.max(0, sSess.distanceKm - pDist / 1000),
+                baseXp: sSess.baseXp,
+              });
             } else if (
               activeCareerSessionRef.current.kind === 'race' &&
               careerDsTrackerRef.current
@@ -13712,6 +13947,7 @@ export default function App() {
 
               const activeCareerSession = activeCareerSessionRef.current;
               const isCareerTrainingActive = activeCareerSession?.kind === 'training';
+              const isTeamShootoutActive = activeCareerSession?.kind === 'team_shootout';
               const isCareerBotErgPackHud = Boolean(
                 isCareerTrainingActive &&
                   (trainingControlMode === 'bot_erg' ||
@@ -14126,8 +14362,8 @@ export default function App() {
                       </div>
                     )}
 
-                    {/* 4. Team Roster (hidden during interval workouts) */}
-                    {!isIntervalWorkoutHud && (
+                    {/* 4. Team Roster (hidden during interval workouts and Team Shootout) */}
+                    {!isIntervalWorkoutHud && !isTeamShootoutActive && (
                       <TeamControlSidebar
                         embedded
                         smallScreenMode={smallScreenHud}
@@ -15094,6 +15330,13 @@ export default function App() {
                           smallScreenMode={smallScreenHud}
                         />
                       )}
+
+                      {isTeamShootoutActive && teamShootoutHudSnapshot && (
+                        <TeamShootoutHud
+                          snapshot={teamShootoutHudSnapshot}
+                          smallScreenMode={smallScreenHud}
+                        />
+                      )}
                     </div>
 
                     {/* Bottom-Right Active Controls Stack: PACELINE ROTATION directly above ORDERS */}
@@ -15178,6 +15421,7 @@ export default function App() {
                         onTogglePacelineDebug={handleTogglePacelineDebug}
                         isCareerAdaptiveTrainingHud={isCareerAdaptiveTrainingHud}
                         isCareerCompanionEscortHud={isCareerCompanionEscortHud}
+                        hideTeamControls={isTeamShootoutActive}
                       />
                     </div>
                     )}
@@ -15670,6 +15914,12 @@ export default function App() {
             });
           }}
           onResetZ2CourseOverride={() => setCareerZ2CourseOverride(null)}
+          shootoutCourseOverride={careerShootoutCourseOverride}
+          onOpenShootoutCoursePicker={(currentRoute) => {
+            setCareerShootoutCoursePickerTarget({
+              route: currentRoute || activeRoute,
+            });
+          }}
           onOpenRiderVault={() => setIsRiderVaultOpen(true)}
           riderVaultCount={customRiderProfiles.length}
           onReturnToTitle={() => exitCareerContext({ keepActiveSlot: false })}
@@ -16833,6 +17083,30 @@ export default function App() {
         onNext={() => setCareerZ2CoursePickerTarget(null)}
       />
 
+      {/* Career Mode Team Shootout Full Route Library Picker */}
+      <RouteSelectStepModal
+        isOpen={Boolean(careerShootoutCoursePickerTarget) && !isRouteEditorOpen}
+        isWizard={false}
+        wizardBadgeLabel="★ TEAM SHOOTOUT · CHOOSE COURSE ★"
+        selectedRoute={careerShootoutCoursePickerTarget?.route ?? activeRoute}
+        savedRoutes={savedRoutes}
+        onSelectRoute={(newRoute) => {
+          setCareerShootoutCourseOverride(compactRouteForStorage(newRoute));
+          setCareerShootoutCoursePickerTarget(null);
+        }}
+        onOpenRouteBuilder={() => {
+          setRouteToEditInBuilder(null);
+          setIsRouteEditorOpen(true);
+        }}
+        onEditRoute={(route) => {
+          setRouteToEditInBuilder(route);
+          setIsRouteEditorOpen(true);
+        }}
+        onDeleteSavedRoute={handleDeleteSavedRoute}
+        onBack={() => setCareerShootoutCoursePickerTarget(null)}
+        onNext={() => setCareerShootoutCoursePickerTarget(null)}
+      />
+
       {/* Standalone Pro Riders Directory Modal */}
       <RiderSelectModal
         isOpen={isStandaloneRosterOpen}
@@ -17140,12 +17414,15 @@ export default function App() {
           onChangeGraphicsPreset={handleChangeGraphicsPreset}
           onSaveAndExitTour={handleSaveAndExitTour}
           onSaveAndExitRide={
-            !activeTourSave && !isGroupRideRider(playerState)
+            !activeTourSave &&
+            !isGroupRideRider(playerState) &&
+            activeCareerSessionRef.current?.kind !== 'team_shootout'
               ? handleSaveAndExitSingleRide
               : undefined
           }
           onExitCareerTraining={
-            activeCareerSessionRef.current?.kind === 'training'
+            activeCareerSessionRef.current?.kind === 'training' ||
+            activeCareerSessionRef.current?.kind === 'team_shootout'
               ? () => {
                   resetCooldownSession();
                   handleExitCareerTrainingWithoutSaving();

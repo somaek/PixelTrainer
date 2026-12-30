@@ -111,6 +111,7 @@ interface RaceHudOverlaysProps {
   onChaingangRoll?: () => void;
   isCareerAdaptiveTrainingHud?: boolean;
   isCareerCompanionEscortHud?: boolean;
+  hideTeamControls?: boolean;
   smallScreenMode?: boolean;
 }
 
@@ -558,6 +559,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   onChaingangRoll,
   isCareerAdaptiveTrainingHud = false,
   isCareerCompanionEscortHud = false,
+  hideTeamControls = false,
   smallScreenMode = false,
 }) => {
   void groups;
@@ -572,6 +574,7 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   const resolvedDomestiqueMode =
     isDomestiqueMode !== undefined ? isDomestiqueMode : isPlayerDomestiqueMode(player);
   const showTeamOrders =
+    !hideTeamControls &&
     !isCareerAdaptiveTrainingHud &&
     (isGroupRide || (!resolvedDomestiqueMode && canIssueTeamOrders(player)));
   const showAiSimCockpit = !isBleTrainerConnected && Boolean(onSetSimTargetWatts);
@@ -678,7 +681,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
       : 0;
   const isRoadSideYielding = Boolean(rawRoadSide !== null && effectiveRoadSide === null);
   const showSprintTrainControl = Boolean(
-    !isGroupRide &&
+    !hideTeamControls &&
+      !isGroupRide &&
       !resolvedDomestiqueMode &&
       sprintTrainHud?.unlocked &&
       onFormSprintTrain &&
@@ -686,7 +690,8 @@ export const RaceHudOverlays: React.FC<RaceHudOverlaysProps> = ({
   );
 
   const showDomestiquePilotControl = Boolean(
-    !isCareerAdaptiveTrainingHud &&
+    !hideTeamControls &&
+      !isCareerAdaptiveTrainingHud &&
       !isGroupRide &&
       resolvedDomestiqueMode &&
       domestiquePilotHud?.visible &&

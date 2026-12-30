@@ -92,6 +92,12 @@ const CAREER_TAG_META: Record<
     fatigueLabel: 'Neuromuscular Load',
     fatigueCls: 'text-rose-300',
   },
+  team_shootout: {
+    label: 'Shootout',
+    badgeCls: 'bg-rose-500/20 border-rose-400/70 text-rose-200',
+    fatigueLabel: 'Zero Fatigue',
+    fatigueCls: 'text-emerald-300',
+  },
 };
 
 function getZoneColor(pctCp: number): string {

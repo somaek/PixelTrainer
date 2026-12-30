@@ -22,6 +22,8 @@ import type { TrainingSessionType } from '../career/careerProgression.ts';
 import type { CareerScheduleItem } from '../career/careerState.ts';
 import type { CareerSlotIndex } from '../career/careerStorage.ts';
 import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.ts';
+import type { ShootoutPredictionEntry } from '../career/teamShootout.ts';
+import type { CourseArchetype } from './types.ts';
 import {
   formatStandaloneTrainingSummary,
   type StandaloneTrainingConfig,
@@ -143,6 +145,24 @@ export type PendingRideLaunch =
       referenceMaxSprintWatts: number;
       reconBuffActive: boolean;
       returnTo: 'briefing' | 'career-hub';
+    }
+  | {
+      kind: 'career-team-shootout';
+      slotIndex: CareerSlotIndex;
+      playerRiderId: string;
+      route: CourseRoute;
+      difficulty: DifficultyLevel;
+      division: TourDivision;
+      targetEventId: string;
+      archetype: CourseArchetype;
+      archetypeLabel: string;
+      distanceKm: number;
+      ascentMeters: number;
+      baseXp: number;
+      targetStat: 'criticalPower' | 'wPrimeJoules' | 'maxSprintPower' | 'personalCda' | 'weightKg';
+      predictions: ShootoutPredictionEntry[];
+      squadRiderIds: string[];
+      returnTo: 'career-hub';
     };
 
 export interface PendingLaunchSummary {
@@ -206,6 +226,8 @@ function getCareerTrainingTypeLabel(trainingType: TrainingSessionType): string {
       return 'Z2 Group Ride';
     case 'recon':
       return 'Course Recon';
+    case 'team_shootout':
+      return 'Team Shootout';
     case 'chaingang':
       return 'Chaingang';
     case 'intervals_threshold':
@@ -393,6 +415,20 @@ export function resolvePendingLaunchSummary(
         division: launch.division,
         route: launch.route,
         fieldSummary: `${launch.pelotonSize} riders · ${launch.difficulty.toUpperCase()}`,
+      };
+    }
+
+    case 'career-team-shootout': {
+      const playerPred = launch.predictions.find((p) => p.isPlayer);
+      const bibLabel = playerPred?.bibLabel ?? '01';
+      return {
+        stepBadgeLabel: '★ FINAL STEP · TEAM SHOOTOUT START LINE ★',
+        modeLabel: `Team Shootout · ${launch.archetypeLabel} · Bib ${bibLabel}`,
+        isResume: false,
+        playerRiderId: launch.playerRiderId,
+        division: launch.division,
+        route: launch.route,
+        fieldSummary: `${launch.predictions.length} teammates · ${launch.distanceKm.toFixed(1)} km · Target #${playerPred?.predictedRank ?? 1}`,
       };
     }
   }

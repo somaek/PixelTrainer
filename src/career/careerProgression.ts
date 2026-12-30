@@ -20,7 +20,8 @@ export type TrainingSessionType =
   | 'intervals_threshold'
   | 'intervals_vo2'
   | 'intervals_sprint'
-  | 'recon';
+  | 'recon'
+  | 'team_shootout';
 export type DsGrade = 'S' | 'A' | 'B' | 'C' | 'D';
 export type CompetitionMultiplier = 1 | 1.5 | 2 | 4;
 
@@ -229,6 +230,7 @@ export function getTrainingTargetStat(type: TrainingSessionType): StatKey {
     case 'z2_group':
     case 'intervals_threshold':
     case 'recon':
+    case 'team_shootout':
       return 'criticalPower';
     case 'chaingang':
     case 'intervals_vo2':

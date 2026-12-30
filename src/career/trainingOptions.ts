@@ -54,6 +54,8 @@ export function getTrainingTypeDisplayLabel(
       return 'Team Chaingang';
     case 'recon':
       return 'Course Recon Preview';
+    case 'team_shootout':
+      return 'Team Shootout';
     case 'intervals_threshold':
       return 'Threshold Workout';
     case 'intervals_vo2':

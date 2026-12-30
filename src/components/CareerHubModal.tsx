@@ -9,9 +9,12 @@ import {
   Award,
   Calendar,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Crown,
   Database,
   Dumbbell,
+  Flag,
   Play,
   Shield,
   SkipForward,
@@ -89,6 +92,10 @@ import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.t
 import { CareerIntervalsWorkoutsPanel } from './CareerIntervalsWorkoutsPanel.tsx';
 import { soundManager } from '../game/audio.ts';
 import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
+import {
+  evaluateShootoutPredictions,
+  getShootoutBlockMultiplier,
+} from '../career/teamShootout.ts';
 
 export interface CareerTrainingLaunchRequest {
   type: TrainingSessionType;
@@ -122,6 +129,8 @@ interface CareerHubModalProps {
   z2CourseOverride?: { eventId: string; route: CourseRoute } | null;
   onOpenZ2CoursePicker?: (currentRoute: CourseRoute | null, targetEventId: string) => void;
   onResetZ2CourseOverride?: () => void;
+  shootoutCourseOverride?: CourseRoute | null;
+  onOpenShootoutCoursePicker?: (currentRoute: CourseRoute | null) => void;
   onOpenRiderVault?: () => void;
   riderVaultCount?: number;
   onReturnToTitle: () => void;
@@ -158,6 +167,8 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   z2CourseOverride = null,
   onOpenZ2CoursePicker,
   onResetZ2CourseOverride,
+  shootoutCourseOverride = null,
+  onOpenShootoutCoursePicker,
   onOpenRiderVault,
   riderVaultCount,
   onReturnToTitle,
@@ -177,6 +188,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const [confirmDiscardMidRace, setConfirmDiscardMidRace] = useState<boolean>(false);
   const [confirmRestartMidStage, setConfirmRestartMidStage] = useState<boolean>(false);
   const [fallbackSummaryItem, setFallbackSummaryItem] = useState<CareerScheduleItem | null>(null);
+  const [showShootoutPredictions, setShowShootoutPredictions] = useState<boolean>(false);
 
   const tourDiv = career ? toTourDivision(career.division) : 'mens';
   const baseRoster = useMemo(
@@ -2028,6 +2040,181 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                     LAUNCH RECON →
                   </button>
                 </div>
+
+                {/* Team Shootout (Career-Only) */}
+                {(() => {
+                  const defaultShootoutRoute =
+                    resolveEventReconRoute(nextUpcomingEvent) ??
+                    SHIPPED_COURSE_ROUTES[0] ??
+                    savedRoutes[0] ??
+                    null;
+                  const activeShootoutRoute = shootoutCourseOverride ?? defaultShootoutRoute;
+                  const fullSquad = liveRoster.filter((r) => r.team === career.currentTeam);
+                  const shootoutEval = activeShootoutRoute
+                    ? evaluateShootoutPredictions({
+                        squad: fullSquad,
+                        playerRiderId: career.playerRiderId,
+                        playerFatigue: career.playerFatigue,
+                        route: activeShootoutRoute,
+                        division: tourDiv,
+                      })
+                    : null;
+                  const playerPred =
+                    shootoutEval?.predictions.find((p) => p.isPlayer) ?? null;
+                  const shootoutBlockMult = getShootoutBlockMultiplier(currentBlockUsed);
+                  const projectedMeetXp = shootoutEval
+                    ? Math.round(shootoutEval.baseXp * shootoutBlockMult)
+                    : 0;
+                  const canLaunchShootout = Boolean(
+                    activeShootoutRoute && !career.retired && fullSquad.length >= 2
+                  );
+
+                  return (
+                    <div
+                      data-testid="career-team-shootout-card"
+                      className="p-4 bg-[#1A2234] border-2 border-rose-400/80 md:col-span-2 flex flex-col gap-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="font-pixel text-xs text-rose-300 flex items-center gap-1.5 mb-1">
+                            <Flag className="w-3.5 h-3.5" />
+                            TEAM SHOOTOUT
+                          </div>
+                          <p className="text-xs text-slate-300">
+                            Every-man-for-himself scratch race against all {teammates.length} current teammates over the full course. No team controls, no tactics, no saving, zero fatigue.
+                          </p>
+                        </div>
+                        <div className="text-[10px] font-mono text-slate-300 whitespace-nowrap tabular-nums">
+                          {fullSquad.length} riders
+                          <span className="mx-1.5 text-slate-600">·</span>
+                          Bib <b className="text-rose-200">{playerPred?.bibLabel ?? '01'}</b>
+                          <span className="mx-1.5 text-slate-600">·</span>
+                          Base <b className="text-white">{projectedMeetXp} XP</b>
+                          {shootoutBlockMult < 1 && (
+                            <span className="text-amber-300 ml-1">({shootoutBlockMult}× block)</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 bg-[#121824] border border-rose-400/40">
+                        <div className="min-w-0 text-[11px] leading-tight">
+                          <span className="text-slate-400 block text-[10px] font-mono">
+                            {shootoutCourseOverride ? 'Selected Course' : 'Course'} · {shootoutEval?.archetypeLabel ?? 'All-Round'}
+                          </span>
+                          <span className="font-bold text-slate-100 truncate block">
+                            {activeShootoutRoute?.name ?? 'Select a course'}
+                          </span>
+                          {shootoutEval && (
+                            <span className="text-[10px] text-slate-400 font-mono tabular-nums">
+                              {shootoutEval.distanceKm.toFixed(1)} km · +{shootoutEval.ascentMeters} m · Target #{playerPred?.predictedRank ?? 1} / {shootoutEval.teamSize}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {shootoutEval && (
+                            <button
+                              type="button"
+                              data-testid="career-shootout-toggle-predictions-btn"
+                              onClick={() => {
+                                soundManager.playClick();
+                                setShowShootoutPredictions((v) => !v);
+                              }}
+                              className="px-2.5 py-1.5 text-[10px] font-mono font-bold bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-200 cursor-pointer flex items-center gap-1 whitespace-nowrap"
+                            >
+                              DS Order (01–{String(shootoutEval.teamSize).padStart(2, '0')})
+                              {showShootoutPredictions ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+                          {onOpenShootoutCoursePicker && (
+                            <button
+                              type="button"
+                              data-testid="career-shootout-choose-course-btn"
+                              disabled={career.retired}
+                              onClick={() => {
+                                soundManager.playClick();
+                                onOpenShootoutCoursePicker(activeShootoutRoute);
+                              }}
+                              className="px-2.5 py-1.5 text-[10px] font-mono font-bold bg-[#243049] hover:bg-[#2F3E5E] border border-[#3A4D73] text-rose-200 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                            >
+                              Choose Course
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {showShootoutPredictions && shootoutEval && (
+                        <div
+                          data-testid="career-shootout-predictions-table"
+                          className="max-h-52 overflow-y-auto border border-[#2C3B59] bg-[#121824]"
+                        >
+                          <table className="w-full text-[11px] font-mono">
+                            <thead>
+                              <tr className="text-slate-400 text-[10px] border-b border-[#2C3B59] text-left">
+                                <th className="py-1.5 px-2.5">BIB</th>
+                                <th className="py-1.5 px-2.5">RIDER</th>
+                                <th className="py-1.5 px-2.5">TYPE</th>
+                                <th className="py-1.5 px-2.5 text-right">FIT</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {shootoutEval.predictions.map((p) => (
+                                <tr
+                                  key={p.riderId}
+                                  className={`border-b border-[#1E293B] last:border-b-0 ${
+                                    p.isPlayer ? 'bg-rose-500/15 text-white font-bold' : 'text-slate-300'
+                                  }`}
+                                >
+                                  <td className="py-1 px-2.5 tabular-nums text-rose-200 font-bold">
+                                    {p.bibLabel}
+                                  </td>
+                                  <td className="py-1 px-2.5">
+                                    {p.riderName}
+                                    {p.isPlayer ? ' (You)' : ''}
+                                  </td>
+                                  <td className="py-1 px-2.5 text-[10px] text-slate-400">
+                                    {p.phenotype}
+                                  </td>
+                                  <td className="py-1 px-2.5 text-right tabular-nums text-slate-200">
+                                    {p.courseFitScore.toFixed(1)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono text-slate-400">
+                        <span>
+                          XP Range: <b className="text-rose-300">75%</b> last · <b className="text-white">100%</b> target · <b className="text-emerald-300">125%</b> win · DS Trust bonus for beating target
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="career-shootout-launch-btn"
+                          disabled={!canLaunchShootout}
+                          onClick={() => {
+                            if (!activeShootoutRoute) return;
+                            soundManager.playClick();
+                            onLaunchCareerTraining({
+                              type: 'team_shootout',
+                              durationMinutes: 0,
+                              rodeWithTeamLeader: false,
+                              targetEventId: nextUpcomingEvent?.eventId ?? '',
+                              reconRoute: activeShootoutRoute,
+                            });
+                          }}
+                          className="px-4 py-2 bg-rose-400 hover:bg-rose-300 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          LAUNCH SHOOTOUT →
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <CareerIntervalsWorkoutsPanel

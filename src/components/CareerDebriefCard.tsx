@@ -7,6 +7,7 @@ import React from 'react';
 import { Award, CheckCircle2, Shield, Sparkles, Trophy } from 'lucide-react';
 import type { DsGrade, StatKey } from '../career/careerProgression.ts';
 import type { PacelineGoalId } from '../career/trainingDisciplineTracker.ts';
+import type { ShootoutDebriefRow } from '../career/teamShootout.ts';
 
 export interface CareerTrainingDebriefData {
   sessionLabel: string;
@@ -26,6 +27,16 @@ export interface CareerTrainingDebriefData {
   fatigueDelta: number;
   dsTrustDelta: number;
   reconBuffEarned: boolean;
+  isTeamShootout?: boolean;
+  actualRank?: number;
+  expectedRank?: number;
+  playerBibLabel?: string;
+  teamSize?: number;
+  baseXp?: number;
+  performanceMultiplier?: number;
+  blockMultiplier?: number;
+  shootoutOutcome?: 'beat' | 'met' | 'missed';
+  shootoutResults?: ShootoutDebriefRow[];
 }
 
 export interface CareerRaceDebriefData {
@@ -102,10 +113,26 @@ export const CareerDebriefCard: React.FC<CareerDebriefCardProps> = ({
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
             <div className="bg-[#121824] border border-[#2C3B59] p-1.5">
-              <div className="text-[10px] text-slate-400">IN-ZONE</div>
-              <div className="font-bold text-white tabular-nums">
-                {Math.round(training.inZoneRatio * 100)}%
-              </div>
+              {training.isTeamShootout ? (
+                <>
+                  <div className="text-[10px] text-slate-400">
+                    FINISH (BIB {training.playerBibLabel ?? '01'})
+                  </div>
+                  <div className="font-bold text-white tabular-nums">
+                    #{training.actualRank ?? 1} / {training.teamSize ?? 1}
+                    <span className="text-[10px] text-slate-400 font-normal ml-1">
+                      (vs #{training.expectedRank ?? 1})
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="text-[10px] text-slate-400">IN-ZONE</div>
+                  <div className="font-bold text-white tabular-nums">
+                    {Math.round(training.inZoneRatio * 100)}%
+                  </div>
+                </>
+              )}
             </div>
             <div className="bg-[#121824] border border-[#2C3B59] p-1.5">
               {training.specificXpBreakdown && Object.keys(training.specificXpBreakdown).length > 1 ? (
@@ -197,6 +224,91 @@ export const CareerDebriefCard: React.FC<CareerDebriefCardProps> = ({
               </span>
             )}
           </div>
+
+          {training.isTeamShootout && (
+            <div className="space-y-2 pt-1 border-t border-[#2C3B59]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-300 tabular-nums">
+                <span>
+                  Base <b className="text-white">{training.baseXp ?? 0}</b> XP
+                  <span className="mx-1.5 text-slate-500">×</span>
+                  Perf{' '}
+                  <b
+                    className={
+                      training.shootoutOutcome === 'beat'
+                        ? 'text-emerald-300'
+                        : training.shootoutOutcome === 'missed'
+                        ? 'text-rose-300'
+                        : 'text-[#FFD700]'
+                    }
+                  >
+                    {Math.round((training.performanceMultiplier ?? 1) * 100)}%
+                  </b>
+                  {training.blockMultiplier !== undefined && training.blockMultiplier < 1 && (
+                    <>
+                      <span className="mx-1.5 text-slate-500">×</span>
+                      Block <b className="text-amber-300">{training.blockMultiplier}×</b>
+                    </>
+                  )}
+                </span>
+                <span className="font-bold text-slate-200">
+                  {training.shootoutOutcome === 'beat'
+                    ? 'Beat Prediction'
+                    : training.shootoutOutcome === 'missed'
+                    ? 'Missed Prediction'
+                    : 'Met Prediction'}
+                </span>
+              </div>
+
+              {training.shootoutResults && training.shootoutResults.length > 0 && (
+                <div className="max-h-44 overflow-y-auto border border-[#2C3B59] bg-[#121824]">
+                  <table className="w-full text-[10px] font-mono">
+                    <thead>
+                      <tr className="text-slate-400 border-b border-[#2C3B59] text-left">
+                        <th className="py-1 px-2">FIN</th>
+                        <th className="py-1 px-2">BIB</th>
+                        <th className="py-1 px-2">RIDER</th>
+                        <th className="py-1 px-2 text-right">PRED</th>
+                        <th className="py-1 px-2 text-right">DELTA</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {training.shootoutResults.map((row) => {
+                        const deltaText =
+                          row.delta > 0 ? `+${row.delta}` : row.delta === 0 ? '0' : `${row.delta}`;
+                        const deltaCls =
+                          row.delta > 0
+                            ? 'text-emerald-300'
+                            : row.delta < 0
+                            ? 'text-rose-300'
+                            : 'text-slate-400';
+                        return (
+                          <tr
+                            key={row.riderId}
+                            className={`border-b border-[#1E293B] last:border-b-0 ${
+                              row.isPlayer ? 'bg-rose-500/15 text-white font-bold' : 'text-slate-300'
+                            }`}
+                          >
+                            <td className="py-1 px-2 tabular-nums">#{row.actualRank}</td>
+                            <td className="py-1 px-2 tabular-nums text-rose-200">{row.bibLabel}</td>
+                            <td className="py-1 px-2 truncate max-w-[140px]">
+                              {row.riderName}
+                              {row.isPlayer ? ' (You)' : ''}
+                            </td>
+                            <td className="py-1 px-2 text-right tabular-nums text-slate-400">
+                              #{row.predictedRank}
+                            </td>
+                            <td className={`py-1 px-2 text-right tabular-nums font-bold ${deltaCls}`}>
+                              {deltaText}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 

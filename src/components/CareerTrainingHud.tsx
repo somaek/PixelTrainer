@@ -66,6 +66,7 @@ const SESSION_LABELS: Record<TrainingSessionType, string> = {
   intervals_vo2: 'VO2 WORKOUT',
   intervals_sprint: 'SPRINT WORKOUT',
   recon: 'COURSE RECON',
+  team_shootout: 'TEAM SHOOTOUT',
 };
 
 const CONTROL_MODE_LABELS: Record<TrainingControlMode, string> = {

@@ -172,6 +172,9 @@ const NEAR_SAT_HIGH_RES_RADIUS_M = 1200;
 const NEAR_SAT_HIGH_RES_RADIUS_SQ = NEAR_SAT_HIGH_RES_RADIUS_M * NEAR_SAT_HIGH_RES_RADIUS_M;
 const NEAR_SAT_IMMEDIATE_RADIUS_M = 2000;
 const NEAR_SAT_IMMEDIATE_RADIUS_SQ = NEAR_SAT_IMMEDIATE_RADIUS_M * NEAR_SAT_IMMEDIATE_RADIUS_M;
+const NEAR_SAT_PROTECT_RADIUS_M = 3500;
+const NEAR_SAT_PROTECT_RADIUS_SQ = NEAR_SAT_PROTECT_RADIUS_M * NEAR_SAT_PROTECT_RADIUS_M;
+const NEAR_SAT_EVICT_HYSTERESIS_M = NEAR_CHUNK_SIZE_M;
 const NEAR_SAT_STREAM_RADIUS_M = 9200;
 const NEAR_SAT_STREAM_RADIUS_SQ = NEAR_SAT_STREAM_RADIUS_M * NEAR_SAT_STREAM_RADIUS_M;
 const NEAR_SAT_PREVIEW_RADIUS_M = 10500;
@@ -2167,6 +2170,11 @@ export class Terrain3D {
         : scaledFarBase;
     const effectiveFarCullSq = effectiveFarCullR * effectiveFarCullR;
 
+    const lruCap = this.getNearSatLruCapacity();
+    const nearReadyCount = lruCap > 0 ? this.countReadyNearChunks() : 0;
+    const worstNearVictim =
+      lruCap > 0 && nearReadyCount >= lruCap ? this.findWorstNearEvictionVictim() : null;
+
     let hasPendingSat = false;
     for (let i = 0; i < this.nearChunksList.length; i++) {
       const chunk = this.nearChunksList[i];
@@ -2189,7 +2197,16 @@ export class Terrain3D {
         if (
           !hasPendingSat &&
           needsSatInMode &&
-          (chunk.satState === 'idle' || chunk.satState === 'overview')
+          lruCap > 0 &&
+          (chunk.satState === 'idle' ||
+            (chunk.satState === 'overview' &&
+              (!worstNearVictim ||
+                this.canNearCandidateEvictVictim(
+                  true,
+                  distSq,
+                  worstNearVictim.chunk,
+                  worstNearVictim.distSq
+                ))))
         ) {
           hasPendingSat = true;
         }
@@ -3013,6 +3030,11 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
     if (getGraphicsPresetConfig(this.graphicsPreset).terrainSatMaxResNear <= 0) {
       return [];
     }
+    const lruCap = this.getNearSatLruCapacity();
+    if (lruCap <= 0) return [];
+    const cacheFull = this.countReadyNearChunks() >= lruCap;
+    const worstVictim = cacheFull ? this.findWorstNearEvictionVictim(camX, camZ) : null;
+
     const useFwd = this.lastHasCameraFwd;
     const fx = this.lastCameraFwdX;
     const fz = this.lastCameraFwdZ;
@@ -3024,6 +3046,19 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
       const dz = chunk.centerZ - camZ;
       const distSq = dx * dx + dz * dz;
       if (distSq <= maxDistSq) {
+        // When the near LRU cache is full, never bake a distant chunk that cannot
+        // legitimately displace the worst currently-ready chunk (stops thrashing loops).
+        if (
+          worstVictim &&
+          !this.canNearCandidateEvictVictim(
+            chunk.mesh.visible,
+            distSq,
+            worstVictim.chunk,
+            worstVictim.distSq
+          )
+        ) {
+          continue;
+        }
         // Strongly prioritize chunks ahead of camera look direction (~80% forward bias);
         // penalize chunks strictly behind (>80m) so road-ahead chunks finish baking first
         const along = useFwd ? dx * fx + dz * fz : 0;
@@ -3343,6 +3378,26 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
             ? NEAR_SAT_TEX_SIZE
             : NEAR_SAT_DISTANT_TEX_SIZE;
         const texSize = Math.min(rawNearTexSize, maxNearRes);
+        const lruCapPre = this.getNearSatLruCapacity();
+        if (lruCapPre <= 0) {
+          chunk.satState = chunk.satTexture ? 'overview' : 'idle';
+          continue;
+        }
+        if (this.countReadyNearChunks() >= lruCapPre) {
+          const worstPre = this.findWorstNearEvictionVictim();
+          if (
+            worstPre &&
+            !this.canNearCandidateEvictVictim(
+              chunk.mesh.visible,
+              liveDistSq,
+              worstPre.chunk,
+              worstPre.distSq
+            )
+          ) {
+            chunk.satState = chunk.satTexture ? 'overview' : 'idle';
+            continue;
+          }
+        }
         const baked = await this.bakeNearChunkSatelliteTextureAsync(
           sessionToken,
           slice,
@@ -3364,6 +3419,26 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
             baked.tex.dispose();
             chunk.satState = chunk.satTexture ? 'overview' : 'idle';
             continue;
+          }
+          // Re-check against the live camera position before evicting a closer ready chunk
+          const postDx = chunk.centerX - this.lastCameraX;
+          const postDz = chunk.centerZ - this.lastCameraZ;
+          const postDistSq = postDx * postDx + postDz * postDz;
+          if (this.countReadyNearChunks() >= lruCap) {
+            const worstPost = this.findWorstNearEvictionVictim();
+            if (
+              worstPost &&
+              !this.canNearCandidateEvictVictim(
+                chunk.mesh.visible,
+                postDistSq,
+                worstPost.chunk,
+                worstPost.distSq
+              )
+            ) {
+              baked.tex.dispose();
+              chunk.satState = chunk.satTexture ? 'overview' : 'idle';
+              continue;
+            }
           }
           const evictedVisible = this.evictNearLruIfNeeded(lruCap - 1);
           const prevTex = chunk.satTexture;
@@ -3507,40 +3582,110 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
     return null;
   }
 
-  private evictNearLruIfNeeded(maxKeep: number): boolean {
-    let readyCount = this.countReadyNearChunks();
-    let evictedVisible = false;
-    while (readyCount > maxKeep) {
-      let victim: NearChunkRuntime | null = null;
-      let victimScore = Infinity;
-      for (let i = 0; i < this.nearChunksList.length; i++) {
-        const c = this.nearChunksList[i];
-        if (c.satState !== 'ready') continue;
-        const dx = c.centerX - this.lastCameraX;
-        const dz = c.centerZ - this.lastCameraZ;
-        const inActiveZone = dx * dx + dz * dz <= NEAR_SAT_STREAM_RADIUS_SQ;
-        // Prefer evicting chunks outside active 3.5km zone first, oldest LRU tick first
-        const score = (inActiveZone ? 1e12 : 0) + c.lastUsedTick;
-        if (score < victimScore) {
-          victimScore = score;
-          victim = c;
-        }
-      }
-      if (!victim) break;
-      const oldTex = victim.satTexture;
-      victim.satTexture = null;
-      victim.satState = 'idle';
-      this.applyMaterialTextureState(victim.material, null);
-      oldTex?.dispose();
-      readyCount--;
+  /**
+   * Picks the best ready Tier 1 chunk to evict, strictly protecting the inner 3.5 km zone
+   * and preferring non-visible and farthest-from-camera chunks first.
+   */
+  private findWorstNearEvictionVictim(
+    camX: number = this.lastCameraX,
+    camZ: number = this.lastCameraZ
+  ): { chunk: NearChunkRuntime; distSq: number } | null {
+    let victim: NearChunkRuntime | null = null;
+    let victimTier = -1;
+    let victimDistSq = -1;
+    let victimTick = Infinity;
 
-      const vdx = victim.centerX - this.lastCameraX;
-      const vdz = victim.centerZ - this.lastCameraZ;
-      if (vdx * vdx + vdz * vdz <= NEAR_CHUNK_CULL_RADIUS_SQ) {
-        evictedVisible = true;
+    for (let i = 0; i < this.nearChunksList.length; i++) {
+      const c = this.nearChunksList[i];
+      if (c.satState !== 'ready') continue;
+      const dx = c.centerX - camX;
+      const dz = c.centerZ - camZ;
+      const distSq = dx * dx + dz * dz;
+      const inProtectZone = distSq <= NEAR_SAT_PROTECT_RADIUS_SQ;
+      const isVisible = c.mesh.visible;
+
+      // Higher tier = evict first:
+      // 3: outside 3.5km & not visible
+      // 2: outside 3.5km & visible
+      // 1: inside 3.5km & not visible
+      // 0: inside 3.5km & visible
+      const tier = (inProtectZone ? 0 : 2) + (isVisible ? 0 : 1);
+
+      const better =
+        tier > victimTier ||
+        (tier === victimTier &&
+          (distSq > victimDistSq + 1 ||
+            (Math.abs(distSq - victimDistSq) <= 1 && c.lastUsedTick < victimTick)));
+      if (better) {
+        victim = c;
+        victimTier = tier;
+        victimDistSq = distSq;
+        victimTick = c.lastUsedTick;
       }
     }
-    return evictedVisible;
+
+    return victim ? { chunk: victim, distSq: victimDistSq } : null;
+  }
+
+  /**
+   * Admission gate preventing distant Tier 1 candidates from displacing closer or
+   * protected chunks and causing LRU thrashing loops.
+   */
+  private canNearCandidateEvictVictim(
+    candidateVisible: boolean,
+    candidateDistSq: number,
+    victim: NearChunkRuntime,
+    victimDistSq: number
+  ): boolean {
+    const victimProtected = victimDistSq <= NEAR_SAT_PROTECT_RADIUS_SQ;
+    const candidateProtected = candidateDistSq <= NEAR_SAT_PROTECT_RADIUS_SQ;
+    if (victimProtected && !candidateProtected) return false;
+
+    const candDist = Math.sqrt(candidateDistSq);
+    const victDist = Math.sqrt(victimDistSq);
+
+    if (victimProtected && candidateProtected) {
+      if (candidateVisible && !victim.mesh.visible) return true;
+      return victDist > candDist + NEAR_SAT_EVICT_HYSTERESIS_M * 0.5;
+    }
+
+    // Both outside protected 3.5 km zone
+    if (!victim.mesh.visible && candidateVisible) return true;
+    return victDist > candDist + NEAR_SAT_EVICT_HYSTERESIS_M;
+  }
+
+  private evictNearLruIfNeeded(maxKeep: number): boolean {
+    let readyCount = this.countReadyNearChunks();
+    let evictedIdleVisible = false;
+    while (readyCount > maxKeep) {
+      const picked = this.findWorstNearEvictionVictim();
+      if (!picked) break;
+      const victim = picked.chunk;
+      const oldTex = victim.satTexture;
+
+      // Immediately downgrade to a Tier 2 preview synchronously so evicted chunks never
+      // flash to raw vertex colors or trigger a map/nomap shader recompile.
+      const preview = this.satelliteOverlayEnabled
+        ? this.createTier2PreviewTexture(victim)
+        : null;
+      if (preview) {
+        victim.satTexture = preview.tex;
+        victim.satState = 'overview';
+        this.applyMaterialTextureState(victim.material, preview.tex);
+        oldTex?.dispose();
+      } else {
+        victim.satTexture = null;
+        victim.satState = 'idle';
+        this.applyMaterialTextureState(victim.material, null);
+        oldTex?.dispose();
+
+        if (picked.distSq <= NEAR_CHUNK_CULL_RADIUS_SQ) {
+          evictedIdleVisible = true;
+        }
+      }
+      readyCount--;
+    }
+    return evictedIdleVisible;
   }
 
   private evictFarLruIfNeeded(maxKeep: number): void {
@@ -3573,6 +3718,85 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
     }
   }
 
+  private createTier2PreviewTexture(
+    chunk: NearChunkRuntime
+  ): { tex: THREE.CanvasTexture; isStraddler: boolean } | null {
+    const invFarSpan = 1 / FAR_CHUNK_SIZE_M;
+    const repeatUV = NEAR_CHUNK_SIZE_M * invFarSpan;
+    const x0 = chunk.originX;
+    const x1 = x0 + NEAR_CHUNK_SIZE_M;
+    const z0 = chunk.originZ;
+    const z1 = z0 + NEAR_CHUNK_SIZE_M;
+    const fcx0 = Math.floor(x0 / FAR_CHUNK_SIZE_M);
+    const fcx1 = Math.floor((x1 - 1) / FAR_CHUNK_SIZE_M);
+    const fcz0 = Math.floor(z0 / FAR_CHUNK_SIZE_M);
+    const fcz1 = Math.floor((z1 - 1) / FAR_CHUNK_SIZE_M);
+
+    if (fcx0 === fcx1 && fcz0 === fcz1) {
+      const fc = this.farChunkMap.get(packChunkKey(fcx0, fcz0));
+      if (!fc || !fc.satTexture) return null;
+      const previewTex = fc.satTexture.clone() as THREE.CanvasTexture;
+      previewTex.colorSpace = THREE.SRGBColorSpace;
+      previewTex.wrapS = THREE.ClampToEdgeWrapping;
+      previewTex.wrapT = THREE.ClampToEdgeWrapping;
+      previewTex.repeat.set(repeatUV, repeatUV);
+      previewTex.offset.set(
+        (x0 - fc.originX) * invFarSpan,
+        1 - (z1 - fc.originZ) * invFarSpan
+      );
+      applyTerrainTextureFiltering(previewTex, this.maxAnisotropy);
+      return { tex: previewTex, isStraddler: false };
+    }
+
+    if (typeof document === 'undefined') return null;
+
+    // Boundary straddler: verify overlapping Tier 2 chunks have baked canvases before compositing 64x64 preview
+    for (let fx = fcx0; fx <= fcx1; fx++) {
+      for (let fz = fcz0; fz <= fcz1; fz++) {
+        const fc = this.farChunkMap.get(packChunkKey(fx, fz));
+        if (!fc || !fc.satCanvas) return null;
+      }
+    }
+
+    const miniSize = 64;
+    const miniCanvas = document.createElement('canvas');
+    miniCanvas.width = miniSize;
+    miniCanvas.height = miniSize;
+    const ctx = miniCanvas.getContext('2d');
+    if (!ctx) return null;
+
+    for (let fx = fcx0; fx <= fcx1; fx++) {
+      for (let fz = fcz0; fz <= fcz1; fz++) {
+        const fc = this.farChunkMap.get(packChunkKey(fx, fz))!;
+        const farCanvas = fc.satCanvas!;
+        const ix0 = Math.max(x0, fc.originX);
+        const ix1 = Math.min(x1, fc.originX + FAR_CHUNK_SIZE_M);
+        const iz0 = Math.max(z0, fc.originZ);
+        const iz1 = Math.min(z1, fc.originZ + FAR_CHUNK_SIZE_M);
+        if (ix1 <= ix0 || iz1 <= iz0) continue;
+
+        const sx = ((ix0 - fc.originX) / FAR_CHUNK_SIZE_M) * farCanvas.width;
+        const sy = ((iz0 - fc.originZ) / FAR_CHUNK_SIZE_M) * farCanvas.height;
+        const sw = Math.max(1, ((ix1 - ix0) / FAR_CHUNK_SIZE_M) * farCanvas.width);
+        const sh = Math.max(1, ((iz1 - iz0) / FAR_CHUNK_SIZE_M) * farCanvas.height);
+
+        const dxP = ((ix0 - x0) / NEAR_CHUNK_SIZE_M) * miniSize;
+        const dyP = ((iz0 - z0) / NEAR_CHUNK_SIZE_M) * miniSize;
+        const dw = Math.max(1, ((ix1 - ix0) / NEAR_CHUNK_SIZE_M) * miniSize);
+        const dh = Math.max(1, ((iz1 - iz0) / NEAR_CHUNK_SIZE_M) * miniSize);
+        ctx.drawImage(farCanvas, sx, sy, sw, sh, dxP, dyP, dw, dh);
+      }
+    }
+
+    const previewTex = new THREE.CanvasTexture(miniCanvas);
+    previewTex.colorSpace = THREE.SRGBColorSpace;
+    previewTex.wrapS = THREE.ClampToEdgeWrapping;
+    previewTex.wrapT = THREE.ClampToEdgeWrapping;
+    previewTex.generateMipmaps = true;
+    applyTerrainTextureFiltering(previewTex, this.maxAnisotropy);
+    return { tex: previewTex, isStraddler: true };
+  }
+
   /**
    * Drapes instant UV-cropped previews from ready 6km x 6km Tier 2 chunks onto overlapping idle
    * Tier 1 chunks within preview range (compositing boundary straddlers into a compact 64x64 preview),
@@ -3584,8 +3808,6 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
     camZ: number,
     initialSlice: BakeSliceBudget
   ): Promise<void> {
-    const invFarSpan = 1 / FAR_CHUNK_SIZE_M;
-    const repeatUV = NEAR_CHUNK_SIZE_M * invFarSpan;
     let slice: BakeSliceBudget | null = initialSlice;
     let previewsInSlice = 0;
     let straddlersInSlice = 0;
@@ -3610,93 +3832,15 @@ ${buildTerrainRockNormalPerturbGlsl('vTerrainWorldPos', 'vTerrainWorldNormal', '
       const dz = chunk.centerZ - camZ;
       if (dx * dx + dz * dz > NEAR_SAT_PREVIEW_RADIUS_SQ) continue;
 
-      const x0 = chunk.originX;
-      const x1 = x0 + NEAR_CHUNK_SIZE_M;
-      const z0 = chunk.originZ;
-      const z1 = z0 + NEAR_CHUNK_SIZE_M;
-      const fcx0 = Math.floor(x0 / FAR_CHUNK_SIZE_M);
-      const fcx1 = Math.floor((x1 - 1) / FAR_CHUNK_SIZE_M);
-      const fcz0 = Math.floor(z0 / FAR_CHUNK_SIZE_M);
-      const fcz1 = Math.floor((z1 - 1) / FAR_CHUNK_SIZE_M);
-
-      if (fcx0 === fcx1 && fcz0 === fcz1) {
-        const fc = this.farChunkMap.get(packChunkKey(fcx0, fcz0));
-        if (!fc || !fc.satTexture) continue;
-        const previewTex = fc.satTexture.clone() as THREE.CanvasTexture;
-        previewTex.colorSpace = THREE.SRGBColorSpace;
-        previewTex.wrapS = THREE.ClampToEdgeWrapping;
-        previewTex.wrapT = THREE.ClampToEdgeWrapping;
-        previewTex.repeat.set(repeatUV, repeatUV);
-        previewTex.offset.set(
-          (x0 - fc.originX) * invFarSpan,
-          1 - (z1 - fc.originZ) * invFarSpan
-        );
-        applyTerrainTextureFiltering(previewTex, this.maxAnisotropy);
-        const prevTex = chunk.satTexture;
-        chunk.satTexture = previewTex;
-        chunk.satState = 'overview';
-        this.applyMaterialTextureState(chunk.material, previewTex);
-        if (prevTex && prevTex !== previewTex) prevTex.dispose();
-        previewsInSlice++;
-        continue;
-      }
-
-      // Boundary straddler: verify overlapping Tier 2 chunks have baked canvases before compositing 64x64 preview
-      let allReady = true;
-      for (let fx = fcx0; fx <= fcx1 && allReady; fx++) {
-        for (let fz = fcz0; fz <= fcz1; fz++) {
-          const fc = this.farChunkMap.get(packChunkKey(fx, fz));
-          if (!fc || !fc.satCanvas) {
-            allReady = false;
-            break;
-          }
-        }
-      }
-      if (!allReady) continue;
-
-      const miniSize = 64;
-      const miniCanvas = document.createElement('canvas');
-      miniCanvas.width = miniSize;
-      miniCanvas.height = miniSize;
-      const ctx = miniCanvas.getContext('2d');
-      if (!ctx) continue;
-
-      for (let fx = fcx0; fx <= fcx1; fx++) {
-        for (let fz = fcz0; fz <= fcz1; fz++) {
-          const fc = this.farChunkMap.get(packChunkKey(fx, fz))!;
-          const farCanvas = fc.satCanvas!;
-          const ix0 = Math.max(x0, fc.originX);
-          const ix1 = Math.min(x1, fc.originX + FAR_CHUNK_SIZE_M);
-          const iz0 = Math.max(z0, fc.originZ);
-          const iz1 = Math.min(z1, fc.originZ + FAR_CHUNK_SIZE_M);
-          if (ix1 <= ix0 || iz1 <= iz0) continue;
-
-          const sx = ((ix0 - fc.originX) / FAR_CHUNK_SIZE_M) * farCanvas.width;
-          const sy = ((iz0 - fc.originZ) / FAR_CHUNK_SIZE_M) * farCanvas.height;
-          const sw = Math.max(1, ((ix1 - ix0) / FAR_CHUNK_SIZE_M) * farCanvas.width);
-          const sh = Math.max(1, ((iz1 - iz0) / FAR_CHUNK_SIZE_M) * farCanvas.height);
-
-          const dxP = ((ix0 - x0) / NEAR_CHUNK_SIZE_M) * miniSize;
-          const dyP = ((iz0 - z0) / NEAR_CHUNK_SIZE_M) * miniSize;
-          const dw = Math.max(1, ((ix1 - ix0) / NEAR_CHUNK_SIZE_M) * miniSize);
-          const dh = Math.max(1, ((iz1 - iz0) / NEAR_CHUNK_SIZE_M) * miniSize);
-          ctx.drawImage(farCanvas, sx, sy, sw, sh, dxP, dyP, dw, dh);
-        }
-      }
-
-      const previewTex = new THREE.CanvasTexture(miniCanvas);
-      previewTex.colorSpace = THREE.SRGBColorSpace;
-      previewTex.wrapS = THREE.ClampToEdgeWrapping;
-      previewTex.wrapT = THREE.ClampToEdgeWrapping;
-      previewTex.generateMipmaps = true;
-      applyTerrainTextureFiltering(previewTex, this.maxAnisotropy);
+      const built = this.createTier2PreviewTexture(chunk);
+      if (!built) continue;
       const prevTex = chunk.satTexture;
-      chunk.satTexture = previewTex;
+      chunk.satTexture = built.tex;
       chunk.satState = 'overview';
-      this.applyMaterialTextureState(chunk.material, previewTex);
-      if (prevTex && prevTex !== previewTex) prevTex.dispose();
+      this.applyMaterialTextureState(chunk.material, built.tex);
+      if (prevTex && prevTex !== built.tex) prevTex.dispose();
       previewsInSlice++;
-      straddlersInSlice++;
+      if (built.isStraddler) straddlersInSlice++;
     }
   }
 
