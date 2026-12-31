@@ -46,6 +46,7 @@ import {
 import { classifyCourseArchetype } from "./courseArchetype.ts";
 import { computeStageLeadershipScore, resolveTeamStagePlan } from "./teamStagePlanner.ts";
 import {
+  applyUciRatingCeilingToPool,
   classifyTeamTiersFromRatings,
   selectStartlistTeamsByUciCategory,
   type TeamTier,
@@ -1753,9 +1754,26 @@ export function selectCourseFitSquad(
     return [...pool].sort((a, b) => b.rating - a.rating);
   }
 
-  // Class 1 (1.1 / 2.1) gate: Tier-1 WorldTeams rest top star captains to race development/secondary squads
-  let activePool = [...pool];
-  if (uciCategory === "class1" && teamTier === 1) {
+  // Apply canonical UCI rating ceiling across all team tiers (.Pro / .1),
+  // backfilling from the lowest-rated excluded riders if a team would drop below squadSize.
+  const ceilingResult = applyUciRatingCeilingToPool(pool, {
+    uciCategory,
+    division,
+    getRating: (item) => item.rating,
+    getId: (item) => item.pro.id,
+    squadSize,
+    preferredRiderId,
+    allowBackfill: true,
+  });
+  let activePool = ceilingResult.eligible;
+
+  // Fallback for synthetic/small Tier-1 Class 1 pools where all riders sit under the ceiling
+  if (
+    uciCategory === "class1" &&
+    teamTier === 1 &&
+    ceilingResult.excludedByCeiling.length === 0 &&
+    activePool.length > squadSize
+  ) {
     const captainRatingThreshold = division === "womens" ? 80 : 83;
     const sortedByRaw = [...activePool].sort((a, b) => b.rating - a.rating);
     const maxRestable = Math.max(0, activePool.length - squadSize);
@@ -2512,7 +2530,7 @@ export function createCustomTeamPeloton(
       opponentLimit
     );
 
-    chosenRivalSquads = invitedTeams.map(({ teamName, payload: pool }) => {
+    chosenRivalSquads = invitedTeams.map(({ teamName, tier, payload: pool }) => {
       const teamPros = pool.map((p) => p.pro);
       const { selectedRiders } = selectSeasonAiTeamSquad({
         teamRiders: teamPros,
@@ -2522,6 +2540,8 @@ export function createCustomTeamPeloton(
         aiRoleProfilesByRiderId,
         division,
         ridersPerTeam: squadSize,
+        eventUciCategory: effectiveUciCategory,
+        teamTier: tier,
       });
       const selectedPool = selectedRiders.map((s) => ({
         pro: s.pro,

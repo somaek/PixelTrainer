@@ -13,13 +13,16 @@ import { getNextMilestoneInfo, resolveRouteBanners } from './stageRace.ts';
 import {
   buildDefaultStageRaceTeamSelection,
   buildWorldChampionshipsTeamSelectionForCountry,
+  calculateRiderRating,
   classifyDivisionTeamTiers,
   createCustomTeamPeloton,
   getRosterForDivision,
   selectCourseFitSquad,
 } from './roster.ts';
 import {
+  applyUciRatingCeilingToPool,
   classifyTeamTiersFromRatings,
+  getUciRiderRatingCeiling,
   isUnderdogTeamForRace,
   selectStartlistTeamsByUciCategory,
 } from './teamTiers.ts';
@@ -29,7 +32,9 @@ import {
   buildDefaultSeasonEventSquadSelection,
   createNewSeasonSaveData,
   evaluateSeasonLookaheadFatigueGate,
+  selectSeasonAiTeamSquad,
 } from './season.ts';
+import { partitionDisjointBlockStarters } from '../career/careerCalendarAndFastSim.ts';
 import { CourseRoute, StageRaceTeamRole } from './types.ts';
 
 type SyntheticProRider = Parameters<typeof selectCourseFitSquad>[0]['pool'][number]['pro'];
@@ -598,6 +603,140 @@ describe('Peloton-Wide Top-10 Prediction & AI Breakaway Selection', () => {
       maxAptitude,
       'Satellite breakaway domestique should be the highest breakaway-aptitude domestique, not the lowest'
     );
+  });
+
+  it('enforces division-aware UCI rating ceilings on both T1 and T2 superstars with lowest-rated backfill and unified fast-sim invitations', () => {
+    assert.equal(getUciRiderRatingCeiling('worldtour', 'mens'), null);
+    assert.equal(getUciRiderRatingCeiling('proseries', 'mens'), 84);
+    assert.equal(getUciRiderRatingCeiling('class1', 'mens'), 78);
+    assert.equal(getUciRiderRatingCeiling('proseries', 'womens'), 86);
+    assert.equal(getUciRiderRatingCeiling('class1', 'womens'), 81);
+
+    // Lowest-rated backfill protects the marquee star when eligible pool < squadSize
+    const tinyPool = [
+      { id: 'star', rating: 96 },
+      { id: 'dom-hi', rating: 86 },
+      { id: 'dom-mid', rating: 84.2 },
+      { id: 'ok-1', rating: 80 },
+      { id: 'ok-2', rating: 79 },
+    ];
+    const backfilled = applyUciRatingCeilingToPool(tinyPool, {
+      uciCategory: 'proseries',
+      division: 'mens',
+      getRating: (x) => x.rating,
+      getId: (x) => x.id,
+      squadSize: 4,
+    });
+    assert.equal(backfilled.eligible.length, 4);
+    assert.ok(!backfilled.eligible.some((r) => r.id === 'star'), 'Top star must stay protected during backfill');
+    assert.ok(backfilled.eligible.some((r) => r.id === 'dom-mid'), 'Lowest-rated excluded rider should backfill first');
+
+    // Men's real roster: Pogačar (T1) and van der Poel (T2) must stay out of both .Pro and .1
+    const mensRoster = getRosterForDivision('mens');
+    const mensCal = buildDefaultSeasonCalendar('mens');
+    for (const [team, starSubstring] of [
+      ['UAE Team Emirates - XRG', 'poga'],
+      ['Alpecin - Premier Tech', 'van der poel'],
+    ] as const) {
+      const teamRiders = mensRoster.filter((r) => r.team === team);
+      const star = teamRiders.find((r) => r.name.toLowerCase().includes(starSubstring));
+      assert.ok(star, `expected ${starSubstring} on ${team}`);
+      for (const cat of ['proseries', 'class1'] as const) {
+        const cap = getUciRiderRatingCeiling(cat, 'mens')!;
+        const sel = selectSeasonAiTeamSquad({
+          teamRiders,
+          currentEventIndex: 1,
+          calendar: mensCal,
+          fatiguedRiderIds: {},
+          division: 'mens',
+          ridersPerTeam: 4,
+          eventUciCategory: cat,
+        });
+        assert.ok(
+          !sel.selectedRiders.some((s) => s.pro.id === star!.id),
+          `${star!.name} should not race ${cat}`
+        );
+        for (const chosen of sel.selectedRiders) {
+          assert.ok(
+            chosen.rating < cap,
+            `Expected ${chosen.pro.name} (${chosen.rating}) < ${cap} for ${cat} on ${team}`
+          );
+        }
+      }
+    }
+
+    // Women's real roster: Vollering (T1) and Reusser (T2) must stay out of both .Pro and .1
+    const womensRoster = getRosterForDivision('womens');
+    const womensCal = buildDefaultSeasonCalendar('womens');
+    for (const [team, starSubstring] of [
+      ['FDJ United - SUEZ', 'vollering'],
+      ['Movistar Team', 'reusser'],
+    ] as const) {
+      const teamRiders = womensRoster.filter((r) => r.team === team);
+      const star = teamRiders.find((r) => r.name.toLowerCase().includes(starSubstring));
+      assert.ok(star, `expected ${starSubstring} on ${team}`);
+      for (const cat of ['proseries', 'class1'] as const) {
+        const cap = getUciRiderRatingCeiling(cat, 'womens')!;
+        const sel = selectSeasonAiTeamSquad({
+          teamRiders,
+          currentEventIndex: 1,
+          calendar: womensCal,
+          fatiguedRiderIds: {},
+          division: 'womens',
+          ridersPerTeam: 4,
+          eventUciCategory: cat,
+        });
+        assert.ok(
+          !sel.selectedRiders.some((s) => s.pro.id === star!.id),
+          `${star!.name} should not race ${cat}`
+        );
+        for (const chosen of sel.selectedRiders) {
+          assert.ok(
+            chosen.rating < cap,
+            `Expected ${chosen.pro.name} (${chosen.rating}) < ${cap} for ${cat} on ${team}`
+          );
+        }
+      }
+    }
+
+    // Career fast-sim uses unified UCI team invitations and enforces ceilings with 0 overlap
+    const wtVsPro = partitionDisjointBlockStarters({
+      liveRoster: mensRoster,
+      primaryCategory: 'worldtour',
+      siblingCategory: 'proseries',
+      division: 'mens',
+      maxTeams: 18,
+      ridersPerTeam: 4,
+    });
+    assert.equal(wtVsPro.overlapIds.length, 0);
+    const mensTiers = classifyDivisionTeamTiers('mens');
+    const proTeamTiers = new Set(wtVsPro.siblingStarters.map((r) => mensTiers[r.team]?.tier));
+    assert.ok(proTeamTiers.has(3), 'Unified fast-sim .Pro startlist should include Continental squads');
+    for (const r of wtVsPro.siblingStarters) {
+      assert.ok(
+        calculateRiderRating(r, 'mens').rating < 84,
+        `Fast-sim .Pro rider ${r.name} exceeded <84 ceiling`
+      );
+    }
+
+    const wtVsC1 = partitionDisjointBlockStarters({
+      liveRoster: mensRoster,
+      primaryCategory: 'worldtour',
+      siblingCategory: 'class1',
+      division: 'mens',
+      maxTeams: 18,
+      ridersPerTeam: 4,
+    });
+    assert.equal(wtVsC1.overlapIds.length, 0);
+    const c1TeamTiers = new Set(wtVsC1.siblingStarters.map((r) => mensTiers[r.team]?.tier));
+    assert.ok(c1TeamTiers.has(1), 'Unified fast-sim .1 startlist should include WorldTeam dev squads');
+    assert.ok(c1TeamTiers.has(3), 'Unified fast-sim .1 startlist should include Continental squads');
+    for (const r of wtVsC1.siblingStarters) {
+      assert.ok(
+        calculateRiderRating(r, 'mens').rating < 78,
+        `Fast-sim .1 rider ${r.name} exceeded <78 ceiling`
+      );
+    }
   });
 });
 

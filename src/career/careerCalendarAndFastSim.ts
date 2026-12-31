@@ -50,6 +50,11 @@ import {
   resolveUciRaceCategory,
   uciCategoryToTier,
 } from '../game/uciCategories.ts';
+import {
+  applyUciRatingCeilingToPool,
+  classifyTeamTiersFromRatings,
+  selectStartlistTeamsByUciCategory,
+} from '../game/teamTiers.ts';
 import type {
   CourseRoute,
   SeasonCalendarEvent,
@@ -1640,7 +1645,13 @@ function selectFastSimStarters(
   const exclude = options?.excludeRiderIds;
   const uciCategory = options?.uciCategory;
   const isClass1 = uciCategory === 'class1';
-  const tier1AvgThreshold = division === 'womens' ? 79 : 82;
+  const squadCap = Math.max(1, ridersPerTeam);
+
+  // Classify team tiers on the FULL roster so excluding concurrent .UWT starters
+  // never demotes a Tier 1 WorldTeam to Tier 2.
+  const fullTierMap = classifyTeamTiersFromRatings(liveRoster, (r) =>
+    getEffectiveRiderRating(r as ProRiderDefinition, division)
+  );
 
   const byTeam = new Map<string, ProRiderDefinition[]>();
   for (const r of liveRoster) {
@@ -1652,54 +1663,72 @@ function selectFastSimStarters(
     else byTeam.set(r.team, [r]);
   }
 
-  const rankedTeams = Array.from(byTeam.entries())
-    .map(([team, riders]) => {
-      const sorted = [...riders].sort(
-        (a, b) => getEffectiveRiderRating(b, division) - getEffectiveRiderRating(a, division)
-      );
-      const topSlice = sorted.slice(0, Math.max(1, ridersPerTeam));
-      const avg =
-        topSlice.reduce((s, x) => s + getEffectiveRiderRating(x, division), 0) /
-        topSlice.length;
-      const top5Slice = sorted.slice(0, Math.min(5, sorted.length));
-      const top5Avg =
-        top5Slice.reduce((s, x) => s + getEffectiveRiderRating(x, division), 0) /
-        Math.max(1, top5Slice.length);
-      return { team, sorted, avg, top5Avg };
-    })
-    .sort((a, b) => {
-      if (isClass1) {
-        // Class 1 fields prioritize lower/mid-tier teams alongside development Tier 1 squads
-        const aIsT1 = a.top5Avg >= tier1AvgThreshold;
-        const bIsT1 = b.top5Avg >= tier1AvgThreshold;
-        if (aIsT1 !== bIsT1) return aIsT1 ? 1 : -1;
-      }
-      if (b.avg !== a.avg) return b.avg - a.avg;
-      return a.team.localeCompare(b.team);
-    })
-    .slice(0, Math.max(1, maxTeams));
+  const teamCandidates = Array.from(byTeam.entries()).map(([teamName, riders]) => {
+    const sorted = [...riders].sort(
+      (a, b) => getEffectiveRiderRating(b, division) - getEffectiveRiderRating(a, division)
+    );
+    const tier = fullTierMap[teamName]?.tier ?? 2;
+    const avgRating =
+      fullTierMap[teamName]?.avgRating ??
+      sorted.slice(0, squadCap).reduce((s, x) => s + getEffectiveRiderRating(x, division), 0) /
+        Math.max(1, Math.min(squadCap, sorted.length));
+    return {
+      teamName,
+      tier,
+      avgRating,
+      payload: sorted,
+    };
+  });
+
+  const invitedTeams = selectStartlistTeamsByUciCategory(
+    teamCandidates,
+    uciCategory,
+    Math.max(1, maxTeams)
+  );
 
   const starters: ProRiderDefinition[] = [];
-  for (const t of rankedTeams) {
-    let eligible = t.sorted;
-    // Rest marquee Tier 1 team captains on Class 1 events (mirroring selectSeasonAiTeamSquad)
-    if (isClass1 && t.top5Avg >= tier1AvgThreshold && t.sorted.length > ridersPerTeam) {
-      const profiles = computeSeasonAiTeamRoleProfiles(t.sorted, { division });
-      const nonCaptains = t.sorted.filter((r) => {
+  for (const t of invitedTeams) {
+    const ceilingResult = applyUciRatingCeilingToPool(t.payload, {
+      uciCategory,
+      division,
+      getRating: (r) => getEffectiveRiderRating(r, division),
+      squadSize: squadCap,
+      allowBackfill: true,
+    });
+    let eligible = ceilingResult.eligible;
+
+    // Secondary guard for synthetic low-rated Tier 1 teams on Class 1 events
+    if (
+      isClass1 &&
+      t.tier === 1 &&
+      ceilingResult.excludedByCeiling.length === 0 &&
+      eligible.length > squadCap
+    ) {
+      const profiles = computeSeasonAiTeamRoleProfiles(eligible, { division });
+      const nonCaptains = eligible.filter((r) => {
         const cid = resolveCanonicalRiderId(r.id);
         const prof = profiles[cid] ?? profiles[r.id];
         return !(prof?.isTdfLeader || prof?.isClassicsLeader);
       });
-      if (nonCaptains.length >= ridersPerTeam) {
+      if (nonCaptains.length >= squadCap) {
         eligible = nonCaptains;
       } else if (nonCaptains.length > 0) {
         eligible = [
           ...nonCaptains,
-          ...t.sorted.filter((r) => !nonCaptains.includes(r)),
+          ...eligible.filter((r) => !nonCaptains.includes(r)),
         ];
       }
     }
-    starters.push(...eligible.slice(0, Math.max(1, ridersPerTeam)));
+
+    // Keep naturally eligible riders (under ceiling) ranked highest, followed by any lowest-rated backfill
+    const pulledSet = new Set(ceilingResult.pulledBack.map((r) => r.id));
+    const ordered = [
+      ...eligible
+        .filter((r) => !pulledSet.has(r.id))
+        .sort((a, b) => getEffectiveRiderRating(b, division) - getEffectiveRiderRating(a, division)),
+      ...ceilingResult.pulledBack,
+    ];
+    starters.push(...ordered.slice(0, squadCap));
   }
   return starters;
 }

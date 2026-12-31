@@ -73,6 +73,7 @@ import {
   type UciRaceCategory,
 } from './uciCategories.ts';
 import { classifyCourseArchetype } from './courseArchetype.ts';
+import { getUciRiderRatingCeiling } from './teamTiers.ts';
 
 export const SEASON_SLOT_COUNT = 3;
 export const SEASON_SLOTS_STORAGE_KEY = 'velopixel_season_slots_v1';
@@ -2043,6 +2044,8 @@ export function selectSeasonAiTeamSquad(params: {
       )
     : teamRiders;
 
+  const ratingCeiling = getUciRiderRatingCeiling(effectiveUciCategory, division);
+
   const evaluated: SeasonAiEvaluatedTeamRider[] = availableTeamRiders.map((pro) => {
     const canonicalId = resolveCanonicalRiderId(pro.id);
     const rating = calculateRiderRating(pro, division).rating;
@@ -2065,14 +2068,20 @@ export function selectSeasonAiTeamSquad(params: {
       currentEventIndex,
       calendar,
     });
-    const gate =
+    const aboveRatingCeiling = ratingCeiling !== null && rating >= ratingCeiling;
+    const isClass1Tier1Captain =
       effectiveUciCategory === 'class1' &&
       isTier1Team &&
-      (roleProfile.isTdfLeader || roleProfile.isClassicsLeader)
+      (roleProfile.isTdfLeader || roleProfile.isClassicsLeader);
+    const gate = aboveRatingCeiling
+      ? {
+          ...baseGate,
+          isRested: true,
+        }
+      : isClass1Tier1Captain
         ? {
             ...baseGate,
             isRested: true,
-            reason: 'Tier 1 captain rested for Class 1 development lineup',
           }
         : baseGate;
 
@@ -2109,9 +2118,17 @@ export function selectSeasonAiTeamSquad(params: {
   }
 
   // Fallback: if resting stars leaves fewer than squadSize eligible riders on the team,
-  // pull back the rested riders with the lowest projectedArrivalFatigue until the team has squadSize riders.
+  // pull back fatigue-rested riders (under the ceiling) first by lowest projectedArrivalFatigue,
+  // then ceiling-excluded riders ordered by LOWEST rating so marquee superstars stay protected.
   if (eligible.length < squadSize && rested.length > 0) {
     rested.sort((a, b) => {
+      const aAboveCap = ratingCeiling !== null && a.rating >= ratingCeiling;
+      const bAboveCap = ratingCeiling !== null && b.rating >= ratingCeiling;
+      if (aAboveCap !== bAboveCap) return aAboveCap ? 1 : -1;
+      if (aAboveCap && bAboveCap) {
+        if (Math.abs(a.rating - b.rating) > 0.01) return a.rating - b.rating;
+        return a.gate.projectedArrivalFatigue - b.gate.projectedArrivalFatigue;
+      }
       if (
         Math.abs(a.gate.projectedArrivalFatigue - b.gate.projectedArrivalFatigue) >
         0.01

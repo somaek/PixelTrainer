@@ -119,6 +119,102 @@ export function isUnderdogTeamForRace(
   return false;
 }
 
+/**
+ * Canonical rider rating ceilings by UCI race tier and division.
+ * Riders rated at or above the ceiling stay protected for higher-tier races
+ * (e.g., WorldTour superstars like Pogačar/MVDP/Vollering do not drop into .Pro or .1).
+ *
+ * - Men's:   .Pro < 84, .1 < 78
+ * - Women's: .Pro < 86, .1 < 81
+ */
+export const UCI_RIDER_RATING_CEILINGS: Record<
+  'mens' | 'womens',
+  { proseries: number; class1: number }
+> = {
+  mens: { proseries: 84, class1: 78 },
+  womens: { proseries: 86, class1: 81 },
+};
+
+export function getUciRiderRatingCeiling(
+  uciCategory: UciRaceCategory | undefined,
+  division: 'mens' | 'womens' = 'mens'
+): number | null {
+  if (!uciCategory) return null;
+  if (uciCategory === 'proseries') return UCI_RIDER_RATING_CEILINGS[division].proseries;
+  if (uciCategory === 'class1') return UCI_RIDER_RATING_CEILINGS[division].class1;
+  return null;
+}
+
+export interface UciRatingCeilingResult<T> {
+  eligible: T[];
+  excludedByCeiling: T[];
+  pulledBack: T[];
+  ceiling: number | null;
+}
+
+/**
+ * Splits a team's rider pool using the canonical UCI rating ceiling for the race tier.
+ * Applies across all team tiers (so Tier 2 superstars like MVDP/Reusser also respect the cap).
+ * If excluding riders above the ceiling leaves fewer than `squadSize` eligible riders,
+ * backfills using the LOWEST-rated excluded riders first so marquee stars stay protected.
+ */
+export function applyUciRatingCeilingToPool<T>(
+  pool: ReadonlyArray<T>,
+  params: {
+    uciCategory: UciRaceCategory | undefined;
+    division?: 'mens' | 'womens';
+    getRating: (item: T) => number;
+    getId?: (item: T) => string;
+    squadSize?: number;
+    preferredRiderId?: string;
+    allowBackfill?: boolean;
+  }
+): UciRatingCeilingResult<T> {
+  const {
+    uciCategory,
+    division = 'mens',
+    getRating,
+    getId,
+    squadSize = 0,
+    preferredRiderId,
+    allowBackfill = true,
+  } = params;
+
+  const ceiling = getUciRiderRatingCeiling(uciCategory, division);
+  if (ceiling === null) {
+    return {
+      eligible: [...pool],
+      excludedByCeiling: [],
+      pulledBack: [],
+      ceiling: null,
+    };
+  }
+
+  const eligible: T[] = [];
+  const excludedByCeiling: T[] = [];
+
+  for (const item of pool) {
+    const isPreferred = Boolean(preferredRiderId && getId && getId(item) === preferredRiderId);
+    if (!isPreferred && getRating(item) >= ceiling) {
+      excludedByCeiling.push(item);
+    } else {
+      eligible.push(item);
+    }
+  }
+
+  const pulledBack: T[] = [];
+  if (allowBackfill && squadSize > 0 && eligible.length < squadSize && excludedByCeiling.length > 0) {
+    // Lowest-rated excluded riders fill the gap first so top superstars stay protected
+    excludedByCeiling.sort((a, b) => getRating(a) - getRating(b));
+    const needed = Math.min(squadSize - eligible.length, excludedByCeiling.length);
+    const backfilled = excludedByCeiling.splice(0, needed);
+    pulledBack.push(...backfilled);
+    eligible.push(...backfilled);
+  }
+
+  return { eligible, excludedByCeiling, pulledBack, ceiling };
+}
+
 export interface StartlistTeamCandidate<T = unknown> {
   teamName: string;
   tier: TeamTier;
