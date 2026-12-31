@@ -243,13 +243,27 @@ export const initAuth = (
   });
 };
 
-export const googleSignIn = async (): Promise<{
+export const googleSignIn = async (
+  loginHint?: string | null
+): Promise<{
   user: User;
   accessToken: string;
 } | null> => {
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    let activeProvider = provider;
+    const trimmedHint =
+      typeof loginHint === 'string' && loginHint.trim().length > 0
+        ? loginHint.trim()
+        : null;
+    if (trimmedHint) {
+      activeProvider = new GoogleAuthProvider();
+      for (const scope of SCOPES) {
+        activeProvider.addScope(scope);
+      }
+      activeProvider.setCustomParameters({ login_hint: trimmedHint });
+    }
+    const result = await signInWithPopup(auth, activeProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error('Failed to get Google Drive access token from sign-in.');
