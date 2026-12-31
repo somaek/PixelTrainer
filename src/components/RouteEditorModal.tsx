@@ -1733,6 +1733,16 @@ export const RouteEditorModal: React.FC<RouteEditorModalProps> = ({
                         Default: Exhibition — excluded from Season &amp; Career calendars until you pick WorldTour, ProSeries, or Class 1.
                       </div>
                     )}
+                    {uciCategory === 'world_championship' && (
+                      <div className="text-[10px] font-mono text-sky-300">
+                        Wired to the Career Mode World Championships slot and excluded from regular Season/Career blocks.
+                      </div>
+                    )}
+                    {uciCategory === 'national_championship' && (
+                      <div className="text-[10px] font-mono text-teal-300">
+                        Wired to the Career Mode National Championships slot and excluded from regular Season/Career blocks.
+                      </div>
+                    )}
                   </div>
 
                   {/* Start / Finish Geography, Summit Finish Highlight & Race Classification */}

@@ -4,13 +4,16 @@
  */
 
 export type OfficialUciRaceCategory = 'worldtour' | 'proseries' | 'class1';
-export type UciRaceCategory = OfficialUciRaceCategory | 'exhibition';
+export type ChampionshipUciCategory = 'world_championship' | 'national_championship';
+export type UciRaceCategory = OfficialUciRaceCategory | ChampionshipUciCategory | 'exhibition';
 export type SeasonCampaignLevel = 'mixed' | OfficialUciRaceCategory;
 
 export const UCI_RACE_CATEGORY_OPTIONS: readonly UciRaceCategory[] = [
   'worldtour',
   'proseries',
   'class1',
+  'world_championship',
+  'national_championship',
   'exhibition',
 ] as const;
 
@@ -35,12 +38,24 @@ export function isExhibitionCategory(value: unknown): value is 'exhibition' {
   return value === 'exhibition';
 }
 
+export function isChampionshipCategory(value: unknown): value is ChampionshipUciCategory {
+  return value === 'world_championship' || value === 'national_championship';
+}
+
+export function isStandardCalendarExcludedCategory(value: unknown): boolean {
+  return isExhibitionCategory(value) || isChampionshipCategory(value);
+}
+
 export function isOfficialUciRaceCategory(value: unknown): value is OfficialUciRaceCategory {
   return value === 'worldtour' || value === 'proseries' || value === 'class1';
 }
 
 export function isUciRaceCategory(value: unknown): value is UciRaceCategory {
-  return isOfficialUciRaceCategory(value) || isExhibitionCategory(value);
+  return (
+    isOfficialUciRaceCategory(value) ||
+    isChampionshipCategory(value) ||
+    isExhibitionCategory(value)
+  );
 }
 
 export function isSeasonCampaignLevel(value: unknown): value is SeasonCampaignLevel {
@@ -53,8 +68,8 @@ export function isSeasonCampaignLevel(value: unknown): value is SeasonCampaignLe
 }
 
 export function uciCategoryToTier(cat: UciRaceCategory): 1 | 2 | 3 {
-  if (cat === 'worldtour') return 1;
-  if (cat === 'proseries') return 2;
+  if (cat === 'worldtour' || cat === 'world_championship') return 1;
+  if (cat === 'proseries' || cat === 'national_championship') return 2;
   return 3;
 }
 
@@ -97,14 +112,33 @@ export function inferShippedUciCategory(
     return typeof stageCount === 'number' && stageCount >= 8 ? 'worldtour' : null;
   }
 
+  // Championships
+  if (hay.includes('world-championship') || hay.includes('world championship')) {
+    return 'world_championship';
+  }
+  if (hay.includes('national-championship') || hay.includes('national championship')) {
+    return 'national_championship';
+  }
+
   // Class 1
   if (hay.includes('philly')) {
     return 'class1';
   }
 
   // ProSeries
-  if (hay.includes('tro-bro') || hay.includes('tro bro')) {
-    return 'proseries';
+  const proSeriesPatterns = [
+    'tro-bro',
+    'tro bro',
+    'tour-of-poland',
+    'tour of poland',
+    'tour de pologne',
+    'renewi',
+    'benelux',
+  ];
+  for (const pat of proSeriesPatterns) {
+    if (hay.includes(pat)) {
+      return 'proseries';
+    }
   }
 
   // Monuments are always WorldTour
@@ -167,11 +201,6 @@ export function inferShippedUciCategory(
     'tour down under',
     'uae tour',
     'uae-tour',
-    'tour-of-poland',
-    'tour of poland',
-    'tour de pologne',
-    'renewi',
-    'benelux',
     'guangxi',
     'poyang',
   ];
@@ -266,6 +295,26 @@ export function getUciCategoryMeta(
         tier: 3,
         badgeClass: 'bg-emerald-500/20 border-emerald-400 text-emerald-200',
         accentColor: '#34D399',
+      };
+    case 'world_championship':
+      return {
+        category: 'world_championship',
+        label: 'World Champs',
+        shortLabel: 'WC',
+        uciCode: 'WC',
+        tier: 1,
+        badgeClass: 'bg-sky-500/20 border-sky-400 text-sky-200',
+        accentColor: '#38BDF8',
+      };
+    case 'national_championship':
+      return {
+        category: 'national_championship',
+        label: 'National Champs',
+        shortLabel: 'NC',
+        uciCode: 'NC',
+        tier: 2,
+        badgeClass: 'bg-teal-500/20 border-teal-400 text-teal-200',
+        accentColor: '#2DD4BF',
       };
     case 'exhibition':
       return {

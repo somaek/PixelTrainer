@@ -44,7 +44,7 @@ import {
 } from '../game/season.ts';
 import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
 import {
-  isExhibitionCategory,
+  isStandardCalendarExcludedCategory,
   resolveUciRaceCategory,
   uciCategoryToTier,
 } from '../game/uciCategories.ts';
@@ -338,6 +338,26 @@ function pickExactTour(
   return null;
 }
 
+function pickChampionshipRoute(
+  targetCategory: 'national_championship' | 'world_championship',
+  savedRoutes: ReadonlyArray<CourseRoute> = []
+): CourseRoute | null {
+  const matchesTarget = (r: CourseRoute | null | undefined): boolean =>
+    Boolean(
+      r &&
+        r.id &&
+        resolveUciRaceCategory({
+          uciCategory: r.uciCategory,
+          id: r.id,
+          name: r.name,
+        }) === targetCategory
+    );
+  const customMatch = savedRoutes.find(matchesTarget);
+  if (customMatch) return customMatch;
+  const shippedMatch = SHIPPED_COURSE_ROUTES.find(matchesTarget);
+  return shippedMatch ?? null;
+}
+
 /**
  * Builds the 9-block Career calendar with strict custom-first exact-category pool priority:
  * - Pass 1 populates primary tracks (keeping TdF/TdF Femmes on Block 9 & Monuments on 4/8).
@@ -356,10 +376,10 @@ export function buildCareerParallelCalendarBlocks(
   }
 ): CareerParallelCalendarBlock[] {
   const customRoutes = savedRoutes.filter(
-    (r) => r && r.id && !isExhibitionCategory(r.uciCategory)
+    (r) => r && r.id && !isStandardCalendarExcludedCategory(r.uciCategory)
   );
   const shippedClassicCandidates = SHIPPED_COURSE_ROUTES.filter((r) => {
-    if (isExhibitionCategory(r.uciCategory)) return false;
+    if (isStandardCalendarExcludedCategory(r.uciCategory)) return false;
     if (r.raceClassification === 'stage-race') return false;
     if (r.raceClassification === 'classic') return true;
     const idLower = r.id.toLowerCase();
@@ -390,10 +410,10 @@ export function buildCareerParallelCalendarBlocks(
       t &&
       t.id &&
       t.stages?.length > 0 &&
-      !isExhibitionCategory(t.uciCategory)
+      !isStandardCalendarExcludedCategory(t.uciCategory)
   );
   const shippedTours = SHIPPED_STAGE_RACE_PRESETS.map((p) => p.preset).filter(
-    (t) => !isExhibitionCategory(t.uciCategory)
+    (t) => !isStandardCalendarExcludedCategory(t.uciCategory)
   );
 
   const usedRouteIds = new Set<string>(options?.reservedRouteIds ?? []);
@@ -430,7 +450,7 @@ export function buildCareerParallelCalendarBlocks(
         // Prefer the division Grand Tour from baseCalendar (TdF / TdF Femmes)
         if (
           calEvt?.tour &&
-          !isExhibitionCategory(calEvt.tour.uciCategory) &&
+          !isStandardCalendarExcludedCategory(calEvt.tour.uciCategory) &&
           !usedTourIds.has(calEvt.tour.id)
         ) {
           chosenTour = calEvt.tour;
@@ -479,7 +499,7 @@ export function buildCareerParallelCalendarBlocks(
         }
       }
 
-      if (!chosenTour && calEvt?.tour && !isExhibitionCategory(calEvt.tour.uciCategory)) {
+      if (!chosenTour && calEvt?.tour && !isStandardCalendarExcludedCategory(calEvt.tour.uciCategory)) {
         chosenTour = calEvt.tour;
       }
 
@@ -515,7 +535,7 @@ export function buildCareerParallelCalendarBlocks(
         chosenSource = exact.source;
       } else if (
         calEvt?.route &&
-        !isExhibitionCategory(calEvt.route.uciCategory) &&
+        !isStandardCalendarExcludedCategory(calEvt.route.uciCategory) &&
         !usedRouteIds.has(calEvt.route.id) &&
         getRouteUciCategory(calEvt.route, isMonument) !== 'class1'
       ) {
@@ -546,7 +566,7 @@ export function buildCareerParallelCalendarBlocks(
             chosenSource = proFallback.source;
           } else if (
             calEvt?.route &&
-            !isExhibitionCategory(calEvt.route.uciCategory) &&
+            !isStandardCalendarExcludedCategory(calEvt.route.uciCategory) &&
             !usedRouteIds.has(calEvt.route.id)
           ) {
             chosenRoute = calEvt.route;
@@ -555,7 +575,7 @@ export function buildCareerParallelCalendarBlocks(
         }
       }
 
-      if (!chosenRoute && calEvt?.route && !isExhibitionCategory(calEvt.route.uciCategory)) {
+      if (!chosenRoute && calEvt?.route && !isStandardCalendarExcludedCategory(calEvt.route.uciCategory)) {
         chosenRoute = calEvt.route;
       }
 
@@ -878,12 +898,16 @@ export function buildCareerSeasonSchedule(
     currentSeasonRiderPoints
   );
 
+  const nationalsRoute = pickChampionshipRoute('national_championship', options?.savedRoutes ?? []);
+  const worldsRoute = pickChampionshipRoute('world_championship', options?.savedRoutes ?? []);
+
   const nationalsItem: CareerScheduleItem = {
     eventId: CAREER_NATIONALS_EVENT_ID,
     eventName: `${careerState.nationality.toUpperCase()} National Championships`,
     kind: 'nationals',
     tier: 2,
-    uciCategory: 'proseries',
+    uciCategory: 'national_championship',
+    ...(nationalsRoute ? { routeId: nationalsRoute.id } : {}),
     stageCount: 1,
     mandatoryByDs: false,
     nominated: true,
@@ -900,7 +924,8 @@ export function buildCareerSeasonSchedule(
     eventName: 'World Championships',
     kind: 'worlds',
     tier: 1,
-    uciCategory: 'worldtour',
+    uciCategory: 'world_championship',
+    ...(worldsRoute ? { routeId: worldsRoute.id } : {}),
     stageCount: 1,
     mandatoryByDs: false,
     nominated: worldsEligible,

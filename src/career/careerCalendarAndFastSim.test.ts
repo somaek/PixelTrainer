@@ -23,7 +23,8 @@ import {
   materializeWorldRoster,
 } from './careerState.ts';
 import { buildDefaultSeasonCalendar } from '../game/season.ts';
-import { SHIPPED_COURSE_ROUTES } from '../game/shippedCourses.ts';
+import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
+import { resolveUciRaceCategory } from '../game/uciCategories.ts';
 import type { CourseRoute, StageRaceDefinition } from '../game/types.ts';
 import { PRO_ROSTER } from '../game/rosterData.ts';
 
@@ -58,7 +59,11 @@ test('buildCareerSeasonSchedule nominates 5-7 core events, places Nationals befo
 
   // Nationals positioned immediately before the Grand Tour (last core event)
   const natIdx = schedule.findIndex((s) => s.eventId === CAREER_NATIONALS_EVENT_ID);
-  const gtIdx = schedule.findIndex((s) => s.kind === 'season' && s.stageCount >= 8);
+  const gtIdx = schedule.findIndex(
+    (s) =>
+      s.kind === 'season' &&
+      (s.stageCount >= 8 || s.parallelEvents?.some((p) => p.stageCount >= 8))
+  );
   const worldsIdx = schedule.findIndex((s) => s.eventId === CAREER_WORLDS_EVENT_ID);
 
   assert.ok(natIdx >= 0 && gtIdx >= 0 && worldsIdx >= 0);
@@ -133,6 +138,7 @@ test('evaluateScheduleAction enforces mandatory skip penalty, fatigue rest appro
           ...s,
           kind: 'season' as const,
           tier: 1 as const,
+          uciCategory: 'worldtour' as const,
           nominated: false,
           mandatoryByDs: false,
           playerDecision: 'not-selected' as const,
@@ -165,7 +171,14 @@ test('evaluateScheduleAction enforces mandatory skip penalty, fatigue rest appro
   const fiveStageItem = schedule.find(
     (s) => s.kind === 'season' && s.stageCount >= 3 && s.stageCount < 8
   );
-  const grandTourItem = schedule.find((s) => s.kind === 'season' && s.stageCount >= 8);
+  const grandTourSchedule = schedule.map((s) =>
+    s.kind === 'season' &&
+    s.stageCount < 8 &&
+    s.parallelEvents?.some((p) => p.stageCount >= 8)
+      ? { ...s, stageCount: 10, tier: 1 as const, uciCategory: 'worldtour' as const }
+      : s
+  );
+  const grandTourItem = grandTourSchedule.find((s) => s.kind === 'season' && s.stageCount >= 8);
   assert.ok(classicItem && fiveStageItem && grandTourItem);
 
   const classicSkip = evaluateScheduleAction(
@@ -185,7 +198,7 @@ test('evaluateScheduleAction enforces mandatory skip penalty, fatigue rest appro
   assert.equal(fiveStageSkip.fatigueDelta, -80);
 
   const grandTourSkip = evaluateScheduleAction(
-    { ...career, schedule, playerFatigue: 95 },
+    { ...career, schedule: grandTourSchedule, playerFatigue: 95 },
     grandTourItem.eventId,
     'skip'
   );
@@ -812,4 +825,91 @@ test('previewFutureCalendarUpdate locks past + next upcoming + active events, av
   });
   assert.equal(withActiveLock.lockedCount, 3);
   assert.deepEqual(withActiveLock.nextSchedule[2], modifiedSchedule[2]);
+});
+
+test('ProSeries inference, uniform shipped tour tags, unique Scheldeprijs, and championship slot wiring', () => {
+  assert.equal(resolveUciRaceCategory({ id: 'renewi-tour', name: 'Renewi Tour', stageCount: 5 }), 'proseries');
+  assert.equal(resolveUciRaceCategory({ id: 'tour-of-poland', name: 'Tour of Poland', stageCount: 6 }), 'proseries');
+  assert.equal(resolveUciRaceCategory({ id: 'tour-de-pologne', name: 'Tour de Pologne', stageCount: 7 }), 'proseries');
+
+  const scheldeprijs = SHIPPED_COURSE_ROUTES.filter((r) =>
+    r.name.toLowerCase().includes('scheldeprijs') || r.id.toLowerCase().includes('scheldeprijs')
+  );
+  assert.equal(scheldeprijs.length, 1);
+
+  for (const preset of SHIPPED_STAGE_RACE_PRESETS) {
+    const tourCat = resolveUciRaceCategory({
+      uciCategory: preset.preset.uciCategory,
+      id: preset.preset.id,
+      name: preset.preset.name,
+      stageCount: preset.preset.stages.length,
+    });
+    for (const stage of preset.preset.stages) {
+      assert.equal(stage.route?.uciCategory, tourCat, `${preset.preset.id} stage ${stage.stageNumber}`);
+    }
+  }
+
+  const baseClassic = SHIPPED_COURSE_ROUTES[0];
+  const natRoute: CourseRoute = {
+    ...baseClassic,
+    id: 'custom-nat-champs-test',
+    name: 'Test Nationals Circuit',
+    isCustom: true,
+    raceClassification: 'classic',
+    uciCategory: 'national_championship',
+  };
+  const worldRoute: CourseRoute = {
+    ...baseClassic,
+    id: 'custom-world-champs-test',
+    name: 'Test Worlds Circuit',
+    isCustom: true,
+    raceClassification: 'classic',
+    uciCategory: 'world_championship',
+  };
+
+  const baseCal = buildDefaultSeasonCalendar('mens', [natRoute, worldRoute], []);
+  const career = createNewCareer({
+    slotId: 'champ-slot-test',
+    division: 'men',
+    playerName: 'Champ Tester',
+    nationality: 'BEL',
+    phenotype: 'All-Rounder',
+    originTier: 'worldtour_prospect',
+    heightCm: 178,
+    weightKg: 68,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+  const liveRoster = materializeWorldRoster(PRO_ROSTER, career.worldRosterOverlay, career);
+
+  // Without tagged routes -> falls back cleanly with no routeId
+  const fallbackSchedule = buildCareerSeasonSchedule(career, liveRoster, baseCal);
+  const fbNat = fallbackSchedule.find((s) => s.eventId === CAREER_NATIONALS_EVENT_ID)!;
+  const fbWorlds = fallbackSchedule.find((s) => s.eventId === CAREER_WORLDS_EVENT_ID)!;
+  assert.equal(fbNat.uciCategory, 'national_championship');
+  assert.equal(fbNat.routeId, undefined);
+  assert.equal(fbWorlds.uciCategory, 'world_championship');
+  assert.equal(fbWorlds.routeId, undefined);
+
+  // With tagged routes -> wired into Nationals/Worlds and excluded from normal blocks
+  const wiredSchedule = buildCareerSeasonSchedule(career, liveRoster, baseCal, undefined, {
+    savedRoutes: [natRoute, worldRoute],
+  });
+  const wiredNat = wiredSchedule.find((s) => s.eventId === CAREER_NATIONALS_EVENT_ID)!;
+  const wiredWorlds = wiredSchedule.find((s) => s.eventId === CAREER_WORLDS_EVENT_ID)!;
+  assert.equal(wiredNat.routeId, natRoute.id);
+  assert.equal(wiredNat.uciCategory, 'national_championship');
+  assert.equal(wiredWorlds.routeId, worldRoute.id);
+  assert.equal(wiredWorlds.uciCategory, 'world_championship');
+
+  for (const item of wiredSchedule.filter((s) => s.kind === 'season')) {
+    assert.notEqual(item.routeId, natRoute.id);
+    assert.notEqual(item.routeId, worldRoute.id);
+    assert.notEqual(item.uciCategory, 'national_championship');
+    assert.notEqual(item.uciCategory, 'world_championship');
+    for (const par of item.parallelEvents ?? []) {
+      assert.notEqual(par.routeId, natRoute.id);
+      assert.notEqual(par.routeId, worldRoute.id);
+    }
+  }
 });

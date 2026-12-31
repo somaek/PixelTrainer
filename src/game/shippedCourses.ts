@@ -133,14 +133,15 @@ export function parseShippedJsonPayloads(
         if (seenTourIds.has(tour.id)) continue;
         seenTourIds.add(tour.id);
 
+        const normalizedTourCat = resolveUciRaceCategory({
+          uciCategory: tour.uciCategory,
+          id: tour.id,
+          name: tour.name,
+          stageCount: tour.stages.length,
+        });
         const normalizedTour: StageRaceDefinition = {
           ...tour,
-          uciCategory: resolveUciRaceCategory({
-            uciCategory: tour.uciCategory,
-            id: tour.id,
-            name: tour.name,
-            stageCount: tour.stages.length,
-          }),
+          uciCategory: normalizedTourCat,
           badgeEmoji: getTourBadgeEmoji(tour),
           stages: tour.stages.map((st, idx) => ({
             ...st,
@@ -148,6 +149,7 @@ export function parseShippedJsonPayloads(
             route: st.route
               ? {
                   ...st.route,
+                  uciCategory: normalizedTourCat,
                   isCustom: false,
                   isGpxDefault: true,
                   sourceOrigin: 'preset',

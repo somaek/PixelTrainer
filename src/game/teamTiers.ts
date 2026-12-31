@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { UciRaceCategory } from './uciCategories.ts';
+import { isStandardCalendarExcludedCategory, type UciRaceCategory } from './uciCategories.ts';
 
 export type TeamTier = 1 | 2 | 3;
 
@@ -105,7 +105,7 @@ export function isUnderdogTeamForRace(
   uciCategory: UciRaceCategory | undefined,
   bestSquadRiderRating?: number
 ): boolean {
-  if (!teamTier || !uciCategory || uciCategory === 'exhibition') return false;
+  if (!teamTier || !uciCategory || isStandardCalendarExcludedCategory(uciCategory)) return false;
   // If the team actually brought a superstar (>=83 rating), let them race as contenders
   if (typeof bestSquadRiderRating === 'number' && bestSquadRiderRating >= 83) {
     return false;
@@ -147,7 +147,7 @@ export function selectStartlistTeamsByUciCategory<T>(
       return a.teamName.localeCompare(b.teamName);
     });
 
-  if (!uciCategory || uciCategory === 'exhibition') {
+  if (!uciCategory || isStandardCalendarExcludedCategory(uciCategory)) {
     return sortByStrength([...candidates]).slice(0, cap);
   }
 
