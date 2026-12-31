@@ -211,7 +211,7 @@ export class PackPositioningV2 implements IPackPositioning {
     r: number, idx: number, st: PackRiderSpatialState, rib: V2RibbonState,
     grpStart: number, grpEnd: number, minRel: number, maxRel: number
   ): void {
-    const isMover = st.isIntentionalMovingUp || st.isAttacking || st.isChasing || st.isSprinting || st.isPushingThroughTraffic;
+    const isMover = st.isIntentionalMovingUp || st.isAttacking || st.isChasing || st.isSprinting || st.isPushingThroughTraffic || st.hasBrokenOut || st.hasPlayerSurgeIntent;
     if (!isMover && st.isWheelLocked) return;
     let bestBlockerIdx = -1, bestBlockerDist = Infinity;
     for (let q = r - 1; q >= grpStart; q--) {
@@ -377,8 +377,8 @@ export class PackPositioningV2 implements IPackPositioning {
   }
 
   private updateInner(
-    riders: readonly RiderState[], spline: CourseSpline3D, dtSeconds: number, _courseLengthM: number,
-    isNeutralized?: boolean, _bannerDistsM?: readonly number[], firstPersonRiderId?: string | null,
+    riders: readonly RiderState[], spline: CourseSpline3D, dtSeconds: number, courseLengthM: number,
+    isNeutralized?: boolean, bannerDistsM?: readonly number[], firstPersonRiderId?: string | null,
     syncedDistancesM?: Float64Array | null, sampleUsableHalfWidthM?: ((distM: number) => number) | null,
     crosswindSkew: number = 0, _route?: CourseRoute | null
   ): void {
@@ -436,6 +436,7 @@ export class PackPositioningV2 implements IPackPositioning {
         st.draftLeaderId = null; st.draftLeaderIdx = -1; st.draftStickTimerSec = 0;
         st.passTargetId = null; st.passSide = 0; st.boxEscapeSide = 0; st.boxEscapeCommitSec = 0;
         st.trainPilotCommitSide = 0; st.trainPilotCommitTimerSec = 0;
+        st.visualDistOffsetM = 0; st.targetVisualDistOffsetM = 0;
         rib.uVel = 0; rib.prevUVel = 0; rib.uAccel = 0;
       }
 
@@ -484,15 +485,16 @@ export class PackPositioningV2 implements IPackPositioning {
       st.isIntentionalMovingUp = Boolean(rider.isMovingUp);
       st.isChasing = !st.isGroupRide && !st.isSprinting && (st.isActivelyChasing || rider.targetRole === 'bridge' || rider.targetRole === 'follow-attack' || (rider.chaseCommitTimer ?? 0) > 0);
       st.isAttacking = !st.isGroupRide && !st.isSprinting && !st.isChasing && !st.isIntentionalMovingUp && (rider.targetRole === 'attack' || (rider.attackCommitTimer ?? 0) > 0);
-      st.isPushingThroughTraffic = (rider.trafficPushTaxWatts ?? 0) > 0;
       st.isWheelLocked = rider.isWheelLocked3D === true; st.wheelLockLeaderId = rider.wheelLockLeaderId ?? null;
+      st.hasBrokenOut = (rider.wheelLockBreakoutTimer ?? 0) > 0;
+      st.isBoxedIn = rider.isBoxedIn === true; st.isBlockedPowerGoverned = rider.isBlockedPowerGoverned === true;
+      st.isPushingThroughTraffic = (rider.trafficPushTaxWatts ?? 0) > 0 || (st.isBlockedPowerGoverned && desiredPower >= power + 35);
       st.isDraftRole = rider.targetRole === 'draft' || rider.targetRole === 'super-tuck' || rider.targetRole === 'recover';
       st.isLeaderRole = rider.teamRole === 'leader' || rider.teamRole === 'secondary-leader' || rider.teamRole === 'third-leader';
       st.isDomestiqueRole = rider.teamRole === 'domestique';
       st.isActiveDutyDomestique = rider.isActiveDutyDomestique === true; st.isHoldingLeaderNose = rider.isHoldingLeaderNose === true;
       st.activeDutyFilterActive = rider.activeDutyFilterActive === true; st.activeDutyFilterSide = rider.activeDutyFilterSide ?? 0;
       st.activeDutyFilterStaggerIdx = rider.activeDutyFilterStaggerIdx ?? 0;
-      st.isBoxedIn = rider.isBoxedIn === true; st.isBlockedPowerGoverned = rider.isBlockedPowerGoverned === true;
 
       const effPlayerSide = getEffectivePlayerLaneSide(rider);
       const nextSideDir: -1 | 0 | 1 = effPlayerSide === 'left' ? -1 : effPlayerSide === 'right' ? 1 : 0;
@@ -506,6 +508,11 @@ export class PackPositioningV2 implements IPackPositioning {
           !st.isActiveDutyDomestique && rider.targetRole !== 'attack' && rider.targetRole !== 'bridge' &&
           rider.targetRole !== 'follow-attack' && rider.targetRole !== 'pull' && (rider.attackCommitTimer ?? 0) <= 0 &&
           (rider.sprintElapsedSeconds ?? 0) <= 0 && (rider.chaseCommitTimer ?? 0) <= 0 && rider.pacelinePhase !== 'pulling' && nextSideDir === 0
+      );
+      st.hasPlayerSurgeIntent = Boolean(
+        st.isPlayer && !st.isHumanAutoPassiveDraft && !st.hasFinished &&
+          (st.isIntentionalMovingUp || st.isPushingThroughTraffic || st.hasBrokenOut ||
+            desiredPower >= power + 25 || (rider.surgeSlipSurplusSec ?? 0) > 0.04)
       );
 
       st.surgeSlipSide = rider.surgeSlipSide ?? 0; st.surgeSlipTimerSec = rider.surgeSlipTimerSec ?? 0; st.surgeSlipBlockerId = rider.surgeSlipBlockerId ?? null;
@@ -539,7 +546,7 @@ export class PackPositioningV2 implements IPackPositioning {
         (!isFollowingInPaceline && (rider.groupPosition ?? 1) <= 1 && rider.targetRole === 'pull') ||
         (!st.isBotErgRacePack && !isFollowingInPaceline && rider.groupPosition === 1 && rider.targetRole !== 'draft' && rider.targetRole !== 'recover' && effortRatio >= 0.78 && !st.isNeutralized)
       );
-      st.isMovingUp = !st.effectiveRotatingOff && !st.isSprinting && !st.isAttacking && (st.isIntentionalMovingUp || st.isChasing || st.isPushingThroughTraffic || st.passTargetId !== null);
+      st.isMovingUp = !st.effectiveRotatingOff && !st.isSprinting && !st.isAttacking && (st.isIntentionalMovingUp || st.isChasing || st.isPushingThroughTraffic || st.hasBrokenOut || st.hasPlayerSurgeIntent || st.passTargetId !== null);
 
       st.leaderProtectJobCode = rider.teamRole === 'leader' ? 1 : rider.teamRole === 'secondary-leader' ? 2 : rider.teamRole === 'third-leader' ? 3 : 0;
       st.protectStageJobCode = rider.stageJob === 'protect-leader' ? 1 : rider.stageJob === 'protect-secondary' ? 2 : rider.stageJob === 'protect-third' ? 3 : 0;
@@ -552,7 +559,8 @@ export class PackPositioningV2 implements IPackPositioning {
       st.careerProtectedLeaderId = rider.careerProtectedLeaderId ?? null; st.activeDomestiqueDsOrderId = rider.activeDomestiqueDsOrderId ?? null;
       st.careerFreeRoleUnlocked = rider.careerFreeRoleUnlocked === true;
 
-      st.smoothBaseDistM = rawDistM; st.visualDistOffsetM = 0; st.visualDistM = rawDistM;
+      if (!st.hasRenderedOnce) { st.visualDistOffsetM = 0; st.targetVisualDistOffsetM = 0; }
+      st.smoothBaseDistM = rawDistM; st.visualDistM = rawDistM + st.visualDistOffsetM;
       if (st.hasRenderedOnce && !isPaused) {
         st.prevLaneM = st.laneM; st.prevRenderLaneM = st.renderLaneM; st.prevRenderLaneVelMps = st.renderLaneVelMps;
         st.prevIdealLineOffsetM = st.idealLineOffsetM;
@@ -716,10 +724,11 @@ export class PackPositioningV2 implements IPackPositioning {
         st.hasHeldRibbonDelta = true;
       }
 
-      // 1. Manual Player Left / Right Steering
+      // 1. Manual Player Left / Right Steering (road-center anchored so Left/Right stays intuitive on corners)
       if (st.isPlayer && st.playerLaneSideDir !== 0) {
         const dir = st.playerLaneSideDir;
-        let desiredU = clamp(dir * Math.min(2.15, 0.72 * st.corridorHalfSpanM), minRel, maxRel);
+        const sideLaneM = clamp(st.corridorCenterM + dir * Math.min(2.35, 0.84 * st.corridorHalfSpanM), this.edgeSafeMinArr[idx], this.edgeSafeMaxArr[idx]);
+        let desiredU = sideLaneM - st.idealLineOffsetM;
         for (let q = r - 1; q >= grpStart; q--) {
           const upIdx = this.sortedIndices[q];
           const up = this.activeStates[upIdx]!;
@@ -734,7 +743,7 @@ export class PackPositioningV2 implements IPackPositioning {
           }
         }
         st.draftLeaderId = null; st.draftLeaderIdx = -1; st.passTargetId = null; st.passSide = 0;
-        this.setTargetU(idx, st, desiredU, 'MANUAL', 3, 1.95, 2.6, 3.8);
+        this.setTargetU(idx, st, desiredU, 'MANUAL', 3, 2.10, 4.0, 3.8);
         continue;
       }
 
@@ -870,30 +879,9 @@ export class PackPositioningV2 implements IPackPositioning {
         }
       }
 
-      // 1A / 1B. One-Sided Overtake Target Validation & Initiation (skipped when boxed-in player climbs into open seam)
-      const skipPassForBoxedClimb = st.isPlayer && st.isIntentionalMovingUp && st.isBoxedIn;
-      if (st.passTargetId !== null) {
-        const prevTarget = this.stateMap.get(st.passTargetId);
-        const isMoverNow = st.isIntentionalMovingUp || st.isAttacking || st.isChasing || st.isSprinting || st.isPushingThroughTraffic;
-        if (skipPassForBoxedClimb || !prevTarget || prevTarget.lastSeenFrame !== this.frameCounter || prevTarget.hasFinished ||
-            st.visualDistM > prevTarget.visualDistM + PASS_CLEAR_AHEAD_M || prevTarget.visualDistM - st.visualDistM > 6.5 ||
-            !(isMoverNow || st.speedMps > prevTarget.speedMps + 0.10)) {
-          st.passTargetId = null; st.passSide = 0;
-        }
-      }
-      if (!skipPassForBoxedClimb && st.passTargetId === null && st.rankFromFront > 0 && !st.isHumanAutoPassiveDraft) {
-        this.findClosestClearPassTarget(r, idx, st, rib, grpStart, grpEnd, minRel, maxRel);
-      }
-      if (st.passTargetId !== null) {
-        const target = this.stateMap.get(st.passTargetId)!;
-        st.draftLeaderId = null; st.draftLeaderIdx = -1;
-        this.setTargetU(idx, st, this.activeRibbon[target.activeIdx]!.u + st.passSide * PASS_TARGET_LAT_M, 'PASS', 1);
-        continue;
-      }
-
-      // 5. Climb / Active Move-Up Open-Lane Carving
-      if (st.isIntentionalMovingUp || st.activeDutyFilterActive) {
-        st.draftLeaderId = null; st.draftLeaderIdx = -1;
+      // 5. Climb / Active Move-Up / Player Surge Open-Lane Carving (runs before single-blocker PASS)
+      if (st.activeDutyFilterActive || (st.rankFromFront > 0 && (st.isIntentionalMovingUp || st.hasPlayerSurgeIntent))) {
+        st.draftLeaderId = null; st.draftLeaderIdx = -1; st.passTargetId = null; st.passSide = 0;
         if (st.activeDutyFilterActive && st.activeDutyFilterSide !== 0) {
           const railU = st.activeDutyFilterSide < 0 ? minRel + 0.18 + st.activeDutyFilterStaggerIdx * 0.90 : maxRel - 0.18 - st.activeDutyFilterStaggerIdx * 0.90;
           this.setTargetU(idx, st, railU, 'MOVE_UP', 1, 1.75, 2.2, 3.5);
@@ -901,22 +889,45 @@ export class PackPositioningV2 implements IPackPositioning {
         }
         const span = Math.max(0.2, maxRel - minRel);
         let bestLaneU = clamp(-0.65 * st.corridorHalfSpanM, minRel, maxRel), bestSeamScore = -Infinity;
-        for (let s = 0; s < 5; s++) {
-          const candU = minRel + (span * s) / 4;
+        for (let s = 0; s < 7; s++) {
+          const candU = minRel + (span * s) / 6;
           let congestion = 0;
-          for (let q = r - 1; q >= grpStart; q--) {
-            const upIdx = this.sortedIndices[q], up = this.activeStates[upIdx]!, dz = up.visualDistM - st.visualDistM;
-            if (dz > 8.5) break;
-            if (dz < 0.3 || up.effectiveRotatingOff) continue;
-            const dLat = Math.abs(this.activeRibbon[upIdx]!.u - candU);
-            if (dLat < 0.85) congestion += (1 - dLat / 0.85) * (1 - dz / 9.0);
+          for (let q = grpStart; q < grpEnd; q++) {
+            const oIdx = this.sortedIndices[q];
+            if (oIdx === idx) continue;
+            const o = this.activeStates[oIdx]!, dz = o.visualDistM - st.visualDistM;
+            if (dz > 8.5 || dz < -1.5 || o.effectiveRotatingOff) continue;
+            const dLat = Math.abs(this.activeRibbon[oIdx]!.u - candU);
+            if (dLat < 0.98) congestion += (1 - dLat / 0.98) * (dz >= 0.3 ? (1 - dz / 9.0) : 1.15);
           }
           const edgePinPen = (candU - minRel < 0.30 || maxRel - candU < 0.30) ? 0.16 : 0;
           const score = -congestion * 2.0 + (candU < 0 ? 0.08 : 0) - edgePinPen - 0.12 * Math.abs(candU - rib.u);
           if (score > bestSeamScore) { bestSeamScore = score; bestLaneU = candU; }
         }
-        const moveTier = st.isPlayer && st.isBoxedIn ? 3 : 1;
+        const moveTier = st.isPlayer && (st.isBoxedIn || st.hasPlayerSurgeIntent || st.hasBrokenOut) ? 3 : 1;
         this.setTargetU(idx, st, bestLaneU, 'MOVE_UP', moveTier, moveTier === 3 ? 1.85 : 1.65, moveTier === 3 ? 2.4 : 2.1, moveTier === 3 ? 3.6 : 3.4);
+        continue;
+      }
+
+      // 1A / 1B. One-Sided Overtake Target Validation & Initiation
+      if (st.passTargetId !== null) {
+        const prevTarget = this.stateMap.get(st.passTargetId);
+        const isMoverNow = st.isIntentionalMovingUp || st.isAttacking || st.isChasing || st.isSprinting || st.isPushingThroughTraffic || st.hasBrokenOut || st.hasPlayerSurgeIntent;
+        if (!prevTarget || prevTarget.lastSeenFrame !== this.frameCounter || prevTarget.hasFinished ||
+            st.visualDistM > prevTarget.visualDistM + PASS_CLEAR_AHEAD_M || prevTarget.visualDistM - st.visualDistM > 6.5 ||
+            !(isMoverNow || st.speedMps > prevTarget.speedMps + 0.10)) {
+          st.passTargetId = null; st.passSide = 0;
+        }
+      }
+      if (st.passTargetId === null && st.rankFromFront > 0 && !st.isHumanAutoPassiveDraft) {
+        this.findClosestClearPassTarget(r, idx, st, rib, grpStart, grpEnd, minRel, maxRel);
+      }
+      if (st.passTargetId !== null) {
+        const target = this.stateMap.get(st.passTargetId)!;
+        st.draftLeaderId = null; st.draftLeaderIdx = -1;
+        const passTier = st.isPlayer && (st.isBoxedIn || st.hasPlayerSurgeIntent || st.hasBrokenOut) ? 3 : 1;
+        this.setTargetU(idx, st, this.activeRibbon[target.activeIdx]!.u + st.passSide * PASS_TARGET_LAT_M, 'PASS', passTier,
+          passTier === 3 ? 1.85 : RIBBON_MAX_VEL_MPS, passTier === 3 ? 2.4 : RIBBON_MAX_ACCEL_MPS2, passTier === 3 ? 3.6 : RIBBON_OMEGA);
         continue;
       }
 
@@ -933,7 +944,7 @@ export class PackPositioningV2 implements IPackPositioning {
       }
 
       // 6 & 1D. Exclusive 1-to-1 Draft Wheel Claiming + Calm Player Z2 Wheel-Hold
-      const isCalmAutoZ2 = st.isPlayer && st.playerLaneSideDir === 0 && !st.isAttacking && !st.isSprinting && !st.isChasing && !st.isPulling && !st.isMovingUp && !st.isIntentionalMovingUp;
+      const isCalmAutoZ2 = st.isPlayer && st.playerLaneSideDir === 0 && !st.isAttacking && !st.isSprinting && !st.isChasing && !st.isPulling && !st.isMovingUp && !st.isIntentionalMovingUp && !st.hasBrokenOut && !st.hasPlayerSurgeIntent;
       const deadbandM = isCalmAutoZ2 ? 0.14 : 0.09;
       const draftMaxVel = isCalmAutoZ2 ? 1.05 : RIBBON_MAX_VEL_MPS;
       const draftMaxAccel = isCalmAutoZ2 ? 1.35 : RIBBON_MAX_ACCEL_MPS2;
@@ -943,13 +954,14 @@ export class PackPositioningV2 implements IPackPositioning {
       let claimedWheel = false;
       if (!st.isPulling && !st.isAttacking && !st.isSprinting) {
         const wakeParams = getHighSpeedWakeParams(st.speedMps, st.grade);
+        const isPassiveCruiser = isCalmAutoZ2 || (!st.isMovingUp && !st.isChasing && !st.isAttacking && !st.isSprinting && !st.hasPlayerSurgeIntent && !st.hasBrokenOut);
         let bestUpIdx = -1, bestScore = -Infinity, bestCandU = 0;
         for (let q = r - 1; q >= grpStart; q--) {
           const upIdx = this.sortedIndices[q];
           const up = this.activeStates[upIdx]!;
           const dLong = up.visualDistM - st.visualDistM;
           if (dLong > maxDraftDistM) break;
-          if (dLong < 1.65 || up.effectiveRotatingOff || Math.abs(up.speedMps - st.speedMps) >= 2.6) continue;
+          if (dLong < 1.95 || up.effectiveRotatingOff || Math.abs(up.speedMps - st.speedMps) >= 2.6) continue;
           const ownerIdx = this.wheelOwnerIdx[upIdx];
           if (ownerIdx >= 0 && ownerIdx !== idx) {
             const owner = this.activeStates[ownerIdx]!;
@@ -967,7 +979,8 @@ export class PackPositioningV2 implements IPackPositioning {
             const dLatPeer = Math.abs(this.activeRibbon[peerIdx]!.u - candU);
             if (dLatPeer < softBufferLat) overlapPen += 0.28 + 0.48 * (1 - dLatPeer / softBufferLat);
           }
-          const score = wake - 0.16 * Math.abs(candU - rib.u) - overlapPen + (st.draftLeaderId === up.riderKey ? (st.draftStickTimerSec > 0 ? 0.15 : 0.08) : 0);
+          const closeTailPen = isPassiveCruiser ? 0.22 * clamp((2.35 - dLong) / 0.40, 0, 1) : 0;
+          const score = wake - 0.16 * Math.abs(candU - rib.u) - overlapPen - closeTailPen + (st.draftLeaderId === up.riderKey ? (st.draftStickTimerSec > 0 ? 0.15 : 0.08) : 0);
           if (score > bestScore) { bestScore = score; bestUpIdx = upIdx; bestCandU = candU; }
         }
 
@@ -1001,6 +1014,7 @@ export class PackPositioningV2 implements IPackPositioning {
       }
     }
 
+    let maxLongJump = 0;
     if (!isPaused) {
       // === Pre-Contact Predictive Lateral Yield Pass ===
       this.predYieldShiftM.fill(0, 0, n);
@@ -1054,7 +1068,44 @@ export class PackPositioningV2 implements IPackPositioning {
         st.laneM = nextLane; st.laneVelMps = st.idealLineSlopeMps + nextUVel;
       }
 
-      // === Stage 3: Capped 3-Pass Inelastic Gauss-Seidel Separation (e = 0) ===
+      // === Stage 3A: Gentle Capped Longitudinal Bumper Relief (<= 0.28 m) for Calm Aligned Followers ===
+      const maxLongStep = clamp(1.8 * dt, 0.015, 0.055);
+      const reliefInAlpha = 1 - Math.exp(-12.0 * dt);
+      const reliefOutAlpha = 1 - Math.exp(-4.5 * dt);
+      for (let r = 0; r < n; r++) {
+        const idx = this.sortedIndices[r], st = this.activeStates[idx]!;
+        let targetOff = 0;
+        let nearBannerOrFinish = courseLengthM > 0 && st.smoothBaseDistM >= courseLengthM - 250;
+        if (!nearBannerOrFinish && bannerDistsM) {
+          for (let b = 0; b < bannerDistsM.length; b++) {
+            if (Math.abs(st.smoothBaseDistM - bannerDistsM[b]) <= 150) { nearBannerOrFinish = true; break; }
+          }
+        }
+        const calmFollower = !nearBannerOrFinish && !st.hasFinished && !st.isAttacking && !st.isSprinting && !st.isChasing &&
+          !st.isIntentionalMovingUp && !st.hasPlayerSurgeIntent && !st.hasBrokenOut && !st.isPulling && !st.effectiveRotatingOff &&
+          st.passTargetId === null && st.boxEscapeCommitSec <= 0 && st.surgeSlipTimerSec <= 0 && !(st.isPlayer && st.playerLaneSideDir !== 0);
+        if (calmFollower) {
+          const grpStart = this.groupStartRank[this.groupOfRank[r]];
+          for (let q = r - 1; q >= grpStart; q--) {
+            const up = this.activeStates[this.sortedIndices[q]]!;
+            if (up.smoothBaseDistM - st.smoothBaseDistM >= 2.35) break;
+            const rawGap = up.visualDistM - st.smoothBaseDistM;
+            if (rawGap >= 1.65 && rawGap < 2.02 && Math.abs(st.laneM - up.laneM) < 0.42) {
+              const needBack = -clamp(2.02 - rawGap, 0, 0.28);
+              if (needBack < targetOff) targetOff = needBack;
+            }
+          }
+        }
+        st.targetVisualDistOffsetM = targetOff;
+        const prevOff = st.visualDistOffsetM;
+        const nextOff = clamp(prevOff + clamp((targetOff - prevOff) * (targetOff < prevOff ? reliefInAlpha : reliefOutAlpha), -maxLongStep, maxLongStep), -0.28, 0);
+        const dLongStep = Math.abs(nextOff - prevOff);
+        if (dLongStep > maxLongJump) maxLongJump = dLongStep;
+        st.visualDistOffsetM = nextOff;
+        st.visualDistM = st.smoothBaseDistM + nextOff;
+      }
+
+      // === Stage 3B: Capped 3-Pass Inelastic Gauss-Seidel Separation (e = 0) ===
       const minLongM = PACK_TUNING.minLongM, tunedHardLat = PACK_TUNING.hardCoreLatM;
       const tunedSoftLat = Math.max(tunedHardLat + 0.08, PACK_TUNING.softBufferLatM);
       for (let i = 0; i < n; i++) {
@@ -1068,12 +1119,15 @@ export class PackPositioningV2 implements IPackPositioning {
         for (let p = 0; p < n; p++) {
           const idxA = this.sortedIndices[p], a = this.activeStates[idxA]!, ribA = this.activeRibbon[idxA]!, tierA = this.riderTierArr[idxA];
           for (let q = p + 1; q < n; q++) {
-            const idxB = this.sortedIndices[q], b = this.activeStates[idxB]!, dDist = a.visualDistM - b.visualDistM;
-            if (dDist >= minLongM) break;
+            const idxB = this.sortedIndices[q], b = this.activeStates[idxB]!;
+            if (a.smoothBaseDistM - b.smoothBaseDistM >= minLongM + 0.30) break;
+            const dDist = a.visualDistM - b.visualDistM;
+            if (dDist >= minLongM) continue;
             const dLane = b.laneM - a.laneM, absLat = Math.abs(dLane);
 
-            // Skip lateral pushes for aligned single-file nose-to-tail drafters
-            if (dDist >= 1.65 && absLat < 0.50 && b.passTargetId === null && b.boxEscapeCommitSec <= 0 && b.surgeSlipTimerSec <= 0 && !b.isIntentionalMovingUp && !(dDist < 1.68 && absLat < 0.22)) {
+            // Skip lateral pushes for aligned single-file nose-to-tail drafters (or calm followers smoothly tucking back)
+            const calmBumperTuck = dDist >= 1.65 && dDist < 2.02 && absLat < 0.42 && b.targetVisualDistOffsetM < -1e-4;
+            if (((dDist >= 1.92 && absLat < 0.42) || calmBumperTuck) && b.passTargetId === null && b.boxEscapeCommitSec <= 0 && b.surgeSlipTimerSec <= 0 && !b.isIntentionalMovingUp && !b.hasPlayerSurgeIntent && !b.hasBrokenOut) {
               continue;
             }
 
@@ -1186,6 +1240,6 @@ export class PackPositioningV2 implements IPackPositioning {
     }
 
     this.debugStats.maxLatJumpM = maxLatJump;
-    this.debugStats.maxLongJumpM = 0;
+    this.debugStats.maxLongJumpM = maxLongJump;
   }
 }

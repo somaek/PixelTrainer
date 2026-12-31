@@ -665,15 +665,100 @@ test('V2 tight nose-to-tail drafter at 1.80m center gap gets zero sideways Stage
     for (const r of riders) r.distance += r.speed * dt;
     solver.update(riders, spline, dt, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
     const st = solver.getRiderSpatialState('draft')!;
-    assert.equal(st.draftLeaderId, 'lead', 'tight drafter at 1.80m must hold leader wheel');
+    if (t >= 20) {
+      assert.equal(st.draftLeaderId, 'lead', 'tight drafter at 1.80m must hold leader wheel after smooth bumper relief');
+    }
     maxAbsLaneM = Math.max(maxAbsLaneM, Math.abs(st.renderLaneM));
     maxAbsVelMps = Math.max(maxAbsVelMps, Math.abs(st.renderLaneVelMps));
     if (st.hadHardCoreContact || st.hadTightSoftContact) contactCount++;
   }
 
+  const finalLead = solver.getRiderSpatialState('lead')!;
+  const finalDraft = solver.getRiderSpatialState('draft')!;
+  assert.ok(finalLead.visualDistM - finalDraft.visualDistM >= 1.95, `expected smooth bumper relief to open visual gap >= 1.95m, got ${(finalLead.visualDistM - finalDraft.visualDistM).toFixed(3)}m`);
   assert.equal(contactCount, 0, `expected zero Stage 3 lateral contact kicks on 1.80m drafter, got ${contactCount}`);
   assert.ok(maxAbsLaneM < 0.01, `expected zero sideways drift (<0.01m), got ${maxAbsLaneM.toFixed(4)}m`);
-  assert.ok(maxAbsVelMps < 0.01, `expected zero lateral oscillation (<0.01m/s), got ${maxAbsVelMps.toFixed(4)}m/s`);
+  assert.ok(maxAbsVelMps < 0.01, `expected zero lateral oscillation (<0.01m/s), got ${maxAbsVelMps.toFixed(4)}m`);
 });
+
+test('V2 climb power-punch breakout releases isWheelLocked player into open lane within < 1.0s', () => {
+  const course = makeStraightCourse();
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 40, leadOutMeters: 80 });
+  const solver = new PackPositioningV2();
+  const courseLenM = course.totalDistanceKm * 1000;
+  const dt = 1 / 60;
+
+  const front = makeRider('blk0', 102.5, 0.0, 6.0);
+  const ahead2 = makeRider('blk1', 105.0, 0.05, 6.0);
+  const abreastR = makeRider('abrR', 100.2, 0.95, 6.0);
+  const player = makeRider('player', 100.0, 0.0, 6.0);
+  player.isTrainerControlled = true;
+  player.currentGradient = 0.07;
+  player.isWheelLocked3D = true;
+  player.wheelLockLeaderId = 'blk0';
+  player.isBlockedPowerGoverned = true;
+  player.power = 260;
+  player.desiredPowerWatts = 320; // >= power + 40 punch
+  player.targetPower = 320;
+  player.isMovingUp = false;
+
+  const riders = [ahead2, front, abreastR, player];
+  solver.update(riders, spline, 0, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+
+  let breakoutTimeSec = Infinity;
+  let sawActiveTag = false;
+  for (let t = 1; t <= 90; t++) {
+    for (const r of riders) r.distance += r.speed * dt;
+    solver.update(riders, spline, dt, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+    const st = solver.getRiderSpatialState('player')!;
+    assert.equal(st.hasPlayerSurgeIntent, true, 'power punch must activate hasPlayerSurgeIntent');
+    if (st.reasonTag === 'MOVE_UP' || st.reasonTag === 'PASS') sawActiveTag = true;
+    if (Math.abs(st.renderLaneM - front.lane3dM!) >= 0.70 && breakoutTimeSec === Infinity) {
+      breakoutTimeSec = t * dt;
+    }
+  }
+
+  const finalPlayer = solver.getRiderSpatialState('player')!;
+  assert.equal(sawActiveTag, true, 'surging player must exit passive DRAFT into MOVE_UP or PASS');
+  assert.ok(breakoutTimeSec < 1.0, `expected breakout into open lane within < 1.0s, got ${breakoutTimeSec.toFixed(3)}s (final lane=${finalPlayer.renderLaneM.toFixed(3)}m)`);
+  assert.ok(finalPlayer.renderLaneM < -0.85, `expected player to pick open left lane away from abreast right rider, got ${finalPlayer.renderLaneM.toFixed(3)}m`);
+});
+
+test('V2 corner manual Left steering on +2.2m right apex moves player onto left half of road (renderLaneM < -0.5m)', () => {
+  const course = makeStraightCourse();
+  const baseSpline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 40, leadOutMeters: 80 });
+  // Wrap spline to hold a steady right-hand apex with idealOff = +2.2 m
+  const rightApexSpline = Object.create(baseSpline) as CourseSpline3D;
+  rightApexSpline.sampleRacingLineGuidance = (_d, _s, _h, out) => {
+    const g = out ?? { blendLambda: 1, cornerCompression: 0.6, isSCurveLinked: false };
+    g.blendLambda = 1; g.cornerCompression = 0.6; g.isSCurveLinked = false;
+    return g;
+  };
+  rightApexSpline.sampleBlendedRacingOffset = () => 2.2;
+  rightApexSpline.sampleBlendedRacingCurvature = () => 0.025;
+  rightApexSpline.sampleRoadCurvature = () => 0.025;
+
+  const solver = new PackPositioningV2();
+  const courseLenM = course.totalDistanceKm * 1000;
+  const dt = 1 / 60;
+  const speed = 11.5;
+
+  const player = makeRider('player', 100.0, 2.2, speed);
+  player.playerLaneSide = 'left';
+  player.playerLaneSideTimer = 15;
+  const riders = [player];
+
+  solver.update(riders, rightApexSpline, 0, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+  for (let t = 1; t <= 180; t++) {
+    player.distance += player.speed * dt;
+    solver.update(riders, rightApexSpline, dt, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+  }
+
+  const st = solver.getRiderSpatialState('player')!;
+  assert.equal(st.reasonTag, 'MANUAL');
+  assert.ok(Math.abs(st.idealLineOffsetM - 2.2) < 1e-6, 'expected +2.2m right apex ideal offset');
+  assert.ok(st.renderLaneM < -0.5, `expected Left steering on +2.2m right apex to reach left half of road (<-0.5m), got ${st.renderLaneM.toFixed(3)}m`);
+});
+
 
 
