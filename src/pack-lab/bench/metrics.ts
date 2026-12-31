@@ -4,6 +4,7 @@
  */
 
 import type { PackTuningConfig } from '../../game/packTuningConfig.ts';
+import type { PackSolverVersion } from '../../game/render3d/packPositioningTypes.ts';
 import { createRacingLineSample3D } from '../../game/render3d/courseSpline3d.ts';
 import {
   createRoadProfileSample3D,
@@ -168,7 +169,8 @@ function scoreTrainerEpisode(
  */
 export function runBenchEpisode(
   spec: EpisodeSpec,
-  tuningOverride?: Partial<PackTuningConfig>
+  tuningOverride?: Partial<PackTuningConfig>,
+  solver: PackSolverVersion = 'v1'
 ): EpisodeRecord {
   const roadConfig = spec.roadConfig ?? DEFAULT_PACK_LAB_ROAD_CONFIG;
   const sim = new PackLabSimulation(
@@ -179,7 +181,8 @@ export function runBenchEpisode(
     [],
     false,
     undefined,
-    tuningOverride
+    tuningOverride,
+    solver
   );
   const pos = sim.positioning;
   const rls = createRacingLineSample3D();

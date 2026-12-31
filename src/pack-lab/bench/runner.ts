@@ -6,6 +6,7 @@
 import os from 'node:os';
 import { Worker } from 'node:worker_threads';
 import type { PackTuningConfig } from '../../game/packTuningConfig.ts';
+import type { PackSolverVersion } from '../../game/render3d/packPositioningTypes.ts';
 import { PACK_LAB_SITUATIONS } from '../scenarios.ts';
 import { computeBenchSummary, runBenchEpisode } from './metrics.ts';
 import type {
@@ -82,6 +83,7 @@ export interface RunBenchOptions {
   episodes?: readonly EpisodeSpec[];
   workers?: number;
   configOverride?: Partial<PackTuningConfig>;
+  solver?: PackSolverVersion;
 }
 
 function resolveWorkerExecArgv(): string[] {
@@ -95,7 +97,8 @@ function resolveWorkerExecArgv(): string[] {
 export async function runEpisodesInParallel(
   specs: readonly EpisodeSpec[],
   workersRequested: number,
-  configOverride?: Partial<PackTuningConfig>
+  configOverride?: Partial<PackTuningConfig>,
+  solver: PackSolverVersion = 'v1'
 ): Promise<EpisodeRecord[]> {
   const orderedSpecs = sortEpisodeSpecs(specs);
   if (orderedSpecs.length === 0) return [];
@@ -109,7 +112,7 @@ export async function runEpisodesInParallel(
   if (workerCount === 1) {
     const records: EpisodeRecord[] = [];
     for (const spec of orderedSpecs) {
-      records.push(runBenchEpisode(spec, configOverride));
+      records.push(runBenchEpisode(spec, configOverride, solver));
     }
     return sortEpisodeRecords(records);
   }
@@ -148,7 +151,10 @@ export async function runEpisodesInParallel(
     for (let i = 0; i < workerCount; i++) {
       const w = new Worker(workerUrl, {
         execArgv,
-        workerData: { configOverride: configOverride ? { ...configOverride } : undefined },
+        workerData: {
+          configOverride: configOverride ? { ...configOverride } : undefined,
+          solver,
+        },
       });
       pool.push(w);
 
@@ -195,14 +201,16 @@ export async function runPackBench(options: RunBenchOptions = {}): Promise<Bench
   const defaultWorkers = Math.max(1, os.cpus().length - 1);
   const workers = Math.max(1, Math.floor(options.workers ?? defaultWorkers));
   const configOverride = options.configOverride ? { ...options.configOverride } : {};
+  const solver: PackSolverVersion = options.solver === 'v2' ? 'v2' : 'v1';
 
-  const episodes = await runEpisodesInParallel(specs, workers, configOverride);
+  const episodes = await runEpisodesInParallel(specs, workers, configOverride, solver);
   const summary: BenchSummary = computeBenchSummary(tier, episodes);
   const elapsedWallMs = performance.now() - t0;
 
   return {
     schemaVersion: 1,
     tier,
+    solver,
     createdAtIso: new Date().toISOString(),
     workers,
     elapsedWallMs,
@@ -220,7 +228,7 @@ export function formatBenchReport(artifact: BenchRunArtifact): string {
   const lines: string[] = [];
 
   lines.push(
-    `\n=== PACK BENCH (${artifact.tier}) | ${summary.episodeCount} episodes | ${artifact.workers} workers | ${(artifact.elapsedWallMs / 1000).toFixed(2)}s ===`
+    `\n=== PACK BENCH (${artifact.tier}) | solver=${artifact.solver ?? 'v1'} | ${summary.episodeCount} episodes | ${artifact.workers} workers | ${(artifact.elapsedWallMs / 1000).toFixed(2)}s ===`
   );
   if (Object.keys(artifact.configOverride).length > 0) {
     lines.push(`Overrides: ${JSON.stringify(artifact.configOverride)}`);

@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import type { PackTuningConfig } from '../src/game/packTuningConfig.ts';
+import type { PackSolverVersion } from '../src/game/render3d/packPositioningTypes.ts';
 import { formatBenchReport, runPackBench } from '../src/pack-lab/bench/runner.ts';
 import { compareBenchRuns, formatCompareReport } from '../src/pack-lab/bench/stats.ts';
 import type { BenchRunArtifact, BenchTier } from '../src/pack-lab/bench/types.ts';
@@ -25,6 +26,7 @@ const DEFAULT_LATEST_PATH = path.join(DEFAULT_DIR, 'latest.json');
 
 interface CliArgs {
   tier: BenchTier;
+  solver: PackSolverVersion;
   workers: number;
   configJsonPath: string | null;
   saveBaselinePath: string | null;
@@ -32,8 +34,14 @@ interface CliArgs {
   jsonOutput: boolean;
 }
 
+function parseSolverFlag(raw: string): PackSolverVersion {
+  if (raw === 'v1' || raw === 'v2') return raw;
+  throw new Error(`Invalid --solver value "${raw}" (expected "v1" or "v2").`);
+}
+
 function parseArgs(argv: string[]): CliArgs {
   let tier: BenchTier = 'fast';
+  let solver: PackSolverVersion = 'v1';
   let workers = Math.max(1, os.cpus().length - 1);
   let configJsonPath: string | null = null;
   let saveBaselinePath: string | null = null;
@@ -67,6 +75,10 @@ function parseArgs(argv: string[]): CliArgs {
       comparePath = DEFAULT_BASELINE_PATH;
     } else if (a.startsWith('--compare=')) {
       comparePath = a.slice('--compare='.length) || DEFAULT_BASELINE_PATH;
+    } else if (a.startsWith('--solver=')) {
+      solver = parseSolverFlag(a.slice('--solver='.length));
+    } else if (a === '--solver' && argv[i + 1]) {
+      solver = parseSolverFlag(argv[++i]);
     } else if (a === '--json') {
       jsonOutput = true;
     }
@@ -74,6 +86,7 @@ function parseArgs(argv: string[]): CliArgs {
 
   return {
     tier,
+    solver,
     workers,
     configJsonPath,
     saveBaselinePath,
@@ -108,6 +121,7 @@ async function main(): Promise<void> {
     tier: args.tier,
     workers: args.workers,
     configOverride,
+    solver: args.solver,
   });
 
   ensureParentDir(DEFAULT_LATEST_PATH);

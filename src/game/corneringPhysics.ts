@@ -47,6 +47,15 @@ export const CORNER_LOOKAHEAD_MAX_M = 120.0;
 export const CORNER_STEP_FINE_M = 5.0;
 export const CORNER_STEP_COARSE_M = 9.0;
 export const CORNER_ANTICIPATION_DIST_M = 12.5;
+export const CORNER_PRE_APEX_MARGIN_M = 4.5;
+export const CORNER_LOOKAHEAD_STATIONS_M = [4, 8, 14, 22, 32, 45, 60] as const;
+export const CORNER_EMERGENCY_OVERSPEED_MULT = 1.12;
+export const CORNER_EMERGENCY_DECEL_FLOOR_MPS2 = 0.45;
+export const CORNER_COAST_BRAKE_THRESHOLD = 0.05;
+export const PEDAL_STRIKE_ENTER_LEAN_DEG = 25.0;
+export const PEDAL_STRIKE_EXIT_LEAN_DEG = 23.5;
+export const PEDAL_STRIKE_ENTER_LEAN_RAD = (PEDAL_STRIKE_ENTER_LEAN_DEG * Math.PI) / 180;
+export const PEDAL_STRIKE_EXIT_LEAN_RAD = (PEDAL_STRIKE_EXIT_LEAN_DEG * Math.PI) / 180;
 
 const RIDER_STEER_RATE_MPS = 1.15;
 
@@ -207,6 +216,24 @@ export function computeMaxCornerSpeedMps(effectiveKappa: number, muEff: number):
 }
 
 /**
+ * Kinematic equilibrium lean angle magnitude (rad) from speed and path curvature.
+ */
+export function computeBikeLeanAngleRad(speedMps: number, effKappaRadPerM: number): number {
+  return Math.atan((speedMps * speedMps * Math.abs(effKappaRadPerM)) / CORNER_GRAVITY_MPS2);
+}
+
+/**
+ * Pedal-strike lean clearance hysteresis gate for 0W corner coasting:
+ * enter > 25.0°, exit < 23.5°.
+ */
+export function stepPedalStrikeLeanGate(wasOverLean: boolean, absLeanRad: number): boolean {
+  if (wasOverLean) {
+    return absLeanRad >= PEDAL_STRIKE_EXIT_LEAN_RAD;
+  }
+  return absLeanRad > PEDAL_STRIKE_ENTER_LEAN_RAD;
+}
+
+/**
  * Progressive feathered braking deceleration curve (m/s²):
  * - Overshoot <= 0: 0 m/s²
  * - Small overshoot (0 < dv <= 1.5 m/s): gentle feathered braking (0.8..2.0 m/s², with smooth ramp-in over first 0.15 m/s)
@@ -257,6 +284,7 @@ export class CorneringPhysicsSolver {
   private followLimitOut = new Float64Array(64);
   private handlingCache = new Map<string, number>();
   private readonly smoothEntryAlignById = new Map<string, number>();
+  private readonly pedalStrikeCoastById = new Map<string, boolean>();
 
   private readonly tmpLine: RacingLineSample3D = createRacingLineSample3D();
   private readonly tmpGuidance: RacingLineGuidance = createGuidanceScratch();
@@ -319,6 +347,7 @@ export class CorneringPhysicsSolver {
       const r = riders[i];
       r.isBraking = false;
       r.brakeIntensity = 0;
+      r.isCornerCoasting = false;
       r.effectiveCurvatureRadPerM = undefined;
       r.effectiveCurvatureAheadRadPerM = undefined;
       r.cornerLineQuality = 1;
@@ -333,6 +362,7 @@ export class CorneringPhysicsSolver {
       this.followLimitOut[i] = 99;
     }
     this.smoothEntryAlignById.clear();
+    this.pedalStrikeCoastById.clear();
   }
 
   /**
@@ -712,7 +742,7 @@ export class CorneringPhysicsSolver {
           absRoadNow < absRoadBack6 - 0.0008 ||
           idealUnwindingAtApex);
 
-      // 2C. Lookahead Corner Braking Envelope: d = 5m .. lookaheadDist
+      // 2C. Upright Pre-Apex Kinematic Lookahead Braking Envelope
       const riderGrade = Number.isFinite(rider.currentGradient) ? rider.currentGradient : 0;
       const downhillDecelPenalty =
         riderGrade < 0 ? -riderGrade * CORNER_GRAVITY_MPS2 * 0.45 : 0;
@@ -724,16 +754,16 @@ export class CorneringPhysicsSolver {
       const lookaheadDiv = riderGrade < -0.02 ? 2.9 : 3.5;
       const lookaheadDist = clamp((speed * speed) / lookaheadDiv, CORNER_LOOKAHEAD_MIN_M, lookaheadMaxM);
       const isFarFromCamera = hasFocus && Math.abs(dist - focusDistM!) > coarseHorizonDistM;
-      const scanStepM = lowQuality || isFarFromCamera ? CORNER_STEP_COARSE_M : CORNER_STEP_FINE_M;
       const absNowEffKappa = Math.abs(nowEffKappa);
+      const vSafeNow = vCornerLimit;
       let hasTighterUpcomingBend = false;
+      let aReqCorner = 0;
 
-      for (let d = 5.0; d <= lookaheadDist + 0.01; d += scanStepM) {
-        const sampleDist = dist + (d > lookaheadDist ? lookaheadDist : d);
-        const effD = sampleDist - dist;
+      const evalLookaheadStation = (effD: number): void => {
+        const sampleDist = dist + effD;
         const stLine = spline.sampleRacingLineData(sampleDist, this.tmpLine);
         if (Math.abs(stLine.roadCurvature) <= 1e-4 && Math.abs(stLine.idealCurvature) <= 1e-4) {
-          continue;
+          return;
         }
         const blockedForStation =
           stLine.idealOffset < lane - 0.12
@@ -751,10 +781,18 @@ export class CorneringPhysicsSolver {
           blockedForStation,
           this.tmpEff
         );
+        // Unblocked riders already tracking the current outside-in-outside ideal racing line
+        // remain on the precomputed minimum-curvature arc into the apex without false penalization.
+        const onIdealTrack =
+          blockedForStation < 0.05 ? clamp(1 - entryLatGap / 1.2, 0, 1) : 0;
+        const rawLineQuality = Math.max(
+          this.tmpEff.lineQuality,
+          onIdealTrack * (1 - 0.55 * blockedForStation)
+        );
         // Within 45m of the bend, compromised entry alignment degrades achievable apex lineQuality
         const entryRelax = clamp(effD / 45.0, 0, 1);
         const effLineQuality = Math.min(
-          this.tmpEff.lineQuality,
+          rawLineQuality,
           entryAlignQuality + (1 - entryAlignQuality) * entryRelax
         );
         const stationEffKappa =
@@ -769,7 +807,7 @@ export class CorneringPhysicsSolver {
             stLine.roadCurvature * turnSignNow >= -0.001 &&
             Math.abs(stLine.roadCurvature) <= absRoadNow + 0.0015;
           if (isSameBendExitingTail) {
-            continue;
+            return;
           }
           if (Math.abs(stLine.roadCurvature) > 0.005) {
             hasTighterUpcomingBend = true;
@@ -778,45 +816,53 @@ export class CorneringPhysicsSolver {
 
         const stRoadType = getRoadTypeAtDistance(sampleDist);
         const stMu = resolveCornerGripMu(stRoadType, isWetRoad, handlingMult, trafficDensity);
-        const vMaxStation = computeMaxCornerSpeedMps(stationEffKappa, stMu);
+        const vSafeStation = computeMaxCornerSpeedMps(stationEffKappa, stMu);
+        const effStopDist = Math.max(1.5, effD - CORNER_PRE_APEX_MARGIN_M);
+
+        if (speed > vSafeStation) {
+          const overspeedMps = speed - vSafeStation;
+          const downhillAssist =
+            riderGrade < 0
+              ? -riderGrade * CORNER_GRAVITY_MPS2 * clamp(overspeedMps / 0.8, 0, 1)
+              : 0;
+          const aReqD =
+            (speed * speed - vSafeStation * vSafeStation) / (2.0 * effStopDist) +
+            downhillAssist;
+          if (aReqD > aReqCorner) {
+            aReqCorner = aReqD;
+          }
+        }
         const vAllowable = Math.sqrt(
-          vMaxStation * vMaxStation + 2.0 * effComfortDecel * effD
+          vSafeStation * vSafeStation + 2.0 * effComfortDecel * effStopDist
         );
         if (vAllowable < vCornerLimit) {
           vCornerLimit = vAllowable;
         }
-      }
+      };
 
-      // 2C-bis. World Engine v1 Precomputed Backward Feathered Braking Envelope (zero allocations):
-      // Applied on entry/approach (or when a tighter bend looms ahead), never holding brakes past
-      // the apex once d|κ|/ds <= 0 and v <= vCornerLimit(localPathCurvature).
-      if (
-        (!isPastApex || hasTighterUpcomingBend) &&
-        typeof spline.sampleRacingLineGuidance === 'function' &&
-        typeof spline.getRacingLineLUT === 'function'
-      ) {
-        const guidance = spline.sampleRacingLineGuidance(
-          dist,
-          speed,
-          handlingMult,
-          this.tmpGuidance
-        );
-        const lutMu = Math.max(0.25, spline.getRacingLineLUT().aLatMax / CORNER_GRAVITY_MPS2);
-        const gripRatio = Math.sqrt(Math.max(0.25, muNow / lutMu));
-        const featheredLimit = guidance.maxCornerSpeed * gripRatio;
-        if (featheredLimit < vCornerLimit) {
-          vCornerLimit = featheredLimit;
-        }
+      for (let sIdx = 0; sIdx < CORNER_LOOKAHEAD_STATIONS_M.length; sIdx++) {
+        const d = CORNER_LOOKAHEAD_STATIONS_M[sIdx];
+        if (d > lookaheadDist + 0.01 && sIdx >= 4) break;
+        evalLookaheadStation(d);
+      }
+      const tailStepM = lowQuality || isFarFromCamera ? 24.0 : 15.0;
+      for (let d = 60.0 + tailStepM; d <= lookaheadDist + 0.01; d += tailStepM) {
+        evalLookaheadStation(Math.min(d, lookaheadDist));
       }
 
       // Combine corner limit + longitudinal corridor follow limit.
       // Straight-road traffic overtaking and speed-matching are owned by Pass-First lateral steering
       // and the blocked power governor rather than hard brake cascades. Enforce longitudinal corridor
       // braking strictly when approaching a real corner or behind an actively braking rider.
-      const latAccelApproachCheck = absNowEffKappa * speed * speed;
+      const aInit = clamp(
+        effComfortDecel * 0.45 * (muNow / CORNER_GRIP_DRY_TARMAC),
+        0.55,
+        1.05
+      );
+      const latAccelNowCheck = absNowEffKappa * speed * speed;
       const approachingCorner =
         (!isPastApex || hasTighterUpcomingBend) &&
-        (vCornerLimit < speed + 3.0 || latAccelApproachCheck >= 1.8);
+        (aReqCorner > aInit * 0.65 || vCornerLimit < speed + 3.0 || latAccelNowCheck >= 1.8);
       const corridorFollowLimit = approachingCorner
         ? vCornerCorridorFollowLimit
         : vStraightFollowLimit;
@@ -831,15 +877,58 @@ export class CorneringPhysicsSolver {
       this.followLimitOut[idx] = activeFollowLimit;
       this.safeLimitOut[idx] = vSafeLimit;
 
-      // 2D. Progressive Feathered Braking whenever v > vSafeLimit
-      const overshoot = speed - vSafeLimit;
+      // 2D. Friction-Circle Apex Coasting: bound braking by remaining tire grip on the traction circle
+      //     so heavy deceleration happens upright before turn-in and tapers smoothly near peak curvature.
       const aMaxBrake = resolveMaxBrakeDecelMps2(curRoadType, isWetRoad);
-      const brakeDecel = computeProgressiveBrakeDecelMps2(overshoot, aMaxBrake);
+      const aGripTotal = Math.max(0.15, muNow) * CORNER_GRAVITY_MPS2;
+      const aBrakeGrip = Math.sqrt(
+        Math.max(0, aGripTotal * aGripTotal - latAccelNowCheck * latAccelNowCheck)
+      );
+      const emergencyOverspeedFloor =
+        speed > vSafeNow * CORNER_EMERGENCY_OVERSPEED_MULT
+          ? CORNER_EMERGENCY_DECEL_FLOOR_MPS2
+          : 0;
+      const effBrakeGrip = Math.max(aBrakeGrip, emergencyOverspeedFloor);
+
+      // Smooth upright braking engagement: pedal right up to the braking marker (aReq >= aInit),
+      // then apply decisive pre-apex braking rather than dragging brakes lightly 60m out.
+      const aReqRaw = Math.max(0, aReqCorner);
+      const aReqRampT = clamp((aReqRaw - aInit) / 0.35, 0, 1);
+      const aReqSmooth = aReqRampT * aReqRampT * (3 - 2 * aReqRampT);
+      const aReqCornerGated = Math.min(aMaxBrake, aReqRaw * aReqSmooth);
+      const cornerBrakeDecel =
+        !isPastApex || hasTighterUpcomingBend
+          ? Math.min(aReqCornerGated, aMaxBrake, effBrakeGrip)
+          : emergencyOverspeedFloor > 0
+          ? Math.min(aMaxBrake, emergencyOverspeedFloor)
+          : 0;
+
+      const followOvershoot = speed - activeFollowLimit;
+      const followBrakeDecel = Math.min(
+        computeProgressiveBrakeDecelMps2(followOvershoot, aMaxBrake),
+        effBrakeGrip
+      );
+
+      const brakeDecel = Math.min(aMaxBrake, Math.max(cornerBrakeDecel, followBrakeDecel));
       const brakeIntensity = aMaxBrake > 0 ? clamp(brakeDecel / aMaxBrake, 0, 1) : 0;
 
       this.brakeDecelOut[idx] = brakeDecel;
       rider.brakeIntensity = brakeIntensity;
-      rider.isBraking = brakeIntensity > 0.05;
+      rider.isBraking = brakeIntensity > CORNER_COAST_BRAKE_THRESHOLD;
+
+      // Pedal-strike lean clearance hysteresis gate (>25.0° enter, <23.5° exit) for 0W coasting
+      const absPhysicsLeanRad = computeBikeLeanAngleRad(speed, nowEffKappa);
+      const prevPedalStrike = this.pedalStrikeCoastById.get(rider.id) ?? false;
+      let isPedalStrikeLean = false;
+      if (riderGrade < 0.028 && speed > 5.6) {
+        if (prevPedalStrike) {
+          isPedalStrikeLean = stepPedalStrikeLeanGate(true, absPhysicsLeanRad);
+        } else if (riderGrade < 0.02 && speed > 6.5) {
+          isPedalStrikeLean = stepPedalStrikeLeanGate(false, absPhysicsLeanRad);
+        }
+      }
+      this.pedalStrikeCoastById.set(rider.id, isPedalStrikeLean);
+      rider.isCornerCoasting = isPedalStrikeLean;
 
       // 2E. Corner-Exit Surge State Machine (works identically in headless eval and 3D render):
       //     Arm while braking, coasting, or entering a real corner;

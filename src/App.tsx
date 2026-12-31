@@ -8,6 +8,7 @@ import { FpsCounter } from './components/FpsCounter.tsx';
 import { PerfProfiler3DOverlay } from './components/PerfProfiler3DOverlay.tsx';
 import { RacingLineDebugOverlay } from './components/RacingLineDebugOverlay.tsx';
 import type { RacingLineDebugMode } from './game/render3d/racingLineDebugOverlay3d.ts';
+import type { PackSolverVersion } from './game/render3d/packPositioningTypes.ts';
 import {
   BannerCrossingRecord,
   BluetoothTelemetryState,
@@ -3169,6 +3170,17 @@ export default function App() {
     () => threeRendererRef.current?.getRacingLineDebugTelemetry() ?? null,
     []
   );
+  const [packSolver, setPackSolver] = useState<PackSolverVersion>(() => {
+    try {
+      if (typeof window === 'undefined') return 'v1';
+      const raw = new URLSearchParams(window.location.search).get('packSolver');
+      return raw?.trim().toLowerCase() === 'v2' ? 'v2' : 'v1';
+    } catch {
+      return 'v1';
+    }
+  });
+  const packSolverRef = useRef<PackSolverVersion>(packSolver);
+  packSolverRef.current = packSolver;
   const [hudHiddenToast, setHudHiddenToast] = useState<{ text: string; fading: boolean } | null>(null);
   const hudHiddenToastFadeTimerRef = useRef<number | null>(null);
   const hudHiddenToastClearTimerRef = useRef<number | null>(null);
@@ -9988,6 +10000,21 @@ export default function App() {
     }, 1800);
   }, []);
 
+  const handleTogglePackSolver = useCallback(() => {
+    const next: PackSolverVersion = packSolverRef.current === 'v1' ? 'v2' : 'v1';
+    packSolverRef.current = next;
+    setPackSolver(next);
+    threeRendererRef.current?.setPackSolver(next);
+    setHudToast(`Pack Solver: ${next.toUpperCase()}`);
+    if (hudToastTimerRef.current !== null) {
+      window.clearTimeout(hudToastTimerRef.current);
+    }
+    hudToastTimerRef.current = window.setTimeout(() => {
+      setHudToast(null);
+      hudToastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
   const handleSelectBreakawayCoopChoice = useCallback(
     (choice: BreakawayCoopChoice) => {
       const player = simRef.current.riders.find((r) => r.isPlayer);
@@ -10476,6 +10503,16 @@ export default function App() {
         handleResetZoom();
       } else if (
         e.code === 'KeyV' &&
+        e.shiftKey &&
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey
+      ) {
+        e.preventDefault();
+        handleTogglePackSolver();
+      } else if (
+        e.code === 'KeyV' &&
+        !e.shiftKey &&
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey
@@ -10610,6 +10647,7 @@ export default function App() {
     handleTriggerPlayerRotateOff,
     handleStepPlayerLaneSide,
     handleTogglePacelineDebug,
+    handleTogglePackSolver,
     handleZoomIn,
     handleZoomOut,
     handleResetZoom,
@@ -12358,7 +12396,7 @@ export default function App() {
               const wasManualGovernedOrBraking = Boolean(
                 rider.isBlockedPowerGoverned ||
                   rider.isCornerCoasting ||
-                  (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+                  (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.05)
               );
               rider.unclampedPowerWatts = rampedUnclampedManualW;
               if (wasManualGovernedOrBraking) {
@@ -12443,7 +12481,7 @@ export default function App() {
                 const wasEscortGovernedOrBraking = Boolean(
                   rider.isBlockedPowerGoverned ||
                     rider.isCornerCoasting ||
-                    (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+                    (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.05)
                 );
                 rider.unclampedPowerWatts = rampedEscortW;
                 if (wasEscortGovernedOrBraking) {
@@ -12560,7 +12598,7 @@ export default function App() {
                 });
                 const isActivelyBrakingOrCoasting = Boolean(
                   rider.isCornerCoasting ||
-                    (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+                    (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.05)
                 );
                 const wasAiGovernedOrBraking = Boolean(
                   rider.isBlockedPowerGoverned || isActivelyBrakingOrCoasting
@@ -12633,7 +12671,7 @@ export default function App() {
               if (rider.cornerExitBoostTimerSec && rider.cornerExitBoostTimerSec > 0) {
                 rider.cornerExitBoostTimerSec = Math.max(0, rider.cornerExitBoostTimerSec - simDt);
               }
-              if (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15 && !rider.hasFinished) {
+              if (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.05 && !rider.hasFinished) {
                 if (!rider.isPlayer || (!isTrainerRiderNow && simPowerModeRef.current !== 'manual')) {
                   const prevUnclamped = Number.isFinite(rider.unclampedPowerWatts)
                     ? rider.unclampedPowerWatts!
@@ -12983,7 +13021,7 @@ export default function App() {
             }
 
             // Cadence & pedal animation (uses real BLE cadence if available when trainer connected)
-            if (rider.isCornerCoasting || ((rider.brakeIntensity ?? 0) > 0.15 && !isTrainerRiderNow)) {
+            if (rider.isCornerCoasting || ((rider.brakeIntensity ?? 0) > 0.05 && !isTrainerRiderNow)) {
               rider.cadence = 0;
             } else if (isTrainerRiderNow) {
               const bleCad = bleStateRef.current.cadenceRpm;
@@ -13740,6 +13778,7 @@ export default function App() {
       renderer3D.setPacelineDebugEnabled(pacelineDebugEnabledRef.current);
       renderer3D.setProfilerEnabled(showPerfProfilerRef.current);
       renderer3D.setRacingLineDebugMode(racingLineDebugModeRef.current);
+      renderer3D.setPackSolver(packSolverRef.current);
       const liveRoute = getActiveRoute();
       renderer3D.setCourse(liveRoute, liveRoute.theme);
       setIs3DRendererReady(true);
@@ -17691,6 +17730,8 @@ export default function App() {
       <RacingLineDebugOverlay
         mode={racingLineDebugMode}
         getTelemetry={getRacingLineDebugTelemetry}
+        packSolver={packSolver}
+        onTogglePackSolver={handleTogglePackSolver}
       />
       <FpsCounter visible={showFpsCounter} />
     </div>

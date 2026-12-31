@@ -14,7 +14,12 @@ import {
   type RoadFrame3D,
   type TurnCurvatureSample3D,
 } from './courseSpline3d.ts';
-import { PackPositioning3D, type PackRiderPlacement3D } from './packPositioning3d.ts';
+import type { PackRiderPlacement3D } from './packPositioning3d.ts';
+import {
+  createPackPositioning,
+  type IPackPositioning,
+  type PackSolverVersion,
+} from './packPositioningTypes.ts';
 import {
   createGuidanceScratch,
   type RacingLineGuidance,
@@ -1428,6 +1433,7 @@ export interface RiderVisualState {
   coastExitLeanRad: number;
   coastCrankTauSec: number;
   cornerTuckActive: boolean;
+  pedalStrikeCoastActive: boolean;
   cornerTuckWeight: number;
   cornerTurnDir: number;
   cornerCoastActive: boolean;
@@ -1806,8 +1812,9 @@ export class PelotonRenderer3D {
 
   // Per-rider smoothed visual kinematics & spatial positioning solver (zero per-frame allocations)
   private readonly riderStateMap = new Map<string, RiderVisualState>();
-  private readonly packPositioning = new PackPositioning3D();
-  private externalPackPositioningRef: PackPositioning3D | null = null;
+  private packSolverVersion: PackSolverVersion = 'v1';
+  private packPositioning: IPackPositioning = createPackPositioning('v1');
+  private externalPackPositioningRef: IPackPositioning | null = null;
   private readonly tmpCullSphere = new THREE.Sphere();
   private readonly tmpCrankInput: CrankCaptureInput = {
     dtSec: 0,
@@ -2211,6 +2218,17 @@ export class PelotonRenderer3D {
     return (this.externalPackPositioningRef ?? this.packPositioning).getRiderSpatialState(riderId);
   }
 
+  public getPackSolver(): PackSolverVersion {
+    return this.packSolverVersion;
+  }
+
+  public setPackSolver(solver: PackSolverVersion): void {
+    if (this.packSolverVersion === solver) return;
+    this.packSolverVersion = solver;
+    this.packPositioning.reset();
+    this.packPositioning = createPackPositioning(solver);
+  }
+
   public getHeadAnchors(): { anchors: readonly RiderHeadAnchor3D[]; count: number } {
     return this.headAnchorsView;
   }
@@ -2279,7 +2297,7 @@ export class PelotonRenderer3D {
     cameraCulling?: PelotonCameraCullingInfo3D | null,
     timingsOut?: PelotonUpdateTimings3D | null,
     crosswindSkew?: number,
-    externalPackPositioning?: PackPositioning3D | null
+    externalPackPositioning?: IPackPositioning | null
   ): void {
     const rawDtFinite = Number.isFinite(dtSeconds) ? dtSeconds : 1 / 60;
     const isPaused = rawDtFinite <= 0;
@@ -2403,6 +2421,7 @@ export class PelotonRenderer3D {
         state.visualYawRad = 0;
         state.smoothLatAccelRollRad = 0;
         state.cornerTuckActive = false;
+        state.pedalStrikeCoastActive = false;
         state.cornerTuckWeight = 0;
         state.cornerTurnDir = 0;
         state.cornerCoastActive = false;
@@ -2941,9 +2960,26 @@ export class PelotonRenderer3D {
         }
       }
 
-      // Cranks unpark immediately as the bike begins standing up out of the lean (unwinding exit threshold 0.22 vs 0.10 steady)
-      const exitWeightThreshold = isUnwinding ? 0.22 : 0.10;
-      const isCornerCrankParked = state.cornerTuckWeight > exitWeightThreshold && state.cornerTurnDir !== 0;
+      // Pedal-strike lean gate for 0W coasting (25.0° enter / 23.5° exit hysteresis, zero lingering exit timer):
+      // Power resumes the instant the rider is unwinding past peak |κ| and leaned back below 23.5°.
+      const pedalStrikeEnterRad = 25.0 * DEG_TO_RAD;
+      const pedalStrikeExitRad = 23.5 * DEG_TO_RAD;
+      const absNowLeanRad = Math.abs(nowLean);
+      const absVisualLeanRad = Math.abs(state.currentLean);
+      if (climbGrade >= CORNER_TUCK_FORCE_EXIT_GRADIENT || speed <= CORNER_TUCK_EXIT_SPEED_MPS) {
+        state.pedalStrikeCoastActive = false;
+      } else if (state.pedalStrikeCoastActive) {
+        if (absVisualLeanRad < pedalStrikeExitRad && absNowLeanRad < pedalStrikeExitRad) {
+          state.pedalStrikeCoastActive = false;
+        }
+      } else if (
+        speed > CORNER_TUCK_MIN_SPEED_MPS &&
+        climbGrade < CORNER_TUCK_MAX_ENTER_GRADIENT &&
+        Math.max(absVisualLeanRad, absNowLeanRad) > pedalStrikeEnterRad
+      ) {
+        state.pedalStrikeCoastActive = true;
+      }
+      const isCornerCrankParked = state.pedalStrikeCoastActive;
       const isBrakeCoasting =
         rawBrakeIntensity > BRAKE_POSE_THRESHOLD ||
         state.smoothBrakeIntensity > BRAKE_POSE_THRESHOLD;
@@ -4528,6 +4564,7 @@ export class PelotonRenderer3D {
         coastExitLeanRad: coastJitter.exitLeanRad,
         coastCrankTauSec: coastJitter.crankTauSec,
         cornerTuckActive: false,
+        pedalStrikeCoastActive: false,
         cornerTuckWeight: 0,
         cornerTurnDir: 0,
         cornerCoastActive: false,

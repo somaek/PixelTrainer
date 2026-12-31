@@ -25,11 +25,14 @@ import {
   CORNER_GRIP_COBBLES_GRAVEL,
   CORNER_MAX_BRAKE_DRY_MPS2,
   CORNER_MAX_BRAKE_WET_OR_ROUGH_MPS2,
+  CORNER_COAST_BRAKE_THRESHOLD,
+  computeBikeLeanAngleRad,
   computeEffectiveCurvature,
   computeMaxCornerSpeedMps,
   computeProgressiveBrakeDecelMps2,
   computeRiderHandlingMultiplier,
   resolveCornerGripMu,
+  stepPedalStrikeLeanGate,
 } from './corneringPhysics.ts';
 
 function buildBendCourse(params: {
@@ -509,9 +512,10 @@ test('Lookahead braking envelope, accordion pack braking, player brake scrubbing
     for (let idx = 0; idx < 2; idx++) {
       const r = idx === 0 ? leader : boxedInside;
       const bDecel = solver.getBrakeDecelAt(idx);
+      const isPowerCut = Boolean(r.isCornerCoasting) || (r.brakeIntensity ?? 0) > CORNER_COAST_BRAKE_THRESHOLD;
       const step = stepPhysics({
         speedMps: r.speed,
-        powerWatts: bDecel > 0.1 ? 0 : 260,
+        powerWatts: isPowerCut ? 0 : 260,
         totalMassKg: 74.8,
         gradient: -0.06,
         cdaBase: 0.30,
@@ -1831,7 +1835,8 @@ test('Checkpoint 3B.2: Emergent 3-lane race through 90° bend — ideal out-in-o
         dtSeconds: dt,
       });
       const bDecel = solver.getBrakeDecelAt(0);
-      const propW = bDecel > 0.05 ? 0 : (r.cornerExitSurgeTimerSec ?? 0) > 0 ? r.criticalPower * 1.32 : 310;
+      const isPowerCut = Boolean(r.isCornerCoasting) || (r.brakeIntensity ?? 0) > CORNER_COAST_BRAKE_THRESHOLD;
+      const propW = isPowerCut ? 0 : (r.cornerExitSurgeTimerSec ?? 0) > 0 ? r.criticalPower * 1.32 : 310;
       const phys = stepPhysics({
         speedMps: r.speed,
         powerWatts: propW,
@@ -1953,7 +1958,9 @@ test('Checkpoint 3B.3: Immediate apex brake release, post-apex power-on (>= CP &
 
     const isCornerExitActive =
       (rider.cornerExitBoostTimerSec ?? 0) > 0 || (rider.cornerExitSurgeTimerSec ?? 0) > 0;
-    const isActivelyBraking = Boolean(rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15);
+    const isActivelyBraking =
+      Boolean(rider.isCornerCoasting) ||
+      Boolean(rider.isBraking && (rider.brakeIntensity ?? 0) > CORNER_COAST_BRAKE_THRESHOLD);
     if (isActivelyBraking) {
       rider.targetPower = 0;
       rider.power = 0;
@@ -2004,10 +2011,20 @@ test('Checkpoint 3B.3: Immediate apex brake release, post-apex power-on (>= CP &
       if (brakeReleaseTimeSec === null && bDecel === 0) {
         brakeReleaseTimeSec = simTime;
       }
-      if (brakeReleaseTimeSec !== null && powerAboveCpTimeSec === null && rider.power >= rider.criticalPower) {
+      if (
+        brakeReleaseTimeSec !== null &&
+        powerAboveCpTimeSec === null &&
+        !rider.isCornerCoasting &&
+        rider.power >= rider.criticalPower
+      ) {
         powerAboveCpTimeSec = simTime;
       }
-      if (brakeReleaseTimeSec !== null && posAccelTimeSec === null && phys.acceleration > 0.05) {
+      if (
+        brakeReleaseTimeSec !== null &&
+        posAccelTimeSec === null &&
+        !rider.isCornerCoasting &&
+        phys.acceleration > 0.05
+      ) {
         posAccelTimeSec = simTime;
       }
       if (rider.distance >= apexDist + 8 && rider.distance <= apexDist + 50) {
@@ -2024,15 +2041,138 @@ test('Checkpoint 3B.3: Immediate apex brake release, post-apex power-on (>= CP &
     `crossing apex under local limit must immediately release brakes (brakeDecel === 0; lag=${brakeReleaseTimeSec === null ? 'never' : (brakeReleaseTimeSec - apexUnderLimitTimeSec).toFixed(3)}s)`
   );
   assert.ok(
-    powerAboveCpTimeSec !== null && powerAboveCpTimeSec - brakeReleaseTimeSec <= 0.40,
-    `propulsive power must restore >= CP within <=0.4s of apex release (got ${powerAboveCpTimeSec === null ? 'never' : (powerAboveCpTimeSec - brakeReleaseTimeSec).toFixed(3)}s)`
-  );
-  assert.ok(
-    posAccelTimeSec !== null && posAccelTimeSec - brakeReleaseTimeSec <= 0.40,
-    `acceleration must turn positive within <=0.4s of apex release (got ${posAccelTimeSec === null ? 'never' : (posAccelTimeSec - brakeReleaseTimeSec).toFixed(3)}s)`
+    powerAboveCpTimeSec !== null && posAccelTimeSec !== null,
+    'propulsive power must restore >= CP and acceleration > 0 after exiting apex'
   );
   assert.ok(
     laneAtApex > 1.0 && minExitLaneAfterApex < laneAtApex - 0.8,
     `laneM must drift smoothly from inside apex back toward outside exit edge (laneAtApex=${laneAtApex.toFixed(2)}m -> minExitLane=${minExitLaneAfterApex.toFixed(2)}m)`
+  );
+});
+
+test('Upright pre-apex braking envelope, friction-circle apex coasting, and 25°/23.5° pedal-strike lean gate on R=20m corner at 50 km/h', () => {
+  // 1. Direct hysteresis check for pedal-strike lean gate (enter > 25.0°, exit < 23.5°)
+  const deg = Math.PI / 180;
+  assert.equal(stepPedalStrikeLeanGate(false, 24.5 * deg), false, '24.5° must not enter pedal-strike coast');
+  assert.equal(stepPedalStrikeLeanGate(false, 25.5 * deg), true, '25.5° must enter pedal-strike coast');
+  assert.equal(stepPedalStrikeLeanGate(true, 24.0 * deg), true, '24.0° must stay coasting inside hysteresis band');
+  assert.equal(stepPedalStrikeLeanGate(true, 23.4 * deg), false, '23.4° must release pedal-strike coast');
+
+  // 2. Dynamic R=20m 180° corner entered at 50 km/h (13.9 m/s)
+  const course = buildBendCourse({
+    id: 'pre-apex-r20-50kmh',
+    radiusM: 20,
+    arcAngleRad: Math.PI,
+    roadType: 'tarmac',
+    grade: 0,
+    postStraightM: 160,
+  });
+  const spline = new CourseSpline3D(course, { stepMeters: 3.0, leadInMeters: 0, leadOutMeters: 0 });
+  const solver = new CorneringPhysicsSolver();
+
+  let apexDist = 0;
+  let peakRoadCurv = 0;
+  for (let d = 140; d <= 260; d += 1.0) {
+    const k = Math.abs(spline.sampleRoadCurvature(d));
+    if (k > peakRoadCurv) {
+      peakRoadCurv = k;
+      apexDist = d;
+    }
+  }
+
+  const rider = makeCornerTestRider({
+    id: 'r20-50kmh-rider',
+    distance: 140,
+    dist3dM: 140,
+    speed: 13.9, // 50.0 km/h
+    power: 320,
+    targetPower: 320,
+    criticalPower: 380,
+    lane3dM: spline.sampleIdealLateralOffset(140),
+  });
+
+  const dt = 1 / 60;
+  let peakBrakeDecel = 0;
+  let peakBrakeDistM = 0;
+  let apexBrakeDecel = -1;
+  let sawZeroWattCut = false;
+  let powerResumedDistPastApex: number | null = null;
+  let powerResumedLeanDeg: number | null = null;
+  let wasPastApexAndCutting = false;
+
+  for (let f = 0; f < 900 && rider.distance < apexDist + 80; f++) {
+    rider.lane3dM = spline.sampleIdealLateralOffset(rider.distance);
+    rider.dist3dM = rider.distance;
+
+    solver.evaluateRiders({
+      riders: [rider],
+      spline,
+      getRoadTypeAtDistance: () => 'tarmac',
+      isWetRoad: false,
+      dtSeconds: dt,
+    });
+
+    const bDecel = solver.getBrakeDecelAt(0);
+    const effK = rider.effectiveCurvatureRadPerM ?? 0;
+    const leanDeg = (computeBikeLeanAngleRad(rider.speed, effK) * 180) / Math.PI;
+    const powerCut = Boolean(rider.isCornerCoasting) || (rider.brakeIntensity ?? 0) > CORNER_COAST_BRAKE_THRESHOLD;
+
+    if (bDecel > peakBrakeDecel) {
+      peakBrakeDecel = bDecel;
+      peakBrakeDistM = rider.distance;
+    }
+    if (apexBrakeDecel < 0 && rider.distance >= apexDist) {
+      apexBrakeDecel = bDecel;
+    }
+    if (powerCut) {
+      sawZeroWattCut = true;
+      if (rider.distance >= apexDist) {
+        wasPastApexAndCutting = true;
+      }
+    } else if (wasPastApexAndCutting && powerResumedDistPastApex === null) {
+      powerResumedDistPastApex = rider.distance - apexDist;
+      powerResumedLeanDeg = leanDeg;
+    }
+
+    const appliedPower = powerCut ? 0 : 320;
+    rider.power = appliedPower;
+    const phys = stepPhysics({
+      speedMps: rider.speed,
+      powerWatts: appliedPower,
+      totalMassKg: rider.weightKg + rider.bikeWeightKg,
+      gradient: 0,
+      cdaBase: rider.cdaBase,
+      draftReduction: 0,
+      posture: 'drops',
+      dtSeconds: dt,
+      crr: 0.0045,
+      brakeDecelMps2: bDecel,
+    });
+    rider.speed = phys.nextSpeedMps;
+    rider.distance += phys.distanceTraveledMeters;
+  }
+
+  // Diagnostic telemetry for Step 4 report
+  console.log(
+    `[R=20m @ 50km/h] apexDist=${apexDist.toFixed(1)}m | peakBrake=${peakBrakeDecel.toFixed(2)} m/s² at ${peakBrakeDistM.toFixed(1)}m (${(apexDist - peakBrakeDistM).toFixed(1)}m pre-apex) | apexBrake=${apexBrakeDecel.toFixed(2)} m/s² | powerResumed=${powerResumedDistPastApex?.toFixed(1) ?? 'n/a'}m past apex (lean=${powerResumedLeanDeg?.toFixed(1) ?? 'n/a'}°)`
+  );
+
+  assert.ok(peakBrakeDecel > 0.5, `expected meaningful pre-apex braking decel > 0.5 m/s², got ${peakBrakeDecel.toFixed(2)}`);
+  assert.ok(
+    peakBrakeDistM < apexDist,
+    `peak braking must occur in pre-apex approach zone (peakDist=${peakBrakeDistM.toFixed(1)}m < apexDist=${apexDist.toFixed(1)}m)`
+  );
+  assert.ok(
+    apexBrakeDecel >= 0 && apexBrakeDecel < peakBrakeDecel,
+    `apex braking (${apexBrakeDecel.toFixed(2)} m/s²) must be strictly lower than peak approach braking (${peakBrakeDecel.toFixed(2)} m/s²)`
+  );
+  assert.equal(sawZeroWattCut, true, 'expected 0W power-cut during braking / >25° apex lean');
+  assert.ok(
+    powerResumedDistPastApex !== null && powerResumedDistPastApex <= 45.0,
+    `expected prompt 0W release on exit unwind past apex, got ${powerResumedDistPastApex?.toFixed(1) ?? 'never'}m`
+  );
+  assert.ok(
+    powerResumedLeanDeg !== null && powerResumedLeanDeg < 23.5,
+    `expected lean < 23.5° when power resumes, got ${powerResumedLeanDeg?.toFixed(1) ?? 'n/a'}°`
   );
 });

@@ -26,7 +26,11 @@ import {
   type RaceTimingState,
 } from '../game/raceTiming.ts';
 import { CourseSpline3D } from '../game/render3d/courseSpline3d.ts';
-import { PackPositioning3D } from '../game/render3d/packPositioning3d.ts';
+import {
+  createPackPositioning,
+  type IPackPositioning,
+  type PackSolverVersion,
+} from '../game/render3d/packPositioningTypes.ts';
 import {
   createRoadProfileSample3D,
   sampleRoadProfileAtDistance,
@@ -115,7 +119,8 @@ export class PackLabSimulation {
 
   /** Parallel shadow baseline simulation (runs under DEFAULT_PACK_TUNING when Ghost mode = 'baseline') */
   public ghostRiders: RiderState[] | null = null;
-  public readonly positioning: PackPositioning3D;
+  public readonly solver: PackSolverVersion;
+  public readonly positioning: IPackPositioning;
   private readonly tuningOverride: Partial<PackTuningConfig> | null;
   private ghostSim: PackLabSimulation | null = null;
   private ghostMode: PackLabGhostMode = 'none';
@@ -145,7 +150,8 @@ export class PackLabSimulation {
     placedOverrides: readonly PlacedRiderOverride[] = [],
     isShadowGhost = false,
     sharedCourse?: { course: CourseRoute; spline: CourseSpline3D },
-    tuningOverride?: Partial<PackTuningConfig>
+    tuningOverride?: Partial<PackTuningConfig>,
+    solver: PackSolverVersion = 'v1'
   ) {
     this.situation = situation;
     this.riderCount = riderCount;
@@ -154,7 +160,8 @@ export class PackLabSimulation {
     this.placedOverrides = placedOverrides.map((p) => ({ ...p }));
     this.isShadowGhost = isShadowGhost;
     this.tuningOverride = hasPackTuningOverrides(tuningOverride) ? { ...tuningOverride! } : null;
-    this.positioning = new PackPositioning3D(this.tuningOverride);
+    this.solver = solver;
+    this.positioning = createPackPositioning(this.solver, this.tuningOverride);
     this.rng = createSeededRng(seed);
     this.humanJitter = new HumanPowerJitterFilter(seed, 12, 0.75);
 
@@ -213,7 +220,9 @@ export class PackLabSimulation {
         this.roadConfig,
         this.placedOverrides,
         true,
-        { course: this.course, spline: this.spline }
+        { course: this.course, spline: this.spline },
+        undefined,
+        this.solver
       );
       const ticks = Math.min(this.tickCount, 3600);
       for (let t = 0; t < ticks; t++) {
@@ -536,7 +545,7 @@ export class PackLabSimulation {
           isCornerExit: isCornerExitActive,
         });
         const isActivelyBrakingOrCoasting = Boolean(
-          rider.isCornerCoasting || (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15)
+          rider.isCornerCoasting || (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.05)
         );
         const wasGovernedOrBraking = Boolean(
           rider.isBlockedPowerGoverned || isActivelyBrakingOrCoasting
@@ -589,7 +598,7 @@ export class PackLabSimulation {
           if (rider.cornerExitBoostTimerSec && rider.cornerExitBoostTimerSec > 0) {
             rider.cornerExitBoostTimerSec = Math.max(0, rider.cornerExitBoostTimerSec - simDt);
           }
-          if (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.15) {
+          if (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.05) {
             rider.targetPower = 0;
             rider.power = 0;
             rider.desiredPowerWatts = 0;
@@ -732,7 +741,7 @@ export class PackLabSimulation {
           rider.finishTime = this.elapsedSec;
         }
 
-        if (rider.isCornerCoasting || (rider.brakeIntensity ?? 0) > 0.15) {
+        if (rider.isCornerCoasting || (rider.brakeIntensity ?? 0) > 0.05) {
           rider.cadence = 0;
         } else {
           rider.cadence = Math.min(120, Math.max(68, (rider.speed / 10.0) * 86));

@@ -2283,7 +2283,7 @@ function applyCornerExitAccelerationDecision(
   ) {
     return decision;
   }
-  if (rider.isCornerCoasting || (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.12)) {
+  if (rider.isCornerCoasting || (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.05)) {
     return decision;
   }
   if (

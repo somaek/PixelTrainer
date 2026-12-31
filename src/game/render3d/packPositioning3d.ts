@@ -55,6 +55,7 @@ import {
   createGuidanceScratch,
   type RacingLineGuidance,
 } from '../../engine/racingLineSolver.ts';
+import type { IPackPositioning } from './packPositioningTypes.ts';
 
 export const ROAD_USABLE_HALF_WIDTH_M = 3.15;
 export const PACK_SOFT_ENVELOPE_WIDTH_RATIO = 0.60;
@@ -618,7 +619,7 @@ function isInelasticContactExempt(st: PackRiderSpatialState): boolean {
  *  - Force C: Clean overtaking channels with one-sided pass hysteresis
  *  - Force D: 3-pass solid elliptical bike-to-bike occupancy solver with strict finish & banner taper
  */
-export class PackPositioning3D {
+export class PackPositioning3D implements IPackPositioning {
   private readonly stateMap = new Map<string, PackRiderSpatialState>();
   private capacity = 256;
   private activeCount = 0;

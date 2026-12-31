@@ -30,6 +30,7 @@ import {
   type RacingLineDebugMode,
   type RacingLineDebugTelemetry,
 } from './racingLineDebugOverlay3d.ts';
+import type { PackSolverVersion } from './packPositioningTypes.ts';
 import {
   evalSingleRiderWake3D,
   REALISTIC_3D_MAX_GAP_M,
@@ -767,6 +768,16 @@ export class ThreeSceneRenderer {
   public getRacingLineDebugTelemetry(): Readonly<RacingLineDebugTelemetry> | null {
     if (this.racingLineDebugOverlay.getMode() === 0) return null;
     return this.racingLineDebugOverlay.getTelemetry();
+  }
+
+  public getPackSolver(): PackSolverVersion {
+    return this.pelotonRenderer.getPackSolver();
+  }
+
+  public setPackSolver(solver: PackSolverVersion): void {
+    if (this.pelotonRenderer.getPackSolver() === solver) return;
+    this.pelotonRenderer.setPackSolver(solver);
+    this.refreshCameraPreviewIfPaused();
   }
 
   public isProfilerEnabled(): boolean {

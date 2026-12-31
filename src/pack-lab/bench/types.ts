@@ -4,6 +4,7 @@
  */
 
 import type { PackTuningConfig } from '../../game/packTuningConfig.ts';
+import type { PackSolverVersion } from '../../game/render3d/packPositioningTypes.ts';
 import type { PackLabRoadConfig, PackLabSituationId } from '../scenarios.ts';
 
 export type BenchTier = 'fast';
@@ -188,6 +189,7 @@ export interface BenchSummary {
 export interface BenchRunArtifact {
   schemaVersion: 1;
   tier: BenchTier;
+  solver?: PackSolverVersion;
   createdAtIso: string;
   workers: number;
   elapsedWallMs: number;

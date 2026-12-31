@@ -56,7 +56,10 @@ import {
   CourseSpline3D,
   createRacingLineSample3D,
 } from '../src/game/render3d/courseSpline3d.ts';
-import { PackPositioning3D } from '../src/game/render3d/packPositioning3d.ts';
+import {
+  createPackPositioning,
+  type PackSolverVersion,
+} from '../src/game/render3d/packPositioningTypes.ts';
 import {
   createRoadProfileSample3D,
   sampleRoadProfileAtDistance,
@@ -109,7 +112,23 @@ function computeLocalPackSpeedAndClearAhead(
   return { localPackSpeedMps, clearAheadM };
 }
 
-function runClimbPilotAudit() {
+function parseSolverArg(argv: readonly string[]): PackSolverVersion {
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith('--solver=')) {
+      const raw = a.slice('--solver='.length);
+      if (raw === 'v1' || raw === 'v2') return raw;
+      throw new Error(`Invalid --solver value "${raw}" (expected "v1" or "v2").`);
+    } else if (a === '--solver' && argv[i + 1]) {
+      const raw = argv[++i];
+      if (raw === 'v1' || raw === 'v2') return raw;
+      throw new Error(`Invalid --solver value "${raw}" (expected "v1" or "v2").`);
+    }
+  }
+  return 'v1';
+}
+
+function runClimbPilotAudit(solver: PackSolverVersion) {
   const rng = createSeededRng(7);
   const grade = 0.074;
   const trackPoints: GpxTrackPoint[] = [];
@@ -255,7 +274,7 @@ function runClimbPilotAudit() {
   leader.draftBenefit = 0.38;
 
   const timingState = createRaceTimingState(frontDistM, 0);
-  const positioning = new PackPositioning3D();
+  const positioning = createPackPositioning(solver);
   const corneringSolver = new CorneringPhysicsSolver();
   const tmpProfile = createRoadProfileSample3D();
   const tmpLine = createRacingLineSample3D();
@@ -578,13 +597,13 @@ function runClimbPilotAudit() {
     }
   }
 
-  console.log('=== 72-RIDER NARROW 7.4% CLIMB + ENGAGED PILOT (550W SURGE, 14s) ===');
+  console.log(`=== 72-RIDER NARROW 7.4% CLIMB + ENGAGED PILOT (550W SURGE, 14s) | solver=${solver} ===`);
   console.log(
     `playerMinSpd=${minPlayerSpdKmh.toFixed(1)} km/h | packMinSpd=${minPackSpdKmh.toFixed(1)} km/h | dropRiders=${dropRiders.size} (${dropTicks} ticks, maxDrop=${maxDropKmh.toFixed(1)} km/h) | quicksandRiders=${quicksandRiders.size} (${quicksandTicks} ticks) | pilotBreak=${pilotBreak}`
   );
 }
 
-function runPackLabScans(riderCount: number, seeds: readonly number[]) {
+function runPackLabScans(riderCount: number, seeds: readonly number[], solver: PackSolverVersion) {
   const scenarios: PackLabSituationId[] = [
     'straight-flat',
     'road-narrowing',
@@ -593,7 +612,7 @@ function runPackLabScans(riderCount: number, seeds: readonly number[]) {
   ];
   const tmpLine = createRacingLineSample3D();
 
-  console.log(`\n=== PACK-LAB ${seeds.length}-SEED ACCORDION & SPEED-TRAP SCAN (${riderCount} riders, 28s) ===`);
+  console.log(`\n=== PACK-LAB ${seeds.length}-SEED ACCORDION & SPEED-TRAP SCAN (${riderCount} riders, 28s) | solver=${solver} ===`);
   console.log(
     'Scenario         | DropRiders(|k|<0.01) | DropTicks | MaxDrop(km/h) | QuicksandRiders | QuicksandTicks | MinSpd(km/h)'
   );
@@ -610,7 +629,17 @@ function runPackLabScans(riderCount: number, seeds: readonly number[]) {
     let minSpeedKmh = 999;
 
     for (const seed of seeds) {
-      const sim = new PackLabSimulation(sit, riderCount, seed);
+      const sim = new PackLabSimulation(
+        sit,
+        riderCount,
+        seed,
+        undefined,
+        [],
+        false,
+        undefined,
+        undefined,
+        solver
+      );
       const totalTicks = Math.round(28.0 / PACK_LAB_FIXED_DT);
       const speedHist = new Map<string, number[]>();
       for (const r of sim.riders) speedHist.set(r.id, []);
@@ -660,5 +689,6 @@ function runPackLabScans(riderCount: number, seeds: readonly number[]) {
   }
 }
 
-runClimbPilotAudit();
-runPackLabScans(64, [1, 2, 3, 4, 5]);
+const activeSolver = parseSolverArg(process.argv.slice(2));
+runClimbPilotAudit(activeSolver);
+runPackLabScans(64, [1, 2, 3, 4, 5], activeSolver);

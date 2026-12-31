@@ -9,9 +9,13 @@ import type {
   RacingLineDebugTelemetry,
 } from '../game/render3d/racingLineDebugOverlay3d.ts';
 
+import type { PackSolverVersion } from '../game/render3d/packPositioningTypes.ts';
+
 interface RacingLineDebugOverlayProps {
   mode: RacingLineDebugMode;
   getTelemetry: () => Readonly<RacingLineDebugTelemetry> | null;
+  packSolver: PackSolverVersion;
+  onTogglePackSolver: () => void;
 }
 
 function formatMetersSigned(v: number): string {
@@ -31,6 +35,8 @@ function formatKappa(v: number): string {
 export const RacingLineDebugOverlay: React.FC<RacingLineDebugOverlayProps> = ({
   mode,
   getTelemetry,
+  packSolver,
+  onTogglePackSolver,
 }) => {
   const [snap, setSnap] = useState<RacingLineDebugTelemetry | null>(null);
 
@@ -65,7 +71,23 @@ export const RacingLineDebugOverlay: React.FC<RacingLineDebugOverlayProps> = ({
           RACELINE DEBUG
         </span>
         <span className="text-[9px] text-slate-300">{modeLabel}</span>
-        <span className="text-[9px] text-slate-500 ml-auto">Shift+D</span>
+        <button
+          type="button"
+          onClick={onTogglePackSolver}
+          title="Toggle Pack Solver (Shift+V)"
+          data-testid="pack-solver-toggle"
+          className="pointer-events-auto ml-2 flex items-center gap-1 rounded border border-cyan-400/40 bg-slate-900/90 px-1.5 py-0.5 text-[9px] font-semibold text-slate-300 hover:border-cyan-300/70 hover:text-white transition-colors cursor-pointer"
+        >
+          <span className="text-slate-400">SOLVER:</span>
+          <span className={packSolver === 'v1' ? 'text-cyan-300 font-bold' : 'text-slate-500'}>
+            V1
+          </span>
+          <span className="text-slate-600">|</span>
+          <span className={packSolver === 'v2' ? 'text-amber-300 font-bold' : 'text-slate-500'}>
+            V2
+          </span>
+        </button>
+        <span className="text-[9px] text-slate-500 ml-auto">Shift+D · Shift+V</span>
       </div>
 
       {snap ? (
