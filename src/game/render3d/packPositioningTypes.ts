@@ -40,7 +40,7 @@ export interface IPackPositioning {
 }
 
 export function createPackPositioning(
-  solver: PackSolverVersion = 'v1',
+  solver: PackSolverVersion = 'v2',
   tuningOverride?: Partial<PackTuningConfig> | null
 ): IPackPositioning {
   return solver === 'v2'

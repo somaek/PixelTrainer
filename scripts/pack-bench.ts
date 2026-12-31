@@ -41,7 +41,7 @@ function parseSolverFlag(raw: string): PackSolverVersion {
 
 function parseArgs(argv: string[]): CliArgs {
   let tier: BenchTier = 'fast';
-  let solver: PackSolverVersion = 'v1';
+  let solver: PackSolverVersion = 'v2';
   let workers = Math.max(1, os.cpus().length - 1);
   let configJsonPath: string | null = null;
   let saveBaselinePath: string | null = null;

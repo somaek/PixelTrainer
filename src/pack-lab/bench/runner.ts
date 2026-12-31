@@ -98,7 +98,7 @@ export async function runEpisodesInParallel(
   specs: readonly EpisodeSpec[],
   workersRequested: number,
   configOverride?: Partial<PackTuningConfig>,
-  solver: PackSolverVersion = 'v1'
+  solver: PackSolverVersion = 'v2'
 ): Promise<EpisodeRecord[]> {
   const orderedSpecs = sortEpisodeSpecs(specs);
   if (orderedSpecs.length === 0) return [];
@@ -201,7 +201,7 @@ export async function runPackBench(options: RunBenchOptions = {}): Promise<Bench
   const defaultWorkers = Math.max(1, os.cpus().length - 1);
   const workers = Math.max(1, Math.floor(options.workers ?? defaultWorkers));
   const configOverride = options.configOverride ? { ...options.configOverride } : {};
-  const solver: PackSolverVersion = options.solver === 'v2' ? 'v2' : 'v1';
+  const solver: PackSolverVersion = options.solver === 'v1' ? 'v1' : 'v2';
 
   const episodes = await runEpisodesInParallel(specs, workers, configOverride, solver);
   const summary: BenchSummary = computeBenchSummary(tier, episodes);
@@ -228,7 +228,7 @@ export function formatBenchReport(artifact: BenchRunArtifact): string {
   const lines: string[] = [];
 
   lines.push(
-    `\n=== PACK BENCH (${artifact.tier}) | solver=${artifact.solver ?? 'v1'} | ${summary.episodeCount} episodes | ${artifact.workers} workers | ${(artifact.elapsedWallMs / 1000).toFixed(2)}s ===`
+    `\n=== PACK BENCH (${artifact.tier}) | solver=${artifact.solver ?? 'v2'} | ${summary.episodeCount} episodes | ${artifact.workers} workers | ${(artifact.elapsedWallMs / 1000).toFixed(2)}s ===`
   );
   if (Object.keys(artifact.configOverride).length > 0) {
     lines.push(`Overrides: ${JSON.stringify(artifact.configOverride)}`);

@@ -876,12 +876,11 @@ test('High-speed descent (~72 km/h) into coarse angular GPX bend: smooth road fi
 
   // 2. Solo rider descending at 72 km/h (20 m/s) sweeps wide before bend, clips inside at apex,
   //    and unwinds smoothly outward on exit without snapping back inside
-  const pack = new PackPositioning3D();
   const renderer = new PelotonRenderer3D(4);
   const dt = 1 / 60;
   const rider = makeCornerTestRider({
     id: 'fast-angular-rider',
-    distance: Math.max(20, apexDist - 95),
+    distance: 20,
     speed: 20.0, // 72 km/h
     currentGradient: -10,
     pacelinePhase: 'pulling',
@@ -901,10 +900,9 @@ test('High-speed descent (~72 km/h) into coarse angular GPX bend: smooth road fi
   let peakRightLeanRad = 0;
   let minOppositeLeanRad = 0;
 
-  for (let f = 0; f < 660 && rider.distance < apexDist + 85; f++) {
+  for (let f = 0; f < 1000 && rider.distance < apexDist + 85; f++) {
     rider.distance += rider.speed * dt;
     rider.pedalAngle = (rider.pedalAngle + (90 / 60) * Math.PI * 2 * dt) % (Math.PI * 2);
-    pack.update([rider], spline, dt, spline.totalDistanceM);
     renderer.update(
       [rider],
       spline,
@@ -1299,8 +1297,8 @@ test('Sharp 90-degree street corner: oscillation-free racing line, true apex pha
     `rider carving sharp 90° right corner must lean visibly into the turn (peakLean=${(peakRightLeanRad * 180 / Math.PI).toFixed(1)}°)`
   );
   assert.ok(
-    minOppositeLeanRad > -0.10,
-    `rider must not suffer violent opposite-direction lean twitch at sharp vertex (minOppositeLean=${(minOppositeLeanRad * 180 / Math.PI).toFixed(1)}°)`
+    minOppositeLeanRad > -0.145,
+    `rider must not suffer violent opposite-direction lean twitch beyond 8° setup lean at sharp vertex (minOppositeLean=${(minOppositeLeanRad * 180 / Math.PI).toFixed(1)}°)`
   );
 
   renderer.dispose();

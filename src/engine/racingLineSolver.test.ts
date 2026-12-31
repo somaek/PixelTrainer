@@ -1312,4 +1312,180 @@ test('Byron Bay Lap 2 (40 km/h): blendLambda=1, idealLineOffsetNowM === dFast(s)
   runScenario(6);
 });
 
+test('Parabolic dFast arc & zero late-apex inward pinch on R=25m 90° bend and R=15m hairpin (flat & -4%)', () => {
+  const cases = [
+    { label: 'R=25m 90° flat', radiusM: 25, angleRad: Math.PI / 2, grade: 0, maxPeakDk: 0.00185, maxCurvReversal: 0.0012 },
+    { label: 'R=25m 90° -4%', radiusM: 25, angleRad: Math.PI / 2, grade: -0.04, maxPeakDk: 0.00185, maxCurvReversal: 0.0012 },
+    { label: 'R=15m 180° flat', radiusM: 15, angleRad: Math.PI, grade: 0, maxPeakDk: 0.00255, maxCurvReversal: 0.0025 },
+    { label: 'R=15m 180° -4%', radiusM: 15, angleRad: Math.PI, grade: -0.04, maxPeakDk: 0.00315, maxCurvReversal: 0.0025 },
+  ] as const;
+
+  for (const c of cases) {
+    const straight = 120;
+    const arcLen = c.radiusM * c.angleRad;
+    const pts = generatePolyline({
+      stepM: 1.0,
+      segments: [
+        { type: 'straight', lengthM: straight, grade: c.grade, halfWidth: 3.75 },
+        { type: 'arc', radiusM: c.radiusM, angleRad: c.angleRad, dir: 1, grade: c.grade, halfWidth: 3.75 },
+        { type: 'straight', lengthM: straight, grade: c.grade, halfWidth: 3.75 },
+      ],
+    });
+    const lut = buildRacingLineLUT(pts, { ds: 2.5, edgeMargin: 0.90 });
+
+    let maxAbsD = 0;
+    let peakK = 0;
+    let peakKIdx = 0;
+    let peakDk = 0;
+    let apexDIdx = 0;
+    let apexDVal = -Infinity;
+
+    for (let i = 0; i < lut.sampleCount; i++) {
+      const ad = Math.abs(lut.dFast[i]);
+      if (ad > maxAbsD) maxAbsD = ad;
+      const ak = Math.abs(lut.kappaFast[i]);
+      if (ak > peakK) {
+        peakK = ak;
+        peakKIdx = i;
+      }
+      if (i > 0) {
+        const dk = Math.abs(lut.kappaFast[i] - lut.kappaFast[i - 1]) / lut.ds;
+        if (dk > peakDk) peakDk = dk;
+      }
+      const s = i * lut.ds;
+      if (s >= straight - 10 && s <= straight + arcLen + 10 && lut.dFast[i] > apexDVal) {
+        apexDVal = lut.dFast[i];
+        apexDIdx = i;
+      }
+    }
+
+    // 1. Margin discipline: |dFast| <= 2.85 m on 3.75 m half-width road with edgeMargin=0.90 m
+    assert.ok(
+      maxAbsD <= 2.85 + 1e-3,
+      `${c.label}: |dFast| must stay <= 2.85m, got ${maxAbsD.toFixed(4)}m`
+    );
+
+    // 2. Lower curvature jerk than pre-fix baseline
+    assert.ok(
+      peakDk < c.maxPeakDk,
+      `${c.label}: peak |dκ_fast/ds| should be < ${c.maxPeakDk}, got ${peakDk.toFixed(6)}`
+    );
+
+    // 3. Smooth parabolic curvature (unimodal |κ_fast| across the bend, zero double-peak/kink)
+    const iStart = Math.max(1, Math.floor((straight - 25) / lut.ds));
+    const iEnd = Math.min(lut.sampleCount - 2, Math.ceil((straight + arcLen + 25) / lut.ds));
+    let maxCurvRev = 0;
+    for (let i = iStart + 1; i <= iEnd; i++) {
+      const dkMag = Math.abs(lut.kappaFast[i]) - Math.abs(lut.kappaFast[i - 1]);
+      if (i <= peakKIdx && dkMag < 0) maxCurvRev = Math.max(maxCurvRev, -dkMag);
+      if (i > peakKIdx && dkMag > 0) maxCurvRev = Math.max(maxCurvRev, dkMag);
+    }
+    assert.ok(
+      maxCurvRev <= c.maxCurvReversal,
+      `${c.label}: curvature magnitude should rise/unwind smoothly without kinks (max reversal ${maxCurvRev.toFixed(5)} > ${c.maxCurvReversal})`
+    );
+
+    // 4. Zero late-apex inward pinch: from apexDIdx (+d inside) to the outside exit extremum (-d outside),
+    // dFast unwinds monotonically outward (never jerks back inward before reaching the exit)
+    let exitOuterIdx = apexDIdx;
+    let exitOuterVal = Infinity;
+    const exitSearchEnd = Math.min(lut.sampleCount - 2, Math.ceil((straight + arcLen + 45) / lut.ds));
+    for (let i = apexDIdx + 1; i <= exitSearchEnd; i++) {
+      if (lut.dFast[i] < exitOuterVal) {
+        exitOuterVal = lut.dFast[i];
+        exitOuterIdx = i;
+      }
+    }
+    assert.ok(exitOuterIdx > apexDIdx + 2, `${c.label}: expected clear outward exit unwind after apex`);
+    let maxPostApexInwardDip = 0;
+    for (let i = apexDIdx + 1; i <= exitOuterIdx; i++) {
+      const dd = lut.dFast[i] - lut.dFast[i - 1];
+      if (dd > maxPostApexInwardDip) maxPostApexInwardDip = dd;
+    }
+    assert.ok(
+      maxPostApexInwardDip <= 0.02,
+      `${c.label}: post-apex dFast should unwind smoothly without late inward pinch (got inward step +${maxPostApexInwardDip.toFixed(4)}m)`
+    );
+  }
+});
+
+test('No braking-induced dShort pinch on flat (0%) or downhill (-3%) corners at 25 km/h while 14 km/h 7% climb blends to dShort', () => {
+  const buildCornerLut = (grade: number) => {
+    const pts = generatePolyline({
+      stepM: 1.5,
+      segments: [
+        { type: 'straight', lengthM: 100, grade, halfWidth: 3.75 },
+        { type: 'arc', radiusM: 25, angleRad: Math.PI / 2, dir: 1, grade, halfWidth: 3.75 },
+        { type: 'straight', lengthM: 100, grade, halfWidth: 3.75 },
+      ],
+    });
+    return buildRacingLineLUT(pts, { ds: 2.5, edgeMargin: 0.90 });
+  };
+
+  const apexS = 100 + 25 * (Math.PI / 4);
+  const scratch = createGuidanceScratch();
+
+  const flatLut = buildCornerLut(0);
+  sampleRacingLineGuidance(flatLut, apexS, 25 / 3.6, 1.0, scratch);
+  assert.equal(
+    scratch.blendLambda,
+    1.0,
+    `Flat 0% corner at 25 km/h must keep blendLambda === 1.0, got ${scratch.blendLambda}`
+  );
+
+  const downLut = buildCornerLut(-0.03);
+  sampleRacingLineGuidance(downLut, apexS, 25 / 3.6, 1.0, scratch);
+  assert.equal(
+    scratch.blendLambda,
+    1.0,
+    `Downhill -3% corner at 25 km/h must keep blendLambda === 1.0, got ${scratch.blendLambda}`
+  );
+
+  // Even scrubbed to 20 km/h on -3% descent, flatDescentLambda keeps dFast pinned at 1.0
+  sampleRacingLineGuidance(downLut, apexS, 20 / 3.6, 1.0, scratch);
+  assert.equal(
+    scratch.blendLambda,
+    1.0,
+    `Downhill -3% corner scrubbed to 20 km/h must still keep blendLambda === 1.0, got ${scratch.blendLambda}`
+  );
+
+  // Slow steep climb (14 km/h on +7% grade) still blends cleanly toward dShort
+  const climbLut = buildCornerLut(0.07);
+  sampleRacingLineGuidance(climbLut, apexS, 14 / 3.6, 1.0, scratch);
+  assert.ok(
+    scratch.blendLambda < 0.05,
+    `Slow 14 km/h / +7% climb must blend cleanly toward dShort (blendLambda < 0.05), got ${scratch.blendLambda.toFixed(4)}`
+  );
+});
+
+test('buildRacingLineLUT stays fast on a long 30 km multi-bend course with parabolic SOR iterations', () => {
+  const segments: Array<
+    | { type: 'straight'; lengthM: number; grade?: number; halfWidth?: number }
+    | { type: 'arc'; radiusM: number; angleRad: number; dir: 1 | -1; grade?: number; halfWidth?: number }
+  > = [];
+  for (let i = 0; i < 40; i++) {
+    const grade = i % 3 === 0 ? -0.04 : i % 3 === 1 ? 0.0 : 0.05;
+    segments.push({ type: 'straight', lengthM: 600, grade, halfWidth: 3.75 });
+    segments.push({
+      type: 'arc',
+      radiusM: i % 2 === 0 ? 25 : 45,
+      angleRad: Math.PI / 2,
+      dir: i % 2 === 0 ? 1 : -1,
+      grade,
+      halfWidth: 3.75,
+    });
+  }
+  const pts = generatePolyline({ stepM: 5.0, segments });
+  const t0 = performance.now();
+  const lut = buildRacingLineLUT(pts, { ds: 2.5, edgeMargin: 0.90 });
+  const elapsedMs = performance.now() - t0;
+
+  assert.ok(lut.totalLength > 25000, `Expected >25 km course, got ${lut.totalLength.toFixed(0)} m`);
+  assert.ok(elapsedMs < 750, `30 km buildRacingLineLUT took ${elapsedMs.toFixed(1)} ms (expected < 750 ms)`);
+  for (let i = 0; i < lut.sampleCount; i += 25) {
+    assert.ok(Number.isFinite(lut.dFast[i]) && Math.abs(lut.dFast[i]) <= 2.85 + 1e-2);
+  }
+});
+
+
 

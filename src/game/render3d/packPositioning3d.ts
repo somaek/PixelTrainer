@@ -275,6 +275,7 @@ export interface PackRiderPlacement3D {
   laneVelMps: number;
   latAccelMps2: number;
   steerYawRad: number;
+  idealLineOffsetM?: number;
   idealLineSlopeMps?: number;
   idealPathCurvRadPerM?: number;
 }
@@ -889,6 +890,7 @@ export class PackPositioning3D implements IPackPositioning {
         st.placement.laneVelMps = st.renderLaneVelMps;
         st.placement.latAccelMps2 = st.latAccelMps2;
         st.placement.steerYawRad = st.steerYawRad;
+        st.placement.idealLineOffsetM = st.idealLineOffsetNowM;
         st.placement.idealLineSlopeMps = st.idealLineSlopeMps;
         st.placement.idealPathCurvRadPerM = st.idealPathCurvRadPerM;
         rider.lane3dM = st.renderLaneM;
@@ -11537,6 +11539,7 @@ export class PackPositioning3D implements IPackPositioning {
       st.placement.laneVelMps = st.renderLaneVelMps;
       st.placement.latAccelMps2 = st.latAccelMps2;
       st.placement.steerYawRad = st.steerYawRad;
+      st.placement.idealLineOffsetM = st.idealLineOffsetNowM;
       st.placement.idealLineSlopeMps = st.idealLineSlopeMps;
       st.placement.idealPathCurvRadPerM = st.idealPathCurvRadPerM;
 
@@ -12172,6 +12175,7 @@ export class PackPositioning3D implements IPackPositioning {
           laneVelMps: 0,
           latAccelMps2: 0,
           steerYawRad: 0,
+          idealLineOffsetM: 0,
           idealLineSlopeMps: 0,
           idealPathCurvRadPerM: 0,
         },

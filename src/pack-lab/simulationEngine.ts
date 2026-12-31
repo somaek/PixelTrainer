@@ -151,7 +151,7 @@ export class PackLabSimulation {
     isShadowGhost = false,
     sharedCourse?: { course: CourseRoute; spline: CourseSpline3D },
     tuningOverride?: Partial<PackTuningConfig>,
-    solver: PackSolverVersion = 'v1'
+    solver: PackSolverVersion = 'v2'
   ) {
     this.situation = situation;
     this.riderCount = riderCount;
@@ -532,6 +532,8 @@ export class PackLabSimulation {
         const baseUnclampedW = Number.isFinite(rider.unclampedPowerWatts)
           ? rider.unclampedPowerWatts!
           : rider.power;
+        const isPacelineFrontPull =
+          rider.raceFormationPhase === 'pulling' || rider.pacelinePhase === 'pulling';
         const rampedUnclampedW = stepAiPowerRamp({
           currentPowerWatts: baseUnclampedW,
           targetPowerWatts: rider.targetPower,
@@ -543,6 +545,7 @@ export class PackLabSimulation {
           isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0,
           isBonked: rider.isBonked,
           isCornerExit: isCornerExitActive,
+          isPacelinePullTransition: isPacelineFrontPull,
         });
         const isActivelyBrakingOrCoasting = Boolean(
           rider.isCornerCoasting || (rider.isBraking && (rider.brakeIntensity ?? 0) > 0.05)
@@ -564,6 +567,7 @@ export class PackLabSimulation {
             isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0,
             isBonked: rider.isBonked,
             isCornerExit: true,
+            isPacelinePullTransition: isPacelineFrontPull,
           });
           rider.unclampedPowerWatts = Math.max(rampedUnclampedW, rider.power);
         } else if (wasGovernedOrBraking) {
@@ -578,6 +582,7 @@ export class PackLabSimulation {
             isSprinting: (rider.sprintElapsedSeconds ?? 0) > 0,
             isBonked: rider.isBonked,
             isCornerExit: isCornerExitActive,
+            isPacelinePullTransition: isPacelineFrontPull,
           });
         } else if (rider.power < rampedUnclampedW) {
           const recAlpha = 1 - Math.exp(-simDt / 0.25);

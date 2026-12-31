@@ -900,8 +900,24 @@ export function getPacelineRotationState(
     | 'rotateOffStage'
     | 'lane3dM'
     | 'pacelineWorkingLane3dM'
+    | 'raceFormationPhase'
   >
 ): PacelineRotationState {
+  if (rider.raceFormationPhase === 'swinging_off') {
+    const riderX = getRiderLateralMeters(rider);
+    const workX =
+      typeof rider.pacelineWorkingLane3dM === 'number' &&
+      Number.isFinite(rider.pacelineWorkingLane3dM)
+        ? rider.pacelineWorkingLane3dM
+        : 0;
+    if (
+      Math.abs(riderX - workX) >= ROTATE_OFF_LATERAL_CLEARANCE_M ||
+      (rider.rotatingTimer ?? 0) >= 0.55
+    ) {
+      return 'DROPPING_BACK';
+    }
+    return 'SWINGING_OFF';
+  }
   if (
     rider.pacelinePhase === 'pulling' ||
     rider.pacelinePhase === 'following' ||
@@ -957,6 +973,7 @@ export function isRiderInWorkingLine(
     | 'rotateOffStage'
     | 'lane3dM'
     | 'pacelineWorkingLane3dM'
+    | 'raceFormationPhase'
   >
 ): boolean {
   return getPacelineRotationState(rider) === 'WORKING_LINE';
@@ -972,6 +989,7 @@ export function isRiderRotatingOff(
     | 'rotateOffStage'
     | 'lane3dM'
     | 'pacelineWorkingLane3dM'
+    | 'raceFormationPhase'
   >
 ): boolean {
   return getPacelineRotationState(rider) !== 'WORKING_LINE';
@@ -3483,10 +3501,12 @@ function createGroupFromRiders(
 
     // Small/medium race group carryover: preserve raceFormation across bridges/drops
     // whenever >= 2 previous working riders (or >= 2 total if workingIds < 2) remain.
+    let carriedRaceFormationCruiseSpeedMps: number | undefined = undefined;
     if (riders.length <= 18) {
       const currentRiderIdSet = new Set(currentRiderIds);
       let bestRfOverlap = 0;
       let bestRfPrev: RaceFormationState | undefined;
+      let bestRfPrevCruise: number | undefined;
       for (const prev of previousGroups) {
         const prevRf = prev.raceFormation;
         if (!prevRf) continue;
@@ -3499,12 +3519,34 @@ function createGroupFromRiders(
         if (overlap > bestRfOverlap) {
           bestRfOverlap = overlap;
           bestRfPrev = prevRf;
+          bestRfPrevCruise = prev.raceFormationCruiseSpeedMps;
         }
       }
       if (bestRfPrev && bestRfOverlap >= 2) {
         carriedRaceFormation = bestRfPrev;
+        carriedRaceFormationCruiseSpeedMps = bestRfPrevCruise;
       }
     }
+
+    return {
+      id: `group-${groupIndex}`,
+      name,
+      riderIds: currentRiderIds,
+      leaderId: leader.id,
+      avgSpeed,
+      leadDistance: leader.distance,
+      gapToNextAheadMeters: 0,
+      gapToNextAheadSeconds: 0,
+      pacelineState: matchedPacelineState,
+      harmony: carriedHarmony,
+      pullerRatio: carriedPullerRatio,
+      drainProtectionTimer: carriedDrainProtection > 0 ? carriedDrainProtection : undefined,
+      chaseState: carriedChaseState,
+      lastChaseEvalTimeSec: carriedLastChaseEvalTimeSec,
+      chaseCoalition: carriedChaseCoalition,
+      raceFormation: carriedRaceFormation,
+      raceFormationCruiseSpeedMps: carriedRaceFormationCruiseSpeedMps,
+    };
   }
 
   return {
@@ -5855,7 +5897,13 @@ export function updateGroupPacelines(
         if (gr.sprintTrainStatus && gr.sprintTrainStatus !== 'IDLE') {
           anyActiveSprintTrain = true;
         }
-        if (gr.targetRole === 'pull' && gr.team) {
+        const isWorkingTeamPacer =
+          gr.targetRole === 'pull' ||
+          (gr.raceFormationBucket === 'working' &&
+            !gr.isBonked &&
+            !gr.isRecoveringWPrime &&
+            gr.targetRole !== 'recover');
+        if (isWorkingTeamPacer && gr.team) {
           const nextCnt = (pullTeamCounts.get(gr.team) ?? 0) + 1;
           pullTeamCounts.set(gr.team, nextCnt);
           if (nextCnt > singleTeamPullCount) singleTeamPullCount = nextCnt;
@@ -5906,11 +5954,26 @@ export function updateGroupPacelines(
             r.stageJob?.startsWith('protect-') &&
             r.targetRole !== 'pull'
         );
+        const isExistingFormationWorker = Boolean(
+          !r.isPlayer &&
+            r.raceFormationBucket === 'working' &&
+            (r.raceFormationPhase === 'drafting' ||
+              r.raceFormationPhase === 'swinging_off' ||
+              r.raceFormationPhase === 'chaingang_recovering' ||
+              r.raceFormationPhase === 'pulling' ||
+              r.raceFormationPhase === 'chaingang_advancing') &&
+            !r.isBonked &&
+            !r.isRecoveringWPrime &&
+            r.targetRole !== 'recover' &&
+            !isProtectedLeaderBehindDom
+        );
         const willingness: 'pull' | 'slacker' | 'sit-in' =
           isPlayerSitInCoop ||
           isPlayerSitInTeamDom ||
           isNonPullingProtector ||
-          (!isPlayerPullCoop && (r.targetRole === 'draft' || r.targetRole === 'recover'))
+          (!isPlayerPullCoop &&
+            !isExistingFormationWorker &&
+            (r.targetRole === 'draft' || r.targetRole === 'recover'))
             ? 'sit-in'
             : 'pull';
         const manualLaneSide = r.isPlayer ? getEffectivePlayerLaneSide(r) : null;
@@ -6197,6 +6260,171 @@ export function updateGroupPacelines(
               0.44
             );
           }
+        }
+      }
+      continue;
+    }
+
+    // Active RaceFormation takeover (RACE_PACELINE / RACE_CHAINGANG):
+    // Sync pacelinePhase, pacelineRotationState, and group.pacelineState directly from activeRaceFormationState
+    // so legacy phaseTimer/queue never conflicts with the unified race formation state machine.
+    if (activeRaceFormationState) {
+      const rfTailQueue = isLargeTeamPeloton ? [] : activeRaceFormationState.tailPocketIds;
+      const rfQueue =
+        activeRaceFormationState.mode === 'RACE_CHAINGANG'
+          ? [
+              ...activeRaceFormationState.chaingangAdvancingIds,
+              ...activeRaceFormationState.chaingangRecoveringIds,
+              ...rfTailQueue,
+            ]
+          : [
+              ...activeRaceFormationState.workingIds,
+              ...rfTailQueue,
+            ];
+      // Preserve Smart-Trainer domestique priority slotting into 2nd wheel when joining Pace ('work')
+      const trainerDomInRf = groupRiders.find(
+        (r) =>
+          r.isPlayer &&
+          r.isTrainerControlled &&
+          r.raceMode === 'team' &&
+          r.teamRole === 'domestique' &&
+          playerTeamOrder === 'work' &&
+          r.pacelinePhase !== 'rotating-off'
+      );
+      if (trainerDomInRf && rfQueue.length >= 2) {
+        const curIdx = rfQueue.indexOf(trainerDomInRf.id);
+        if (curIdx === -1 || curIdx >= 2) {
+          if (curIdx >= 0) rfQueue.splice(curIdx, 1);
+          const secondRider = groupRiders.find((gr) => gr.id === rfQueue[1]);
+          const insertIdx =
+            secondRider && secondRider.team === trainerDomInRf.team && rfQueue.length >= 3 ? 2 : 1;
+          rfQueue.splice(insertIdx, 0, trainerDomInRf.id);
+        }
+      }
+      const rfPullerId = activeRaceFormationState.activePullerId ?? rfQueue[0] ?? group.leaderId;
+      const isRfSwinging = activeRaceFormationState.swingOffRiderId !== null;
+      group.pacelineState = {
+        queue: rfQueue,
+        activePullerId: rfPullerId,
+        phase: isRfSwinging ? 'rotating-off' : 'pulling',
+        phaseTimer: activeRaceFormationState.phaseTimerSec,
+        pullDuration: activeRaceFormationState.activePullDurationSec,
+        dropDuration: isRfSwinging ? activeRaceFormationState.phaseTimerSec : 0,
+      };
+
+      // Update rolling group cruise speed floor from non-swinging working riders (fast rise, gentle decay)
+      const nonSwingSpeeds: number[] = [];
+      for (const r of groupRiders) {
+        if (
+          r.raceFormationBucket === 'working' &&
+          r.raceFormationPhase !== 'swinging_off' &&
+          r.id !== activeRaceFormationState.swingOffRiderId &&
+          Number.isFinite(r.speed) &&
+          r.speed > 1.5
+        ) {
+          nonSwingSpeeds.push(r.speed);
+        }
+      }
+      if (nonSwingSpeeds.length > 0) {
+        nonSwingSpeeds.sort((a, b) => a - b);
+        const startIdx = Math.floor(nonSwingSpeeds.length / 2);
+        let topSum = 0;
+        for (let k = startIdx; k < nonSwingSpeeds.length; k++) topSum += nonSwingSpeeds[k];
+        const liveCruise = topSum / (nonSwingSpeeds.length - startIdx);
+        const prevCruise = group.raceFormationCruiseSpeedMps;
+        if (typeof prevCruise !== 'number' || !Number.isFinite(prevCruise) || prevCruise <= 1.5) {
+          group.raceFormationCruiseSpeedMps = liveCruise;
+        } else {
+          const tau = liveCruise >= prevCruise ? 1.0 : 4.5;
+          const alpha = 1 - Math.exp(-Math.max(0, dtSeconds) / tau);
+          group.raceFormationCruiseSpeedMps = prevCruise + (liveCruise - prevCruise) * alpha;
+        }
+      }
+
+      for (const r of groupRiders) {
+        // Never overwrite active SprintTrain, ChaseCoalition, Attack, Recovery, or manual hold riders
+        if (
+          (r.sprintTrainStatus && r.sprintTrainStatus !== 'IDLE') ||
+          (r.chaseStatus && r.chaseStatus !== 'IDLE' && r.chaseStatus !== 'SPENT') ||
+          r.targetRole === 'attack' ||
+          r.targetRole === 'bridge' ||
+          r.targetRole === 'follow-attack' ||
+          r.targetRole === 'recover' ||
+          r.isPullOrderRecovering ||
+          r.isHoldingLeaderNose ||
+          (!r.isPlayer && ((r.manualOrderTimer ?? 0) > 0 || r.controlMode === 'manual'))
+        ) {
+          continue;
+        }
+        const isManualOrPositionPlayerRotateOff = Boolean(
+          r.isPlayer &&
+            ((r.playerRotateOffTimer ?? 0) > 0 ||
+              (r.pacelinePhase === 'rotating-off' &&
+                (r.rotateOffTargetRiderId != null || r.rotateOffStage != null)))
+        );
+        if (isManualOrPositionPlayerRotateOff) {
+          stepPositionBasedRotateOff(
+            r,
+            groupRiders,
+            allRiders,
+            dtSeconds,
+            rfPullerId,
+            group.avgSpeed,
+            crosswindSkew
+          );
+          continue;
+        }
+
+        const rfPhase = r.raceFormationPhase;
+        if (rfPhase === 'swinging_off') {
+          if (r.pacelinePhase !== 'rotating-off') {
+            r.pacelineWorkingLane3dM = getRiderLateralMeters(r);
+            r.rotatingTimer = 0;
+            const preferredSide =
+              typeof r.raceFormationLaneOffsetM === 'number' &&
+              Number.isFinite(r.raceFormationLaneOffsetM) &&
+              Math.abs(r.raceFormationLaneOffsetM) > 0.1
+                ? (r.raceFormationLaneOffsetM < 0 ? -1 : 1)
+                : resolveRotateOffSide(crosswindSkew, getRiderLateralMeters(r));
+            r.rotateOffSide = preferredSide;
+          } else {
+            r.rotatingTimer = (r.rotatingTimer ?? 0) + dtSeconds;
+          }
+          r.pacelinePhase = 'rotating-off';
+          r.pacelineRotationState = getPacelineRotationState(r);
+          r.pacelineLaneTargetM = r.raceFormationLaneOffsetM ?? (r.rotateOffSide ?? -1) * 1.4;
+        } else if (rfPhase === 'pulling' || rfPhase === 'chaingang_advancing') {
+          const suppressMidPackPlayerPull = Boolean(
+            r.isPlayer &&
+              isLargeTeamPeloton &&
+              !isPlayerFrontRowPulling(r, group, groupRiders, rfPullerId, false, false)
+          );
+          r.pacelinePhase = suppressMidPackPlayerPull ? 'following' : 'pulling';
+          r.pacelineRotationState = 'WORKING_LINE';
+          r.rotatingTimer = 0;
+          r.rotateOffStage = undefined;
+          r.pacelineLaneTargetM = r.raceFormationLaneOffsetM ?? 0;
+        } else if (
+          rfPhase === 'drafting' ||
+          rfPhase === 'tail_draft' ||
+          rfPhase === 'chaingang_recovering'
+        ) {
+          r.pacelinePhase = 'following';
+          r.pacelineRotationState = 'WORKING_LINE';
+          r.rotatingTimer = 0;
+          r.rotateOffStage = undefined;
+          r.pacelineLaneTargetM = r.raceFormationLaneOffsetM ?? 0;
+        } else {
+          const suppressMidPackPlayerPull = Boolean(
+            r.isPlayer &&
+              isLargeTeamPeloton &&
+              !isPlayerFrontRowPulling(r, group, groupRiders, rfPullerId, false, false)
+          );
+          r.pacelinePhase =
+            r.id === rfPullerId && !suppressMidPackPlayerPull ? 'pulling' : 'following';
+          r.pacelineRotationState = 'WORKING_LINE';
+          r.rotatingTimer = 0;
+          r.rotateOffStage = undefined;
         }
       }
       continue;

@@ -240,7 +240,7 @@ export const MAX_PELOTON_INSTANCES = 256;
 // Corner lean, heading yaw, front-wheel steer, and render-framerate wheel spin smoothing constants
 const TWO_PI = Math.PI * 2;
 const DEG_TO_RAD = Math.PI / 180;
-const YAW_SMOOTH_RATE = 12.0;
+const YAW_SMOOTH_RATE = 22.0;
 const STEER_SMOOTH_RATE = 7.5;
 const SPEED_SMOOTH_RATE = 10.0;
 const LANE_VISUAL_SPRING_OMEGA = 13.5;
@@ -1424,6 +1424,8 @@ export interface RiderVisualState {
   cachedRawWeightKg: number;
   smoothDistM: number;
   smoothLaneM: number;
+  smoothRibbonU: number;
+  ribbonUVelMps: number;
   laneVelMps: number;
   currentLean: number;
   leanVelRadPerSec: number;
@@ -1812,8 +1814,8 @@ export class PelotonRenderer3D {
 
   // Per-rider smoothed visual kinematics & spatial positioning solver (zero per-frame allocations)
   private readonly riderStateMap = new Map<string, RiderVisualState>();
-  private packSolverVersion: PackSolverVersion = 'v1';
-  private packPositioning: IPackPositioning = createPackPositioning('v1');
+  private packSolverVersion: PackSolverVersion = 'v2';
+  private packPositioning: IPackPositioning = createPackPositioning('v2');
   private externalPackPositioningRef: IPackPositioning | null = null;
   private readonly tmpCullSphere = new THREE.Sphere();
   private readonly tmpCrankInput: CrankCaptureInput = {
@@ -2411,7 +2413,14 @@ export class PelotonRenderer3D {
       const placement = activePackPos.getPlacementByIndex(i);
       const targetLaneM = placement ? placement.laneM : fallbackLaneM;
       const visualDistM = placement ? placement.visualDistM : rawDistM;
-      const state = this.getOrInitRiderState(rider, riderKey, visualDistM, targetLaneM);
+      const idealLineOffsetM =
+        placement && typeof placement.idealLineOffsetM === 'number' && Number.isFinite(placement.idealLineOffsetM)
+          ? placement.idealLineOffsetM
+          : typeof spline.sampleIdealLateralOffset === 'function'
+          ? spline.sampleIdealLateralOffset(visualDistM)
+          : 0;
+      const targetU = targetLaneM - idealLineOffsetM;
+      const state = this.getOrInitRiderState(rider, riderKey, visualDistM, targetLaneM, targetU);
       const pedalAngle = Number.isFinite(rider.pedalAngle) ? rider.pedalAngle : 0;
 
       const speed = Math.max(0, rider.speed || 0);
@@ -2439,49 +2448,73 @@ export class PelotonRenderer3D {
         state.steerInit = false;
         state.smoothSteerAngleRad = 0;
         state.wheelSpinAngle = (((visualDistM / WHEEL_RADIUS_M) % TWO_PI) + TWO_PI) % TWO_PI;
+        state.smoothRibbonU = targetU;
+        state.ribbonUVelMps = 0;
         state.smoothLaneM = targetLaneM;
         state.laneVelMps = 0;
       } else if (!state.headingInit) {
+        state.smoothRibbonU = targetU;
+        state.ribbonUVelMps = 0;
         state.smoothLaneM = targetLaneM;
         state.laneVelMps = placement ? placement.laneVelMps : 0;
         state.visualYawRad = 0;
         state.smoothLatAccelRollRad = 0;
       } else if (safeDt > 0) {
-        // Critically damped lateral visual filter smooths shoulder-rubbing yields and gutter transitions
-        const laneErr = state.smoothLaneM - targetLaneM;
+        // Critically damped lateral visual filter operates strictly on ribbon-relative u
+        // so solo/pack leaders track dFast with zero phase lag while pack rubs stay smooth.
+        const uErr = state.smoothRibbonU - targetU;
         const springExp = Math.exp(-LANE_VISUAL_SPRING_OMEGA * safeDt);
-        const springTmp = (state.laneVelMps + LANE_VISUAL_SPRING_OMEGA * laneErr) * safeDt;
-        state.laneVelMps = clamp(
-          (state.laneVelMps - LANE_VISUAL_SPRING_OMEGA * springTmp) * springExp,
+        const springTmp = (state.ribbonUVelMps + LANE_VISUAL_SPRING_OMEGA * uErr) * safeDt;
+        state.ribbonUVelMps = clamp(
+          (state.ribbonUVelMps - LANE_VISUAL_SPRING_OMEGA * springTmp) * springExp,
           -2.5,
           2.5
         );
-        state.smoothLaneM = targetLaneM + (laneErr + springTmp) * springExp;
+        state.smoothRibbonU = targetU + (uErr + springTmp) * springExp;
+        state.smoothLaneM = idealLineOffsetM + state.smoothRibbonU;
+        state.laneVelMps = placement ? placement.laneVelMps : state.ribbonUVelMps;
       }
       state.smoothDistM = visualDistM;
       state.prevTargetLaneM = targetLaneM;
 
-      // Sample road-aligned front/rear wheelbase points along the rider's lane, then apply
-      // velocity-aligned heading yaw `deltaYaw = clamp(atan2(latVelMps, max(speed, 2.0)), ±10°)`
-      // so the bike nose points cleanly into every lane change without sideways "crabbing".
+      // Align bike heading with the true world-space tire trajectory:
+      // combine exact geometric ribbon crossing angle atan2(idealLineSlope, arcFwdSpeed)
+      // with capped (±10°) residual pack-perturbation yaw so bikes never crab sideways.
       const rollingSpeedMps = speed;
       const speedBlend = clamp(speed / 2.0, 0, 1);
+      const roadCurvNow = spline.sampleRoadCurvature(state.smoothDistM);
+      const placementIdealSlopeMps =
+        placement && typeof placement.idealLineSlopeMps === 'number' && Number.isFinite(placement.idealLineSlopeMps)
+          ? placement.idealLineSlopeMps
+          : 0;
       const effectiveLatVelMps = placement ? placement.laneVelMps : state.laneVelMps;
       const deadbandedLaneVel = applySteerVelocityDeadband(effectiveLatVelMps);
+      const arcFwdSpeed = Math.max(
+        2.0,
+        speed * Math.max(0.35, 1.0 - roadCurvNow * state.smoothLaneM)
+      );
+      const ribbonYawRad = Math.atan2(placementIdealSlopeMps, arcFwdSpeed) * speedBlend;
       // Tight deadband (0.06..0.16 m/s) suppresses 1-frame pack micro-separation yaw twitch
       // while preserving smooth pre-turn and full velocity-aligned heading yaw on real lane changes.
-      const absEffLatVel = Math.abs(effectiveLatVelMps);
+      const residualLatVelMps = state.ribbonUVelMps;
+      const absResLatVel = Math.abs(residualLatVelMps);
       const yawVelRamp =
-        absEffLatVel <= 0.06
+        absResLatVel <= 0.06
           ? 0
-          : absEffLatVel >= 0.16
+          : absResLatVel >= 0.16
           ? 1
           : (() => {
-              const u = (absEffLatVel - 0.06) / 0.10;
+              const u = (absResLatVel - 0.06) / 0.10;
               return u * u * (3 - 2 * u);
             })();
-      const deadbandedYawVel = effectiveLatVelMps * yawVelRamp;
-      const deltaYawRad = computeVelocityAlignedYawRad(deadbandedYawVel, speed) * speedBlend;
+      const deadbandedResidualVel = residualLatVelMps * yawVelRamp;
+      const residualYawRad =
+        computeVelocityAlignedYawRad(deadbandedResidualVel, speed) * speedBlend;
+      const deltaYawRad = clamp(
+        ribbonYawRad + residualYawRad,
+        -28.0 * DEG_TO_RAD,
+        28.0 * DEG_TO_RAD
+      );
       state.visualYawRad = deltaYawRad;
 
       spline.sampleRoadFrame(state.smoothDistM, state.smoothLaneM, this.tmpFrame);
@@ -2506,10 +2539,8 @@ export class PelotonRenderer3D {
 
       // Right-handed road-tangent wheelbase basis:
       // Keep vertical pitch & tire grounding strictly on the ±0.50m wheelbase (ff/rf) so tires
-      // stay glued to crests, while computing horizontal XZ heading across a speed-scaled
-      // symmetric centered chord (±0.50m..±4.2m). On circular arcs the centered chord is
-      // parallel to the exact tangent (zero lag), and across sharp angular road vertices it
-      // rotates smoothly over 2h meters instead of snapping at the kink.
+      // stay glued to crests, while computing horizontal XZ heading across a compact speed-scaled
+      // symmetric centered chord (±0.50m..±2.0m) so bike orientation stays tangent through crit bends.
       const fwdDx = ff.position.x - rf.position.x;
       const fwdDy = ff.position.y - rf.position.y;
       const fwdDz = ff.position.z - rf.position.z;
@@ -2518,9 +2549,9 @@ export class PelotonRenderer3D {
         chordLen > 1e-4 ? clamp(fwdDy / chordLen, -0.35, 0.35) : clamp(f.tangent.y, -0.35, 0.35);
 
       const headingHalfSpanM = clamp(
-        BIKE_HALF_WHEELBASE_M + speed * 0.19,
+        BIKE_HALF_WHEELBASE_M + speed * 0.10,
         BIKE_HALF_WHEELBASE_M,
-        4.2
+        2.0
       );
       let hFwdX = fwdDx;
       let hFwdZ = fwdDz;
@@ -2600,15 +2631,15 @@ export class PelotonRenderer3D {
         : smoothedLaneYaw;
 
       // Exponentially smooth visual heading quaternion and integrate wheel spin at render framerate.
-      // At higher speeds, ease yaw rate gently (12 -> 8.2) so abrupt angular road vertices flow
-      // seamlessly without twitching while slow hairpins remain crisp and responsive.
+      // At higher speeds, ease yaw rate gently (22 -> 16) so the bike nose turns smoothly with the
+      // path without lagging 4°-5° behind tires through tight crit bends.
       if (!state.headingInit) {
         state.smoothBaseQuat.copy(this.tmpTargetRootQuat);
         state.smoothSpeedMps = rollingSpeedMps;
         state.headingInit = true;
       } else if (safeDt > 0) {
         const speedYawEase = clamp((speed - 11.0) / 11.0, 0, 1);
-        const effYawRate = YAW_SMOOTH_RATE - 3.8 * speedYawEase;
+        const effYawRate = YAW_SMOOTH_RATE - 6.0 * speedYawEase;
         const riderAlphaYaw = 1 - Math.exp(-effYawRate * safeDt);
         state.smoothBaseQuat.slerp(this.tmpTargetRootQuat, riderAlphaYaw);
         state.smoothBaseQuat.normalize();
@@ -2709,7 +2740,6 @@ export class PelotonRenderer3D {
         LEAN_LOOKAHEAD_MIN_M,
         leanLookaheadMaxM
       );
-      const roadCurvNow = spline.sampleRoadCurvature(state.smoothDistM);
       const rawRoadCurvLook = spline.sampleRoadCurvature(state.smoothDistM + leanLookaheadDist);
       const smoothHalfWindowM = clamp(4.5 + Math.max(0, speed - 9.0) * 0.65, 4.5, 12.5);
       const smoothRoadCurvNow = spline.sampleSmoothedTurnCurvature(
@@ -2735,10 +2765,6 @@ export class PelotonRenderer3D {
           : rawBlendedLook;
       // Detect straight-lined wiggly corridors (small world-space racing-line curvature |κ_path| < ~0.002
       // despite nonzero road centerline curvature) so lean & steer reflect true world-space path curvature.
-      const placementIdealSlopeMps =
-        placement && typeof placement.idealLineSlopeMps === 'number'
-          ? placement.idealLineSlopeMps
-          : 0;
       const idealPathCurvNow =
         placement && typeof placement.idealPathCurvRadPerM === 'number'
           ? placement.idealPathCurvRadPerM
@@ -2826,6 +2852,14 @@ export class PelotonRenderer3D {
           ? roadCurvBack
           : 0;
       const opposesBend = refBendCurv !== 0 && pathCurvTerm * refBendCurv < 0;
+      // Allow a subtle setup-arc lean (<= 8°) when sweeping wide onto the outside entry curb
+      // ahead of turn-in (never counter-leaning inside the apex or on straight exits).
+      const isCornerEntrySetup =
+        Math.abs(roadCurvNow) < 0.004 &&
+        Math.abs(roadCurvBack) < 0.003 &&
+        Math.abs(roadCurvFar) >= 0.003;
+      const maxSetupCurvRadPerM =
+        (Math.tan(8.0 * DEG_TO_RAD) * GRAVITY_MPS2) / Math.max(4.0, speed * speed);
       let effPathCurv: number;
       if (opposesBend) {
         // When straight-lining through a wiggly corridor, allow opposing d²(renderLaneM)/ds²
@@ -2835,6 +2869,10 @@ export class PelotonRenderer3D {
           effPathCurv =
             Math.sign(pathCurvTerm) *
             Math.min(maxCancel, Math.abs(pathCurvTerm) * straightRibbonCancel);
+        } else if (isCornerEntrySetup) {
+          effPathCurv =
+            Math.sign(pathCurvTerm) *
+            Math.min(Math.abs(pathCurvTerm) * pathCurvWeight, maxSetupCurvRadPerM);
         } else {
           effPathCurv = 0;
         }
@@ -2852,6 +2890,39 @@ export class PelotonRenderer3D {
       const trueWorldPathCurv = clamp(idealPathCurvLook, -0.095, 0.095);
       leanTargetCurvature =
         rawCombinedCurv * (1 - straightRibbonTrack) + trueWorldPathCurv * straightRibbonTrack;
+
+      // Drive lean from true blended world-space path curvature when tracking the racing ribbon
+      // so bike roll follows the actual parabolic out-in-out arc seamlessly through setup and apex.
+      const absSmoothRibbonU = Math.abs(state.smoothRibbonU);
+      if (absSmoothRibbonU < 0.75) {
+        const ribbonTrackWeight = 1 - smoothstep01Unit((absSmoothRibbonU - 0.35) / 0.65);
+        const worldPathCurvNow =
+          guidance && typeof spline.sampleBlendedRacingCurvature === 'function'
+            ? spline.sampleBlendedRacingCurvature(state.smoothDistM, guidance.blendLambda)
+            : idealPathCurvNow;
+        const worldPathCurvLook =
+          guidance && typeof spline.sampleBlendedRacingCurvature === 'function'
+            ? spline.sampleBlendedRacingCurvature(
+                state.smoothDistM + leanLookaheadDist,
+                guidance.blendLambda
+              )
+            : idealPathCurvLook;
+        let blendedWorldCurv = clamp(
+          0.45 * worldPathCurvNow + 0.55 * worldPathCurvLook,
+          -0.095,
+          0.095
+        );
+        // Cap setup-arc counter-lean to <= 8° and suppress post-exit opposite-sign overshoot
+        if (refBendCurv !== 0 && blendedWorldCurv * refBendCurv < 0) {
+          blendedWorldCurv = isCornerEntrySetup
+            ? Math.sign(blendedWorldCurv) *
+              Math.min(Math.abs(blendedWorldCurv), maxSetupCurvRadPerM)
+            : 0;
+        }
+        leanTargetCurvature =
+          leanTargetCurvature * (1 - ribbonTrackWeight) +
+          blendedWorldCurv * ribbonTrackWeight;
+      }
 
       const rawLatAccelMps2 = placement ? placement.latAccelMps2 : 0;
       // On wiggly straights, road-relative latAccelMps2 ≈ -v²*κ_road cancels centerline curvature
@@ -4536,7 +4607,8 @@ export class PelotonRenderer3D {
     rider: RiderState,
     riderId: string,
     initialDistM: number,
-    initialLaneM: number
+    initialLaneM: number,
+    initialRibbonU: number = initialLaneM
   ): RiderVisualState {
     let state = this.riderStateMap.get(riderId);
     const rawHeightCm = typeof rider.heightCm === 'number' && Number.isFinite(rider.heightCm) ? rider.heightCm : -1;
@@ -4555,6 +4627,8 @@ export class PelotonRenderer3D {
         cachedRawWeightKg: rawWeightKg,
         smoothDistM: initialDistM,
         smoothLaneM: initialLaneM,
+        smoothRibbonU: initialRibbonU,
+        ribbonUVelMps: 0,
         laneVelMps: 0,
         currentLean: 0,
         leanVelRadPerSec: 0,

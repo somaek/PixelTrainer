@@ -3172,11 +3172,11 @@ export default function App() {
   );
   const [packSolver, setPackSolver] = useState<PackSolverVersion>(() => {
     try {
-      if (typeof window === 'undefined') return 'v1';
+      if (typeof window === 'undefined') return 'v2';
       const raw = new URLSearchParams(window.location.search).get('packSolver');
-      return raw?.trim().toLowerCase() === 'v2' ? 'v2' : 'v1';
+      return raw?.trim().toLowerCase() === 'v1' ? 'v1' : 'v2';
     } catch {
-      return 'v1';
+      return 'v2';
     }
   });
   const packSolverRef = useRef<PackSolverVersion>(packSolver);
@@ -12583,6 +12583,8 @@ export default function App() {
                   ? rider.unclampedPowerWatts!
                   : rider.power;
                 const isPilotedLeaderNow = Boolean(rider.pilotedByRiderId && !rider.isBonked);
+                const isPacelineFrontPull =
+                  rider.raceFormationPhase === 'pulling' || rider.pacelinePhase === 'pulling';
                 const rampedAiW = stepAiPowerRamp({
                   currentPowerWatts: baseAiW,
                   targetPowerWatts: rider.targetPower,
@@ -12595,6 +12597,7 @@ export default function App() {
                   isBonked: rider.isBonked,
                   isCornerExit: isCornerExitActive,
                   isPiloted: isPilotedLeaderNow,
+                  isPacelinePullTransition: isPacelineFrontPull,
                 });
                 const isActivelyBrakingOrCoasting = Boolean(
                   rider.isCornerCoasting ||
@@ -12622,6 +12625,7 @@ export default function App() {
                     isBonked: rider.isBonked,
                     isCornerExit: true,
                     isPiloted: isPilotedLeaderNow,
+                    isPacelinePullTransition: isPacelineFrontPull,
                   });
                   rider.unclampedPowerWatts = Math.max(rampedAiW, rider.power);
                 } else if (wasAiGovernedOrBraking) {
@@ -12637,6 +12641,7 @@ export default function App() {
                     isBonked: rider.isBonked,
                     isCornerExit: isCornerExitActive,
                     isPiloted: isPilotedLeaderNow,
+                    isPacelinePullTransition: isPacelineFrontPull,
                   });
                 } else if (rider.power < rampedAiW) {
                   const recAlpha = 1 - Math.exp(-simDt / (isPilotedLeaderNow ? 0.14 : 0.25));

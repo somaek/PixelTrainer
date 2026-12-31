@@ -1296,6 +1296,7 @@ export interface PelotonGroup {
   raceFormation?: RaceFormationState;
   raceFormationDirectives?: Record<string, RaceFormationRiderDirective>;
   raceFormationHud?: RaceFormationHudSummary;
+  raceFormationCruiseSpeedMps?: number;
 }
 
 export interface RaceCommentary {

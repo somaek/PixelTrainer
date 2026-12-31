@@ -37,7 +37,7 @@ function createInitialV2State(riderKey: string, initDistM: number, initLaneM: nu
   const seed = hashStringFNV1a(riderKey);
   const placement: PackRiderPlacement3D = {
     laneM: initLaneM, visualDistM: initDistM, laneVelMps: 0, latAccelMps2: 0,
-    steerYawRad: 0, idealLineSlopeMps: 0, idealPathCurvRadPerM: 0,
+    steerYawRad: 0, idealLineOffsetM: 0, idealLineSlopeMps: 0, idealPathCurvRadPerM: 0,
   };
   return {
     riderKey, seed, personalBiasM: 0, slotFrac: 0.5, weavePhase: 0, weaveFreq: 0, laneM: initLaneM, laneVelMps: 0, latAccelMps2: 0, steerYawRad: 0,
@@ -87,6 +87,30 @@ function createInitialV2State(riderKey: string, initDistM: number, initLaneM: nu
   };
 }
 
+function isRaceFormationLaneControlled(st: PackRiderSpatialState): boolean {
+  if (st.isGroupRide || st.isChaingang || st.isBotErgRacePack || st.escortLaneTargetM !== null) {
+    return false;
+  }
+  if (st.raceFormationMode !== 'RACE_PACELINE' && st.raceFormationMode !== 'RACE_CHAINGANG') {
+    return false;
+  }
+  if (st.raceFormationBucket !== 'working') {
+    return false;
+  }
+  if (
+    st.sprintTrainStatus !== 'IDLE' ||
+    st.chaseStatus !== 'IDLE' ||
+    st.isAttacking ||
+    st.isChasing ||
+    st.isSprinting ||
+    st.isManualHold ||
+    (st.isPlayer && st.playerLaneSideDir !== 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Standalone zero-GC V2 pack positioning solver (Chunks 2–4: Stages 0–3, tactical roles & player controls).
  */
@@ -104,6 +128,8 @@ export class PackPositioningV2 implements IPackPositioning {
   private groupOfRank = new Int32Array(256);
   private groupStartRank = new Int32Array(256);
   private groupEndRank = new Int32Array(256);
+  private groupAvgSpeed = new Float64Array(256);
+  private groupAvgAccel = new Float64Array(256);
   private velMatchSum = new Float64Array(256);
   private velMatchWeight = new Float64Array(256);
   private edgeSafeMinArr = new Float64Array(256);
@@ -119,6 +145,7 @@ export class PackPositioningV2 implements IPackPositioning {
   private riderTierArr = new Uint8Array(256);
   private riderDesiredPowerArr = new Float64Array(256);
   private riderPowerArr = new Float64Array(256);
+  private riderCpArr = new Float64Array(256);
 
   private frameCounter = 0;
   private tuningOverride: Partial<PackTuningConfig> | null = null;
@@ -165,6 +192,7 @@ export class PackPositioningV2 implements IPackPositioning {
     this.activeStates = nextActive; this.activeRibbon = nextRibbon;
     this.sortedIndices = new Int32Array(nextCap); this.groupOfRank = new Int32Array(nextCap);
     this.groupStartRank = new Int32Array(nextCap); this.groupEndRank = new Int32Array(nextCap);
+    this.groupAvgSpeed = new Float64Array(nextCap); this.groupAvgAccel = new Float64Array(nextCap);
     this.velMatchSum = new Float64Array(nextCap); this.velMatchWeight = new Float64Array(nextCap);
     this.edgeSafeMinArr = new Float64Array(nextCap); this.edgeSafeMaxArr = new Float64Array(nextCap);
     this.isNarrowingArr = new Uint8Array(nextCap); this.wheelOwnerIdx = new Int32Array(nextCap);
@@ -172,7 +200,7 @@ export class PackPositioningV2 implements IPackPositioning {
     this.hadHardOverlapArr = new Uint8Array(nextCap); this.riderMaxVelArr = new Float64Array(nextCap);
     this.riderMaxAccelArr = new Float64Array(nextCap); this.riderOmegaArr = new Float64Array(nextCap);
     this.riderTierArr = new Uint8Array(nextCap); this.riderDesiredPowerArr = new Float64Array(nextCap);
-    this.riderPowerArr = new Float64Array(nextCap);
+    this.riderPowerArr = new Float64Array(nextCap); this.riderCpArr = new Float64Array(nextCap);
     this.capacity = nextCap;
   }
 
@@ -211,14 +239,14 @@ export class PackPositioningV2 implements IPackPositioning {
     r: number, idx: number, st: PackRiderSpatialState, rib: V2RibbonState,
     grpStart: number, grpEnd: number, minRel: number, maxRel: number
   ): void {
-    const isMover = st.isIntentionalMovingUp || st.isAttacking || st.isChasing || st.isSprinting || st.isPushingThroughTraffic || st.hasBrokenOut || st.hasPlayerSurgeIntent;
+    const isMover = st.isIntentionalMovingUp || st.isAttacking || st.isChasing || st.isSprinting || st.isPushingThroughTraffic || st.hasBrokenOut || st.hasPlayerSurgeIntent || st.autoMovingUpSurgeTimerSec >= 0.35;
     if (!isMover && st.isWheelLocked) return;
     let bestBlockerIdx = -1, bestBlockerDist = Infinity;
     for (let q = r - 1; q >= grpStart; q--) {
       const upIdx = this.sortedIndices[q], up = this.activeStates[upIdx]!;
       const dLong = up.visualDistM - st.visualDistM;
       if (dLong > PASS_TRIGGER_DIST_M) break;
-      if (dLong <= 0 || up.hasFinished || Math.abs(this.activeRibbon[upIdx]!.u - rib.u) >= PASS_LANE_CLEAR_M) continue;
+      if (dLong <= 0 || up.hasFinished || up.effectiveRotatingOff || Math.abs(this.activeRibbon[upIdx]!.u - rib.u) >= PASS_LANE_CLEAR_M) continue;
       const minClose = st.isDraftRole && !st.isBlockedPowerGoverned ? 0.95 : 0.70;
       if ((st.speedMps - up.speedMps >= minClose || (isMover && st.speedMps >= up.speedMps - 0.35)) && dLong < bestBlockerDist) {
         bestBlockerDist = dLong; bestBlockerIdx = upIdx;
@@ -271,7 +299,8 @@ export class PackPositioningV2 implements IPackPositioning {
     const anchorU = st.sprintTrainTeam ? (this.trainTeamAnchorU.get(st.sprintTrainTeam) ?? 0) : 0;
     if ((st.isInActiveSprintTrain && st.sprintTrainSlotIndex > 0) || st.sprintTrainStatus === 'WHEEL_SURFING') {
       const followSt = st.followTargetId ? this.stateMap.get(st.followTargetId) : undefined;
-      if (followSt && followSt.lastSeenFrame === this.frameCounter && followSt.visualDistM > st.visualDistM + 0.40 && followSt.visualDistM - st.visualDistM <= 9.5) {
+      const followRotatingOff = Boolean(followSt && (followSt.effectiveRotatingOff || followSt.rotState !== 'WORKING_LINE' || followSt.raceFormationPhase === 'swinging_off' || followSt.sprintTrainStatus === 'PEELING_OFF' || followSt.chaseStatus === 'PEELING_OFF'));
+      if (followSt && !followRotatingOff && followSt.lastSeenFrame === this.frameCounter && followSt.visualDistM > st.visualDistM + 0.40 && followSt.visualDistM - st.visualDistM <= 9.5) {
         const followRib = this.activeRibbon[followSt.activeIdx]!;
         followSt.hasTrailingTrainTeammate = true;
         st.draftLeaderId = followSt.riderKey; st.draftLeaderIdx = followSt.activeIdx;
@@ -435,7 +464,7 @@ export class PackPositioningV2 implements IPackPositioning {
         st.smoothPredYieldM = 0; st.hardCoreHoldTimerSec = 0; st.hasHeldRibbonDelta = false;
         st.draftLeaderId = null; st.draftLeaderIdx = -1; st.draftStickTimerSec = 0;
         st.passTargetId = null; st.passSide = 0; st.boxEscapeSide = 0; st.boxEscapeCommitSec = 0;
-        st.trainPilotCommitSide = 0; st.trainPilotCommitTimerSec = 0;
+        st.trainPilotCommitSide = 0; st.trainPilotCommitTimerSec = 0; st.autoMovingUpSurgeTimerSec = 0;
         st.visualDistOffsetM = 0; st.targetVisualDistOffsetM = 0;
         rib.uVel = 0; rib.prevUVel = 0; rib.uAccel = 0;
       }
@@ -457,7 +486,7 @@ export class PackPositioningV2 implements IPackPositioning {
       const power = Math.max(0, Number.isFinite(rider.power) ? rider.power : 0);
       const desiredPower = Math.max(power, typeof rider.desiredPowerWatts === 'number' && Number.isFinite(rider.desiredPowerWatts)
         ? rider.desiredPowerWatts : Number.isFinite(rider.targetPower) ? rider.targetPower : 0);
-      this.riderPowerArr[i] = power; this.riderDesiredPowerArr[i] = desiredPower;
+      this.riderPowerArr[i] = power; this.riderDesiredPowerArr[i] = desiredPower; this.riderCpArr[i] = cp;
       const effortRatio = desiredPower / cp;
 
       st.isGroupRide = rider.raceMode === 'group-ride' && !rider.botErgRacePackMode;
@@ -536,7 +565,7 @@ export class PackPositioningV2 implements IPackPositioning {
       const isTrainPeel = st.sprintTrainStatus === 'PEELING_OFF';
       const isChasePeel = st.chaseStatus === 'PEELING_OFF';
       st.isRotatingOff = !st.isChaingang && !st.isBotErgRacePack && (isTrainPeel || isChasePeel || (!st.isSprinting && !st.isAttacking && !st.isChasing && st.rotState !== 'WORKING_LINE'));
-      st.effectiveRotatingOff = st.isRotatingOff;
+      st.effectiveRotatingOff = isRaceFormationLaneControlled(st) ? st.raceFormationPhase === 'swinging_off' : st.isRotatingOff;
       st.rotateOffTargetRiderId = isTrainPeel || isChasePeel ? null : (rider.rotateOffTargetRiderId ?? null);
       st.preferredRotateOffSide = isTrainPeel && st.sprintTrainPeelSide !== 0 ? st.sprintTrainPeelSide : isChasePeel && st.chasePeelSide !== 0 ? st.chasePeelSide : (rider.rotateOffSide ?? 0);
 
@@ -602,15 +631,7 @@ export class PackPositioningV2 implements IPackPositioning {
       const maxLaneM = usableHalfW;
       const corridorCenterM = 0.5 * (minLaneM + maxLaneM);
       const corridorHalfSpanM = Math.max(0.42, 0.5 * (maxLaneM - minLaneM));
-      const cornerApexFactor = clamp(
-        Math.max(
-          (Math.max(Math.abs(localRoadCurv), Math.abs(idealPathCurv), Math.abs(st.lookaheadCornerCurv)) - 0.0015) / 0.012,
-          (Math.abs(idealOff) / Math.max(1.0, usableHalfW) - 0.72) / 0.20
-        ),
-        0,
-        1
-      );
-      const edgeInset = EDGE_SAFE_INSET_M * (usableHalfW < 2.0 ? clamp(usableHalfW / 2.0, 0.55, 1.0) : 1.0) * (1 - 0.90 * cornerApexFactor);
+      const edgeInset = EDGE_SAFE_INSET_M * (usableHalfW < 2.0 ? clamp(usableHalfW / 2.0, 0.55, 1.0) : 1.0);
 
       st.usableHalfWidthM = usableHalfW; st.aheadMinUsableHalfWidthM = aheadMinHalfW; st.twoWayBlend = twoWayBlend;
       st.minLaneM = minLaneM; st.maxLaneM = maxLaneM; st.corridorCenterM = corridorCenterM; st.corridorHalfSpanM = corridorHalfSpanM;
@@ -659,7 +680,7 @@ export class PackPositioningV2 implements IPackPositioning {
       this.sortedIndices[q + 1] = idx;
     }
 
-    // Partition sorted riders into contiguous groups by GROUP_SPLIT_GAP_M
+    // Partition sorted riders into contiguous groups by GROUP_SPLIT_GAP_M & compute per-group pace baseline
     let groupCount = 0;
     let gStart = 0;
     for (let p = 1; p <= n; p++) {
@@ -667,13 +688,50 @@ export class PackPositioningV2 implements IPackPositioning {
         this.groupStartRank[groupCount] = gStart;
         this.groupEndRank[groupCount] = p;
         const gSize = p - gStart;
+        let spdSum = 0, accSum = 0, activeCnt = 0;
         for (let r = gStart; r < p; r++) {
           const st = this.activeStates[this.sortedIndices[r]]!;
           this.groupOfRank[r] = groupCount; st.groupIndex = groupCount; st.groupSize = gSize;
           st.rankFromFront = r - gStart; st.rankFrac = gSize > 1 ? st.rankFromFront / (gSize - 1) : 0;
+          if (!st.hasFinished && !st.effectiveRotatingOff) {
+            spdSum += st.speedMps;
+            accSum += st.accelMps2;
+            activeCnt++;
+          }
         }
+        this.groupAvgSpeed[groupCount] = activeCnt > 0 ? spdSum / activeCnt : 0;
+        this.groupAvgAccel[groupCount] = activeCnt > 0 ? accSum / activeCnt : 0;
         groupCount++;
         gStart = p;
+      }
+    }
+
+    // Pre-governor surge detection (carve out before hitting blocked power governor)
+    if (!isPaused) {
+      for (let r = 0; r < n; r++) {
+        const idx = this.sortedIndices[r];
+        const st = this.activeStates[idx]!;
+        if (st.rankFromFront === 0 || st.effectiveRotatingOff || st.isHumanAutoPassiveDraft || st.hasFinished) {
+          st.autoMovingUpSurgeTimerSec = 0;
+          continue;
+        }
+        const grp = this.groupOfRank[r];
+        const grpAvgSpeed = this.groupAvgSpeed[grp];
+        const grpAvgAccel = this.groupAvgAccel[grp];
+        const cp = this.riderCpArr[idx];
+        const isSurgingNow =
+          (st.accelMps2 - grpAvgAccel >= 0.25) ||
+          (st.speedMps - grpAvgSpeed >= 0.85) ||
+          (st.isPlayer && this.riderDesiredPowerArr[idx] >= cp * 1.05 && st.accelMps2 >= 0.12);
+        if (isSurgingNow && (st.isPlayer || !st.isDraftRole)) {
+          st.autoMovingUpSurgeTimerSec = Math.min(2.0, st.autoMovingUpSurgeTimerSec + dt);
+        } else {
+          st.autoMovingUpSurgeTimerSec = Math.max(0, st.autoMovingUpSurgeTimerSec - dt * 2.5);
+        }
+        if (st.autoMovingUpSurgeTimerSec >= 0.35) {
+          if (st.isPlayer) st.hasPlayerSurgeIntent = true;
+          st.isMovingUp = true;
+        }
       }
     }
 
@@ -788,6 +846,9 @@ export class PackPositioningV2 implements IPackPositioning {
         st.draftLeaderId = null; st.draftLeaderIdx = -1; st.passTargetId = null; st.passSide = 0;
         if (st.rotState === 'REJOINING') {
           this.setTargetU(idx, st, 0, 'ROTATE', 0, 1.45, 1.8, 3.2);
+        } else if (st.rotState === 'SWINGING_OFF') {
+          const side = st.preferredRotateOffSide !== 0 ? st.preferredRotateOffSide : resolveRotateOffSide(safeCrosswindSkew, st.laneM);
+          this.setTargetU(idx, st, side * (st.grade >= 0.035 ? 1.25 : 1.85), 'ROTATE', 0, 1.95, 2.6, 3.8);
         } else {
           const side = st.preferredRotateOffSide !== 0 ? st.preferredRotateOffSide : resolveRotateOffSide(safeCrosswindSkew, st.laneM);
           this.setTargetU(idx, st, side * (st.grade >= 0.035 ? 1.25 : 1.85), 'ROTATE', 0, 1.65, 2.1, 3.4);
@@ -795,10 +856,15 @@ export class PackPositioningV2 implements IPackPositioning {
         continue;
       }
 
-      // 4A. Escort / Chaingang / Race Formation
+      // 4A. Escort / Chaingang / Race Formation (anchored to idealLineOffsetM so formations carve corners)
+      const edgeSafeMin = this.edgeSafeMinArr[idx];
+      const edgeSafeMax = this.edgeSafeMaxArr[idx];
       if (st.escortLaneTargetM !== null) {
+        const offsetM = st.escortLaneTargetM;
+        const halfSpread = Math.abs(offsetM);
+        const anchorM = clamp(st.idealLineOffsetM, Math.min(st.corridorCenterM, edgeSafeMin + halfSpread), Math.max(st.corridorCenterM, edgeSafeMax - halfSpread));
         st.draftLeaderId = null; st.draftLeaderIdx = -1; st.passTargetId = null; st.passSide = 0;
-        this.setTargetU(idx, st, st.corridorCenterM + st.escortLaneTargetM - st.idealLineOffsetM, 'CMD', 1);
+        this.setTargetU(idx, st, anchorM + offsetM - st.idealLineOffsetM, 'CMD', 1);
         continue;
       }
       if (st.isChaingang) {
@@ -811,21 +877,32 @@ export class PackPositioningV2 implements IPackPositioning {
           }
           if (Number.isFinite(advTail) && advTail - st.visualDistM < 1.75) cgOff = -Math.abs(st.chaingangLaneTargetM || 0.55);
         }
+        const halfSpread = Math.abs(cgOff);
+        const anchorM = clamp(st.idealLineOffsetM, Math.min(st.corridorCenterM, edgeSafeMin + halfSpread), Math.max(st.corridorCenterM, edgeSafeMax - halfSpread));
         st.draftLeaderId = null; st.draftLeaderIdx = -1; st.passTargetId = null; st.passSide = 0;
-        this.setTargetU(idx, st, st.corridorCenterM + cgOff - st.idealLineOffsetM, 'CHAINGANG', 1);
+        this.setTargetU(idx, st, anchorM + cgOff - st.idealLineOffsetM, 'CHAINGANG', 1);
         continue;
       }
-      if (st.raceFormationMode === 'RACE_PACELINE' || st.raceFormationMode === 'RACE_CHAINGANG') {
-        let desiredU = st.corridorCenterM + (st.raceFormationLaneOffsetM ?? 0) - st.idealLineOffsetM;
+      if (isRaceFormationLaneControlled(st)) {
         const fSt = st.raceFormationFollowRiderId ? this.stateMap.get(st.raceFormationFollowRiderId) : undefined;
-        st.draftLeaderId = null; st.draftLeaderIdx = -1;
-        if (fSt && fSt.lastSeenFrame === this.frameCounter && fSt.visualDistM > st.visualDistM + 1.4 && fSt.visualDistM - st.visualDistM <= 7.0) {
+        const fRotatingOff = Boolean(fSt && (fSt.effectiveRotatingOff || fSt.rotState !== 'WORKING_LINE' || fSt.raceFormationPhase === 'swinging_off' || fSt.sprintTrainStatus === 'PEELING_OFF' || fSt.chaseStatus === 'PEELING_OFF'));
+        const hasLiveFollow = Boolean(fSt && !fRotatingOff && fSt.lastSeenFrame === this.frameCounter && fSt.visualDistM > st.visualDistM + 1.4 && fSt.visualDistM - st.visualDistM <= 7.0);
+        st.draftLeaderId = null; st.draftLeaderIdx = -1; st.passTargetId = null; st.passSide = 0;
+        let desiredU = 0;
+        let rfReason = 'PACELINE';
+        if (st.raceFormationMode === 'RACE_CHAINGANG') {
+          const offsetM = st.raceFormationLaneOffsetM ?? 0;
+          const halfSpread = Math.abs(offsetM);
+          const anchorM = clamp(st.idealLineOffsetM, Math.min(st.corridorCenterM, edgeSafeMin + halfSpread), Math.max(st.corridorCenterM, edgeSafeMax - halfSpread));
+          desiredU = anchorM + offsetM - st.idealLineOffsetM;
+          rfReason = 'CHAINGANG';
+        }
+        if (hasLiveFollow && fSt) {
           const ech = echelonActive ? clamp(Math.max(0.25, fSt.visualDistM - st.visualDistM - BIKE_LENGTH) * safeCrosswindSkew, -0.55, 0.55) : 0;
-          desiredU = this.activeRibbon[fSt.activeIdx]!.u + ech;
+          desiredU = clamp(this.activeRibbon[fSt.activeIdx]!.u + ech, minRel, maxRel);
           st.draftLeaderId = fSt.riderKey; st.draftLeaderIdx = fSt.activeIdx;
         }
-        st.passTargetId = null; st.passSide = 0;
-        this.setTargetU(idx, st, desiredU, 'CHAINGANG', 1);
+        this.setTargetU(idx, st, desiredU, rfReason, 1);
         continue;
       }
 
@@ -843,13 +920,16 @@ export class PackPositioningV2 implements IPackPositioning {
           continue;
         }
         const chaseFollow = st.chaseSlotIndex > 0 && st.followTargetId ? this.stateMap.get(st.followTargetId) : undefined;
-        if (chaseFollow && chaseFollow.lastSeenFrame === this.frameCounter && chaseFollow.visualDistM > st.visualDistM + 0.40 && chaseFollow.visualDistM - st.visualDistM <= 8.5) {
+        const chaseFollowRotatingOff = Boolean(chaseFollow && (chaseFollow.effectiveRotatingOff || chaseFollow.rotState !== 'WORKING_LINE' || chaseFollow.raceFormationPhase === 'swinging_off' || chaseFollow.sprintTrainStatus === 'PEELING_OFF' || chaseFollow.chaseStatus === 'PEELING_OFF'));
+        if (chaseFollow && !chaseFollowRotatingOff && chaseFollow.lastSeenFrame === this.frameCounter && chaseFollow.visualDistM > st.visualDistM + 0.40 && chaseFollow.visualDistM - st.visualDistM <= 8.5) {
           st.draftLeaderId = chaseFollow.riderKey; st.draftLeaderIdx = chaseFollow.activeIdx;
           this.setTargetU(idx, st, this.activeRibbon[chaseFollow.activeIdx]!.u, 'CHASE', 1, 1.65, 2.1, 3.4);
           continue;
         }
         st.draftLeaderId = null; st.draftLeaderIdx = -1;
-        this.setTargetU(idx, st, st.corridorCenterM + st.chaseLaneNormX * st.corridorHalfSpanM * 0.65 - st.idealLineOffsetM, 'CHASE', 1, 1.65, 2.1, 3.4);
+        const chaseBaseU = st.chaseLaneNormX === 0 ? 0 : st.corridorCenterM + st.chaseLaneNormX * st.corridorHalfSpanM * 0.65 - st.idealLineOffsetM;
+        const chaseApexBlend = clamp((st.cornerSeverity - 0.15) / 0.25, 0, 1);
+        this.setTargetU(idx, st, chaseBaseU * (1 - chaseApexBlend), 'CHASE', 1, 1.65, 2.1, 3.4);
         continue;
       }
 
@@ -880,7 +960,7 @@ export class PackPositioningV2 implements IPackPositioning {
       }
 
       // 5. Climb / Active Move-Up / Player Surge Open-Lane Carving (runs before single-blocker PASS)
-      if (st.activeDutyFilterActive || (st.rankFromFront > 0 && (st.isIntentionalMovingUp || st.hasPlayerSurgeIntent))) {
+      if (st.activeDutyFilterActive || (st.rankFromFront > 0 && (st.isIntentionalMovingUp || st.hasPlayerSurgeIntent || st.autoMovingUpSurgeTimerSec >= 0.35))) {
         st.draftLeaderId = null; st.draftLeaderIdx = -1; st.passTargetId = null; st.passSide = 0;
         if (st.activeDutyFilterActive && st.activeDutyFilterSide !== 0) {
           const railU = st.activeDutyFilterSide < 0 ? minRel + 0.18 + st.activeDutyFilterStaggerIdx * 0.90 : maxRel - 0.18 - st.activeDutyFilterStaggerIdx * 0.90;
@@ -912,7 +992,7 @@ export class PackPositioningV2 implements IPackPositioning {
       // 1A / 1B. One-Sided Overtake Target Validation & Initiation
       if (st.passTargetId !== null) {
         const prevTarget = this.stateMap.get(st.passTargetId);
-        const isMoverNow = st.isIntentionalMovingUp || st.isAttacking || st.isChasing || st.isSprinting || st.isPushingThroughTraffic || st.hasBrokenOut || st.hasPlayerSurgeIntent;
+        const isMoverNow = st.isIntentionalMovingUp || st.isAttacking || st.isChasing || st.isSprinting || st.isPushingThroughTraffic || st.hasBrokenOut || st.hasPlayerSurgeIntent || st.autoMovingUpSurgeTimerSec >= 0.35;
         if (!prevTarget || prevTarget.lastSeenFrame !== this.frameCounter || prevTarget.hasFinished ||
             st.visualDistM > prevTarget.visualDistM + PASS_CLEAR_AHEAD_M || prevTarget.visualDistM - st.visualDistM > 6.5 ||
             !(isMoverNow || st.speedMps > prevTarget.speedMps + 0.10)) {
@@ -944,7 +1024,7 @@ export class PackPositioningV2 implements IPackPositioning {
       }
 
       // 6 & 1D. Exclusive 1-to-1 Draft Wheel Claiming + Calm Player Z2 Wheel-Hold
-      const isCalmAutoZ2 = st.isPlayer && st.playerLaneSideDir === 0 && !st.isAttacking && !st.isSprinting && !st.isChasing && !st.isPulling && !st.isMovingUp && !st.isIntentionalMovingUp && !st.hasBrokenOut && !st.hasPlayerSurgeIntent;
+      const isCalmAutoZ2 = st.isPlayer && st.playerLaneSideDir === 0 && !st.isAttacking && !st.isSprinting && !st.isChasing && !st.isPulling && !st.isMovingUp && !st.isIntentionalMovingUp && !st.hasBrokenOut && !st.hasPlayerSurgeIntent && st.autoMovingUpSurgeTimerSec < 0.35;
       const deadbandM = isCalmAutoZ2 ? 0.14 : 0.09;
       const draftMaxVel = isCalmAutoZ2 ? 1.05 : RIBBON_MAX_VEL_MPS;
       const draftMaxAccel = isCalmAutoZ2 ? 1.35 : RIBBON_MAX_ACCEL_MPS2;
@@ -1001,12 +1081,18 @@ export class PackPositioningV2 implements IPackPositioning {
         }
       }
 
-      // 1E. Unclaimed fallback: parallel formation slot
+      // 1E. Unclaimed fallback: parallel formation slot + gentle straightaway left passing seam
       if (!claimedWheel) {
         st.draftLeaderId = null; st.draftLeaderIdx = -1;
         if (!isPaused && st.hardCoreHoldTimerSec > 0) st.heldRibbonDeltaM += (rib.u - st.heldRibbonDeltaM) * (1 - Math.exp(-2.8 * dt));
-        const bandHalfW = Math.max(0.45, st.corridorHalfSpanM * 0.85 * (1 - 0.52 * st.cornerSeverity));
-        const cMin = Math.max(-bandHalfW, minRel), cMax = Math.min(bandHalfW, maxRel);
+        const bandHalfW = Math.max(0.45, st.corridorHalfSpanM * 0.85 * (1 - 0.22 * st.cornerSeverity));
+        let cMin = Math.max(-bandHalfW, minRel);
+        const cMax = Math.min(bandHalfW, maxRel);
+        if (st.corridorHalfSpanM >= 2.4 && st.cornerSeverity < 0.15 && st.twoWayBlend < 0.15 && !echelonActive) {
+          const seamBlend = 1 - clamp((st.cornerSeverity - 0.05) / 0.10, 0, 1);
+          const seamMin = minRel + 0.90 * seamBlend;
+          cMin = Math.max(cMin, seamMin);
+        }
         const desiredOff = cMin <= cMax ? clamp(st.heldRibbonDeltaM, cMin, cMax) : clamp(st.heldRibbonDeltaM, minRel, maxRel);
         const nextHeld = isPaused || Math.abs(desiredOff - st.heldRibbonDeltaM) <= deadbandM
           ? st.heldRibbonDeltaM : st.heldRibbonDeltaM + (desiredOff - st.heldRibbonDeltaM) * (1 - Math.exp(-2.2 * dt));
@@ -1085,12 +1171,16 @@ export class PackPositioningV2 implements IPackPositioning {
           !st.isIntentionalMovingUp && !st.hasPlayerSurgeIntent && !st.hasBrokenOut && !st.isPulling && !st.effectiveRotatingOff &&
           st.passTargetId === null && st.boxEscapeCommitSec <= 0 && st.surgeSlipTimerSec <= 0 && !(st.isPlayer && st.playerLaneSideDir !== 0);
         if (calmFollower) {
+          const ribSelf = this.activeRibbon[idx]!;
           const grpStart = this.groupStartRank[this.groupOfRank[r]];
           for (let q = r - 1; q >= grpStart; q--) {
-            const up = this.activeStates[this.sortedIndices[q]]!;
+            const upIdx = this.sortedIndices[q];
+            const up = this.activeStates[upIdx]!;
             if (up.smoothBaseDistM - st.smoothBaseDistM >= 2.35) break;
+            if (up.effectiveRotatingOff) continue;
             const rawGap = up.visualDistM - st.smoothBaseDistM;
-            if (rawGap >= 1.65 && rawGap < 2.02 && Math.abs(st.laneM - up.laneM) < 0.42) {
+            const absLatU = Math.abs(ribSelf.u - this.activeRibbon[upIdx]!.u);
+            if (rawGap >= 1.65 && rawGap < 2.02 && absLatU < 0.42) {
               const needBack = -clamp(2.02 - rawGap, 0, 0.28);
               if (needBack < targetOff) targetOff = needBack;
             }
@@ -1123,7 +1213,8 @@ export class PackPositioningV2 implements IPackPositioning {
             if (a.smoothBaseDistM - b.smoothBaseDistM >= minLongM + 0.30) break;
             const dDist = a.visualDistM - b.visualDistM;
             if (dDist >= minLongM) continue;
-            const dLane = b.laneM - a.laneM, absLat = Math.abs(dLane);
+            const ribB = this.activeRibbon[idxB]!, tierB = this.riderTierArr[idxB];
+            const dU = ribB.u - ribA.u, absLat = Math.abs(dU);
 
             // Skip lateral pushes for aligned single-file nose-to-tail drafters (or calm followers smoothly tucking back)
             const calmBumperTuck = dDist >= 1.65 && dDist < 2.02 && absLat < 0.42 && b.targetVisualDistOffsetM < -1e-4;
@@ -1131,7 +1222,6 @@ export class PackPositioningV2 implements IPackPositioning {
               continue;
             }
 
-            const ribB = this.activeRibbon[idxB]!, tierB = this.riderTierArr[idxB];
             const longFrac = clamp(dDist / minLongM, 0, 1);
             const tLong = longFrac > 0.72 ? (longFrac - 0.72) / 0.28 : 0;
             const longWeight = longFrac > 0.72 ? 1.0 - tLong * tLong * (3.0 - 2.0 * tLong) : 1.0;
@@ -1157,12 +1247,13 @@ export class PackPositioningV2 implements IPackPositioning {
             }
 
             const centerBias = 0.5 * (a.laneM + b.laneM) - 0.5 * (a.corridorCenterM + b.corridorCenterM);
-            const dir = dLane > 1e-4 ? 1 : dLane < -1e-4 ? -1 : centerBias > 0 ? -1 : centerBias < 0 ? 1 : a.seed <= b.seed ? 1 : -1;
+            const dir = dU > 1e-4 ? 1 : dU < -1e-4 ? -1 : centerBias > 0 ? -1 : centerBias < 0 ? 1 : a.seed <= b.seed ? 1 : -1;
             const push = (pairSoftLat - absLat) * (isHard ? 0.85 : 0.45);
             const wA = (tierA === 3 && tierB < 3) ? 0.15 : (tierB === 3 && tierA < 3) ? 0.85 : dDist >= 0.25 ? 0.30 : (tierA === 1 && tierB === 0) ? 0.45 : (tierB === 1 && tierA === 0) ? 0.55 : 0.50;
             const wB = 1.0 - wA;
 
-            const rawA = a.laneM - dir * push * wA, rawB = b.laneM + dir * push * wB;
+            const rawA = a.idealLineOffsetM + (ribA.u - dir * push * wA);
+            const rawB = b.idealLineOffsetM + (ribB.u + dir * push * wB);
             let nextA = clamp(rawA, a.minLaneM, a.maxLaneM), nextB = clamp(rawB, b.minLaneM, b.maxLaneM);
             const spillA = rawA - nextA, spillB = rawB - nextB;
             if (spillA !== 0) nextB = clamp(nextB - spillA, b.minLaneM, b.maxLaneM);
@@ -1207,13 +1298,17 @@ export class PackPositioningV2 implements IPackPositioning {
         st.renderLaneVelMps = st.laneVelMps; st.prevRenderLaneVelMps = st.laneVelMps; st.latAccelMps2 = 0; st.hasRenderedOnce = true;
       } else if (!isPaused) {
         const rawDeltaU = rib.u - rib.prevU;
+        const dOff = st.idealLineOffsetM - st.prevIdealLineOffsetM;
         let stepLimitU = stepCapU;
-        if (Math.abs(st.localRoadCurvRadPerM) < 0.004) {
-          const dOff = st.idealLineOffsetM - st.prevIdealLineOffsetM;
+        if (Math.abs(st.localRoadCurvRadPerM) < 0.002 && Math.abs(st.idealLineSlopeMps) < 0.35) {
           if (rawDeltaU * dOff > 0) {
-            const avail = Math.max(0.002, Math.min(0.065, 1.88 * dt) - Math.abs(dOff));
+            const avail = Math.max(0.012, Math.min(0.065, 1.88 * dt) - Math.abs(dOff));
             if (avail < stepLimitU) stepLimitU = avail;
           }
+        } else if (rawDeltaU * dOff > 0 && Math.abs(dOff) + Math.min(Math.abs(rawDeltaU), stepLimitU) > 0.075) {
+          // Only trim excess same-direction pack perturbation if stacking on top of ribbon slope would teleport >0.075m in one tick
+          const antiTeleportAvail = Math.max(0.012, 0.075 - Math.abs(dOff));
+          if (antiTeleportAvail < stepLimitU) stepLimitU = antiTeleportAvail;
         }
         const nextRender = clamp(st.idealLineOffsetM + rib.prevU + clamp(rawDeltaU, -stepLimitU, stepLimitU), st.minLaneM, st.maxLaneM);
         rib.u = nextRender - st.idealLineOffsetM;
@@ -1234,6 +1329,7 @@ export class PackPositioningV2 implements IPackPositioning {
       const pl = st.placement;
       pl.laneM = st.renderLaneM; pl.visualDistM = st.visualDistM; pl.laneVelMps = st.renderLaneVelMps;
       pl.latAccelMps2 = st.latAccelMps2; pl.steerYawRad = st.steerYawRad;
+      pl.idealLineOffsetM = st.idealLineOffsetNowM;
       pl.idealLineSlopeMps = st.idealLineSlopeMps; pl.idealPathCurvRadPerM = st.idealPathCurvRadPerM;
       rider.lane3dM = st.renderLaneM; rider.dist3dM = st.visualDistM; rider.laneVel3dMps = st.renderLaneVelMps;
       rider.protectTargetKey = st.protectTargetKey; rider.sprintTrainPilotAvoiding = st.trainPilotAvoiding;

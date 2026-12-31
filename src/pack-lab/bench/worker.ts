@@ -30,7 +30,7 @@ interface WorkerResponse {
 if (parentPort) {
   const init = (workerData ?? {}) as WorkerInitData;
   const configOverride = init.configOverride;
-  const solver: PackSolverVersion = init.solver === 'v2' ? 'v2' : 'v1';
+  const solver: PackSolverVersion = init.solver === 'v1' ? 'v1' : 'v2';
 
   parentPort.on('message', (msg: WorkerRequest) => {
     if (!msg || msg.type !== 'run') return;

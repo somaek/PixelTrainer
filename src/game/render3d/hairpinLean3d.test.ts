@@ -1127,4 +1127,164 @@ test('Checkpoint 2B-2: 0-RPM pack air-brake coasting obeys 0.22s/0.26s hysteresi
   renderer.dispose();
 });
 
+test('Zero visual phase lag on 90° R=25m bend at 45 km/h (V2 + PelotonRenderer3D) and true ~18.9° road-crossing yaw at 40 km/h', () => {
+  // Part A: Solo 45 km/h rider riding PackPositioningV2 + PelotonRenderer3D through a 90° R=25m bend
+  const originLat = 45.08;
+  const originLon = 6.06;
+  const metersPerDegLat = 111194.92664455873;
+  const cosLat = Math.cos((originLat * Math.PI) / 180);
+  const pts: Array<{ lat: number; lon: number; ele: number; cumulativeDistanceMeters: number }> = [];
+  const pushXZ = (x: number, z: number, cumDist: number) => {
+    pts.push({
+      lat: originLat - z / metersPerDegLat,
+      lon: originLon + x / (metersPerDegLat * cosLat),
+      ele: 200,
+      cumulativeDistanceMeters: cumDist,
+    });
+  };
+  const straightLen = 150;
+  const radiusM = 25;
+  const arcLen = 0.5 * Math.PI * radiusM;
+  for (let s = 0; s <= straightLen; s += 2.0) pushXZ(0, -s, s);
+  const arcSteps = 40;
+  for (let i = 1; i <= arcSteps; i++) {
+    const th = (i / arcSteps) * (Math.PI * 0.5);
+    pushXZ(radiusM * (1 - Math.cos(th)), -straightLen - radiusM * Math.sin(th), straightLen + (i / arcSteps) * arcLen);
+  }
+  for (let s = 2.0; s <= straightLen; s += 2.0) {
+    pushXZ(radiusM + s, -straightLen - radiusM, straightLen + arcLen + s);
+  }
+  const totalDistM = straightLen + arcLen + straightLen;
+  const bendCourse: CourseRoute = {
+    id: 'bend-r25-90-zero-lag',
+    name: '90° R=25m Bend Zero-Lag Test',
+    description: 'Synthetic 90° R=25m bend for ribbon-relative visual tracking',
+    totalDistanceKm: totalDistM / 1000,
+    totalAscentMeters: 0,
+    maxGradient: 0,
+    sectors: [{ id: 's1', name: 'Bend', startKm: 0, endKm: totalDistM / 1000, description: '', avgGradient: 0, maxGradient: 0, terrainStyle: 'steady' }],
+    banners: [],
+    gpxTrackPoints: pts,
+  };
+
+  const spline = new CourseSpline3D(bendCourse, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const renderer = new PelotonRenderer3D(4);
+  renderer.setPackSolver('v2');
+  const speed45 = 45 / 3.6; // 12.5 m/s
+  const dt = 1 / 60;
+  const solo = makeTestRider({
+    id: 'solo-v2-bend',
+    isPlayer: true,
+    distance: 40,
+    speed: speed45,
+    currentGradient: 0,
+    lane3dM: 0,
+    targetRole: 'pull',
+    pacelinePhase: 'pulling',
+  });
+
+  let maxSmoothLaneErrM = 0;
+  let peakBendYawRad = 0;
+  const cornerStartM = straightLen - 50;
+  const cornerEndM = straightLen + arcLen + 55;
+  for (let f = 0; f < 1300; f++) {
+    solo.distance += speed45 * dt;
+    if (solo.distance > cornerEndM + 10) break;
+    renderer.update([solo], spline, solo.id, dt, false, null, spline.totalDistanceM, [], null, bendCourse);
+    const st = renderer.getRiderVisualState(solo.id)!;
+    const pl = renderer.getRiderPlacement(solo.id)!;
+    if (st.smoothDistM >= cornerStartM && st.smoothDistM <= cornerEndM) {
+      const dFast = spline.sampleBlendedRacingOffset(st.smoothDistM, 1.0);
+      const err = Math.abs(st.smoothLaneM - dFast);
+      if (err > maxSmoothLaneErrM) maxSmoothLaneErrM = err;
+      if (Math.abs(st.visualYawRad) > peakBendYawRad) peakBendYawRad = Math.abs(st.visualYawRad);
+      assert.ok(typeof pl.idealLineOffsetM === 'number' && Number.isFinite(pl.idealLineOffsetM), 'V2 placement must expose idealLineOffsetM');
+    }
+  }
+  renderer.dispose();
+
+  assert.ok(
+    maxSmoothLaneErrM < 0.08,
+    `Solo 45 km/h V2+PelotonRenderer3D max |smoothLaneM - dFast| must stay < 0.08m through entry/apex/exit (got ${maxSmoothLaneErrM.toFixed(4)}m)`
+  );
+  assert.ok(
+    peakBendYawRad > 10.5 * (Math.PI / 180),
+    `Solo 45 km/h through R=25m bend should reach tangent crossing yaw > 10.5° without clipping at 10° (got ${(peakBendYawRad * RAD_TO_DEG).toFixed(2)}°)`
+  );
+
+  // Part B: 3.8 m/s road-crossing ribbon slope at 40 km/h (11.111 m/s) reaches true ~18.9° visualYawRad (no 10° clip)
+  const straightCourse = makeHairpinCourse(200, 1, 0);
+  const straightSpline = new CourseSpline3D(straightCourse, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const yawRenderer = new PelotonRenderer3D(2);
+  const speed40 = 40 / 3.6;
+  const crossRider = makeTestRider({
+    id: 'cross-yaw-rider',
+    isPlayer: true,
+    distance: 40,
+    speed: speed40,
+    currentGradient: 0,
+    lane3dM: 0,
+  });
+  let mockOffsetM = 0;
+  const mockSlopeMps = 3.8;
+  const mockPlacement = {
+    laneM: 0,
+    visualDistM: 40,
+    laneVelMps: mockSlopeMps,
+    latAccelMps2: 0,
+    steerYawRad: 0,
+    idealLineOffsetM: 0,
+    idealLineSlopeMps: mockSlopeMps,
+    idealPathCurvRadPerM: 0,
+  };
+  const mockPack = {
+    update: () => {},
+    reset: () => {},
+    getPlacement: () => mockPlacement,
+    getPlacementByIndex: () => mockPlacement,
+    getRiderSpatialState: () => undefined,
+    getDebugStats: () => ({} as never),
+    setTuningOverride: () => {},
+    getTuningOverride: () => ({}),
+  };
+
+  for (let f = 0; f < 30; f++) {
+    crossRider.distance += speed40 * dt;
+    mockOffsetM = Math.min(2.5, mockOffsetM + mockSlopeMps * dt);
+    mockPlacement.visualDistM = crossRider.distance;
+    mockPlacement.laneM = mockOffsetM;
+    mockPlacement.idealLineOffsetM = mockOffsetM;
+    yawRenderer.update(
+      [crossRider],
+      straightSpline,
+      crossRider.id,
+      dt,
+      false,
+      null,
+      straightSpline.totalDistanceM,
+      [],
+      null,
+      straightCourse,
+      null,
+      null,
+      0,
+      mockPack
+    );
+  }
+  const crossSt = yawRenderer.getRiderVisualState(crossRider.id)!;
+  yawRenderer.dispose();
+
+  const expectedYawRad = Math.atan2(mockSlopeMps, speed40);
+  const gotYawDeg = crossSt.visualYawRad * RAD_TO_DEG;
+  const expYawDeg = expectedYawRad * RAD_TO_DEG;
+  assert.ok(
+    Math.abs(crossSt.visualYawRad - expectedYawRad) < 0.02,
+    `3.8 m/s crossing at 40 km/h must reach ~${expYawDeg.toFixed(2)}° visualYawRad instead of clipping at 10° (got ${gotYawDeg.toFixed(2)}°)`
+  );
+  console.log(
+    `[ZeroLagYawTest] R=25m @45km/h max|smoothLaneM-dFast|=${maxSmoothLaneErrM.toFixed(4)}m | bendPeakYaw=${(peakBendYawRad * RAD_TO_DEG).toFixed(2)}° | 3.8m/s@40km/h yaw=${gotYawDeg.toFixed(2)}° (expected ${expYawDeg.toFixed(2)}°)`
+  );
+});
+
+
 

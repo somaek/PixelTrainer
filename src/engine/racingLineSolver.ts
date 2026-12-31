@@ -1006,14 +1006,14 @@ function solveRacingLineLUTCore(
     // 2B. Coarse-to-Fine 2D World-Space Minimum-Curvature + Jerk Projected SOR for `dFast`
     // Minimizes 0.5 * sum ||K_k||^2 + 0.5 * wJerk * sum ||K_{k+1} - K_k||^2 + 0.5 * wCenter * sum (l_k - mid)^2
     // over 2D world-space trajectory points P_k(l_k) = C_k + l_k * N_k clamped to [lMin_k, lMax_k].
-    // Warm-start from coarse straight-line chord solution (clamped to dFast bounds) so straight corridors
-    // converge immediately while real bends sweep outside -> apex -> outside under the 4th+6th-order objective.
+    // Warm-start from centered corridor (clamped to dFast bounds) so diagonal SOR relaxes
+    // symmetrically into a wide parabolic arc instead of sticking near inside-hugging dShort.
     for (let i = solveStartIdx; i <= solveEndIdx; i++) {
       const li = i - padStart;
-      dFast[i] = clamp(dShort[i], minDLocal[li], maxDLocal[li]);
+      dFast[i] = clamp(0, minDLocal[li], maxDLocal[li]);
     }
 
-    const JERK_LEN_M = 8.0; // Physical jerk-smoothing length L_j in integral(kappa^2 + L_j^2 * (dkappa/ds)^2) ds
+    const JERK_LEN_M = 11.0; // Physical jerk-smoothing length L_j in integral(kappa^2 + L_j^2 * (dkappa/ds)^2) ds
     const W_CENTER = 1e-6; // Ultra-tiny flat-corridor tie-breaker (<= 1e-5); zero pull on curved/wiggly roads
 
     for (let stg = 0; stg < mgStrides.length; stg++) {
@@ -1025,7 +1025,7 @@ function solveRacingLineLUTCore(
       const stageH = stride * ds;
       stageScaleH = stageH;
       const wJerkRatio = JERK_LEN_M / stageH;
-      const W_JERK = clamp(wJerkRatio * wJerkRatio, 0.2, 5.0);
+      const W_JERK = clamp(wJerkRatio * wJerkRatio, 0.2, 16.0);
 
       for (let ck = 0; ck < coarseCount; ck++) {
         const fi = coarseIdxLocal[ck];
@@ -1069,14 +1069,15 @@ function solveRacingLineLUTCore(
         updateCurvNode(ck, coarseCount);
       }
 
-      const iters = stride >= stride24 ? 72 : stride >= stride12 ? 48 : stride >= stride6 ? 36 : 20;
-      const omega = stride >= stride12 ? 1.25 : stride >= stride6 ? 1.18 : 1.15;
+      const iters = stride >= stride24 ? 84 : stride >= stride12 ? 56 : stride >= stride6 ? 40 : 24;
+      const omega = stride >= stride12 ? 1.18 : stride >= stride6 ? 1.10 : 1.02;
       const kBegin = freeStart ? 0 : 1;
       const kEnd = freeEnd ? coarseCount - 1 : coarseCount - 2;
       const bMinIdx = extHasPrev ? 0 : 1;
       const bMaxIdx = extHasNext ? coarseCount - 1 : coarseCount - 2;
 
       for (let it = 0; it < iters; it++) {
+        let maxDelta = 0;
         for (let ck = kBegin; ck <= kEnd; ck++) {
           const rx = nxLocal[ck];
           const rz = nzLocal[ck];
@@ -1137,8 +1138,9 @@ function solveRacingLineLUTCore(
           // Exact Gauss-Newton gradient & positive-definite diagonal Hessian
           const lo = minDCoarse[ck];
           const hi = maxDCoarse[ck];
+          const prevL = lCoarse[ck];
           const midL = 0.5 * (lo + hi);
-          let gradL = W_CENTER * (lCoarse[ck] - midL);
+          let gradL = W_CENTER * (prevL - midL);
           let diagH = W_CENTER;
 
           if (jm >= bMinIdx) {
@@ -1185,8 +1187,10 @@ function solveRacingLineLUTCore(
 
           if (diagH <= 1e-6) continue;
           const step = -omega * (gradL / diagH);
-          const cand = clamp(lCoarse[ck] + step, lo, hi);
-          if (cand !== lCoarse[ck]) {
+          const cand = clamp(prevL + step, lo, hi);
+          const delta = Math.abs(cand - prevL);
+          if (delta > 1e-5) {
+            if (delta > maxDelta) maxDelta = delta;
             lCoarse[ck] = cand;
             qxLocal[ck] = cXLocal[ck] + cand * rx;
             qzLocal[ck] = cZLocal[ck] + cand * rz;
@@ -1195,6 +1199,7 @@ function solveRacingLineLUTCore(
             if (jp <= bMaxIdx) updateCurvNode(jp, coarseCount);
           }
         }
+        if (maxDelta < 2e-5) break;
       }
 
       prolongateWorldSpaceCubic(
@@ -1231,7 +1236,7 @@ function solveRacingLineLUTCore(
       if (g < -0.005) {
         const pathCurveBlend = smoothstep(0.0025, 0.0085, Math.abs(kappaFast[i]));
         if (pathCurveBlend > 1e-4) {
-          const shiftM = clamp(-g * 30.0, 0.0, 3.0) * pathCurveBlend;
+          const shiftM = clamp(-g * 16.0, 0.0, 1.5) * pathCurveBlend;
           const srcF = i - shiftM * invDs;
           const clampedF = srcF < padStart ? padStart : srcF > padEnd ? padEnd : srcF;
           const i0 = Math.floor(clampedF);
@@ -1306,12 +1311,15 @@ function solveRacingLineLUTCore(
         const bMinP = extHasPrev ? 0 : 1;
         const bMaxP = extHasNext ? fineCount - 1 : fineCount - 2;
         const W_ANCHOR = 0.08;
+        const fineJerkRatio = JERK_LEN_M / ds;
+        const W_JERK_FINE = clamp(fineJerkRatio * fineJerkRatio, 0.2, 16.0);
         for (let it = 0; it < 14; it++) {
+          let maxDeltaP = 0;
           for (let ck = kBeginP; ck <= kEndP; ck++) {
             const rx = nxLocal[ck];
             const rz = nzLocal[ck];
-            let gradL = W_ANCHOR * (lCoarse[ck] - scratchLocal[ck]);
-            let diagH = W_ANCHOR;
+            let dKmX = 0;
+            let dKmZ = 0;
             const jm = ck - 1;
             if (jm >= bMinP && qLocal[jm] > 0) {
               const s2 = s2Local[jm];
@@ -1322,11 +1330,11 @@ function solveRacingLineLUTCore(
               const t2z = t2zLocal[jm];
               const dot = rx * t2x + rz * t2z;
               const dq = (-0.5 * dot) / sSum;
-              const dX = dq * kxLocal[jm] + (rx - dot * t2x) * qInvS2;
-              const dZ = dq * kzLocal[jm] + (rz - dot * t2z) * qInvS2;
-              gradL += kxLocal[jm] * dX + kzLocal[jm] * dZ;
-              diagH += dX * dX + dZ * dZ;
+              dKmX = dq * kxLocal[jm] + (rx - dot * t2x) * qInvS2;
+              dKmZ = dq * kzLocal[jm] + (rz - dot * t2z) * qInvS2;
             }
+            let dK0X = 0;
+            let dK0Z = 0;
             if (ck >= bMinP && ck <= bMaxP && qLocal[ck] > 0) {
               const s1 = s1Local[ck];
               const s2 = s2Local[ck];
@@ -1341,11 +1349,11 @@ function solveRacingLineLUTCore(
               const dot1 = rx * t1x + rz * t1z;
               const dot2 = rx * t2x + rz * t2z;
               const dq = (-0.5 * (dot1 - dot2)) / sSum;
-              const dX = dq * kxLocal[ck] - (rx - dot2 * t2x) * qInvS2 - (rx - dot1 * t1x) * qInvS1;
-              const dZ = dq * kzLocal[ck] - (rz - dot2 * t2z) * qInvS2 - (rz - dot1 * t1z) * qInvS1;
-              gradL += kxLocal[ck] * dX + kzLocal[ck] * dZ;
-              diagH += dX * dX + dZ * dZ;
+              dK0X = dq * kxLocal[ck] - (rx - dot2 * t2x) * qInvS2 - (rx - dot1 * t1x) * qInvS1;
+              dK0Z = dq * kzLocal[ck] - (rz - dot2 * t2z) * qInvS2 - (rz - dot1 * t1z) * qInvS1;
             }
+            let dKpX = 0;
+            let dKpZ = 0;
             const jp = ck + 1;
             if (jp <= bMaxP && qLocal[jp] > 0) {
               const s1 = s1Local[jp];
@@ -1356,14 +1364,58 @@ function solveRacingLineLUTCore(
               const t1z = t1zLocal[jp];
               const dot = rx * t1x + rz * t1z;
               const dq = (0.5 * dot) / sSum;
-              const dX = dq * kxLocal[jp] + (rx - dot * t1x) * qInvS1;
-              const dZ = dq * kzLocal[jp] + (rz - dot * t1z) * qInvS1;
-              gradL += kxLocal[jp] * dX + kzLocal[jp] * dZ;
-              diagH += dX * dX + dZ * dZ;
+              dKpX = dq * kxLocal[jp] + (rx - dot * t1x) * qInvS1;
+              dKpZ = dq * kzLocal[jp] + (rz - dot * t1z) * qInvS1;
+            }
+
+            const prevL = lCoarse[ck];
+            let gradL = W_ANCHOR * (prevL - scratchLocal[ck]);
+            let diagH = W_ANCHOR;
+            if (jm >= bMinP) {
+              gradL += kxLocal[jm] * dKmX + kzLocal[jm] * dKmZ;
+              diagH += dKmX * dKmX + dKmZ * dKmZ;
+            }
+            if (ck >= bMinP && ck <= bMaxP) {
+              gradL += kxLocal[ck] * dK0X + kzLocal[ck] * dK0Z;
+              diagH += dK0X * dK0X + dK0Z * dK0Z;
+            }
+            if (jp <= bMaxP) {
+              gradL += kxLocal[jp] * dKpX + kzLocal[jp] * dKpZ;
+              diagH += dKpX * dKpX + dKpZ * dKpZ;
+            }
+            if (ck - 2 >= bMinP) {
+              const jx = kxLocal[jm] - kxLocal[ck - 2];
+              const jz = kzLocal[jm] - kzLocal[ck - 2];
+              gradL += W_JERK_FINE * (jx * dKmX + jz * dKmZ);
+              diagH += W_JERK_FINE * (dKmX * dKmX + dKmZ * dKmZ);
+            }
+            if (jm >= bMinP && ck <= bMaxP) {
+              const jx = kxLocal[ck] - kxLocal[jm];
+              const jz = kzLocal[ck] - kzLocal[jm];
+              const dx = dK0X - dKmX;
+              const dz = dK0Z - dKmZ;
+              gradL += W_JERK_FINE * (jx * dx + jz * dz);
+              diagH += W_JERK_FINE * (dx * dx + dz * dz);
+            }
+            if (ck >= bMinP && jp <= bMaxP) {
+              const jx = kxLocal[jp] - kxLocal[ck];
+              const jz = kzLocal[jp] - kzLocal[ck];
+              const dx = dKpX - dK0X;
+              const dz = dKpZ - dK0Z;
+              gradL += W_JERK_FINE * (jx * dx + jz * dz);
+              diagH += W_JERK_FINE * (dx * dx + dz * dz);
+            }
+            if (ck + 2 <= bMaxP) {
+              const jx = kxLocal[ck + 2] - kxLocal[jp];
+              const jz = kzLocal[ck + 2] - kzLocal[jp];
+              gradL -= W_JERK_FINE * (jx * dKpX + jz * dKpZ);
+              diagH += W_JERK_FINE * (dKpX * dKpX + dKpZ * dKpZ);
             }
             if (diagH <= 1e-6) continue;
-            const cand = clamp(lCoarse[ck] - 1.05 * (gradL / diagH), minDCoarse[ck], maxDCoarse[ck]);
-            if (cand !== lCoarse[ck]) {
+            const cand = clamp(prevL - 1.02 * (gradL / diagH), minDCoarse[ck], maxDCoarse[ck]);
+            const deltaP = Math.abs(cand - prevL);
+            if (deltaP > 1e-5) {
+              if (deltaP > maxDeltaP) maxDeltaP = deltaP;
               lCoarse[ck] = cand;
               qxLocal[ck] = cXLocal[ck] + cand * rx;
               qzLocal[ck] = cZLocal[ck] + cand * rz;
@@ -1372,6 +1424,7 @@ function solveRacingLineLUTCore(
               if (jp <= bMaxP) updateCurvNode(jp, fineCount);
             }
           }
+          if (maxDeltaP < 5e-5) break;
         }
         for (let ck = 0; ck < fineCount; ck++) {
           dFast[solveStartIdx + ck] = lCoarse[ck];
@@ -1733,8 +1786,10 @@ export function sampleRacingLineGuidance(
   //    and gentle bends track the minimum-curvature ribbon instead of snapping onto the inside edge.
   const latDemand = (v * v * peakAbsKappaForBlend) / (lut.aLatMax > 1e-3 ? lut.aLatMax : 1e-3);
   const demandLambda = smoothstep(0.14, 0.42, latDemand);
-  const speedLambda = smoothstep(6.2, 9.5, v);
-  const lambda = demandLambda > speedLambda ? demandLambda : speedLambda;
+  const speedLambda = smoothstep(4.5, 6.8, v);
+  const localGrade = sampleLinear(lut.grade, sClamped, invDs, maxIdx);
+  const flatDescentLambda = smoothstep(0.035, 0.015, localGrade) * smoothstep(3.5, 5.5, v);
+  const lambda = Math.max(demandLambda, speedLambda, flatDescentLambda);
   const invLambda = 1.0 - lambda;
 
   // 4. Lateral target at s + L_steer

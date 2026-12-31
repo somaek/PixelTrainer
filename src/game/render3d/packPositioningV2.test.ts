@@ -5,11 +5,21 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { CourseRoute, RiderState } from '../types.ts';
+import type { CourseRoute, PelotonGroup, RiderState } from '../types.ts';
 import { CourseSpline3D } from './courseSpline3d.ts';
 import { PackPositioningV2 } from './packPositioningV2.ts';
 import { ROAD_USABLE_HALF_WIDTH_M } from './packPositioning3d.ts';
 import { PACK_TUNING } from '../packTuningConfig.ts';
+import {
+  apply3DSoftWheelLockAndBlocking,
+  applyBlockedPowerGovernor,
+  partitionPelotonGroups,
+  updateAllRidersDraft,
+  updateGroupPacelines,
+} from '../drafting.ts';
+import { stepAiPowerRamp, updateAiRiderDecisions } from '../ai.ts';
+import { stepPhysics } from '../physics.ts';
+import { getActiveRoute, setActiveRoute } from '../track.ts';
 
 const M_PER_DEG_LAT = 111194.9;
 
@@ -760,5 +770,435 @@ test('V2 corner manual Left steering on +2.2m right apex moves player onto left 
   assert.ok(st.renderLaneM < -0.5, `expected Left steering on +2.2m right apex to reach left half of road (<-0.5m), got ${st.renderLaneM.toFixed(3)}m`);
 });
 
+test('V2 working RACE_PACELINE and RACE_CHAINGANG carve idealLineOffsetM (-2.5m) and leave tail_pocket to draft tree', () => {
+  const course = makeStraightCourse();
+  const baseSpline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 40, leadOutMeters: 80 });
+  const leftApexSpline = Object.create(baseSpline) as CourseSpline3D;
+  leftApexSpline.sampleRacingLineGuidance = (_d, _s, _h, out) => {
+    const g = out ?? { blendLambda: 1, cornerCompression: 0.7, isSCurveLinked: false };
+    g.blendLambda = 1; g.cornerCompression = 0.7; g.isSCurveLinked = false;
+    return g;
+  };
+  leftApexSpline.sampleBlendedRacingOffset = () => -2.5;
+  leftApexSpline.sampleBlendedRacingCurvature = () => -0.025;
+  leftApexSpline.sampleRoadCurvature = () => -0.025;
 
+  const courseLenM = course.totalDistanceKm * 1000;
+  const dt = 1 / 60;
+  const speed = 12.0;
 
+  // Part A: Working RACE_PACELINE + tail_pocket rider
+  const paceSolver = new PackPositioningV2();
+  const paceLead = makeRider('pace-lead', 100.0, -2.5, speed);
+  paceLead.raceFormationMode = 'RACE_PACELINE';
+  paceLead.raceFormationBucket = 'working';
+  paceLead.raceFormationPhase = 'pulling';
+  paceLead.raceFormationLaneOffsetM = 0;
+
+  const paceFol = makeRider('pace-fol', 97.6, -2.5, speed);
+  paceFol.raceFormationMode = 'RACE_PACELINE';
+  paceFol.raceFormationBucket = 'working';
+  paceFol.raceFormationPhase = 'drafting';
+  paceFol.raceFormationFollowRiderId = 'pace-lead';
+  paceFol.raceFormationLaneOffsetM = 0;
+
+  const tailPocket = makeRider('tail-pocket', 95.2, -2.5, speed);
+  tailPocket.raceFormationMode = 'RACE_PACELINE';
+  tailPocket.raceFormationBucket = 'tail_pocket';
+  tailPocket.raceFormationPhase = 'drafting';
+  tailPocket.raceFormationLaneOffsetM = 2.0; // would pull away from apex if Priority 4A hijacked it
+
+  const paceRiders = [paceLead, paceFol, tailPocket];
+  paceSolver.update(paceRiders, leftApexSpline, 0, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+  for (let t = 1; t <= 120; t++) {
+    for (const r of paceRiders) r.distance += r.speed * dt;
+    paceSolver.update(paceRiders, leftApexSpline, dt, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+  }
+
+  const pLeadSt = paceSolver.getRiderSpatialState('pace-lead')!;
+  const pFolSt = paceSolver.getRiderSpatialState('pace-fol')!;
+  const tailSt = paceSolver.getRiderSpatialState('tail-pocket')!;
+  assert.equal(pLeadSt.reasonTag, 'PACELINE');
+  assert.ok(Math.abs(pLeadSt.targetLaneM - -2.5) < 0.05, `RACE_PACELINE puller must target idealLineOffsetM (-2.5m), got ${pLeadSt.targetLaneM.toFixed(3)}m`);
+  assert.ok(Math.abs(pLeadSt.renderLaneM - -2.5) < 0.15, `RACE_PACELINE puller must track -2.5m apex, got ${pLeadSt.renderLaneM.toFixed(3)}m`);
+  assert.equal(pFolSt.reasonTag, 'PACELINE');
+  assert.equal(pFolSt.draftLeaderId, 'pace-lead');
+  assert.ok(Math.abs(pFolSt.renderLaneM - -2.5) < 0.15, `RACE_PACELINE follower must track -2.5m apex, got ${pFolSt.renderLaneM.toFixed(3)}m`);
+  assert.notEqual(tailSt.reasonTag, 'PACELINE', 'tail_pocket must not be controlled by Priority 4A RACE_PACELINE');
+  assert.notEqual(tailSt.reasonTag, 'CHAINGANG', 'tail_pocket must not be controlled by Priority 4A RACE_CHAINGANG');
+  assert.equal(tailSt.draftLeaderId, 'pace-fol', 'tail_pocket should fall through cleanly to the 1-to-1 draft tree');
+  assert.ok(Math.abs(tailSt.renderLaneM - -2.5) < 0.25, `tail_pocket should stay on the racing line near -2.5m, got ${tailSt.renderLaneM.toFixed(3)}m`);
+
+  // Part B: Working RACE_CHAINGANG 2-column spread centered on idealLineOffsetM (-2.5m)
+  const cgSolver = new PackPositioningV2();
+  const cgLeft = makeRider('cg-left', 100.0, -3.0, speed);
+  cgLeft.raceFormationMode = 'RACE_CHAINGANG';
+  cgLeft.raceFormationBucket = 'working';
+  cgLeft.raceFormationPhase = 'chaingang_recovering';
+  cgLeft.raceFormationLaneOffsetM = -0.55;
+
+  const cgRight = makeRider('cg-right', 99.6, -1.9, speed);
+  cgRight.raceFormationMode = 'RACE_CHAINGANG';
+  cgRight.raceFormationBucket = 'working';
+  cgRight.raceFormationPhase = 'chaingang_advancing';
+  cgRight.raceFormationLaneOffsetM = 0.55;
+
+  const cgRiders = [cgLeft, cgRight];
+  cgSolver.update(cgRiders, leftApexSpline, 0, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+  for (let t = 1; t <= 120; t++) {
+    for (const r of cgRiders) r.distance += r.speed * dt;
+    cgSolver.update(cgRiders, leftApexSpline, dt, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+  }
+
+  const cgLSt = cgSolver.getRiderSpatialState('cg-left')!;
+  const cgRSt = cgSolver.getRiderSpatialState('cg-right')!;
+  assert.equal(cgLSt.reasonTag, 'CHAINGANG');
+  assert.equal(cgRSt.reasonTag, 'CHAINGANG');
+  // With constant 0.25m corner edgeInset on ±3.15m road, edgeSafeMin = -2.90m, so ±0.55m 2-column chaingang anchors at -2.35m (-2.90m & -1.80m)
+  assert.ok(cgLSt.targetLaneM <= -2.85 && cgLSt.targetLaneM >= -2.92, `RACE_CHAINGANG left column should hug constant edgeSafeMin near -2.90m, got ${cgLSt.targetLaneM.toFixed(3)}m`);
+  assert.ok(cgRSt.targetLaneM <= -1.75 && cgRSt.targetLaneM >= -1.85, `RACE_CHAINGANG right column should shift with apex near -1.80m (not +0.55m), got ${cgRSt.targetLaneM.toFixed(3)}m`);
+  const cgCenter = 0.5 * (cgLSt.targetLaneM + cgRSt.targetLaneM);
+  assert.ok(Math.abs(cgCenter - -2.35) < 0.08, `RACE_CHAINGANG 2-column center must anchor cleanly near -2.35m (edgeSafeMin + 0.55m), got ${cgCenter.toFixed(3)}m`);
+});
+
+test('V2 6-rider single-file pack through 90° R=25m bend at 45 km/h tracks dFast cleanly with zero ribbon-crossing Stage 3 shoves', () => {
+  const pts: Array<{ x: number; z: number }> = [];
+  const straightLen = 260;
+  const radiusM = 25;
+  for (let s = 0; s <= straightLen; s += 2.0) pts.push({ x: 0, z: s });
+  const arcSteps = 40;
+  for (let i = 1; i <= arcSteps; i++) {
+    const th = (i / arcSteps) * (Math.PI * 0.5);
+    pts.push({ x: radiusM * (1 - Math.cos(th)), z: straightLen + radiusM * Math.sin(th) });
+  }
+  for (let s = 2.0; s <= straightLen; s += 2.0) pts.push({ x: radiusM + s, z: straightLen + radiusM });
+
+  const course = makeCourseFromXY('v2-6rider-bend-r25', pts);
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const solver = new PackPositioningV2();
+  const speed = 45 / 3.6;
+  const dt = 1 / 60;
+  const courseLenM = course.totalDistanceKm * 1000;
+
+  const riders = Array.from({ length: 6 }, (_, i) => {
+    const r = makeRider(`sf-${i}`, 120 - i * 2.1, 0, speed);
+    r.targetRole = i === 0 ? 'pull' : 'draft';
+    r.pacelinePhase = i === 0 ? 'pulling' : 'following';
+    return r;
+  });
+
+  solver.update(riders, spline, 0, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+
+  const cornerStartM = straightLen - 50;
+  const cornerEndM = straightLen + 0.5 * Math.PI * radiusM + 55;
+  let maxRiderErrM = 0;
+  let hardCoreContacts = 0;
+
+  for (let t = 1; t <= 1500; t++) {
+    for (const r of riders) r.distance += speed * dt;
+    if (riders[5].distance > cornerEndM + 10) break;
+    solver.update(riders, spline, dt, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+
+    for (const r of riders) {
+      const st = solver.getRiderSpatialState(r.id)!;
+      const pl = solver.getPlacement(r.id)!;
+      assert.ok(typeof pl.idealLineOffsetM === 'number' && Number.isFinite(pl.idealLineOffsetM));
+      if (st.smoothBaseDistM >= cornerStartM && st.smoothBaseDistM <= cornerEndM) {
+        const dFast = spline.sampleBlendedRacingOffset(st.smoothBaseDistM, 1.0);
+        const err = Math.abs(st.renderLaneM - dFast);
+        if (err > maxRiderErrM) maxRiderErrM = err;
+        if (st.hadHardCoreContact) hardCoreContacts++;
+      }
+    }
+  }
+
+  assert.equal(hardCoreContacts, 0, `single-file 6-rider pack on dFast should have 0 hard-core contacts (got ${hardCoreContacts})`);
+  assert.ok(
+    maxRiderErrM < 0.15,
+    `all 6 single-file riders through 90° R=25m bend must stay tightly on dFast without Stage 3 lateral shoves (maxErr=${maxRiderErrM.toFixed(4)}m)`
+  );
+});
+
+test('V2 Pre-Governor Surge Breakout: wheel-locked player accelerating +0.40 m/s² with desiredPower===power carves into open passing lane in <0.50s', () => {
+  const pts: Array<{ x: number; z: number }> = [];
+  for (let s = 0; s <= 1200; s += 5) pts.push({ x: 0, z: s });
+  const course = makeCourseFromXY('v2-pregov-surge', pts);
+  const spline = new CourseSpline3D(course, { stepMeters: 5.0, leadInMeters: 0, leadOutMeters: 0 });
+  const solver = new PackPositioningV2();
+  const dt = 1 / 60;
+  const courseLenM = course.totalDistanceKm * 1000;
+
+  // Slower 4-rider pack ahead on center/right lanes, leaving open passing lane on the left
+  const packSpeed = 9.0;
+  const blockers = [
+    makeRider('b0', 106.0, 0.0, packSpeed),
+    makeRider('b1', 104.0, 0.0, packSpeed),
+    makeRider('b2', 102.0, 0.0, packSpeed),
+    makeRider('b3', 102.0, 1.0, packSpeed),
+  ];
+  for (const b of blockers) {
+    b.lastAccelMps2 = 0;
+    b.power = 240;
+    b.targetPower = 240;
+    b.desiredPowerWatts = 240;
+  }
+
+  // Player trailing directly behind b2, wheel-locked, no blocked power governor active yet (desiredPower === power)
+  const player = makeRider('player', 99.8, 0.0, packSpeed);
+  player.isTrainerControlled = true;
+  player.isWheelLocked3D = true;
+  player.wheelLockLeaderId = 'b2';
+  player.isBlockedPowerGoverned = false;
+  player.isMovingUp = false;
+  player.targetRole = 'draft';
+  player.lastAccelMps2 = 0.40;
+  player.power = 360;
+  player.targetPower = 360;
+  player.desiredPowerWatts = 360;
+
+  const riders = [...blockers, player];
+  solver.update(riders, spline, 0, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+
+  let triggerTimeSec: number | null = null;
+  for (let t = 1; t <= 90; t++) {
+    for (const b of blockers) b.distance += b.speed * dt;
+    player.speed = Math.min(packSpeed + 0.6, player.speed + 0.40 * dt);
+    player.distance += player.speed * dt;
+    solver.update(riders, spline, dt, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+
+    const pSt = solver.getRiderSpatialState('player')!;
+    if (triggerTimeSec === null && pSt.autoMovingUpSurgeTimerSec >= 0.35) {
+      triggerTimeSec = t * dt;
+    }
+  }
+
+  const finalPlayer = solver.getRiderSpatialState('player')!;
+  assert.ok(
+    triggerTimeSec !== null && triggerTimeSec < 0.50,
+    `expected autoMovingUpSurgeTimerSec >= 0.35 within < 0.50s, triggered at ${triggerTimeSec}`
+  );
+  assert.equal(finalPlayer.hasPlayerSurgeIntent, true, 'player surge intent should activate pre-governor');
+  assert.equal(finalPlayer.reasonTag, 'MOVE_UP', `surging player should carve open lane (MOVE_UP), got ${finalPlayer.reasonTag}`);
+  assert.ok(
+    Math.abs(finalPlayer.renderLaneM) >= 0.90,
+    `surging player must carve cleanly out of the 0.0m blocker line without stalling (got renderLaneM=${finalPlayer.renderLaneM.toFixed(3)}m)`
+  );
+});
+
+test('V2 6-rider RACE_PACELINE closed-loop rotation: >=2 full handoffs keep Rider #2 <0.15m straight, zero block/wheel-lock, and <1.0 km/h speed dip', () => {
+  const pts: Array<{ x: number; z: number }> = [];
+  for (let s = 0; s <= 15000; s += 50) pts.push({ x: 0, z: s });
+  const course = makeCourseFromXY('v2-6rider-paceline-rot', pts);
+  const spline = new CourseSpline3D(course, { stepMeters: 5.0, leadInMeters: 0, leadOutMeters: 0 });
+  const solver = new PackPositioningV2();
+  const dt = 1 / 60;
+  const courseLenM = course.totalDistanceKm * 1000;
+  const prevRoute = getActiveRoute();
+  setActiveRoute(course);
+
+  try {
+    const startSpeed = 12.2; // ~43.9 km/h
+    const riders: RiderState[] = Array.from({ length: 6 }, (_, i) => {
+      const r = makeRider(`pl-${i}`, 550 - i * 2.15, 0, startSpeed);
+      r.team = 'Team-Paceline';
+      r.bib = i + 1;
+      r.raceMode = 'rivals';
+      r.teamRole = 'domestique';
+      r.archetype = 'rouleur';
+      r.criticalPower = 375;
+      r.maxSprintPower = 1100;
+      r.wPrimeMax = 22000;
+      r.wPrimeBal = 22000;
+      r.power = i === 0 ? 335 : 245;
+      r.targetPower = r.power;
+      r.unclampedPowerWatts = r.power;
+      r.desiredPowerWatts = r.power;
+      r.targetRole = 'pull';
+      r.pacelinePhase = i === 0 ? 'pulling' : 'following';
+      r.pacelineRotationState = 'WORKING_LINE';
+      r.draftBenefit = i === 0 ? 0 : 0.30;
+      return r;
+    });
+
+    let groups: PelotonGroup[] = partitionPelotonGroups(riders, []);
+    updateAllRidersDraft(riders, { dtSeconds: 0, crosswindSkew: 0 });
+    updateGroupPacelines(groups, riders, 0, undefined, undefined, false, true, 0);
+    solver.update(riders, spline, 0, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+
+    let prevActivePullerId: string | null = groups[0]?.raceFormation?.activePullerId ?? null;
+    interface HandoffRecord {
+      fromId: string;
+      toId: string;
+      startSec: number;
+      preGroupAvgSpeedMps: number;
+      minGroupAvgSpeedMps: number;
+      maxR2LatDevM: number;
+      r2BlockedTicks: number;
+      r2WheelLockTicks: number;
+      minR1SpeedBeforeClearMps: number;
+      minR1SpeedAfterClearMps: number;
+      sawR1Clear: boolean;
+      rejoined: boolean;
+    }
+    const handoffs: HandoffRecord[] = [];
+    let activeHandoff: HandoffRecord | null = null;
+    let rollingAvgSpeedMps = startSpeed;
+    let pacelineModeTicks = 0;
+
+    const totalTicks = Math.round(78 / dt);
+    for (let t = 1; t <= totalTicks; t++) {
+      const simSec = t * dt;
+      updateAllRidersDraft(riders, { dtSeconds: dt, crosswindSkew: 0 });
+      groups = partitionPelotonGroups(riders, groups);
+      updateGroupPacelines(groups, riders, dt, undefined, undefined, false, true, 0);
+
+      const g0 = groups[0];
+      const rf = g0?.raceFormation;
+      if (rf?.mode === 'RACE_PACELINE') pacelineModeTicks++;
+
+      const curAvgSpeed = riders.reduce((s, r) => s + r.speed, 0) / riders.length;
+      if (!activeHandoff) {
+        rollingAvgSpeedMps += (curAvgSpeed - rollingAvgSpeedMps) * Math.min(1, dt * 1.5);
+      }
+
+      const curPullerId = rf?.activePullerId ?? null;
+      if (
+        rf?.mode === 'RACE_PACELINE' &&
+        prevActivePullerId !== null &&
+        curPullerId !== null &&
+        curPullerId !== prevActivePullerId &&
+        rf.swingOffRiderId === prevActivePullerId
+      ) {
+        activeHandoff = {
+          fromId: prevActivePullerId,
+          toId: curPullerId,
+          startSec: simSec,
+          preGroupAvgSpeedMps: rollingAvgSpeedMps,
+          minGroupAvgSpeedMps: curAvgSpeed,
+          maxR2LatDevM: 0,
+          r2BlockedTicks: 0,
+          r2WheelLockTicks: 0,
+          minR1SpeedBeforeClearMps: Infinity,
+          minR1SpeedAfterClearMps: Infinity,
+          sawR1Clear: false,
+          rejoined: false,
+        };
+        handoffs.push(activeHandoff);
+      }
+      prevActivePullerId = curPullerId;
+
+      for (const r of riders) {
+        const decision = updateAiRiderDecisions(r, riders, groups, dt, undefined, undefined, undefined, 1.0);
+        r.targetPower = decision.targetPower;
+        r.posture = decision.posture;
+        r.targetRole = decision.role;
+        const baseW = Number.isFinite(r.unclampedPowerWatts) ? r.unclampedPowerWatts! : r.power;
+        const isFrontPull = r.raceFormationPhase === 'pulling' || r.pacelinePhase === 'pulling';
+        const ramped = stepAiPowerRamp({
+          currentPowerWatts: baseW,
+          targetPowerWatts: r.targetPower,
+          dtSeconds: dt,
+          criticalPowerWatts: r.criticalPower,
+          maxSprintPowerWatts: r.maxSprintPower,
+          targetRole: r.targetRole,
+          posture: r.posture,
+          isPacelinePullTransition: isFrontPull,
+        });
+        r.unclampedPowerWatts = ramped;
+        r.power = ramped;
+        r.desiredPowerWatts = r.targetPower;
+      }
+
+      applyBlockedPowerGovernor(riders, { dtSeconds: dt });
+
+      for (const r of riders) {
+        const prevSpd = r.speed;
+        const phys = stepPhysics({
+          speedMps: r.speed,
+          powerWatts: r.power,
+          gradient: 0,
+          totalMassKg: r.weightKg + r.bikeWeightKg,
+          cdaBase: r.cdaBase,
+          draftReduction: r.draftBenefit,
+          posture: r.posture,
+          crr: 0.004,
+          dtSeconds: dt,
+        });
+        r.speed = phys.nextSpeedMps;
+        r.distance += phys.distanceTraveledMeters;
+        r.lastAccelMps2 = (r.speed - prevSpd) / dt;
+      }
+
+      apply3DSoftWheelLockAndBlocking(riders, dt);
+      solver.update(riders, spline, dt, courseLenM, false, [], null, null, () => ROAD_USABLE_HALF_WIDTH_M, 0, course);
+
+      if (activeHandoff) {
+        const r1 = riders.find((r) => r.id === activeHandoff!.fromId)!;
+        const r2 = riders.find((r) => r.id === activeHandoff!.toId)!;
+        const groupSpdNow = riders.reduce((s, r) => s + r.speed, 0) / riders.length;
+        if (groupSpdNow < activeHandoff.minGroupAvgSpeedMps) {
+          activeHandoff.minGroupAvgSpeedMps = groupSpdNow;
+        }
+        const r2LatDev = Math.abs(r2.lane3dM ?? 0);
+        if (r2LatDev > activeHandoff.maxR2LatDevM) {
+          activeHandoff.maxR2LatDevM = r2LatDev;
+        }
+        if (r2.isBlockedPowerGoverned) activeHandoff.r2BlockedTicks++;
+        if (r2.isWheelLocked3D) activeHandoff.r2WheelLockTicks++;
+
+        if (r1.raceFormationPhase === 'swinging_off') {
+          const r1LatFromWork = Math.abs((r1.lane3dM ?? 0) - (r1.pacelineWorkingLane3dM ?? 0));
+          if (r1LatFromWork < 0.85) {
+            if (r1.speed < activeHandoff.minR1SpeedBeforeClearMps) {
+              activeHandoff.minR1SpeedBeforeClearMps = r1.speed;
+            }
+          } else {
+            activeHandoff.sawR1Clear = true;
+            if (r1.speed < activeHandoff.minR1SpeedAfterClearMps) {
+              activeHandoff.minR1SpeedAfterClearMps = r1.speed;
+            }
+          }
+        } else if (simSec - activeHandoff.startSec > 1.0) {
+          activeHandoff.rejoined = true;
+        }
+
+        if (activeHandoff.rejoined && simSec - activeHandoff.startSec >= 8.0) {
+          activeHandoff = null;
+        }
+      }
+    }
+
+    assert.ok(pacelineModeTicks > totalTicks * 0.9, `expected group to stay in RACE_PACELINE (${pacelineModeTicks}/${totalTicks} ticks)`);
+    assert.ok(handoffs.length >= 2, `expected >= 2 full front-puller rotations, got ${handoffs.length}`);
+
+    for (let i = 0; i < handoffs.length; i++) {
+      const h = handoffs[i];
+      const groupDropKmh = Math.max(0, (h.preGroupAvgSpeedMps - h.minGroupAvgSpeedMps) * 3.6);
+      const r1PreClearDropMps = h.preGroupAvgSpeedMps - h.minR1SpeedBeforeClearMps;
+      const r1PostClearDropMps = h.preGroupAvgSpeedMps - h.minR1SpeedAfterClearMps;
+
+      assert.ok(
+        h.maxR2LatDevM < 0.15,
+        `rot #${i + 1}: Rider #2 (${h.toId}) drifted ${h.maxR2LatDevM.toFixed(3)}m laterally (limit <0.15m)`
+      );
+      assert.equal(h.r2BlockedTicks, 0, `rot #${i + 1}: Rider #2 hit blockedPowerGoverned for ${h.r2BlockedTicks} ticks`);
+      assert.equal(h.r2WheelLockTicks, 0, `rot #${i + 1}: Rider #2 hit wheelLocked3D for ${h.r2WheelLockTicks} ticks`);
+      assert.equal(h.sawR1Clear, true, `rot #${i + 1}: Rider #1 (${h.fromId}) must swing laterally clear (>=0.85m)`);
+      assert.equal(h.rejoined, true, `rot #${i + 1}: Rider #1 (${h.fromId}) must rejoin tail cleanly`);
+      assert.ok(
+        r1PreClearDropMps < 0.25,
+        `rot #${i + 1}: Rider #1 dropped ${r1PreClearDropMps.toFixed(3)} m/s before clearing 0.85m laterally (expected <0.25 m/s)`
+      );
+      assert.ok(
+        r1PostClearDropMps >= 0.20,
+        `rot #${i + 1}: Rider #1 should ease >=0.20 m/s once laterally clear to drop back (got ${r1PostClearDropMps.toFixed(3)} m/s)`
+      );
+      assert.ok(
+        groupDropKmh < 1.0,
+        `rot #${i + 1}: group average speed dropped ${groupDropKmh.toFixed(3)} km/h across handoff (limit <1.0 km/h)`
+      );
+    }
+  } finally {
+    if (prevRoute) setActiveRoute(prevRoute);
+  }
+});

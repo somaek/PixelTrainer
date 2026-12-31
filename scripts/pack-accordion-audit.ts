@@ -125,7 +125,7 @@ function parseSolverArg(argv: readonly string[]): PackSolverVersion {
       throw new Error(`Invalid --solver value "${raw}" (expected "v1" or "v2").`);
     }
   }
-  return 'v1';
+  return 'v2';
 }
 
 function runClimbPilotAudit(solver: PackSolverVersion) {

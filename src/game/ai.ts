@@ -33,6 +33,7 @@ import {
   calculateTacticalWattage,
   calculateRegulatedPullWattage,
   getActiveTeamPullingDomsInGroup,
+  getPacelineRotationState,
   isRiderRotatingOff,
   isTeamPelotonGroup,
   isTopTenRatedInField,
@@ -172,6 +173,7 @@ export interface AiPowerRampParams {
   isBonked?: boolean;
   isCornerExit?: boolean;
   isPiloted?: boolean;
+  isPacelinePullTransition?: boolean;
 }
 
 /**
@@ -222,6 +224,15 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
         target >= cp * 1.25);
     const isPilotedSurge =
       !isSprintSurge && !isCornerExitSurge && !isAttackSurge && params.isPiloted === true && !params.isBonked;
+    const isFrontTransitionPull =
+      !isSprintSurge &&
+      !isCornerExitSurge &&
+      !isAttackSurge &&
+      !isPilotedSurge &&
+      !params.isBonked &&
+      params.targetRole === 'pull' &&
+      params.isPacelinePullTransition === true &&
+      current < target * 0.85;
 
     if (isCornerExitSurge) {
       // Immediate post-apex power-on kick: restores >= CP within <= 0.4s bypassing slow cruise ramps
@@ -239,6 +250,10 @@ export function stepAiPowerRamp(params: AiPowerRampParams): number {
       // Explicit Pilot Lock tracking: crisp response to follow domestique surges immediately
       tauSec = pilotCfg.aiRampUpTauSec;
       maxRateWps = Math.max(540, cp * 1.75);
+    } else if (isFrontTransitionPull) {
+      // Crisp paceline handoff transition onto the front: prevents 2-3s wattage lag on swing-off
+      tauSec = 0.42;
+      maxRateWps = Math.max(380, cp * 1.15);
     } else {
       // Steady peloton pacing, draft closing, rotating onto front: ~2.0–3.0s smooth ramp
       tauSec = 0.90;
@@ -1975,10 +1990,23 @@ export interface RaceFormationWattsInput {
     | 'cdaBase'
     | 'draftBenefit'
     | 'speed'
-  >;
+  > &
+    Partial<
+      Pick<
+        RiderState,
+        | 'lane3dM'
+        | 'pacelineWorkingLane3dM'
+        | 'pacelineRotationState'
+        | 'pacelinePhase'
+        | 'playerRotateOffTimer'
+        | 'rotatingTimer'
+        | 'rotateOffStage'
+      >
+    >;
   baseWatts: number;
   baseRole: TacticalRole;
   groupBaseSpeedMps: number;
+  groupCruiseSpeedMps?: number;
   isControlOrFullGasOverride?: boolean;
 }
 
@@ -2080,11 +2108,39 @@ export function computeRaceFormationTargetWatts(
 
   if (rider.raceFormationMode === 'RACE_PACELINE') {
     if (phase === 'pulling') {
+      const groupCruiseSpeed =
+        typeof input.groupCruiseSpeedMps === 'number' &&
+        Number.isFinite(input.groupCruiseSpeedMps) &&
+        input.groupCruiseSpeedMps > 1.4
+          ? input.groupCruiseSpeedMps
+          : safeBaseSpeed;
+      const targetSpeedMps = Math.max(safeBaseSpeed, groupCruiseSpeed);
+      const posture: AeroPosture = targetSpeedMps > 10.5 && gradient < 0.045 ? 'drops' : 'hoods';
+      const reqPullWatts = calculateRequiredPowerForSpeed({
+        currentSpeedMps: rider.speed || targetSpeedMps,
+        targetSpeedMps,
+        totalMassKg,
+        gradient,
+        cdaBase,
+        draftReduction: Math.min(draftReduction, 0.06),
+        posture,
+        crr: rider.currentCrr,
+        accelTimeConstantSec: 1.4,
+      });
+      const pullCeilingWatts = Math.min(advancingMaxWatts, Math.round(cp * 1.15));
+      const floorPullWatts = Math.min(
+        pullCeilingWatts,
+        Math.max(softPedalFloorWatts, Math.round(reqPullWatts))
+      );
+      const targetPower = Math.min(
+        pullCeilingWatts,
+        Math.max(Math.round(baseWatts), floorPullWatts)
+      );
       return {
         applied: true,
-        targetPower: Math.round(baseWatts),
-        role: baseRole,
-        targetSpeedMps: safeBaseSpeed,
+        targetPower,
+        role: 'pull',
+        targetSpeedMps,
         reason: 'paceline-pulling',
       };
     }
@@ -2111,7 +2167,27 @@ export function computeRaceFormationTargetWatts(
       };
     }
     if (phase === 'swinging_off') {
-      const delta = Math.min(0, rider.raceFormationSpeedDeltaMps ?? -0.55);
+      const workingLineM =
+        typeof rider.pacelineWorkingLane3dM === 'number' &&
+        Number.isFinite(rider.pacelineWorkingLane3dM)
+          ? rider.pacelineWorkingLane3dM
+          : 0;
+      const rotState = getPacelineRotationState({
+        pacelineRotationState: rider.pacelineRotationState,
+        pacelinePhase: rider.pacelinePhase,
+        playerRotateOffTimer: rider.playerRotateOffTimer,
+        rotatingTimer: rider.rotatingTimer,
+        rotateOffStage: rider.rotateOffStage,
+        lane3dM: rider.lane3dM ?? 0,
+        pacelineWorkingLane3dM: rider.pacelineWorkingLane3dM,
+        raceFormationPhase: rider.raceFormationPhase,
+      });
+      const isLaterallyClear =
+        Math.abs((rider.lane3dM ?? 0) - workingLineM) >= 0.85 ||
+        rotState === 'DROPPING_BACK';
+      const delta = isLaterallyClear
+        ? Math.min(0, rider.raceFormationSpeedDeltaMps ?? -0.55)
+        : 0;
       const targetSpeedMps = Math.max(1.4, safeBaseSpeed + delta);
       const rawWatts = calculateRequiredPowerForSpeed({
         currentSpeedMps: rider.speed || safeBaseSpeed,
@@ -2122,9 +2198,11 @@ export function computeRaceFormationTargetWatts(
         draftReduction,
         posture: 'hoods',
         crr: rider.currentCrr,
-        accelTimeConstantSec: 2.6,
+        accelTimeConstantSec: isLaterallyClear ? 2.6 : 1.5,
       });
-      const ceilingWatts = Math.round(cp * 0.85);
+      const ceilingWatts = isLaterallyClear
+        ? Math.round(cp * 0.85)
+        : Math.min(advancingMaxWatts, Math.round(cp * 1.05));
       return {
         applied: true,
         targetPower: Math.min(ceilingWatts, Math.max(softPedalFloorWatts, Math.round(rawWatts))),
@@ -2225,25 +2303,40 @@ function computeRaceFormationGroupBaseSpeedMps(
 ): number {
   const rf = myGroup?.raceFormation;
   if (myGroup && rf) {
+    const workingIdSet = new Set(rf.workingIds);
+    const nonSwingingSpeeds: number[] = [];
+    for (const r of allRiders) {
+      if (
+        workingIdSet.has(r.id) &&
+        r.id !== rf.swingOffRiderId &&
+        r.raceFormationPhase !== 'swinging_off' &&
+        Number.isFinite(r.speed) &&
+        r.speed > 1.5
+      ) {
+        nonSwingingSpeeds.push(r.speed);
+      }
+    }
+    if (nonSwingingSpeeds.length > 0) {
+      nonSwingingSpeeds.sort((a, b) => a - b);
+      const startIdx = Math.floor(nonSwingingSpeeds.length / 2);
+      let topSum = 0;
+      for (let i = startIdx; i < nonSwingingSpeeds.length; i++) {
+        topSum += nonSwingingSpeeds[i];
+      }
+      const topHalfPace = topSum / (nonSwingingSpeeds.length - startIdx);
+      const cruiseFloor =
+        typeof myGroup.raceFormationCruiseSpeedMps === 'number' &&
+        Number.isFinite(myGroup.raceFormationCruiseSpeedMps) &&
+        myGroup.raceFormationCruiseSpeedMps > 1.5
+          ? Math.min(myGroup.raceFormationCruiseSpeedMps, topHalfPace + 0.35)
+          : topHalfPace;
+      return Math.max(topHalfPace, cruiseFloor);
+    }
     if (rf.activePullerId) {
       const puller = allRiders.find((r) => r.id === rf.activePullerId);
       if (puller && Number.isFinite(puller.speed) && puller.speed > 1.5) {
         return puller.speed;
       }
-    }
-    const workingIdSet = new Set(rf.workingIds);
-    const workingSpeeds: number[] = [];
-    for (const r of allRiders) {
-      if (workingIdSet.has(r.id) && Number.isFinite(r.speed) && r.speed > 1.5) {
-        workingSpeeds.push(r.speed);
-      }
-    }
-    if (workingSpeeds.length > 0) {
-      workingSpeeds.sort((a, b) => a - b);
-      const mid = Math.floor(workingSpeeds.length / 2);
-      return workingSpeeds.length % 2 === 1
-        ? workingSpeeds[mid]
-        : (workingSpeeds[mid - 1] + workingSpeeds[mid]) * 0.5;
     }
   }
   if (myGroup && Number.isFinite(myGroup.avgSpeed) && myGroup.avgSpeed > 1.5) {
@@ -2513,6 +2606,7 @@ export function updateAiRiderDecisions(
     baseWatts: baseDecision.targetPower,
     baseRole: baseDecision.role,
     groupBaseSpeedMps,
+    groupCruiseSpeedMps: myGroup?.raceFormationCruiseSpeedMps,
     isControlOrFullGasOverride,
   });
 

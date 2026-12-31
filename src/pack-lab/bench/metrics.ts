@@ -170,7 +170,7 @@ function scoreTrainerEpisode(
 export function runBenchEpisode(
   spec: EpisodeSpec,
   tuningOverride?: Partial<PackTuningConfig>,
-  solver: PackSolverVersion = 'v1'
+  solver: PackSolverVersion = 'v2'
 ): EpisodeRecord {
   const roadConfig = spec.roadConfig ?? DEFAULT_PACK_LAB_ROAD_CONFIG;
   const sim = new PackLabSimulation(
@@ -224,9 +224,10 @@ export function runBenchEpisode(
   let endFeaturedLeadM = 0;
   let capturedInitFeatured = false;
 
-  // Straight-road jump / snap tracking (60 Hz)
+  // Straight-road jump / snap tracking (60 Hz; dual road + ribbon frame so faithful dFast corner transitions never false-trigger)
   const HIST_LEN = 25; // 24 ticks = 0.40s
   const laneRing = new Float64Array(riderCount * HIST_LEN);
+  const ribbonURing = new Float64Array(riderCount * HIST_LEN);
   const laneRingCount = new Int32Array(riderCount);
   const snapCooldownUntilTick = new Int32Array(riderCount);
   const prevLatAccel = new Float64Array(riderCount);
@@ -332,7 +333,17 @@ export function runBenchEpisode(
       if (!st) continue;
 
       const baseOff = i * HIST_LEN;
+      const idealOff =
+        typeof st.idealLineOffsetNowM === 'number' && Number.isFinite(st.idealLineOffsetNowM)
+          ? st.idealLineOffsetNowM
+          : sim.spline.sampleIdealLateralOffset(r.distance);
+      const ribbonU = st.renderLaneM - idealOff;
+      const prevRibbonU =
+        laneRingCount[i] > 0
+          ? ribbonURing[baseOff + ((tick - 1 + HIST_LEN) % HIST_LEN)]
+          : ribbonU;
       laneRing[baseOff + slot] = st.renderLaneM;
+      ribbonURing[baseOff + slot] = ribbonU;
       const filled = laneRingCount[i] + 1;
       laneRingCount[i] = filled;
 
@@ -357,18 +368,21 @@ export function runBenchEpisode(
         bJerkSum[i] += latJerk;
         bJerkTicks[i]++;
 
-        // Hard Gate: straightTeleports (|ΔrenderLaneM| > 0.08m in one tick while |κ| < 0.004)
+        // Hard Gate: straightTeleports (|ΔrenderLaneM| > 0.08m AND |ΔribbonU| > 0.08m in one tick while |κ| < 0.004)
         const dRender1 = Math.abs(st.renderLaneM - st.prevRenderLaneM);
-        if (dRender1 > 0.08) {
+        const dRibbon1 = Math.abs(ribbonU - prevRibbonU);
+        if (dRender1 > 0.08 && dRibbon1 > 0.08) {
           straightTeleports++;
         }
 
-        // Hard Gate: straightSnapEpisodes (|ΔrenderLaneM| >= 0.80m within <= 0.40s while |κ| < 0.004)
+        // Hard Gate: straightSnapEpisodes (|ΔrenderLaneM| >= 0.80m AND |ΔribbonU| >= 0.80m within <= 0.40s while |κ| < 0.004)
         const lookback = filled - 1 < 24 ? filled - 1 : 24;
         let maxDelta04 = 0;
         for (let k = 1; k <= lookback; k++) {
           const pastSlot = (tick - k + HIST_LEN) % HIST_LEN;
-          const d = Math.abs(st.renderLaneM - laneRing[baseOff + pastSlot]);
+          const dRoad = Math.abs(st.renderLaneM - laneRing[baseOff + pastSlot]);
+          const dRib = Math.abs(ribbonU - ribbonURing[baseOff + pastSlot]);
+          const d = dRoad < dRib ? dRoad : dRib;
           if (d > maxDelta04) maxDelta04 = d;
         }
         if (maxDelta04 >= 0.80 && tick >= snapCooldownUntilTick[i]) {

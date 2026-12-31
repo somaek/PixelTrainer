@@ -21,6 +21,8 @@ export const DEFAULT_LEAD_OUT_METERS = 200;
 
 const METERS_PER_DEGREE_LAT = 111194.92664455873;
 const DEG_TO_RAD = Math.PI / 180;
+const CORRIDOR_EDGE_MARGIN_M = 0.60;
+const RACING_LINE_EDGE_MARGIN_M = 0.90;
 
 export interface Vec3 {
   x: number;
@@ -3328,7 +3330,6 @@ export class CourseSpline3D {
     computeSignedPathCurvature(this.posX, this.posZ, this.roadCurvatureArr);
 
     // 2. Compute usable lateral corridor bounds [-halfWidth + 0.60m, +halfWidth - 0.60m] per station
-    const EDGE_MARGIN_M = 0.60;
     const minOff = new Float32Array(n);
     const maxOff = new Float32Array(n);
     const rawUsableHalfW = new Float32Array(n);
@@ -3351,7 +3352,7 @@ export class CourseSpline3D {
         else if (rt === 'ribinou') roadHalfW = 1.90;
         else if (rt === 'sterrato') roadHalfW = 3.55;
       }
-      rawUsableHalfW[i] = Math.max(1.25, roadHalfW - EDGE_MARGIN_M);
+      rawUsableHalfW[i] = Math.max(1.25, roadHalfW - CORRIDOR_EDGE_MARGIN_M);
     }
     smoothGaussian5TapInPlace(rawUsableHalfW, 3);
 
@@ -3366,8 +3367,8 @@ export class CourseSpline3D {
       const bMin = Math.min(minL, maxL - 0.1);
       minOff[i] = bMin;
       maxOff[i] = maxL;
-      lutHalfWidthL[i] = -bMin + EDGE_MARGIN_M;
-      lutHalfWidthR[i] = maxL + EDGE_MARGIN_M;
+      lutHalfWidthL[i] = -bMin + CORRIDOR_EDGE_MARGIN_M;
+      lutHalfWidthR[i] = maxL + CORRIDOR_EDGE_MARGIN_M;
     }
 
     // 2B. Synchronously build World Engine v1 Two-Line Racing LUT (dShort + dFast + feathered braking envelopes)
@@ -3380,7 +3381,7 @@ export class CourseSpline3D {
       stepM,
       {
         ds: stepM,
-        edgeMargin: EDGE_MARGIN_M,
+        edgeMargin: RACING_LINE_EDGE_MARGIN_M,
         wetness: this.racingLineWetness,
       }
     );
@@ -5121,7 +5122,7 @@ export class CourseSpline3D {
       this.stepM,
       {
         ds: this.stepM,
-        edgeMargin: 0.60,
+        edgeMargin: RACING_LINE_EDGE_MARGIN_M,
         wetness: clamped,
       }
     );
