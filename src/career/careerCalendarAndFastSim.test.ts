@@ -6,6 +6,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyCareerSlotSwap,
   applyCareerTrackSwitch,
   buildCareerParallelCalendarBlocks,
   buildCareerSeasonSchedule,
@@ -13,6 +14,7 @@ import {
   CAREER_WORLDS_EVENT_ID,
   evaluateScheduleAction,
   fastSimEvent,
+  getCareerSlotSwapOptions,
   partitionDisjointBlockStarters,
   previewFutureCalendarUpdate,
   refreshWorldsEligibility,
@@ -24,7 +26,7 @@ import {
 } from './careerState.ts';
 import { buildDefaultSeasonCalendar } from '../game/season.ts';
 import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
-import { resolveUciRaceCategory } from '../game/uciCategories.ts';
+import { isMonumentCourse, resolveUciRaceCategory } from '../game/uciCategories.ts';
 import type { CourseRoute, StageRaceDefinition } from '../game/types.ts';
 import { PRO_ROSTER } from '../game/rosterData.ts';
 
@@ -279,28 +281,42 @@ test('parallel-block calendar collapses gracefully on shipped-only pool and unlo
   const usedTours = new Set<string>();
   const usedNames = new Set<string>();
   for (const b of shippedBlocks) {
-    for (const track of [b.primary, b.concurrent].filter(Boolean)) {
-      const normName = track!.eventName.trim().toLowerCase().replace(/\s+/g, ' ');
-      assert.ok(!usedNames.has(normName), `duplicate event name ${track!.eventName}`);
+    for (const track of [b.primary, ...b.concurrentTracks]) {
+      const normName = track.eventName.trim().toLowerCase().replace(/\s+/g, ' ');
+      assert.ok(!usedNames.has(normName), `duplicate event name ${track.eventName}`);
       usedNames.add(normName);
-      if (track!.routeId) {
-        assert.ok(!usedRoutes.has(track!.routeId), `duplicate routeId ${track!.routeId}`);
-        usedRoutes.add(track!.routeId);
+      if (track.routeId) {
+        assert.ok(!usedRoutes.has(track.routeId), `duplicate routeId ${track.routeId}`);
+        usedRoutes.add(track.routeId);
       }
-      if (track!.tourId) {
-        assert.ok(!usedTours.has(track!.tourId), `duplicate tourId ${track!.tourId}`);
-        usedTours.add(track!.tourId);
+      if (track.tourId) {
+        assert.ok(!usedTours.has(track.tourId), `duplicate tourId ${track.tourId}`);
+        usedTours.add(track.tourId);
       }
     }
   }
-  // All non-Monument classic blocks (2, 3, 6, 7) populate alternate tracks from shipped classics
-  assert.ok(shippedBlocks[1].concurrent, 'Block 2 should have concurrent classic');
-  assert.ok(shippedBlocks[2].concurrent, 'Block 3 should have concurrent classic');
-  assert.ok(shippedBlocks[5].concurrent, 'Block 6 should have concurrent classic');
-  assert.ok(shippedBlocks[6].concurrent, 'Block 7 should have concurrent classic');
-  // Monuments (blocks 4 and 8) never get concurrent tracks
-  assert.equal(shippedBlocks[3].concurrent, null);
-  assert.equal(shippedBlocks[7].concurrent, null);
+  // Stage Race Block 1 fills all 3 tiers (WT + ProSeries + Class 1) with Renewi/Alps in 2.Pro
+  assert.equal(shippedBlocks[0].concurrentTracks.length, 2, 'Block 1 should have both 2.Pro and 2.1 concurrent stage races');
+  // Classic blocks populate concurrent tracks cleanly; Monuments (blocks 4 and 8) must receive true Monument courses
+  // and only allow a ProSeries concurrent track (never Class 1)
+  assert.ok(shippedBlocks[1].concurrentTracks.length >= 1, 'Block 2 should have concurrent classic(s)');
+  assert.ok(shippedBlocks[2].concurrentTracks.length >= 1, 'Block 3 should have concurrent classic(s)');
+  assert.ok(shippedBlocks[5].concurrentTracks.length >= 1, 'Block 6 should have concurrent classic(s)');
+  assert.equal(isMonumentCourse(shippedBlocks[3].primary.routeId, shippedBlocks[3].primary.eventName), true, 'Block 4 must be a Monument');
+  assert.equal(isMonumentCourse(shippedBlocks[7].primary.routeId, shippedBlocks[7].primary.eventName), true, 'Block 8 must be a Monument');
+  for (const monBlock of [shippedBlocks[3], shippedBlocks[7]]) {
+    for (const ct of monBlock.concurrentTracks) {
+      assert.equal(ct.uciCategory, 'proseries', `Monument block ${monBlock.blockIndex} concurrent track must be ProSeries`);
+    }
+  }
+  // Non-Monument classic blocks (2, 3, 6, 7) should stay free of Monument courses when non-Monuments exist
+  for (const idx of [1, 2, 5, 6]) {
+    assert.equal(
+      isMonumentCourse(shippedBlocks[idx].primary.routeId, shippedBlocks[idx].primary.eventName),
+      false,
+      `Block ${idx + 1} classic slot should not consume a Monument`
+    );
+  }
 
   // 2. Custom .1 / .Pro routes & tours unlock concurrent tracks with custom-first priority
   const baseClassic = SHIPPED_COURSE_ROUTES[0];
@@ -338,14 +354,24 @@ test('parallel-block calendar collapses gracefully on shipped-only pool and unlo
   ];
 
   const customBlocks = buildCareerParallelCalendarBlocks('mens', calendar, customRoutes, customTours);
-  assert.ok(customBlocks[0].concurrent, 'Block 1 should have concurrent 2.1 stage race');
-  assert.equal(customBlocks[0].concurrent?.tourId, 'custom-21-a');
-  assert.ok(customBlocks[1].concurrent, 'Block 2 should have concurrent 1.1 classic');
-  assert.equal(customBlocks[1].primary.routeId, 'custom-1pro-a');
-  assert.ok(customBlocks[4].concurrent, 'Block 5 should have concurrent 2.Pro stage race');
-  assert.equal(customBlocks[4].concurrent?.tourId, 'custom-2pro-a');
-  assert.equal(customBlocks[3].concurrent, null);
-  assert.equal(customBlocks[7].concurrent, null);
+  assert.ok(customBlocks[0].concurrentTracks.some((t) => t.tourId === 'custom-21-a'), 'Block 1 should include custom 2.1 stage race');
+  assert.ok(customBlocks[0].concurrentTracks.some((t) => t.tourId === 'custom-2pro-a'), 'Block 1 should include custom 2.Pro stage race');
+  assert.ok(
+    customBlocks[1].concurrentTracks.some(
+      (t) => t.routeId === 'custom-1pro-a' || t.routeId === 'custom-1pro-b'
+    ),
+    'Block 2 should include a custom 1.Pro classic'
+  );
+  const allCustomRouteIds = new Set(
+    customBlocks.flatMap((b) => [b.primary, ...b.concurrentTracks].map((t) => t.routeId).filter(Boolean))
+  );
+  assert.ok(allCustomRouteIds.has('custom-1pro-a') && allCustomRouteIds.has('custom-1pro-b'), 'Both custom 1.Pro classics should be placed');
+  assert.ok(customBlocks[1].concurrentTracks.some((t) => t.uciCategory === 'class1'), 'Block 2 should include 1.1 classic');
+  // Custom 1.Pro routes unlock ProSeries tracks alongside BOTH Monuments (Blocks 4 and 8)
+  assert.equal(customBlocks[3].concurrentTracks.length, 1, 'Block 4 Monument should get concurrent 1.Pro');
+  assert.equal(customBlocks[3].concurrentTracks[0].uciCategory, 'proseries');
+  assert.equal(customBlocks[7].concurrentTracks.length, 1, 'Block 8 Monument should get concurrent 1.Pro');
+  assert.equal(customBlocks[7].concurrentTracks[0].uciCategory, 'proseries');
 });
 
 test('partitionDisjointBlockStarters produces 0 overlap and settleCareerBlockSiblings settles concurrent races disjointly', () => {
@@ -463,18 +489,21 @@ test('partitionDisjointBlockStarters produces 0 overlap and settleCareerBlockSib
     seed: 123,
   });
 
-  assert.equal(settled.settledSiblingResults.length, 1);
-  const settledSib = settled.schedule
-    .find((s) => s.eventId === blockWithSibling.eventId)!
-    .parallelEvents![0];
-  assert.equal(settledSib.status, 'fast-simmed');
-  assert.ok(settledSib.winnerName);
+  const expectedSiblingCount = blockWithSibling.parallelEvents!.length;
+  assert.equal(settled.settledSiblingResults.length, expectedSiblingCount);
+  const settledParent = settled.schedule.find((s) => s.eventId === blockWithSibling.eventId)!;
+  for (const sib of settledParent.parallelEvents!) {
+    assert.equal(sib.status, 'fast-simmed');
+    assert.ok(sib.winnerName);
+  }
   assert.ok(Object.keys(settled.activeSeasonState!.riderStandings).length > 0);
   assert.ok(Object.keys(settled.activeSeasonState!.fatiguedRiderIds).length > 0);
-  // None of the excluded primary starters appear in sibling results
+  // None of the excluded primary starters appear in any sibling result
   const excludedSet = new Set(primaryExcluded);
-  for (const rid of settled.settledSiblingResults[0].starterRiderIds ?? []) {
-    assert.ok(!excludedSet.has(rid), `excluded rider ${rid} leaked into sibling race`);
+  for (const simRes of settled.settledSiblingResults) {
+    for (const rid of simRes.starterRiderIds ?? []) {
+      assert.ok(!excludedSet.has(rid), `excluded rider ${rid} leaked into sibling race`);
+    }
   }
 });
 
@@ -809,7 +838,10 @@ test('previewFutureCalendarUpdate locks past + next upcoming + active events, av
       assert.equal(updated.nextSeasonCalendar[idx].totalDays, expectedPrimaryStages);
     }
   }
-  assert.equal(updated.nextSeasonCalendar[5].title, 'Updated ProSeries Classic Alpha');
+  assert.ok(
+    usedNames.has('Updated ProSeries Classic Alpha'),
+    'Updated ProSeries Classic Alpha should be slotted into a future ProSeries track'
+  );
 
   // 3. Active mid-race/tour event IDs extend the locked window
   const activeEventId = modifiedSchedule[2].eventId;
@@ -827,7 +859,7 @@ test('previewFutureCalendarUpdate locks past + next upcoming + active events, av
   assert.deepEqual(withActiveLock.nextSchedule[2], modifiedSchedule[2]);
 });
 
-test('ProSeries inference, uniform shipped tour tags, unique Scheldeprijs, and championship slot wiring', () => {
+test('UCI inference, uniform shipped tour & stage tags, unique Scheldeprijs, and nationality-aware championship slot wiring', () => {
   assert.equal(resolveUciRaceCategory({ id: 'renewi-tour', name: 'Renewi Tour', stageCount: 5 }), 'proseries');
   assert.equal(resolveUciRaceCategory({ id: 'tour-of-poland', name: 'Tour of Poland', stageCount: 6 }), 'proseries');
   assert.equal(resolveUciRaceCategory({ id: 'tour-de-pologne', name: 'Tour de Pologne', stageCount: 7 }), 'proseries');
@@ -847,6 +879,26 @@ test('ProSeries inference, uniform shipped tour tags, unique Scheldeprijs, and c
     for (const stage of preset.preset.stages) {
       assert.equal(stage.route?.uciCategory, tourCat, `${preset.preset.id} stage ${stage.stageNumber}`);
     }
+  }
+
+  // Standalone shipped stage-route files must not be mis-tagged as exhibition
+  const standaloneStages = SHIPPED_COURSE_ROUTES.filter(
+    (r) => r.raceClassification === 'stage-race' || /^stage\s+\d+\b|\bstage\s+\d+$/i.test(r.name.trim())
+  );
+  assert.ok(standaloneStages.length > 0);
+  for (const st of standaloneStages) {
+    assert.notEqual(st.uciCategory, 'exhibition', `standalone stage route ${st.name} must not be exhibition`);
+  }
+
+  // All shipped one-day non-exhibition classics carry raceClassification: 'classic'
+  const shippedOneDay = SHIPPED_COURSE_ROUTES.filter(
+    (r) =>
+      r.uciCategory !== 'exhibition' &&
+      r.raceClassification !== 'stage-race' &&
+      !/^stage\s+\d+\b|\bstage\s+\d+$/i.test(r.name.trim())
+  );
+  for (const route of shippedOneDay) {
+    assert.equal(route.raceClassification, 'classic', `${route.name} should declare raceClassification: classic`);
   }
 
   const baseClassic = SHIPPED_COURSE_ROUTES[0];
@@ -882,16 +934,27 @@ test('ProSeries inference, uniform shipped tour tags, unique Scheldeprijs, and c
   });
   const liveRoster = materializeWorldRoster(PRO_ROSTER, career.worldRosterOverlay, career);
 
-  // Without tagged routes -> falls back cleanly with no routeId
-  const fallbackSchedule = buildCareerSeasonSchedule(career, liveRoster, baseCal);
-  const fbNat = fallbackSchedule.find((s) => s.eventId === CAREER_NATIONALS_EVENT_ID)!;
-  const fbWorlds = fallbackSchedule.find((s) => s.eventId === CAREER_WORLDS_EVENT_ID)!;
-  assert.equal(fbNat.uciCategory, 'national_championship');
-  assert.equal(fbNat.routeId, undefined);
-  assert.equal(fbWorlds.uciCategory, 'world_championship');
-  assert.equal(fbWorlds.routeId, undefined);
+  // Without custom routes -> picks shipped Worlds and matches Nationals by rider nationality
+  const shippedScheduleBel = buildCareerSeasonSchedule(career, liveRoster, baseCal);
+  const belNat = shippedScheduleBel.find((s) => s.eventId === CAREER_NATIONALS_EVENT_ID)!;
+  const belWorlds = shippedScheduleBel.find((s) => s.eventId === CAREER_WORLDS_EVENT_ID)!;
+  assert.equal(belNat.uciCategory, 'national_championship');
+  assert.ok(belNat.routeId, 'Nationals should wire a shipped national_championship route when available');
+  assert.equal(belWorlds.uciCategory, 'world_championship');
+  assert.equal(belWorlds.routeId, 'shipped-2027-world-championship-3-laps');
 
-  // With tagged routes -> wired into Nationals/Worlds and excluded from normal blocks
+  const usaSchedule = buildCareerSeasonSchedule({ ...career, nationality: 'USA' }, liveRoster, baseCal);
+  const sweSchedule = buildCareerSeasonSchedule({ ...career, nationality: 'SWE' }, liveRoster, baseCal);
+  assert.equal(
+    usaSchedule.find((s) => s.eventId === CAREER_NATIONALS_EVENT_ID)?.routeId,
+    'shipped-usa-national-championship'
+  );
+  assert.equal(
+    sweSchedule.find((s) => s.eventId === CAREER_NATIONALS_EVENT_ID)?.routeId,
+    'shipped-sweden-national-championship'
+  );
+
+  // With custom tagged routes -> custom overrides shipped and stays excluded from normal blocks
   const wiredSchedule = buildCareerSeasonSchedule(career, liveRoster, baseCal, undefined, {
     savedRoutes: [natRoute, worldRoute],
   });
@@ -911,5 +974,138 @@ test('ProSeries inference, uniform shipped tour tags, unique Scheldeprijs, and c
       assert.notEqual(par.routeId, natRoute.id);
       assert.notEqual(par.routeId, worldRoute.id);
     }
+  }
+});
+
+test('rider course-fit selection tailors Monuments with year-to-year variety, and on-demand swap enforces exact matching and resets recon', () => {
+  const calendar = buildDefaultSeasonCalendar('mens');
+
+  const pureClimber = {
+    ...PRO_ROSTER[0],
+    id: 'test-pure-climber',
+    name: 'Test Climber',
+    phenotype: 'Climber',
+    weightKg: 58,
+    criticalPower: 380,
+    wPrimeJoules: 16000,
+    maxSprintPower: 780,
+  };
+  const pureSprinter = {
+    ...PRO_ROSTER[0],
+    id: 'test-pure-sprinter',
+    name: 'Test Sprinter',
+    phenotype: 'Sprinter',
+    weightKg: 78,
+    criticalPower: 385,
+    wPrimeJoules: 26000,
+    maxSprintPower: 1450,
+  };
+
+  // Same seed is deterministic
+  const blocksA = buildCareerParallelCalendarBlocks('mens', calendar, [], [], {
+    playerDef: pureClimber,
+    seasonYear: 2026,
+  });
+  const blocksB = buildCareerParallelCalendarBlocks('mens', calendar, [], [], {
+    playerDef: pureClimber,
+    seasonYear: 2026,
+  });
+  assert.equal(blocksA[3].primary.routeId, blocksB[3].primary.routeId);
+  assert.equal(blocksA[7].primary.routeId, blocksB[7].primary.routeId);
+
+  // Over multiple seasons, climbers lean toward hilly/mountain Monuments while sprinters lean toward sprint/flat/cobbles Monuments
+  const climberMonuments = new Set<string>();
+  const sprinterMonuments = new Set<string>();
+  let climberMountainHits = 0;
+  let sprinterFlatCobbleHits = 0;
+  for (let yr = 2026; yr <= 2033; yr++) {
+    const cBlocks = buildCareerParallelCalendarBlocks('mens', calendar, [], [], {
+      playerDef: pureClimber,
+      seasonYear: yr,
+    });
+    const sBlocks = buildCareerParallelCalendarBlocks('mens', calendar, [], [], {
+      playerDef: pureSprinter,
+      seasonYear: yr,
+    });
+    for (const m of [cBlocks[3].primary, cBlocks[7].primary]) {
+      climberMonuments.add(m.eventName);
+      if (/lombardia|li[eè]ge/i.test(m.eventName)) climberMountainHits += 1;
+    }
+    for (const m of [sBlocks[3].primary, sBlocks[7].primary]) {
+      sprinterMonuments.add(m.eventName);
+      if (/sanremo|roubaix|vlaanderen/i.test(m.eventName)) sprinterFlatCobbleHits += 1;
+    }
+  }
+  assert.ok(climberMountainHits >= 12, `expected climber to favor Il Lombardia/LBL, got ${climberMountainHits}/16`);
+  assert.ok(sprinterFlatCobbleHits >= 12, `expected sprinter to favor MSR/Roubaix/RVV, got ${sprinterFlatCobbleHits}/16`);
+  assert.ok(sprinterMonuments.size >= 3, `expected year-to-year Monument variety for sprinter, got ${[...sprinterMonuments].join(', ')}`);
+
+  // Swap options for a Monument return ONLY the unused Monuments (zero duplicates, sorted by fit)
+  const career = createNewCareer({
+    slotId: 'swap-test',
+    division: 'men',
+    playerName: 'Swap Tester',
+    nationality: 'USA',
+    phenotype: 'Climber',
+    originTier: 'worldtour_prospect',
+    heightCm: 175,
+    weightKg: 60,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+  const liveRoster = materializeWorldRoster(PRO_ROSTER, career.worldRosterOverlay, career);
+  const schedule = buildCareerSeasonSchedule(career, liveRoster, calendar).map((s) =>
+    isMonumentCourse(s.routeId, s.eventName) ? { ...s, reconBuffActive: true } : s
+  );
+  // Find a Monument whether it is on the active track (e.g. WT team / solo Block 8)
+  // or a concurrent sibling (e.g. Tier 2 team assigned 1.Pro on Block 4)
+  const activeMonItem = schedule.find((s) => isMonumentCourse(s.routeId, s.eventName));
+  const siblingMonOwner = schedule.find((s) =>
+    s.parallelEvents?.some((p) => isMonumentCourse(p.routeId, p.eventName))
+  );
+  const monBlock = activeMonItem ?? siblingMonOwner!;
+  const targetParallelEventId = activeMonItem
+    ? undefined
+    : siblingMonOwner?.parallelEvents?.find((p) => isMonumentCourse(p.routeId, p.eventName))?.eventId;
+  assert.ok(monBlock);
+
+  const usedIds = new Set<string>();
+  for (const s of schedule) {
+    if (s.routeId) usedIds.add(s.routeId);
+    for (const p of s.parallelEvents ?? []) {
+      if (p.routeId) usedIds.add(p.routeId);
+    }
+  }
+
+  const monOptions = getCareerSlotSwapOptions({
+    schedule,
+    itemEventId: monBlock.eventId,
+    targetParallelEventId,
+    division: 'mens',
+    playerDef: pureClimber,
+  });
+  assert.equal(monOptions.length, 3, '5 shipped Monuments minus 2 scheduled = 3 swap options');
+  assert.equal(monOptions[0].isBestFit, true);
+  for (const opt of monOptions) {
+    assert.equal(isMonumentCourse(opt.id, opt.name), true);
+    assert.ok(!usedIds.has(opt.id), `swap option ${opt.id} must not duplicate an already-scheduled route`);
+  }
+
+  const swapped = applyCareerSlotSwap({
+    schedule,
+    activeSeasonState: null,
+    itemEventId: monBlock.eventId,
+    targetParallelEventId,
+    option: monOptions[0],
+  });
+  const afterSwap = swapped.nextSchedule.find((s) => s.eventId === monBlock.eventId)!;
+  if (targetParallelEventId) {
+    const afterSib = afterSwap.parallelEvents!.find((p) => p.eventId === targetParallelEventId)!;
+    assert.equal(afterSib.routeId, monOptions[0].id);
+    assert.equal(afterSib.eventName, monOptions[0].name);
+  } else {
+    assert.equal(afterSwap.routeId, monOptions[0].id);
+    assert.equal(afterSwap.eventName, monOptions[0].name);
+    assert.equal(afterSwap.reconBuffActive, false, 'swapping course must clear reconBuffActive');
   }
 });

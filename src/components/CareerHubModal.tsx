@@ -6,6 +6,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowLeftRight,
   ArrowRight,
   Award,
   Calendar,
@@ -57,13 +58,16 @@ import { formatDurationClock, formatOrdinalRank } from '../game/trainerRaceHisto
 import type { TrainerRaceRecord } from '../game/types.ts';
 import { resolveRiderSkinToneForRender } from '../game/riderSkinTones.ts';
 import {
+  applyCareerSlotSwap,
   applyCareerTrackSwitch,
   buildCareerSeasonSchedule,
   evaluateScheduleAction,
   fastSimEvent,
+  getCareerSlotSwapOptions,
   previewFutureCalendarUpdate,
   refreshWorldsEligibility,
   settleCareerBlockSiblings,
+  type CareerSlotSwapOption,
   type FutureCalendarUpdateResult,
 } from '../career/careerCalendarAndFastSim.ts';
 import { runOffSeasonWorldTick } from '../career/worldEvolution.ts';
@@ -193,6 +197,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const [skipPreviewId, setSkipPreviewId] = useState<string | null>(null);
   const [vaultSyncNote, setVaultSyncNote] = useState<string | null>(null);
   const [lobbyMessage, setLobbyMessage] = useState<{ eventId: string; text: string; approved: boolean } | null>(null);
+  const [openSwapTarget, setOpenSwapTarget] = useState<{ itemEventId: string; parallelEventId?: string } | null>(null);
   const [trainingDurationMin, setTrainingDurationMin] = useState<number>(45);
   const [rideWithLeader, setRideWithLeader] = useState<boolean>(true);
   const [botErgEnabled, setBotErgEnabled] = useState<boolean>(true);
@@ -238,6 +243,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   useEffect(() => {
     setShowSkinPopover(false);
     setShowCompactTourMenu(false);
+    setOpenSwapTarget(null);
     setShowCompactMidRaceMenu(false);
     setShowBlockLockInfo(false);
   }, [activeTab]);
@@ -704,6 +710,33 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
     });
   };
 
+  const handleApplySlotSwap = (
+    item: CareerScheduleItem,
+    option: CareerSlotSwapOption,
+    targetParallelEventId?: string
+  ) => {
+    soundManager.playClick();
+    const { nextSchedule, nextSeasonState, swappedName } = applyCareerSlotSwap({
+      schedule: career.schedule,
+      activeSeasonState: career.activeSeasonState,
+      itemEventId: item.eventId,
+      targetParallelEventId,
+      option,
+    });
+    setOpenSwapTarget(null);
+    setLobbyMessage({
+      eventId: targetParallelEventId ?? item.eventId,
+      text: `Swapped course to ${formatRaceDisplayName(swappedName)}.`,
+      approved: true,
+    });
+    onUpdateCareer({
+      ...career,
+      schedule: nextSchedule,
+      activeSeasonState: nextSeasonState,
+      updatedAt: Date.now(),
+    });
+  };
+
   const handleLobbyEnter = (item: CareerScheduleItem) => {
     soundManager.playClick();
     const res = evaluateScheduleAction(career, item.eventId, 'lobby-enter', liveRoster, seasonCalendar);
@@ -799,6 +832,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
     const nextSchedule = buildCareerSeasonSchedule(accepted, nextLiveRoster, nextCalendar, undefined, {
       savedRoutes,
       savedCustomTours,
+      seasonYear: nextYear,
     });
     const nextSeasonState = createNewSeasonSaveData({
       slotIndex: 0,
@@ -2301,6 +2335,23 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
 
                       const displayTitle = formatRaceDisplayName(item.eventName);
                       const rankValue = matchedHistoryRecord?.playerRank ?? item.completedSummary?.playerRank;
+                      const playerDefForFit = liveRoster.find((r) => r.id === career.playerRiderId);
+                      const activeSwapOptions =
+                        !isPastEvent && !career.retired
+                          ? getCareerSlotSwapOptions({
+                              schedule: career.schedule,
+                              itemEventId: item.eventId,
+                              division: tourDiv,
+                              playerDef: playerDefForFit,
+                              savedRoutes,
+                              savedCustomTours,
+                            })
+                          : [];
+                      const isActiveSwapOpen =
+                        openSwapTarget?.itemEventId === item.eventId &&
+                        !openSwapTarget.parallelEventId;
+                      const isSwapLocked =
+                        isSavedMidRaceEvent || isActiveTourEvent || hasInProgressLock;
 
                       return (
                         <div
@@ -2496,10 +2547,100 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                                       <SkipForward className="w-3 h-3" /> Skip / Rest
                                     </button>
                                   )}
+                                  {activeSwapOptions.length > 0 && !career.retired && (
+                                    <button
+                                      type="button"
+                                      data-testid={`career-swap-btn-${item.eventId}`}
+                                      disabled={isSwapLocked}
+                                      title={
+                                        isSwapLocked
+                                          ? 'Disabled while a race is in progress'
+                                          : `Swap with ${activeSwapOptions.length} compatible ${activeSwapOptions.length === 1 ? 'option' : 'options'}`
+                                      }
+                                      onClick={() => {
+                                        soundManager.playClick();
+                                        setOpenSwapTarget(
+                                          isActiveSwapOpen ? null : { itemEventId: item.eventId }
+                                        );
+                                      }}
+                                      className={`px-2 py-1.5 border font-outfit text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                                        isActiveSwapOpen
+                                          ? 'bg-[#00E5FF]/20 border-[#00E5FF] text-[#00E5FF]'
+                                          : 'bg-[#121824] hover:bg-[#243049] border-[#2C3B59] text-slate-300'
+                                      }`}
+                                    >
+                                      <ArrowLeftRight className="w-3 h-3" /> Swap
+                                    </button>
+                                  )}
                                 </>
                               )}
                             </div>
                           </div>
+
+                          {isActiveSwapOpen && activeSwapOptions.length > 0 && (
+                            <div
+                              data-testid={`career-swap-drawer-${item.eventId}`}
+                              className="p-2 bg-[#121824] border border-[#00E5FF]/70 space-y-1.5 text-xs"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-mono text-[10px] uppercase tracking-wider text-[#00E5FF]">
+                                  Swap Course · {activeSwapOptions.length} Compatible {activeSwapOptions.length === 1 ? 'Option' : 'Options'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setOpenSwapTarget(null)}
+                                  className="text-slate-400 hover:text-white cursor-pointer"
+                                  aria-label="Close swap picker"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              <div className="space-y-1 max-h-48 overflow-y-auto">
+                                {activeSwapOptions.map((opt) => {
+                                  const optMeta = getUciCategoryMeta(opt.uciCategory, {
+                                    isStageRace: opt.kind === 'tour',
+                                    division: career.division,
+                                  });
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      data-testid={`career-swap-option-${opt.id}`}
+                                      onClick={() => handleApplySlotSwap(item, opt)}
+                                      className="w-full px-2.5 py-1.5 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] hover:border-[#00E5FF]/70 flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer transition-colors"
+                                    >
+                                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                        <span className="font-mono text-[9.5px] font-bold text-slate-300">
+                                          {optMeta.uciCode}
+                                        </span>
+                                        <span className="font-outfit text-xs font-semibold text-white truncate">
+                                          {formatRaceDisplayName(opt.name)}
+                                        </span>
+                                        {opt.isBestFit && (
+                                          <span className="px-1 py-0.5 bg-[#FFD700]/15 border border-[#FFD700]/50 font-mono text-[9px] font-bold uppercase text-[#FFD700]">
+                                            Best Fit
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-2 font-mono text-[10px] text-slate-400 tabular-nums shrink-0">
+                                        <span>{opt.terrainLabel}</span>
+                                        <span>
+                                          {opt.kind === 'tour'
+                                            ? `${opt.stageCount} stg`
+                                            : opt.distanceKm
+                                              ? `${opt.distanceKm} km`
+                                              : '1 d'}
+                                        </span>
+                                        <span className="text-[#00E5FF] font-bold">
+                                          Fit {Math.round(opt.courseFit)}
+                                        </span>
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
 
                           {skipPreview && (
                             <div className="p-2 bg-[#121824] border border-amber-400/70 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -2565,48 +2706,158 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                                       : parMeta.category === 'class1'
                                         ? 'text-emerald-300'
                                         : 'text-slate-400';
+                                const parSwapOptions =
+                                  item.status === 'upcoming' && par.status === 'upcoming' && !career.retired
+                                    ? getCareerSlotSwapOptions({
+                                        schedule: career.schedule,
+                                        itemEventId: item.eventId,
+                                        targetParallelEventId: par.eventId,
+                                        division: tourDiv,
+                                        playerDef: playerDefForFit,
+                                        savedRoutes,
+                                        savedCustomTours,
+                                      })
+                                    : [];
+                                const isParSwapOpen =
+                                  openSwapTarget?.itemEventId === item.eventId &&
+                                  openSwapTarget.parallelEventId === par.eventId;
                                 return (
                                   <div
                                     key={par.eventId}
                                     data-testid={`career-parallel-card-${par.eventId}`}
-                                    className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400"
+                                    className="space-y-1"
                                   >
-                                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                      <span className="font-mono text-[9.5px] uppercase tracking-wider text-slate-500">
-                                        Concurrent
-                                      </span>
-                                      <span className="text-slate-600" aria-hidden="true">·</span>
-                                      <span className={`font-mono text-[10px] font-bold whitespace-nowrap ${parTierText}`}>
-                                        {parMeta.uciCode}
-                                      </span>
-                                      <span className="font-outfit font-medium text-slate-300 truncate">
-                                        {formatRaceDisplayName(par.eventName)}
-                                      </span>
-                                      <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                                        ({par.stageCount} {par.stageCount === 1 ? 'd' : 'stg'})
-                                      </span>
+                                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                        <span className="font-mono text-[9.5px] uppercase tracking-wider text-slate-500">
+                                          Concurrent
+                                        </span>
+                                        <span className="text-slate-600" aria-hidden="true">·</span>
+                                        <span className={`font-mono text-[10px] font-bold whitespace-nowrap ${parTierText}`}>
+                                          {parMeta.uciCode}
+                                        </span>
+                                        <span className="font-outfit font-medium text-slate-300 truncate">
+                                          {formatRaceDisplayName(par.eventName)}
+                                        </span>
+                                        <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                          ({par.stageCount} {par.stageCount === 1 ? 'd' : 'stg'})
+                                        </span>
+                                      </div>
+                                      {par.status === 'fast-simmed' ? (
+                                        <span className="font-mono text-[10px] text-emerald-300/90 shrink-0">
+                                          {par.winnerName
+                                            ? `Won: ${formatShortRiderName(par.winnerName)}${par.winnerTeam ? ` · ${par.winnerTeam}` : ''}`
+                                            : 'Fast-simmed'}
+                                        </span>
+                                      ) : item.status === 'upcoming' && !career.retired ? (
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          {parSwapOptions.length > 0 && (
+                                            <button
+                                              type="button"
+                                              data-testid={`career-swap-btn-${par.eventId}`}
+                                              disabled={isSwapLocked}
+                                              title={
+                                                isSwapLocked
+                                                  ? 'Disabled while a race is in progress'
+                                                  : `Swap with ${parSwapOptions.length} compatible ${parSwapOptions.length === 1 ? 'option' : 'options'}`
+                                              }
+                                              onClick={() => {
+                                                soundManager.playClick();
+                                                setOpenSwapTarget(
+                                                  isParSwapOpen
+                                                    ? null
+                                                    : { itemEventId: item.eventId, parallelEventId: par.eventId }
+                                                );
+                                              }}
+                                              className={`px-1.5 py-0.5 text-[10px] font-outfit font-semibold inline-flex items-center gap-1 border cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors ${
+                                                isParSwapOpen
+                                                  ? 'bg-[#00E5FF]/20 border-[#00E5FF] text-[#00E5FF]'
+                                                  : 'bg-[#121824] border-[#2C3B59] text-slate-300 hover:border-[#00E5FF]/60'
+                                              }`}
+                                            >
+                                              <ArrowLeftRight className="w-2.5 h-2.5" /> Swap
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            data-testid={`career-switch-track-${par.eventId}`}
+                                            disabled={hasInProgressLock}
+                                            onClick={() => handleSwitchTrack(item, par.eventId)}
+                                            className={`px-2 py-0.5 text-[10px] font-outfit font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors ${
+                                              isMovingUp
+                                                ? 'text-[#00E5FF] hover:text-white underline underline-offset-2'
+                                                : 'text-emerald-300 hover:text-emerald-100 underline underline-offset-2'
+                                            }`}
+                                          >
+                                            {isMovingUp ? 'Lobby Switch Track ↑' : 'Drop to Tune-Up ↓'}
+                                          </button>
+                                        </div>
+                                      ) : null}
                                     </div>
-                                    {par.status === 'fast-simmed' ? (
-                                      <span className="font-mono text-[10px] text-emerald-300/90 shrink-0">
-                                        {par.winnerName
-                                          ? `Won: ${formatShortRiderName(par.winnerName)}${par.winnerTeam ? ` · ${par.winnerTeam}` : ''}`
-                                          : 'Fast-simmed'}
-                                      </span>
-                                    ) : item.status === 'upcoming' && !career.retired ? (
-                                      <button
-                                        type="button"
-                                        data-testid={`career-switch-track-${par.eventId}`}
-                                        disabled={hasInProgressLock}
-                                        onClick={() => handleSwitchTrack(item, par.eventId)}
-                                        className={`px-2 py-0.5 text-[10px] font-outfit font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors ${
-                                          isMovingUp
-                                            ? 'text-[#00E5FF] hover:text-white underline underline-offset-2'
-                                            : 'text-emerald-300 hover:text-emerald-100 underline underline-offset-2'
-                                        }`}
+                                    {isParSwapOpen && parSwapOptions.length > 0 && (
+                                      <div
+                                        data-testid={`career-swap-drawer-${par.eventId}`}
+                                        className="p-2 bg-[#121824] border border-[#00E5FF]/60 space-y-1.5 text-xs"
                                       >
-                                        {isMovingUp ? 'Lobby Switch Track ↑' : 'Drop to Tune-Up ↓'}
-                                      </button>
-                                    ) : null}
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span className="font-mono text-[9.5px] uppercase tracking-wider text-[#00E5FF]">
+                                            Swap Concurrent · {parSwapOptions.length} {parSwapOptions.length === 1 ? 'Option' : 'Options'}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => setOpenSwapTarget(null)}
+                                            className="text-slate-400 hover:text-white cursor-pointer"
+                                            aria-label="Close swap picker"
+                                          >
+                                            <X className="w-3.5 h-3.5" />
+                                          </button>
+                                        </div>
+                                        <div className="space-y-1 max-h-40 overflow-y-auto">
+                                          {parSwapOptions.map((opt) => {
+                                            const optMeta = getUciCategoryMeta(opt.uciCategory, {
+                                              isStageRace: opt.kind === 'tour',
+                                              division: career.division,
+                                            });
+                                            return (
+                                              <button
+                                                key={opt.id}
+                                                type="button"
+                                                data-testid={`career-swap-option-${opt.id}`}
+                                                onClick={() => handleApplySlotSwap(item, opt, par.eventId)}
+                                                className="w-full px-2 py-1 bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] hover:border-[#00E5FF]/70 flex flex-wrap items-center justify-between gap-2 text-left cursor-pointer transition-colors"
+                                              >
+                                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                                  <span className="font-mono text-[9.5px] font-bold text-slate-300">
+                                                    {optMeta.uciCode}
+                                                  </span>
+                                                  <span className="font-outfit text-[11px] font-semibold text-white truncate">
+                                                    {formatRaceDisplayName(opt.name)}
+                                                  </span>
+                                                  {opt.isBestFit && (
+                                                    <span className="px-1 py-0.5 bg-[#FFD700]/15 border border-[#FFD700]/50 font-mono text-[9px] font-bold uppercase text-[#FFD700]">
+                                                      Best Fit
+                                                    </span>
+                                                  )}
+                                                </div>
+                                                <div className="flex items-center gap-2 font-mono text-[10px] text-slate-400 tabular-nums shrink-0">
+                                                  <span>{opt.terrainLabel}</span>
+                                                  <span>
+                                                    {opt.kind === 'tour'
+                                                      ? `${opt.stageCount} stg`
+                                                      : opt.distanceKm
+                                                        ? `${opt.distanceKm} km`
+                                                        : '1 d'}
+                                                  </span>
+                                                  <span className="text-[#00E5FF] font-bold">
+                                                    Fit {Math.round(opt.courseFit)}
+                                                  </span>
+                                                </div>
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
                                 );
                               })}
