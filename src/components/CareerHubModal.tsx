@@ -3,9 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  ArrowRight,
   Award,
   Calendar,
   CheckCircle2,
@@ -15,6 +16,9 @@ import {
   Database,
   Dumbbell,
   Flag,
+  Info,
+  MoreHorizontal,
+  Pencil,
   Play,
   RefreshCw,
   Shield,
@@ -94,6 +98,14 @@ import type { IntervalsStatus } from '../game/intervalsClient.ts';
 import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.ts';
 import { CareerIntervalsWorkoutsPanel } from './CareerIntervalsWorkoutsPanel.tsx';
 import { CareerTeamTab } from './CareerTeamTab.tsx';
+import {
+  buildRiderRadarAxes,
+  formatRaceDisplayName,
+  formatShortRiderName,
+  MiniTeamJerseySvg,
+  ReconZoneProfileBar,
+  RiderProfileRadarChart,
+} from './CareerVisuals.tsx';
 import { soundManager } from '../game/audio.ts';
 import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
 import {
@@ -196,6 +208,77 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const [calendarUpdatePreview, setCalendarUpdatePreview] =
     useState<FutureCalendarUpdateResult | null>(null);
   const [calendarUpdateNotice, setCalendarUpdateNotice] = useState<string | null>(null);
+  const [showSkinPopover, setShowSkinPopover] = useState<boolean>(false);
+  const [showCompactTourMenu, setShowCompactTourMenu] = useState<boolean>(false);
+  const [showCompactMidRaceMenu, setShowCompactMidRaceMenu] = useState<boolean>(false);
+  const [calendarFilter, setCalendarFilter] = useState<'upcoming' | 'completed' | 'all'>('upcoming');
+  const [showBlockLockInfo, setShowBlockLockInfo] = useState<boolean>(false);
+  const [showShootoutExpanded, setShowShootoutExpanded] = useState<boolean>(false);
+  const [showIntervalsExpanded, setShowIntervalsExpanded] = useState<boolean>(false);
+  const [standingsSubTab, setStandingsSubTab] = useState<'standings' | 'contracts'>('standings');
+  const skinPopoverRef = useRef<HTMLDivElement | null>(null);
+  const compactTourMenuRef = useRef<HTMLDivElement | null>(null);
+  const compactMidRaceMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const hasPendingOffers = Boolean(
+    career &&
+      !career.retired &&
+      career.pendingContractOffers &&
+      career.pendingContractOffers.length > 0
+  );
+
+  // Smart default for Standings & Contracts sub-tab when opening the tab
+  useEffect(() => {
+    if (activeTab === 'standings') {
+      setStandingsSubTab(hasPendingOffers ? 'contracts' : 'standings');
+    }
+  }, [activeTab, hasPendingOffers]);
+
+  // Close transient popovers on tab switch or Escape key / outside click
+  useEffect(() => {
+    setShowSkinPopover(false);
+    setShowCompactTourMenu(false);
+    setShowCompactMidRaceMenu(false);
+    setShowBlockLockInfo(false);
+  }, [activeTab]);
+
+  useEffect(() => {
+    if (!showSkinPopover && !showCompactTourMenu && !showCompactMidRaceMenu) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowSkinPopover(false);
+        setShowCompactTourMenu(false);
+        setShowCompactMidRaceMenu(false);
+      }
+    };
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (showSkinPopover && skinPopoverRef.current && !skinPopoverRef.current.contains(target)) {
+        setShowSkinPopover(false);
+      }
+      if (
+        showCompactTourMenu &&
+        compactTourMenuRef.current &&
+        !compactTourMenuRef.current.contains(target)
+      ) {
+        setShowCompactTourMenu(false);
+      }
+      if (
+        showCompactMidRaceMenu &&
+        compactMidRaceMenuRef.current &&
+        !compactMidRaceMenuRef.current.contains(target)
+      ) {
+        setShowCompactMidRaceMenu(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('mousedown', onMouseDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('mousedown', onMouseDown);
+    };
+  }, [showSkinPopover, showCompactTourMenu, showCompactMidRaceMenu]);
 
   const tourDiv = career ? toTourDivision(career.division) : 'mens';
   const baseRoster = useMemo(
@@ -207,6 +290,21 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
     if (!career) return [];
     return materializeWorldRoster(baseRoster, career.worldRosterOverlay, career);
   }, [baseRoster, career]);
+
+  const radarAxes = useMemo(() => {
+    if (!career) return [];
+    return buildRiderRadarAxes({
+      player: {
+        criticalPower: career.playerStats.criticalPower,
+        wPrimeJoules: career.playerStats.wPrimeJoules,
+        maxSprintPower: career.playerStats.maxSprintPower,
+        effectiveCda: getEffectiveCda(career.playerStats),
+        weightKg: career.playerStats.weightKg,
+      },
+      liveRoster,
+      currentTeam: career.currentTeam,
+    });
+  }, [career, liveRoster]);
 
   const seasonCalendar = useMemo(
     () =>
@@ -685,6 +783,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
       updatedAt: Date.now(),
     });
     setActiveTab('standings');
+    setStandingsSubTab(offers.length > 0 ? 'contracts' : 'standings');
   };
 
   const handleAcceptOffer = (offer: ContractOffer) => {
@@ -794,22 +893,24 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
         <div className="racing-stripe-bar" />
 
         {/* Header */}
-        <div className="px-4 py-3 bg-[#1A2234] border-b-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-3 font-mono">
+        <div className="px-4 py-3 bg-[#1A2234] border-b-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <span
-              className="w-6 h-6 border-2 border-white shrink-0"
-              style={{ backgroundColor: palette.jersey }}
+            <MiniTeamJerseySvg
+              primaryColor={palette.jersey}
+              accentColor={palette.accent}
+              className="w-10 h-10"
+              title={`${career.currentTeam} team jersey`}
             />
             <div className="min-w-0">
-              <div className="font-pixel text-[10px] text-[#D8B4FE] uppercase tracking-wider flex flex-wrap items-center gap-1.5">
+              <div className="font-mono text-[10px] text-[#D8B4FE] uppercase tracking-wider flex flex-wrap items-center gap-1.5 tabular-nums">
                 <span>{career.seasonYear} SEASON</span>
-                <span>·</span>
+                <span aria-hidden="true">·</span>
                 <span>{career.division === 'women' ? "WOMEN'S WT" : "MEN'S WT"}</span>
-                <span>·</span>
+                <span aria-hidden="true">·</span>
                 <span>TIER {career.currentTeamTier}</span>
                 <span
                   data-testid="career-origin-badge"
-                  className={`px-1.5 py-0.5 border text-[9px] ${
+                  className={`px-1.5 py-0.5 border text-[9px] font-bold ${
                     career.careerOriginMode === 'existing-pro'
                       ? 'bg-[#00E5FF]/15 border-[#00E5FF]/70 text-[#00E5FF]'
                       : 'bg-[#A855F7]/15 border-[#A855F7]/70 text-[#D8B4FE]'
@@ -820,24 +921,27 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 {career.activeJerseys.map((j, idx) => (
                   <span
                     key={idx}
-                    className="px-1.5 py-0.5 bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700] text-[9px]"
+                    className="px-1.5 py-0.5 bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700] text-[9px] font-bold"
                   >
-                    {j.type === 'world' ? '🌈 WORLD CHAMP' : `${getCountryFlag(j.nationality)} NAT CHAMP`}
+                    {j.type === 'world' ? 'WORLD CHAMP' : `${getCountryFlag(j.nationality)} NAT CHAMP`}
                   </span>
                 ))}
               </div>
-              <h2 className="font-pixel text-base sm:text-lg text-[#FFD700] truncate">
-                {getCountryFlag(career.nationality)} {career.playerName} · {career.currentTeam}
+              <h2 className="font-outfit text-lg sm:text-xl font-bold tracking-tight text-white truncate leading-tight mt-0.5">
+                <span className="mr-1.5" aria-hidden="true">{getCountryFlag(career.nationality)}</span>
+                <span className="text-[#FFD700]">{career.playerName}</span>
+                <span className="mx-2 text-slate-500 font-normal" aria-hidden="true">·</span>
+                <span className="text-slate-100 font-semibold">{career.currentTeam}</span>
               </h2>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="px-2.5 py-1 bg-[#121824] border border-[#FFD700]/70 font-pixel text-xs text-[#FFD700]">
+          <div className="flex flex-wrap items-center gap-2 font-mono">
+            <div className="px-2.5 py-1 bg-[#121824] border border-[#FFD700]/70 text-xs font-bold text-[#FFD700] tabular-nums">
               {derived.rating.toFixed(1)} ★
             </div>
             <div className="px-2.5 py-1 bg-[#121824] border border-[#00E5FF]/60 text-xs font-bold text-[#00E5FF] tabular-nums">
-              {career.xpBank} FLEX XP
+              {career.xpBank} <span className="text-[10px] font-normal text-cyan-200/80">FLEX XP</span>
             </div>
             {onOpenRiderVault && (
               <button
@@ -847,10 +951,10 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   soundManager.playClick();
                   onOpenRiderVault();
                 }}
-                className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#A855F7]/70 text-[#D8B4FE] hover:text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#A855F7]/70 text-[#D8B4FE] hover:text-white text-xs font-outfit font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
               >
                 <Database className="w-3.5 h-3.5" />
-                VAULT{typeof riderVaultCount === 'number' ? ` (${riderVaultCount})` : ''}
+                Vault{typeof riderVaultCount === 'number' ? ` (${riderVaultCount})` : ''}
               </button>
             )}
             <button
@@ -859,21 +963,21 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 soundManager.playClick();
                 onReturnToTitle();
               }}
-              className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#2C3B59] text-slate-200 hover:text-white text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+              className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#2C3B59] text-slate-200 hover:text-white text-xs font-outfit font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
             >
-              <X className="w-3.5 h-3.5" /> TITLE
+              <X className="w-3.5 h-3.5" /> Title
             </button>
           </div>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="px-4 py-2 bg-[#141C2B] border-b-2 border-[#2C3B59] flex flex-wrap gap-2 font-pixel text-[10px]">
+        <div className="px-4 py-2 bg-[#141C2B] border-b-2 border-[#2C3B59] flex flex-wrap gap-2 font-outfit text-xs font-semibold">
           {([
-            { id: 'rider', label: 'RIDER & UPGRADE LAB', icon: Dumbbell },
-            { id: 'team', label: 'TEAM', icon: Users },
-            { id: 'calendar', label: 'CALENDAR & NEXT EVENT', icon: Calendar },
-            { id: 'training', label: 'TEAM TRAINING & Z2', icon: Activity },
-            { id: 'standings', label: 'STANDINGS & CONTRACTS', icon: Trophy },
+            { id: 'rider', label: 'Rider & Upgrade Lab', icon: Dumbbell },
+            { id: 'team', label: 'Team', icon: Users },
+            { id: 'calendar', label: 'Calendar & Next Event', icon: Calendar },
+            { id: 'training', label: 'Team Training & Z2', icon: Activity },
+            { id: 'standings', label: 'Standings & Contracts', icon: Trophy },
           ] as const).map(({ id, label, icon: Icon }) => (
             <button
               key={id}
@@ -896,15 +1000,116 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
         </div>
 
         {/* Main Content */}
-        <div className="p-4 overflow-y-auto cp-scrollbar flex-1 font-mono space-y-4">
-          {activeMidRace && !career.retired && (
+        <div className="p-4 overflow-y-auto cp-scrollbar flex-1 font-outfit space-y-4">
+          {activeMidRace && !career.retired && activeTab !== 'calendar' && (
+            <div
+              data-testid="career-active-midrace-banner"
+              className="sticky -top-4 z-20 -mt-4 -mx-4 mb-2 px-4 py-2 bg-[#1B2438] border-b-2 border-[#00E5FF] shadow-[0_3px_0_#070B14]"
+            >
+              <div className="flex items-center justify-between gap-3 min-h-[28px]">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#00E5FF] shrink-0">
+                    In Progress
+                  </span>
+                  <span className="font-outfit text-sm font-semibold text-white truncate">
+                    {formatRaceDisplayName(activeMidRace.eventName)}
+                  </span>
+                  <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
+                  <span className="font-mono text-xs text-slate-200 tabular-nums whitespace-nowrap hidden sm:inline">
+                    {midRaceRemainingKm} km left
+                  </span>
+                </div>
+
+                <div ref={compactMidRaceMenuRef} className="flex items-center gap-2 shrink-0 relative">
+                  <button
+                    type="button"
+                    data-testid="career-resume-midrace-btn"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onResumeCareerMidRace?.();
+                    }}
+                    className="px-3.5 py-1 bg-[#FFD700] hover:bg-[#ffe13d] border-2 border-[#FFF3A0] text-[#121824] font-outfit text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Resume
+                  </button>
+                  {onDiscardCareerMidRace && (
+                    <button
+                      type="button"
+                      data-testid="career-midrace-options-btn"
+                      aria-label="Race options"
+                      aria-expanded={showCompactMidRaceMenu}
+                      onClick={() => {
+                        soundManager.playClick();
+                        setShowCompactMidRaceMenu((prev) => !prev);
+                      }}
+                      className="p-1.5 bg-[#121824] hover:bg-[#222D44] border border-[#2C3B59] text-slate-200 hover:text-white cursor-pointer"
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  {showCompactMidRaceMenu && onDiscardCareerMidRace && (
+                    <div className="absolute right-0 top-full mt-1.5 w-48 bg-[#121824] border-2 border-[#2C3B59] shadow-[4px_4px_0px_#070B14] py-1 z-30">
+                      <button
+                        type="button"
+                        data-testid="career-discard-midrace-btn"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setShowCompactMidRaceMenu(false);
+                          setConfirmDiscardMidRace(true);
+                        }}
+                        className="w-full px-3 py-1.5 text-left text-xs font-semibold text-red-300 hover:bg-red-950/60 cursor-pointer"
+                      >
+                        Restart / Abandon
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {confirmDiscardMidRace && (
+                <div
+                  data-testid="career-discard-midrace-confirm"
+                  className="mt-2 p-2.5 bg-[#121824] border border-red-400 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="text-red-200">
+                    Discard your saved mid-race progress ({midRaceRemainingKm} km left)? You can re-enter from the start on the Calendar tab.
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="career-confirm-discard-midrace-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setConfirmDiscardMidRace(false);
+                        onDiscardCareerMidRace?.();
+                      }}
+                      className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      Discard Save
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDiscardMidRace(false)}
+                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[11px] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {activeMidRace && !career.retired && activeTab === 'calendar' && (
             <div
               data-testid="career-active-midrace-banner"
               className="p-3.5 bg-[#1B2438] border-2 border-[#00E5FF] shadow-[3px_3px_0px_#070B14] flex flex-col gap-2.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 space-y-1">
-                  <div className="font-pixel text-[10px] text-[#00E5FF] flex flex-wrap items-center gap-1.5">
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#00E5FF] flex flex-wrap items-center gap-1.5 tabular-nums">
                     <span>IN-PROGRESS RACE · {midRaceRemainingKm} KM TO GO</span>
                     {activeMidRace.reconBuffActive && (
                       <span className="px-1.5 py-0.5 bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700] text-[9px]">
@@ -912,10 +1117,10 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="text-sm font-bold text-white truncate">
-                    {activeMidRace.eventName}
+                  <div className="font-outfit text-base font-bold text-white truncate">
+                    {formatRaceDisplayName(activeMidRace.eventName)}
                   </div>
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 font-mono tabular-nums">
                     <span>
                       Progress:{' '}
                       <b className="text-[#FFD700]">
@@ -939,10 +1144,10 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       soundManager.playClick();
                       onResumeCareerMidRace?.();
                     }}
-                    className="px-4 py-2 bg-[#FFD700] hover:bg-[#ffe13d] border-2 border-[#FFF3A0] text-[#121824] font-pixel text-[10px] font-bold flex items-center gap-1.5 cursor-pointer"
+                    className="px-4 py-2 bg-[#FFD700] hover:bg-[#ffe13d] border-2 border-[#FFF3A0] text-[#121824] font-outfit text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Play className="w-3.5 h-3.5" />
-                    RESUME RACE · {midRaceRemainingKm} KM LEFT
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Resume Race · {midRaceRemainingKm} km left
                   </button>
                   {onDiscardCareerMidRace && (
                     <button
@@ -952,9 +1157,9 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                         soundManager.playClick();
                         setConfirmDiscardMidRace((prev) => !prev);
                       }}
-                      className="px-3 py-2 bg-[#121824] hover:bg-red-950/60 border-2 border-red-500/70 text-red-300 font-pixel text-[9px] font-bold cursor-pointer"
+                      className="px-3 py-2 bg-[#121824] hover:bg-red-950/60 border-2 border-red-500/70 text-red-300 font-outfit text-xs font-semibold cursor-pointer"
                     >
-                      RESTART / ABANDON
+                      Restart / Abandon
                     </button>
                   )}
                 </div>
@@ -977,16 +1182,188 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                         setConfirmDiscardMidRace(false);
                         onDiscardCareerMidRace?.();
                       }}
-                      className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-bold text-[10px] cursor-pointer"
+                      className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] cursor-pointer"
                     >
-                      DISCARD SAVE
+                      Discard Save
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmDiscardMidRace(false)}
-                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[10px] cursor-pointer"
+                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[11px] cursor-pointer"
                     >
-                      CANCEL
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-2 border-t border-[#2C3B59]/70 text-[11px] text-amber-200/85 font-outfit">
+                Resume or discard your saved {formatRaceDisplayName(activeMidRace.eventName)} race ({midRaceRemainingKm} km left) before entering, lobbying, skipping other events, or starting the off-season.
+              </div>
+            </div>
+          )}
+
+          {activeTour && !career.retired && activeTab !== 'calendar' && (
+            <div
+              data-testid="career-active-tour-banner"
+              className="sticky -top-4 z-20 -mt-4 -mx-4 mb-2 px-4 py-2 bg-[#1B2438] border-b-2 border-[#FFD700] shadow-[0_3px_0_#070B14]"
+            >
+              <div className="flex items-center justify-between gap-3 min-h-[28px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#FFD700] shrink-0">
+                    Live Tour
+                  </span>
+                  <span className="font-outfit text-sm font-semibold text-white truncate">
+                    {formatRaceDisplayName(activeTour.eventName)}
+                  </span>
+                  <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
+                  <span className="font-mono text-xs text-slate-200 tabular-nums whitespace-nowrap hidden sm:inline">
+                    Stage {Math.min(activeTour.stageIndex + 1, activeTour.totalStages)} of {activeTour.totalStages}
+                    {isTourMidStage ? ` · ${tourMidStageRemainingKm} km left` : ''}
+                  </span>
+                  {playerHasYellow && (
+                    <span className="hidden md:inline px-1.5 py-0.5 bg-[#FFD700] text-[#121824] font-mono text-[9px] font-bold shrink-0">
+                      YLW
+                    </span>
+                  )}
+                  {playerHasGreen && (
+                    <span className="hidden md:inline px-1.5 py-0.5 bg-emerald-400 text-[#121824] font-mono text-[9px] font-bold shrink-0">
+                      GRN
+                    </span>
+                  )}
+                  {playerHasKom && (
+                    <span className="hidden md:inline px-1.5 py-0.5 bg-red-500 text-white font-mono text-[9px] font-bold shrink-0">
+                      KOM
+                    </span>
+                  )}
+                </div>
+
+                <div ref={compactTourMenuRef} className="flex items-center gap-2 shrink-0 relative">
+                  <button
+                    type="button"
+                    data-testid="career-resume-stage-btn"
+                    onClick={() => {
+                      soundManager.playClick();
+                      onResumeCareerStageRace?.();
+                    }}
+                    className="px-3.5 py-1 bg-[#FFD700] hover:bg-[#ffe13d] border-2 border-[#FFF3A0] text-[#121824] font-outfit text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Resume
+                  </button>
+
+                  {((isTourMidStage && onRestartCareerMidStage) || onAbandonCareerStageRace) && (
+                    <button
+                      type="button"
+                      data-testid="career-tour-options-btn"
+                      aria-label="Stage race options"
+                      aria-expanded={showCompactTourMenu}
+                      onClick={() => {
+                        soundManager.playClick();
+                        setShowCompactTourMenu((prev) => !prev);
+                      }}
+                      className="p-1.5 bg-[#121824] hover:bg-[#222D44] border border-[#2C3B59] text-slate-200 hover:text-white cursor-pointer"
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                    </button>
+                  )}
+
+                  {showCompactTourMenu && (
+                    <div className="absolute right-0 top-full mt-1.5 w-44 bg-[#121824] border-2 border-[#2C3B59] shadow-[4px_4px_0px_#070B14] py-1 z-30">
+                      {isTourMidStage && onRestartCareerMidStage && (
+                        <button
+                          type="button"
+                          data-testid="career-restart-midstage-btn"
+                          onClick={() => {
+                            soundManager.playClick();
+                            setShowCompactTourMenu(false);
+                            setConfirmAbandonTour(false);
+                            setConfirmRestartMidStage(true);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs font-semibold text-amber-300 hover:bg-amber-950/50 cursor-pointer"
+                        >
+                          Restart Stage
+                        </button>
+                      )}
+                      {onAbandonCareerStageRace && (
+                        <button
+                          type="button"
+                          data-testid="career-abandon-tour-btn"
+                          onClick={() => {
+                            soundManager.playClick();
+                            setShowCompactTourMenu(false);
+                            setConfirmRestartMidStage(false);
+                            setConfirmAbandonTour(true);
+                          }}
+                          className="w-full px-3 py-1.5 text-left text-xs font-semibold text-red-300 hover:bg-red-950/50 cursor-pointer"
+                        >
+                          Abandon Tour
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {confirmRestartMidStage && (
+                <div
+                  data-testid="career-restart-midstage-confirm"
+                  className="mt-2 p-2.5 bg-[#121824] border border-amber-400 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="text-amber-200">
+                    Discard mid-stage progress on Stage {Math.min(activeTour.stageIndex + 1, activeTour.totalStages)} and restart from 0 km?
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="career-confirm-restart-midstage-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setConfirmRestartMidStage(false);
+                        onRestartCareerMidStage?.();
+                      }}
+                      className="px-3 py-1 bg-amber-500 hover:bg-amber-400 text-[#121824] font-bold text-[11px] cursor-pointer"
+                    >
+                      Restart Stage
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRestartMidStage(false)}
+                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[11px] cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {confirmAbandonTour && (
+                <div
+                  data-testid="career-abandon-tour-confirm"
+                  className="mt-2 p-2.5 bg-[#121824] border border-red-400 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="text-red-200">
+                    Abandon this tour (DNF) and fast-sim final standings? Banked stage XP &amp; Trust are kept.
+                  </span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="career-confirm-abandon-btn"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setConfirmAbandonTour(false);
+                        onAbandonCareerStageRace?.();
+                      }}
+                      className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] cursor-pointer"
+                    >
+                      Confirm Abandon
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAbandonTour(false)}
+                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[11px] cursor-pointer"
+                    >
+                      Cancel
                     </button>
                   </div>
                 </div>
@@ -994,14 +1371,14 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
             </div>
           )}
 
-          {activeTour && !career.retired && (
+          {activeTour && !career.retired && activeTab === 'calendar' && (
             <div
               data-testid="career-active-tour-banner"
               className="p-3.5 bg-[#1B2438] border-2 border-[#FFD700] shadow-[3px_3px_0px_#070B14] flex flex-col gap-2.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="min-w-0 space-y-1">
-                  <div className="font-pixel text-[10px] text-[#FFD700] flex flex-wrap items-center gap-1.5">
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#FFD700] flex flex-wrap items-center gap-1.5 tabular-nums">
                     <span>
                       ACTIVE STAGE RACE · STAGE {Math.min(activeTour.stageIndex + 1, activeTour.totalStages)} OF {activeTour.totalStages}
                     </span>
@@ -1026,10 +1403,10 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       </span>
                     )}
                   </div>
-                  <div className="text-sm font-bold text-white truncate">
-                    {activeTour.eventName}
+                  <div className="font-outfit text-base font-bold text-white truncate">
+                    {formatRaceDisplayName(activeTour.eventName)}
                   </div>
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300 tabular-nums">
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 font-mono tabular-nums">
                     <span>
                       GC:{' '}
                       <b className="text-[#FFD700]">
@@ -1069,11 +1446,11 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       soundManager.playClick();
                       onResumeCareerStageRace?.();
                     }}
-                    className="px-4 py-2 bg-[#FFD700] hover:bg-[#ffe13d] border-2 border-[#FFF3A0] text-[#121824] font-pixel text-[10px] font-bold flex items-center gap-1.5 cursor-pointer"
+                    className="px-4 py-2 bg-[#FFD700] hover:bg-[#ffe13d] border-2 border-[#FFF3A0] text-[#121824] font-outfit text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Play className="w-3.5 h-3.5" />
-                    RESUME STAGE {Math.min(activeTour.stageIndex + 1, activeTour.totalStages)} OF {activeTour.totalStages}
-                    {isTourMidStage ? ` · ${tourMidStageRemainingKm} KM` : ''}
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    Resume Stage {Math.min(activeTour.stageIndex + 1, activeTour.totalStages)} of {activeTour.totalStages}
+                    {isTourMidStage ? ` · ${tourMidStageRemainingKm} km` : ''}
                   </button>
                   {isTourMidStage && onRestartCareerMidStage && (
                     <button
@@ -1084,9 +1461,9 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                         setConfirmAbandonTour(false);
                         setConfirmRestartMidStage((prev) => !prev);
                       }}
-                      className="px-3 py-2 bg-[#121824] hover:bg-amber-950/60 border-2 border-amber-400/70 text-amber-300 font-pixel text-[9px] font-bold cursor-pointer"
+                      className="px-3 py-2 bg-[#121824] hover:bg-amber-950/60 border-2 border-amber-400/70 text-amber-300 font-outfit text-xs font-semibold cursor-pointer"
                     >
-                      RESTART STAGE
+                      Restart Stage
                     </button>
                   )}
                   {onAbandonCareerStageRace && (
@@ -1098,9 +1475,9 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                         setConfirmRestartMidStage(false);
                         setConfirmAbandonTour((prev) => !prev);
                       }}
-                      className="px-3 py-2 bg-[#121824] hover:bg-red-950/60 border-2 border-red-500/70 text-red-300 font-pixel text-[9px] font-bold cursor-pointer"
+                      className="px-3 py-2 bg-[#121824] hover:bg-red-950/60 border-2 border-red-500/70 text-red-300 font-outfit text-xs font-semibold cursor-pointer"
                     >
-                      ABANDON TOUR
+                      Abandon Tour
                     </button>
                   )}
                 </div>
@@ -1123,16 +1500,16 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                         setConfirmRestartMidStage(false);
                         onRestartCareerMidStage?.();
                       }}
-                      className="px-3 py-1 bg-amber-500 hover:bg-amber-400 text-[#121824] font-bold text-[10px] cursor-pointer"
+                      className="px-3 py-1 bg-amber-500 hover:bg-amber-400 text-[#121824] font-bold text-[11px] cursor-pointer"
                     >
-                      RESTART STAGE
+                      Restart Stage
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmRestartMidStage(false)}
-                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[10px] cursor-pointer"
+                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[11px] cursor-pointer"
                     >
-                      CANCEL
+                      Cancel
                     </button>
                   </div>
                 </div>
@@ -1155,20 +1532,24 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                         setConfirmAbandonTour(false);
                         onAbandonCareerStageRace?.();
                       }}
-                      className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-bold text-[10px] cursor-pointer"
+                      className="px-3 py-1 bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] cursor-pointer"
                     >
-                      CONFIRM ABANDON
+                      Confirm Abandon
                     </button>
                     <button
                       type="button"
                       onClick={() => setConfirmAbandonTour(false)}
-                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[10px] cursor-pointer"
+                      className="px-3 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[11px] cursor-pointer"
                     >
-                      CANCEL
+                      Cancel
                     </button>
                   </div>
                 </div>
               )}
+
+              <div className="pt-2 border-t border-[#2C3B59]/70 text-[11px] text-amber-200/85 font-outfit">
+                Complete or abandon your active stage race above before entering, lobbying, skipping other events, or starting the off-season.
+              </div>
             </div>
           )}
 
@@ -1185,33 +1566,67 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
 
           {/* TAB 1: RIDER & UPGRADE LAB */}
           {activeTab === 'rider' && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              {/* Rider Bio, Fatigue & DS Trust */}
-              <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">AGE / PHENOTYPE</span>
-                  <span className="text-white font-bold">
-                    {career.age} · {career.phenotype}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">EFFECTIVE CdA</span>
-                  <span className="text-emerald-300 font-bold tabular-nums">
-                    {effectiveCda.toFixed(3)} m² ({career.playerStats.personalCda.toFixed(3)} − {career.playerStats.teamAeroBonus.toFixed(3)})
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">REPUTATION</span>
-                  <span className="text-[#00E5FF] font-bold tabular-nums">{career.reputation}</span>
-                </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-400">CONTRACT LEFT</span>
-                  <span className="text-white font-bold">{career.contractYearsRemaining} yr</span>
-                </div>
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              {/* Left Column: Rider Profile Anchor */}
+              <div className="lg:col-span-4 bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-4">
+                {/* Rider identity + tucked skin-tone edit popover */}
+                <div ref={skinPopoverRef} className="relative">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="font-outfit text-base font-bold text-white truncate">
+                          {career.playerName}
+                        </h3>
+                        {(() => {
+                          const currentSkinTone = (
+                            career.skinTone ??
+                            resolveRiderSkinToneForRender({
+                              id: career.playerRiderId,
+                              name: career.playerName,
+                              nationality: career.nationality,
+                            })
+                          ).toLowerCase();
+                          return (
+                            <button
+                              type="button"
+                              data-testid="career-hub-skin-popover-btn"
+                              aria-label="Edit rider appearance"
+                              aria-expanded={showSkinPopover}
+                              title="Edit appearance / skin tone"
+                              onClick={() => {
+                                soundManager.playClick();
+                                setShowSkinPopover((prev) => !prev);
+                              }}
+                              className="p-1 bg-[#121824] hover:bg-[#222D44] border border-[#2C3B59] text-slate-300 hover:text-white flex items-center gap-1 cursor-pointer shrink-0 transition-colors"
+                            >
+                              <span
+                                className="w-2.5 h-2.5 rounded-full border border-white/40"
+                                style={{ backgroundColor: currentSkinTone }}
+                                aria-hidden="true"
+                              />
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                          );
+                        })()}
+                      </div>
+                      <div className="font-outfit text-xs text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <span className="text-slate-200 font-medium">{career.phenotype}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono tabular-nums">Age {career.age}</span>
+                      </div>
+                    </div>
 
-                {/* Appearance / Skin Tone */}
-                <div className="pt-1 border-t border-[#2C3B59]/70">
-                  {(() => {
+                    <div className="text-right shrink-0">
+                      <div className="font-mono text-xl font-bold text-[#FFD700] tabular-nums leading-none">
+                        {derived.rating.toFixed(1)}
+                      </div>
+                      <div className="font-mono text-[10px] text-slate-400 uppercase mt-0.5">
+                        OVR
+                      </div>
+                    </div>
+                  </div>
+
+                  {showSkinPopover && (() => {
                     const currentSkinTone = (
                       career.skinTone ??
                       resolveRiderSkinToneForRender({
@@ -1224,14 +1639,33 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       (p) => p.hex.toLowerCase() === currentSkinTone
                     );
                     return (
-                      <>
-                        <div className="flex items-center justify-between text-[11px] mb-1.5">
-                          <span className="text-slate-400 font-bold">APPEARANCE · SKIN TONE</span>
-                          <span className="text-slate-200 font-bold text-[10px]">
-                            {activePreset?.label ?? currentSkinTone}
+                      <div
+                        data-testid="career-hub-skin-popover"
+                        className="absolute left-0 top-full mt-2 z-30 w-full max-w-[260px] p-3 bg-[#121824] border-2 border-[#00E5FF] shadow-[4px_4px_0px_#070B14] space-y-2"
+                      >
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-outfit font-semibold text-white">
+                            Skin Tone
                           </span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] text-slate-300">
+                              {activePreset?.label ?? currentSkinTone}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Close appearance editor"
+                              onClick={() => setShowSkinPopover(false)}
+                              className="text-slate-400 hover:text-white cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Skin tone selector">
+                        <div
+                          className="flex items-center gap-2 flex-wrap"
+                          role="group"
+                          aria-label="Skin tone selector"
+                        >
                           {RIDER_SKIN_TONE_PRESETS.map((preset) => {
                             const selected = preset.hex.toLowerCase() === currentSkinTone;
                             return (
@@ -1252,7 +1686,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                                 }}
                                 className={`w-6 h-6 rounded-full cursor-pointer transition-transform ${
                                   selected
-                                    ? 'ring-2 ring-[#FFD700] ring-offset-2 ring-offset-[#1A2234] scale-110'
+                                    ? 'ring-2 ring-[#FFD700] ring-offset-2 ring-offset-[#121824] scale-110'
                                     : 'border border-white/25 hover:scale-105'
                                 }`}
                                 style={{ backgroundColor: preset.hex }}
@@ -1260,20 +1694,53 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                             );
                           })}
                         </div>
-                      </>
+                      </div>
                     );
                   })()}
                 </div>
 
+                {/* 5-Axis Inline SVG Radar Chart (Division Range + Squad Avg Ghost) */}
+                <div className="pt-2 pb-1 border-y border-[#2C3B59]/80 flex flex-col items-center">
+                  <RiderProfileRadarChart axes={radarAxes} size={184} />
+                </div>
+
+                {/* Clickable DS Trust Status Pill (jumps to Team tab) */}
+                <button
+                  type="button"
+                  data-testid="career-rider-ds-trust-pill"
+                  onClick={() => {
+                    soundManager.playClick();
+                    setActiveTab('team');
+                  }}
+                  className="w-full px-3 py-2 bg-[#121824] hover:bg-[#1E293D] border border-[#2C3B59] hover:border-[#FFD700]/70 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-2 text-xs font-outfit font-semibold text-[#FFD700] min-w-0">
+                    <Shield className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">
+                      {career.dsTrust >= 70
+                        ? 'Team Captain'
+                        : career.dsTrust >= 40
+                          ? 'Co-Leader'
+                          : 'Domestique'}
+                    </span>
+                  </span>
+                  <span className="flex items-center gap-1.5 font-mono text-xs font-bold text-white tabular-nums shrink-0">
+                    <span>{career.dsTrust}/100</span>
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                  </span>
+                </button>
+
                 {/* Fatigue */}
-                <div>
-                  <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-slate-400 font-bold">FATIGUE</span>
-                    <span className="text-white font-bold tabular-nums">
+                <div className="space-y-1">
+                  <div className="flex justify-between items-baseline">
+                    <span className="font-outfit text-xs font-semibold text-slate-300">
+                      Fatigue
+                    </span>
+                    <span className="font-mono text-xs font-bold text-white tabular-nums">
                       {Math.round(career.playerFatigue)} / 100
                     </span>
                   </div>
-                  <div className="h-2.5 bg-[#121824] border border-[#2C3B59] overflow-hidden">
+                  <div className="h-2 bg-[#121824] border border-[#2C3B59] overflow-hidden">
                     <div
                       className={`h-full ${
                         career.playerFatigue >= 75
@@ -1287,35 +1754,31 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   </div>
                 </div>
 
-                {/* DS Trust Meter */}
-                <div className="pt-2 border-t border-[#2C3B59]">
-                  <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#FFD700] font-bold flex items-center gap-1">
-                      <Shield className="w-3.5 h-3.5" /> DS TRUST
-                    </span>
-                    <span className="text-white font-bold tabular-nums">
-                      {career.dsTrust} / 100 · {roleStandingLabel}
-                    </span>
+                {/* Compact Core Vitals */}
+                <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#2C3B59]/80 text-center">
+                  <div>
+                    <div className="font-mono text-[10px] text-slate-400 uppercase">Eff. CdA</div>
+                    <div className="font-mono text-sm font-bold text-emerald-300 tabular-nums mt-0.5">
+                      {effectiveCda.toFixed(3)}
+                    </div>
                   </div>
-                  <div className="relative h-3 bg-[#121824] border border-[#2C3B59] overflow-hidden flex">
-                    <div className="w-[40%] h-full border-r border-slate-500/70 bg-slate-700/20" />
-                    <div className="w-[30%] h-full border-r border-slate-500/70 bg-cyan-700/15" />
-                    <div className="w-[30%] h-full bg-amber-500/15" />
-                    <div
-                      className="absolute inset-y-0 left-0 bg-[#FFD700]/80"
-                      style={{ width: `${Math.min(100, Math.max(0, career.dsTrust))}%` }}
-                    />
+                  <div>
+                    <div className="font-mono text-[10px] text-slate-400 uppercase">Rep</div>
+                    <div className="font-mono text-sm font-bold text-[#00E5FF] tabular-nums mt-0.5">
+                      {career.reputation}
+                    </div>
                   </div>
-                  <div className="flex justify-between text-[9px] text-slate-400 mt-1">
-                    <span>0–39 Dom</span>
-                    <span>40–69 Co-Ldr</span>
-                    <span>70–100 Capt</span>
+                  <div>
+                    <div className="font-mono text-[10px] text-slate-400 uppercase">Contract</div>
+                    <div className="font-mono text-sm font-bold text-white tabular-nums mt-0.5">
+                      {career.contractYearsRemaining} yr
+                    </div>
                   </div>
                 </div>
 
                 {/* Training Focus */}
-                <div className="pt-2 border-t border-[#2C3B59]">
-                  <label className="block text-[10px] text-slate-400 uppercase font-bold mb-1">
+                <div className="pt-2 border-t border-[#2C3B59]/80">
+                  <label className="block font-outfit text-xs font-semibold text-slate-300 mb-1.5">
                     Training Focus
                   </label>
                   <select
@@ -1328,7 +1791,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                         updatedAt: Date.now(),
                       });
                     }}
-                    className="w-full px-2.5 py-1.5 bg-[#121824] border-2 border-[#2C3B59] text-white text-xs outline-none"
+                    className="w-full px-2.5 py-1.5 bg-[#121824] border-2 border-[#2C3B59] focus:border-[#FFD700] text-white font-outfit text-xs outline-none cursor-pointer"
                   >
                     {STAT_META.map((m) => (
                       <option key={m.key} value={m.key}>
@@ -1336,15 +1799,15 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       </option>
                     ))}
                   </select>
-                  <p className="text-[10px] text-slate-400 mt-1 leading-snug">
-                    +15% Bonus Specific XP to your Focus stat after every race &amp; 5m+ training ride
+                  <p className="font-outfit text-[11px] text-slate-400 mt-1.5 leading-snug">
+                    <span className="font-mono text-[#FFD700]">+15%</span> bonus Specific XP to your Focus stat after every race and 5m+ training ride.
                   </p>
                   {getStatUpgradeCost(career.playerStats, career.trainingFocus).maxed && (
                     <p
                       data-testid="career-focus-maxed-hint"
-                      className="text-[10px] text-amber-300 font-bold mt-1 leading-snug"
+                      className="font-outfit text-[11px] text-amber-300 font-semibold mt-1 leading-snug"
                     >
-                      Focus stat maxed — bonus XP spills to Flex XP until you switch Focus
+                      Focus stat maxed — bonus XP spills to Flex XP until you switch Focus.
                     </p>
                   )}
                 </div>
@@ -1353,106 +1816,161 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowHofConfirm(true)}
-                    className="w-full py-2 bg-[#FFD700]/20 hover:bg-[#FFD700]/30 border-2 border-[#FFD700] text-[#FFD700] text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5"
+                    className="w-full py-2 bg-[#FFD700]/20 hover:bg-[#FFD700]/30 border-2 border-[#FFD700] text-[#FFD700] font-outfit text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5"
                   >
-                    <Crown className="w-4 h-4" /> RETIRE TO HALL OF FAME
+                    <Crown className="w-4 h-4" /> Retire to Hall of Fame
                   </button>
                 )}
               </div>
 
-              {/* Upgrade Lab (2 cols) */}
-              <div className="lg:col-span-2 bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#2C3B59]">
-                  <div className="flex items-center gap-3 flex-wrap">
-                    <div className="font-pixel text-xs text-[#FFD700]">STAT UPGRADE LAB</div>
+              {/* Right Column: Stat Upgrade Lab */}
+              <div className="lg:col-span-8 bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2.5 border-b border-[#2C3B59]">
+                  <div className="flex items-baseline gap-3 flex-wrap">
+                    <h3 className="font-outfit text-base font-bold text-[#FFD700]">
+                      Stat Upgrade Lab
+                    </h3>
                     {vaultSyncNote && career.careerOriginMode !== 'existing-pro' && (
-                      <span className="text-[11px] text-emerald-300">{vaultSyncNote}</span>
+                      <span className="font-outfit text-xs text-emerald-300">{vaultSyncNote}</span>
                     )}
                   </div>
-                  <div className="text-xs text-[#00E5FF] font-bold">
-                    Flex Bank: {career.xpBank} XP
+                  <div className="font-mono text-xs text-slate-400 tabular-nums">
+                    Flex Bank:{' '}
+                    <span className="text-sm font-bold text-[#00E5FF]">{career.xpBank} XP</span>
                   </div>
                 </div>
 
-                {STAT_META.map(({ key, label, unit }) => {
-                  const info = getStatUpgradeCost(career.playerStats, key);
-                  const specific = career.specificXpPools[key] ?? 0;
-                  const isFocusStat = career.trainingFocus === key;
-                  const canAfford =
-                    !info.maxed &&
-                    Number.isFinite(info.cost) &&
-                    specific + career.xpBank >= info.cost;
-                  const curVal =
-                    key === 'personalCda'
-                      ? career.playerStats.personalCda.toFixed(3)
-                      : key === 'weightKg'
-                        ? career.playerStats.weightKg.toFixed(1)
-                        : career.playerStats[key];
-                  const stepLabel =
-                    info.step > 0 ? `+${info.step} ${unit}` : `${info.step} ${unit}`;
+                <div className="space-y-2.5">
+                  {STAT_META.map(({ key, label, unit }) => {
+                    const info = getStatUpgradeCost(career.playerStats, key);
+                    const specific = career.specificXpPools[key] ?? 0;
+                    const isFocusStat = career.trainingFocus === key;
+                    const canAfford =
+                      !info.maxed &&
+                      Number.isFinite(info.cost) &&
+                      specific + career.xpBank >= info.cost;
+                    const curVal =
+                      key === 'personalCda'
+                        ? career.playerStats.personalCda.toFixed(3)
+                        : key === 'weightKg'
+                          ? career.playerStats.weightKg.toFixed(1)
+                          : career.playerStats[key];
+                    const stepLabel =
+                      info.step > 0 ? `+${info.step} ${unit}` : `${info.step} ${unit}`;
 
-                  return (
-                    <div
-                      key={key}
-                      className={`p-2.5 bg-[#121824] border flex flex-wrap items-center justify-between gap-3 ${
-                        isFocusStat ? 'border-[#FFD700]/75' : 'border-[#2C3B59]'
-                      }`}
-                    >
-                      <div className="min-w-[170px]">
-                        <div className="text-xs font-bold text-white flex items-center gap-1.5 flex-wrap">
-                          <span>{label}</span>
-                          {isFocusStat && (
-                            <span
-                              data-testid={`career-focus-pill-${key}`}
-                              className="px-1.5 py-0.5 text-[9px] font-bold bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700]"
+                    const hasCost = !info.maxed && Number.isFinite(info.cost) && info.cost > 0;
+                    const specificPct = info.maxed
+                      ? 100
+                      : hasCost
+                        ? Math.min(100, (specific / info.cost) * 100)
+                        : 0;
+                    const flexReachPct = info.maxed
+                      ? 0
+                      : hasCost
+                        ? Math.min(100 - specificPct, (career.xpBank / info.cost) * 100)
+                        : 0;
+                    const flexNeeded = hasCost ? Math.max(0, info.cost - specific) : 0;
+
+                    return (
+                      <div
+                        key={key}
+                        className={`relative overflow-hidden bg-[#121824] border transition-colors ${
+                          isFocusStat
+                            ? 'border-[#FFD700]/75'
+                            : canAfford && !career.retired
+                              ? 'border-[#00E5FF]/50'
+                              : 'border-[#2C3B59]'
+                        }`}
+                      >
+                        <div className="p-3.5 pb-4 flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-[180px] flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-outfit text-sm font-semibold text-white">
+                                {label}
+                              </span>
+                              {isFocusStat && (
+                                <span
+                                  data-testid={`career-focus-pill-${key}`}
+                                  className="px-1.5 py-0.5 font-mono text-[9px] font-bold bg-[#FFD700]/15 border border-[#FFD700]/80 text-[#FFD700]"
+                                >
+                                  FOCUS +15%
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-400 tabular-nums mt-0.5 flex flex-wrap items-center gap-x-2">
+                              <span>
+                                Specific:{' '}
+                                <b className="text-[#00E5FF]">{specific}</b>
+                                {hasCost && <span className="text-slate-500"> / {info.cost} XP</span>}
+                                {!hasCost && <span className="text-slate-500"> XP</span>}
+                              </span>
+                              {hasCost && flexNeeded > 0 && canAfford && (
+                                <span className="text-emerald-300/90">
+                                  · uses {flexNeeded} Flex
+                                </span>
+                              )}
+                              {key === 'weightKg' && (
+                                <span className="text-slate-500">· Floor {minHealthyKg} kg</span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="font-mono text-xl font-bold text-[#FFD700] tabular-nums whitespace-nowrap">
+                            {curVal}{' '}
+                            <span className="text-xs font-normal text-slate-400">{unit}</span>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {key === 'weightKg' && career.playerStats.weightKg < maxWeightKg && (
+                              <button
+                                type="button"
+                                disabled={career.xpBank < BULK_UP_XP_COST || career.retired}
+                                onClick={handleBulkUp}
+                                className={`px-2.5 py-2 border font-mono text-[10px] font-bold whitespace-nowrap transition-colors ${
+                                  career.xpBank >= BULK_UP_XP_COST && !career.retired
+                                    ? 'bg-[#1A2234] border-[#00E5FF]/70 text-[#00E5FF] hover:bg-[#222D44] cursor-pointer'
+                                    : 'bg-[#161D2C] border-[#2C3B59]/60 text-slate-600 cursor-not-allowed'
+                                }`}
+                              >
+                                +{0.2} kg ({BULK_UP_XP_COST})
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={!canAfford || career.retired}
+                              onClick={() => handleUpgrade(key)}
+                              className={`px-3.5 py-2 border-2 font-mono text-xs font-bold min-w-[144px] whitespace-nowrap transition-colors ${
+                                info.maxed
+                                  ? 'bg-[#161D2C] border-[#2C3B59]/60 text-slate-500 cursor-not-allowed'
+                                  : canAfford && !career.retired
+                                    ? 'bg-[#00E5FF] border-[#8AF7FF] text-[#0B111D] hover:bg-[#3CEEFF] cursor-pointer shadow-[2px_2px_0px_#070B14]'
+                                    : 'bg-[#161D2C] border-[#2C3B59]/60 text-slate-500 cursor-not-allowed'
+                              }`}
                             >
-                              FOCUS +15%
-                            </span>
+                              {info.maxed || !Number.isFinite(info.cost)
+                                ? 'MAXED'
+                                : `${stepLabel} · ${info.cost} XP`}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Subtle bottom-edge XP progress bar (Specific + Flex XP reach) */}
+                        <div className="h-1.5 w-full bg-[#1A2234] flex" aria-hidden="true">
+                          <div
+                            className={`h-full ${info.maxed ? 'bg-[#FFD700]/70' : 'bg-[#00E5FF]'}`}
+                            style={{ width: `${specificPct}%` }}
+                          />
+                          {flexReachPct > 0 && (
+                            <div
+                              className="h-full bg-[#00E5FF]/30"
+                              style={{ width: `${flexReachPct}%` }}
+                            />
                           )}
                         </div>
-                        <div className="text-[10px] text-slate-400">
-                          Specific Pool: <b className="text-[#00E5FF]">{specific} XP</b>
-                          {key === 'weightKg' && ` · Floor ${minHealthyKg} kg`}
-                        </div>
                       </div>
-                      <div className="font-bold text-sm text-[#FFD700] tabular-nums">
-                        {curVal} {unit}
-                      </div>
-                      <div className="flex items-center gap-2">
-                        {key === 'weightKg' && career.playerStats.weightKg < maxWeightKg && (
-                          <button
-                            type="button"
-                            disabled={career.xpBank < BULK_UP_XP_COST || career.retired}
-                            onClick={handleBulkUp}
-                            className={`px-2 py-1.5 border text-[10px] font-bold cursor-pointer ${
-                              career.xpBank >= BULK_UP_XP_COST && !career.retired
-                                ? 'bg-[#1A2234] border-[#00E5FF]/70 text-[#00E5FF] hover:bg-[#222D44]'
-                                : 'bg-[#1A2234]/50 border-[#2C3B59] text-slate-500 cursor-not-allowed'
-                            }`}
-                          >
-                            Bulk +0.2kg ({BULK_UP_XP_COST})
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          disabled={!canAfford || career.retired}
-                          onClick={() => handleUpgrade(key)}
-                          className={`px-3 py-1.5 border-2 text-[11px] font-bold min-w-[130px] cursor-pointer ${
-                            info.maxed
-                              ? 'bg-[#1A2234] border-[#2C3B59] text-slate-500 cursor-not-allowed'
-                              : canAfford && !career.retired
-                                ? 'bg-[#00E5FF] border-[#7DF9FF] text-[#121824] hover:bg-[#33ecff]'
-                                : 'bg-[#1A2234] border-[#2C3B59] text-slate-400 cursor-not-allowed'
-                          }`}
-                        >
-                          {info.maxed || !Number.isFinite(info.cost)
-                            ? 'MAX'
-                            : `${stepLabel} · ${info.cost} XP`}
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}
@@ -1469,657 +1987,937 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
           )}
 
           {/* TAB 3: CALENDAR & NEXT EVENT */}
-          {activeTab === 'calendar' && (
-            <div className="space-y-2.5">
-              {hasInProgressLock && !career.retired && (
-                <div className="px-3 py-2 bg-[#1A2234] border border-amber-400/70 text-amber-200 text-xs font-bold">
-                  {activeMidRace
-                    ? `Resume or discard your saved ${activeMidRace.eventName} race (${midRaceRemainingKm} km left) before entering, lobbying, skipping other events, or entering the off-season.`
-                    : 'Complete or abandon your active stage race above before entering, lobbying, skipping other events, or entering the off-season.'}
-                </div>
-              )}
+          {activeTab === 'calendar' && (() => {
+            const completedItems = career.schedule.filter((s) => s.status !== 'upcoming');
+            const lastCompletedEventId =
+              completedItems.length > 0 ? completedItems[completedItems.length - 1].eventId : null;
+            const visibleSchedule =
+              calendarFilter === 'completed'
+                ? completedItems
+                : calendarFilter === 'all'
+                  ? career.schedule
+                  : career.schedule.filter(
+                      (s) =>
+                        s.status === 'upcoming' ||
+                        activeEventIdSet.has(s.eventId) ||
+                        s.eventId === lastCompletedEventId
+                    );
+            const upcomingCount = career.schedule.filter(
+              (s) => s.status === 'upcoming' || activeEventIdSet.has(s.eventId)
+            ).length;
 
-              {!career.retired && !allEventsFinished && (
-                <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-[#1A2234] border border-[#2C3B59]">
-                  <div className="text-[11px] text-slate-300 leading-snug">
-                    <span className="font-bold text-slate-100 tabular-nums">
-                      {rebuildableFutureCount}
-                    </span>{' '}
-                    future {rebuildableFutureCount === 1 ? 'slot' : 'slots'} after{' '}
-                    <span className="text-[#00E5FF] font-semibold">
-                      {nextUpcomingEvent?.eventName ?? 'next event'}
-                    </span>{' '}
-                    can be refreshed with newly shipped or saved routes.
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="career-update-future-calendar-btn"
-                    disabled={!canUpdateFutureCalendar}
-                    title={
-                      canUpdateFutureCalendar
-                        ? 'Rebuild remaining future calendar slots from the latest shipped and saved routes (keeps past events, next race, decisions, and training)'
-                        : 'No future events remaining after your next race'
-                    }
-                    onClick={handlePreviewFutureCalendarUpdate}
-                    className={`px-3 py-1.5 font-pixel text-[9px] font-bold border-2 inline-flex items-center gap-1.5 transition-colors ${
-                      canUpdateFutureCalendar
-                        ? 'bg-[#121824] border-[#00E5FF]/80 text-[#00E5FF] hover:bg-[#00E5FF] hover:text-[#121824] cursor-pointer'
-                        : 'bg-[#121824]/60 border-[#2C3B59] text-slate-500 cursor-not-allowed'
-                    }`}
+            return (
+              <div className="space-y-2.5">
+                {/* Compact single-row filter + refresh toolbar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 bg-[#1A2234] border border-[#2C3B59]">
+                  <div
+                    role="tablist"
+                    aria-label="Calendar event filter"
+                    className="inline-flex items-center bg-[#121824] border border-[#2C3B59] p-0.5 gap-0.5"
                   >
-                    <RefreshCw className="w-3 h-3" />
-                    UPDATE FUTURE CALENDAR
-                  </button>
-                </div>
-              )}
-
-              {calendarUpdateNotice && !calendarUpdatePreview && (
-                <div
-                  data-testid="career-update-future-calendar-notice"
-                  className="px-3 py-2 bg-emerald-500/10 border border-emerald-400/60 text-emerald-200 text-xs flex items-center justify-between gap-2"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
-                    <span>{calendarUpdateNotice}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCalendarUpdateNotice(null)}
-                    className="text-emerald-300/80 hover:text-emerald-200 cursor-pointer shrink-0"
-                    aria-label="Dismiss notice"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-
-              {calendarUpdatePreview && (
-                <div
-                  data-testid="career-update-future-calendar-preview"
-                  className="p-3 bg-[#1A2234] border-2 border-[#FFD700] space-y-2.5"
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <div className="font-pixel text-[10px] text-[#FFD700] font-bold uppercase tracking-wide">
-                        {calendarUpdatePreview.changes.length > 0
-                          ? `Confirm Future Calendar Update (${calendarUpdatePreview.changes.length} ${calendarUpdatePreview.changes.length === 1 ? 'Change' : 'Changes'})`
-                          : 'Future Calendar Already Up To Date'}
-                      </div>
-                      <div className="text-[11px] text-slate-300 mt-0.5">
-                        Keeping{' '}
-                        <span className="font-bold text-slate-100 tabular-nums">
-                          {calendarUpdatePreview.lockedCount}
-                        </span>{' '}
-                        locked {calendarUpdatePreview.lockedCount === 1 ? 'event' : 'events'} (past + next race).{' '}
-                        {calendarUpdatePreview.changes.length > 0
-                          ? 'Player decisions, roles, eligibility, and block training stay preserved.'
-                          : 'Your remaining future slots already match the latest shipped and saved routes.'}
-                      </div>
-                    </div>
-                  </div>
-
-                  {calendarUpdatePreview.changes.length > 0 && (
-                    <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                      {calendarUpdatePreview.changes.map((chg) => (
-                        <div
-                          key={`${chg.slotLabel}-${chg.eventId}`}
-                          className="px-2.5 py-1.5 bg-[#121824] border border-[#2C3B59] text-[11px]"
+                    {([
+                      { id: 'upcoming', label: 'Upcoming & Active', count: upcomingCount },
+                      { id: 'completed', label: 'Completed', count: completedItems.length },
+                      { id: 'all', label: 'All', count: career.schedule.length },
+                    ] as const).map((tab) => {
+                      const active = calendarFilter === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          data-testid={`career-calendar-filter-${tab.id}`}
+                          onClick={() => {
+                            soundManager.playClick();
+                            setCalendarFilter(tab.id);
+                          }}
+                          className={`px-2.5 py-1 text-[11px] font-outfit font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-[#A855F7]/25 text-white border border-[#D8B4FE]/80'
+                              : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                          }`}
                         >
-                          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-                            <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
-                              <span className="text-[10px] font-bold uppercase tracking-wider text-[#00E5FF] shrink-0">
-                                {chg.slotLabel}
-                              </span>
-                              <span className="text-slate-400 line-through truncate max-w-[180px]">
-                                {chg.oldEventName}
-                              </span>
-                              <span className="text-slate-500">→</span>
-                              <span className="text-slate-100 font-bold">
-                                {chg.newEventName}
-                              </span>
-                              {chg.oldStageCount !== chg.newStageCount && (
-                                <span className="text-[10px] text-slate-400 tabular-nums">
-                                  ({chg.oldStageCount} → {chg.newStageCount} stg)
-                                </span>
-                              )}
-                            </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {chg.preservedDecision && (
-                                <span className="text-[9.5px] font-bold uppercase tracking-wide text-emerald-300 border border-emerald-400/50 px-1.5 py-0.5 bg-emerald-500/10">
-                                  Decision Kept
-                                </span>
-                              )}
-                              {chg.preservedTraining && (
-                                <span className="text-[9.5px] font-bold uppercase tracking-wide text-[#FFD700] border border-[#FFD700]/50 px-1.5 py-0.5 bg-[#FFD700]/10">
-                                  Training Kept
-                                </span>
-                              )}
-                            </div>
-                          </div>
-                          {chg.siblingChange && (
-                            <div className="text-[10px] text-slate-400 mt-0.5">
-                              Parallel track:{' '}
-                              <span className="line-through">
-                                {chg.siblingChange.oldName ?? 'None'}
-                              </span>{' '}
-                              →{' '}
-                              <span className="text-slate-200 font-semibold">
-                                {chg.siblingChange.newName ?? 'None'}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                          <span>{tab.label}</span>
+                          <span
+                            className={`font-mono text-[10px] tabular-nums ${
+                              active ? 'text-[#E9D5FF]' : 'text-slate-500'
+                            }`}
+                          >
+                            {tab.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                  <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                  {!career.retired && !allEventsFinished && (
                     <button
                       type="button"
-                      data-testid="career-update-future-calendar-cancel"
-                      onClick={() => {
-                        soundManager.playClick();
-                        setCalendarUpdatePreview(null);
-                      }}
-                      className="px-3 py-1.5 bg-[#121824] border border-[#2C3B59] text-slate-200 hover:border-slate-400 font-pixel text-[9px] font-bold cursor-pointer"
+                      data-testid="career-update-future-calendar-btn"
+                      disabled={!canUpdateFutureCalendar}
+                      title={
+                        canUpdateFutureCalendar
+                          ? `Rebuild ${rebuildableFutureCount} future ${rebuildableFutureCount === 1 ? 'slot' : 'slots'} after ${formatRaceDisplayName(nextUpcomingEvent?.eventName ?? 'next event')} using latest shipped and saved routes`
+                          : 'No future events remaining after your next race'
+                      }
+                      onClick={handlePreviewFutureCalendarUpdate}
+                      className={`px-2.5 py-1.5 text-[11px] font-outfit font-semibold border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                        canUpdateFutureCalendar
+                          ? 'bg-[#121824] border-[#00E5FF]/70 text-[#00E5FF] hover:bg-[#00E5FF] hover:text-[#121824] cursor-pointer'
+                          : 'bg-[#121824]/60 border-[#2C3B59] text-slate-500 cursor-not-allowed'
+                      }`}
                     >
-                      {calendarUpdatePreview.changes.length > 0 ? 'CANCEL' : 'CLOSE'}
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Update Future Calendar</span>
+                      <span className="font-mono text-[10px] tabular-nums opacity-90">
+                        ({rebuildableFutureCount} {rebuildableFutureCount === 1 ? 'slot' : 'slots'})
+                      </span>
                     </button>
-                    {calendarUpdatePreview.changes.length > 0 && (
-                      <button
-                        type="button"
-                        data-testid="career-update-future-calendar-confirm"
-                        onClick={handleConfirmFutureCalendarUpdate}
-                        className="px-3.5 py-1.5 bg-[#FFD700] border-2 border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] font-pixel text-[9px] font-bold cursor-pointer"
-                      >
-                        CONFIRM UPDATE
-                      </button>
-                    )}
-                  </div>
+                  )}
                 </div>
-              )}
 
-              {allEventsFinished && !career.retired && !hasInProgressLock && (
-                <div className="p-3 bg-[#FFD700]/15 border-2 border-[#FFD700] flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-xs font-bold text-[#FFD700]">
-                    All {career.seasonYear} events complete! Ready for Off-Season Aging, Transfers &amp; Contract Offers.
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="career-start-offseason-btn"
-                    onClick={handleTriggerOffSeason}
-                    className="px-4 py-1.5 bg-[#FFD700] text-[#121824] font-pixel text-[10px] font-bold border-2 border-[#FFF3A0] cursor-pointer"
-                  >
-                    ENTER OFF-SEASON →
-                  </button>
-                </div>
-              )}
-
-              {career.schedule.map((item) => {
-                const isNext = nextUpcomingEvent?.eventId === item.eventId;
-                const isSavedMidRaceEvent = activeMidRace?.eventId === item.eventId;
-                const isActiveTourEvent = activeTour?.eventId === item.eventId;
-                const isResumableEvent = isSavedMidRaceEvent || isActiveTourEvent;
-                const tourStageNum = activeTour
-                  ? Math.min(activeTour.stageIndex + 1, activeTour.totalStages)
-                  : 1;
-                const skipPreview =
-                  skipPreviewId === item.eventId
-                    ? evaluateScheduleAction(career, item.eventId, 'skip', liveRoster, seasonCalendar)
-                    : null;
-                const lobbyFeedback =
-                  lobbyMessage?.eventId === item.eventId ? lobbyMessage : null;
-                const isPastEvent = item.status !== 'upcoming';
-                const matchedHistoryRecord = isPastEvent
-                  ? resolveCareerScheduleHistoryRecord({
-                      item,
-                      career,
-                      records: trainerRaceHistory,
-                      savedRoutes,
-                      savedCustomTours,
-                    })
-                  : null;
-                const openPastEventResults = () => {
-                  soundManager.playClick();
-                  if (matchedHistoryRecord && onOpenRaceHistoryRecord) {
-                    onOpenRaceHistoryRecord(matchedHistoryRecord.id);
-                  } else {
-                    setFallbackSummaryItem(item);
-                  }
-                };
-
-                return (
+                {calendarUpdateNotice && !calendarUpdatePreview && (
                   <div
-                    key={item.eventId}
-                    data-testid={`career-schedule-item-${item.eventId}`}
-                    onClick={isPastEvent ? openPastEventResults : undefined}
-                    onKeyDown={
-                      isPastEvent
-                        ? (e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              openPastEventResults();
-                            }
-                          }
-                        : undefined
-                    }
-                    role={isPastEvent ? 'button' : undefined}
-                    tabIndex={isPastEvent ? 0 : undefined}
-                    title={
-                      isPastEvent
-                        ? matchedHistoryRecord
-                          ? 'Click to view full race summary & results'
-                          : 'Click to view race summary'
-                        : undefined
-                    }
-                    className={`p-3 border-2 flex flex-col gap-2 transition-colors ${
-                      isResumableEvent
-                        ? 'bg-[#1B2A44] border-[#00E5FF]'
-                        : isNext
-                          ? 'bg-[#1E2940] border-[#FFD700]'
-                          : isPastEvent
-                            ? 'bg-[#121824]/80 border-[#2C3B59]/80 hover:border-[#00E5FF]/80 hover:bg-[#162035] cursor-pointer focus:outline-none focus:border-[#00E5FF]'
-                            : 'bg-[#1A2234] border-[#2C3B59]'
-                    }`}
+                    data-testid="career-update-future-calendar-notice"
+                    className="px-3 py-2 bg-emerald-500/10 border border-emerald-400/60 text-emerald-200 text-xs flex items-center justify-between gap-2"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5 mb-0.5 text-[10px] font-bold">
-                          {(() => {
-                            if (item.kind === 'nationals' || item.kind === 'worlds') {
-                              return (
-                                <span className="px-1.5 py-0.5 bg-[#121824] border border-[#2C3B59] text-[#00E5FF]">
-                                  {item.kind === 'nationals' ? 'NATIONALS' : 'WORLDS'}
-                                </span>
-                              );
-                            }
-                            const uciMeta = getUciCategoryMeta(
-                              resolveUciRaceCategory({
-                                uciCategory: item.uciCategory,
-                                tier: item.tier,
-                                name: item.eventName,
-                                stageCount: item.stageCount,
-                              }),
-                              {
-                                isStageRace: item.stageCount >= 2,
-                                division: career.division,
-                              }
-                            );
-                            return (
-                              <span
-                                className={`px-1.5 py-0.5 border font-mono whitespace-nowrap ${uciMeta.badgeClass}`}
-                              >
-                                {uciMeta.label} · {uciMeta.uciCode}
-                              </span>
-                            );
-                          })()}
-                          <span className="px-1.5 py-0.5 bg-[#121824] border border-[#2C3B59] text-slate-300">
-                            {item.stageCount} {item.stageCount === 1 ? 'DAY' : 'STAGES'}
-                          </span>
-                          {item.nominated ? (
-                            <span className="px-1.5 py-0.5 bg-emerald-500/20 border border-emerald-400/70 text-emerald-200">
-                              {item.mandatoryByDs ? 'DS MANDATORY' : 'NOMINATED'} · {item.assignedRole.toUpperCase()}
-                            </span>
-                          ) : (
-                            <span className="px-1.5 py-0.5 bg-slate-700/40 border border-slate-500 text-slate-300">
-                              {item.kind === 'worlds' && !item.inviteEligible ? 'NOT QUALIFIED' : 'NOT SELECTED'}
-                            </span>
-                          )}
-                          {isSavedMidRaceEvent && (
-                            <span className="px-1.5 py-0.5 bg-[#00E5FF]/20 border border-[#00E5FF] text-[#00E5FF]">
-                              SAVED · {midRaceRemainingKm} KM TO GO
-                            </span>
-                          )}
-                          {isActiveTourEvent && isTourMidStage && (
-                            <span className="px-1.5 py-0.5 bg-[#00E5FF]/20 border border-[#00E5FF] text-[#00E5FF]">
-                              STAGE {tourStageNum} · {tourMidStageRemainingKm} KM TO GO
-                            </span>
-                          )}
-                          {item.reconBuffActive && (
-                            <span className="px-1.5 py-0.5 bg-[#FFD700]/20 border border-[#FFD700] text-[#FFD700]">
-                              <Award className="w-3 h-3 inline mr-0.5" /> -0.002 m² RECON
-                            </span>
-                          )}
-                        </div>
-                        <div className="font-bold text-sm text-white truncate">
-                          {item.eventName}
-                        </div>
-                      </div>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-300 shrink-0" />
+                      <span>{calendarUpdateNotice}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCalendarUpdateNotice(null)}
+                      className="text-emerald-300/80 hover:text-emerald-200 cursor-pointer shrink-0"
+                      aria-label="Dismiss notice"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {item.status !== 'upcoming' ? (
-                          <div className="flex items-center gap-1.5">
-                            {matchedHistoryRecord && (
-                              <span className="px-2 py-1 bg-[#121824] border border-[#00E5FF]/60 text-[#00E5FF] text-[10px] font-bold tabular-nums">
-                                {formatOrdinalRank(matchedHistoryRecord.playerRank)}
-                              </span>
-                            )}
-                            {!matchedHistoryRecord && item.completedSummary?.playerRank && (
-                              <span className="px-2 py-1 bg-[#121824] border border-[#00E5FF]/60 text-[#00E5FF] text-[10px] font-bold tabular-nums">
-                                {formatOrdinalRank(item.completedSummary.playerRank)}
-                              </span>
-                            )}
-                            <span className="px-2 py-1 bg-[#121824] border border-emerald-400/60 text-emerald-300 text-[10px] font-bold flex items-center gap-1 uppercase">
-                              <CheckCircle2 className="w-3 h-3" /> {item.status}
-                            </span>
-                            <button
-                              type="button"
-                              data-testid={`career-schedule-results-btn-${item.eventId}`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                openPastEventResults();
-                              }}
-                              className="px-2.5 py-1 bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border border-[#00E5FF]/70 text-[#00E5FF] text-[10px] font-bold cursor-pointer uppercase whitespace-nowrap"
-                            >
-                              {matchedHistoryRecord ? 'VIEW RESULTS' : 'SUMMARY'}
-                            </button>
-                          </div>
-                        ) : isSavedMidRaceEvent && !career.retired ? (
-                          <button
-                            type="button"
-                            data-testid={`career-calendar-resume-${item.eventId}`}
-                            onClick={() => {
-                              soundManager.playClick();
-                              onResumeCareerMidRace?.();
-                            }}
-                            className="px-3 py-1.5 border-2 text-[11px] font-bold flex items-center gap-1 bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] cursor-pointer"
-                          >
-                            <Play className="w-3.5 h-3.5" /> RESUME RACE ({midRaceRemainingKm} km)
-                          </button>
-                        ) : isActiveTourEvent && !career.retired ? (
-                          <button
-                            type="button"
-                            data-testid={`career-calendar-resume-${item.eventId}`}
-                            onClick={() => {
-                              soundManager.playClick();
-                              onResumeCareerStageRace?.();
-                            }}
-                            className="px-3 py-1.5 border-2 text-[11px] font-bold flex items-center gap-1 bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] cursor-pointer"
-                          >
-                            <Play className="w-3.5 h-3.5" /> RESUME STAGE {tourStageNum}
-                            {isTourMidStage ? ` (${tourMidStageRemainingKm} km)` : ''}
-                          </button>
-                        ) : (
-                          <>
-                            {item.nominated && item.inviteEligible && !career.retired && (
-                              <button
-                                type="button"
-                                disabled={!isNext || hasInProgressLock}
-                                onClick={() => {
-                                  soundManager.playClick();
-                                  onLaunchCareerRace(item);
-                                }}
-                                className={`px-3 py-1.5 border-2 text-[11px] font-bold flex items-center gap-1 ${
-                                  isNext && !hasInProgressLock
-                                    ? 'bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] cursor-pointer'
-                                    : 'bg-[#121824] border-[#2C3B59] text-slate-500 cursor-not-allowed'
-                                }`}
-                              >
-                                <Play className="w-3.5 h-3.5" /> ENTER RACE
-                              </button>
-                            )}
-                            {!item.nominated && item.status === 'upcoming' && !career.retired && (
-                              <button
-                                type="button"
-                                disabled={hasInProgressLock}
-                                onClick={() => handleLobbyEnter(item)}
-                                className="px-2.5 py-1.5 bg-[#00E5FF]/20 hover:bg-[#00E5FF]/35 border border-[#00E5FF] text-[#00E5FF] text-[10px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                              >
-                                LOBBY DS
-                              </button>
-                            )}
-                            {isNext && !career.retired && (
-                              <button
-                                type="button"
-                                disabled={hasInProgressLock}
-                                onClick={() => {
-                                  soundManager.playClick();
-                                  setSkipPreviewId(skipPreviewId === item.eventId ? null : item.eventId);
-                                }}
-                                className="px-2.5 py-1.5 bg-[#121824] hover:bg-[#243049] border border-[#2C3B59] text-slate-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                              >
-                                <SkipForward className="w-3 h-3" /> SKIP / REST
-                              </button>
-                            )}
-                          </>
-                        )}
+                {calendarUpdatePreview && (
+                  <div
+                    data-testid="career-update-future-calendar-preview"
+                    className="p-3 bg-[#1A2234] border-2 border-[#FFD700] space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="font-mono text-[10px] text-[#FFD700] font-bold uppercase tracking-wide tabular-nums">
+                          {calendarUpdatePreview.changes.length > 0
+                            ? `Confirm Future Calendar Update (${calendarUpdatePreview.changes.length} ${calendarUpdatePreview.changes.length === 1 ? 'Change' : 'Changes'})`
+                            : 'Future Calendar Already Up To Date'}
+                        </div>
+                        <div className="text-[11px] font-outfit text-slate-300 mt-0.5">
+                          Keeping{' '}
+                          <span className="font-mono font-bold text-slate-100 tabular-nums">
+                            {calendarUpdatePreview.lockedCount}
+                          </span>{' '}
+                          locked {calendarUpdatePreview.lockedCount === 1 ? 'event' : 'events'} (past + next race).{' '}
+                          {calendarUpdatePreview.changes.length > 0
+                            ? 'Player decisions, roles, eligibility, and block training stay preserved.'
+                            : 'Your remaining future slots already match the latest shipped and saved routes.'}
+                        </div>
                       </div>
                     </div>
 
-                    {skipPreview && (
-                      <div className="p-2 bg-[#121824] border border-amber-400/70 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="text-slate-200">
-                          {skipPreview.reason} Fatigue <b className="text-emerald-300">{skipPreview.fatigueDelta}</b> · DS Trust{' '}
-                          <b className={(skipPreview.dsTrustDelta ?? 0) < 0 ? 'text-red-300' : 'text-emerald-300'}>
-                            {skipPreview.dsTrustDelta}
-                          </b>
-                        </span>
-                        <div className="flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleConfirmSkip(item)}
-                            className="px-2.5 py-1 bg-amber-500 text-[#121824] font-bold text-[10px] cursor-pointer"
+                    {calendarUpdatePreview.changes.length > 0 && (
+                      <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1 cp-scrollbar">
+                        {calendarUpdatePreview.changes.map((chg) => (
+                          <div
+                            key={`${chg.slotLabel}-${chg.eventId}`}
+                            className="px-2.5 py-1.5 bg-[#121824] border border-[#2C3B59] text-[11px]"
                           >
-                            CONFIRM SKIP &amp; FAST-SIM
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSkipPreviewId(null)}
-                            className="px-2 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 text-[10px] cursor-pointer"
-                          >
-                            CANCEL
-                          </button>
-                        </div>
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
+                              <div className="flex flex-wrap items-baseline gap-1.5 min-w-0">
+                                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#00E5FF] shrink-0">
+                                  {chg.slotLabel}
+                                </span>
+                                <span className="text-slate-400 line-through truncate max-w-[180px]">
+                                  {formatRaceDisplayName(chg.oldEventName)}
+                                </span>
+                                <span className="text-slate-500">→</span>
+                                <span className="text-slate-100 font-semibold">
+                                  {formatRaceDisplayName(chg.newEventName)}
+                                </span>
+                                {chg.oldStageCount !== chg.newStageCount && (
+                                  <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                    ({chg.oldStageCount} → {chg.newStageCount} stg)
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {chg.preservedDecision && (
+                                  <span className="font-mono text-[9.5px] font-bold uppercase tracking-wide text-emerald-300 border border-emerald-400/50 px-1.5 py-0.5 bg-emerald-500/10">
+                                    Decision Kept
+                                  </span>
+                                )}
+                                {chg.preservedTraining && (
+                                  <span className="font-mono text-[9.5px] font-bold uppercase tracking-wide text-[#FFD700] border border-[#FFD700]/50 px-1.5 py-0.5 bg-[#FFD700]/10">
+                                    Training Kept
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            {chg.siblingChange && (
+                              <div className="text-[10px] text-slate-400 mt-0.5">
+                                Parallel track:{' '}
+                                <span className="line-through">
+                                  {chg.siblingChange.oldName ? formatRaceDisplayName(chg.siblingChange.oldName) : 'None'}
+                                </span>{' '}
+                                →{' '}
+                                <span className="text-slate-200 font-semibold">
+                                  {chg.siblingChange.newName ? formatRaceDisplayName(chg.siblingChange.newName) : 'None'}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        ))}
                       </div>
                     )}
 
-                    {lobbyFeedback && (
-                      <div
-                        className={`px-2 py-1 border text-[11px] ${
-                          lobbyFeedback.approved
-                            ? 'bg-emerald-500/15 border-emerald-400/70 text-emerald-200'
-                            : 'bg-red-500/15 border-red-400/70 text-red-200'
-                        }`}
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        data-testid="career-update-future-calendar-cancel"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setCalendarUpdatePreview(null);
+                        }}
+                        className="px-3 py-1.5 bg-[#121824] border border-[#2C3B59] text-slate-200 hover:border-slate-400 font-outfit text-xs font-semibold cursor-pointer"
                       >
-                        {lobbyFeedback.text}
-                      </div>
-                    )}
+                        {calendarUpdatePreview.changes.length > 0 ? 'Cancel' : 'Close'}
+                      </button>
+                      {calendarUpdatePreview.changes.length > 0 && (
+                        <button
+                          type="button"
+                          data-testid="career-update-future-calendar-confirm"
+                          onClick={handleConfirmFutureCalendarUpdate}
+                          className="px-3.5 py-1.5 bg-[#FFD700] border-2 border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] font-outfit text-xs font-bold cursor-pointer"
+                        >
+                          Confirm Update
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
-                    {item.parallelEvents && item.parallelEvents.length > 0 && (
-                      <div className="mt-1 pt-2 border-t border-[#2C3B59]/70 space-y-1.5">
-                        {item.parallelEvents.map((par) => {
-                          const parMeta = getUciCategoryMeta(par.uciCategory, {
-                            isStageRace: par.stageCount >= 2,
-                            division: career.division,
-                          });
-                          const currentTier = uciCategoryToTier(
+                {allEventsFinished && !career.retired && !hasInProgressLock && (
+                  <div className="p-3 bg-[#FFD700]/15 border-2 border-[#FFD700] flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-[#FFD700]">
+                      All {career.seasonYear} events complete! Ready for Off-Season Aging, Transfers &amp; Contract Offers.
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="career-start-offseason-btn"
+                      onClick={handleTriggerOffSeason}
+                      className="px-4 py-1.5 bg-[#FFD700] text-[#121824] font-outfit text-xs font-bold border-2 border-[#FFF3A0] cursor-pointer"
+                    >
+                      Enter Off-Season →
+                    </button>
+                  </div>
+                )}
+
+                {visibleSchedule.length === 0 ? (
+                  <div className="px-4 py-6 bg-[#121824] border border-[#2C3B59] text-center text-xs text-slate-400 font-outfit">
+                    {calendarFilter === 'completed'
+                      ? 'No completed or fast-simmed events yet this season.'
+                      : 'No upcoming events left on the calendar.'}
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {visibleSchedule.map((item) => {
+                      const isNext = nextUpcomingEvent?.eventId === item.eventId;
+                      const isSavedMidRaceEvent = activeMidRace?.eventId === item.eventId;
+                      const isActiveTourEvent = activeTour?.eventId === item.eventId;
+                      const isResumableEvent = isSavedMidRaceEvent || isActiveTourEvent;
+                      const tourStageNum = activeTour
+                        ? Math.min(activeTour.stageIndex + 1, activeTour.totalStages)
+                        : 1;
+                      const skipPreview =
+                        skipPreviewId === item.eventId
+                          ? evaluateScheduleAction(career, item.eventId, 'skip', liveRoster, seasonCalendar)
+                          : null;
+                      const lobbyFeedback =
+                        lobbyMessage?.eventId === item.eventId ? lobbyMessage : null;
+                      const isPastEvent = item.status !== 'upcoming';
+                      const matchedHistoryRecord = isPastEvent
+                        ? resolveCareerScheduleHistoryRecord({
+                            item,
+                            career,
+                            records: trainerRaceHistory,
+                            savedRoutes,
+                            savedCustomTours,
+                          })
+                        : null;
+                      const openPastEventResults = () => {
+                        soundManager.playClick();
+                        if (matchedHistoryRecord && onOpenRaceHistoryRecord) {
+                          onOpenRaceHistoryRecord(matchedHistoryRecord.id);
+                        } else {
+                          setFallbackSummaryItem(item);
+                        }
+                      };
+
+                      const isChampionship = item.kind === 'nationals' || item.kind === 'worlds';
+                      const uciMeta = isChampionship
+                        ? null
+                        : getUciCategoryMeta(
                             resolveUciRaceCategory({
                               uciCategory: item.uciCategory,
                               tier: item.tier,
                               name: item.eventName,
                               stageCount: item.stageCount,
-                            })
+                            }),
+                            {
+                              isStageRace: item.stageCount >= 2,
+                              division: career.division,
+                            }
                           );
-                          const isMovingUp = par.tier < currentTier;
-                          return (
-                            <div
-                              key={par.eventId}
-                              data-testid={`career-parallel-card-${par.eventId}`}
-                              className="px-2.5 py-1.5 bg-[#121824]/90 border border-[#2C3B59] flex flex-wrap items-center justify-between gap-2 text-[11px]"
-                            >
-                              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                                  Concurrent
-                                </span>
-                                <span
-                                  className={`text-[10px] font-mono font-bold px-1.5 py-0.5 border whitespace-nowrap ${parMeta.badgeClass}`}
-                                >
-                                  {parMeta.uciCode}
-                                </span>
-                                <span className="font-semibold text-slate-200 truncate">
-                                  {par.eventName}
-                                </span>
-                                <span className="text-[10px] text-slate-400">
-                                  ({par.stageCount} {par.stageCount === 1 ? 'day' : 'st'})
-                                </span>
-                              </div>
-                              {par.status === 'fast-simmed' ? (
-                                <span className="text-[10px] text-emerald-300 font-mono">
-                                  {par.winnerName
-                                    ? `Won by ${par.winnerName}${par.winnerTeam ? ` (${par.winnerTeam})` : ''}`
-                                    : 'Fast-simmed'}
-                                </span>
-                              ) : item.status === 'upcoming' && !career.retired ? (
+                      const stripeColor = isChampionship
+                        ? '#00E5FF'
+                        : uciMeta?.category === 'worldtour'
+                          ? '#FFD700'
+                          : uciMeta?.category === 'proseries'
+                            ? '#A78BFA'
+                            : uciMeta?.category === 'class1'
+                              ? '#34D399'
+                              : '#64748B';
+                      const tierCode = isChampionship
+                        ? item.kind === 'nationals'
+                          ? 'NAT'
+                          : 'WLD'
+                        : uciMeta?.uciCode ?? '1.1';
+                      const tierTextClass = isChampionship
+                        ? 'text-[#00E5FF]'
+                        : uciMeta?.category === 'worldtour'
+                          ? 'text-[#FFD700]'
+                          : uciMeta?.category === 'proseries'
+                            ? 'text-[#C4B5FD]'
+                            : uciMeta?.category === 'class1'
+                              ? 'text-emerald-300'
+                              : 'text-slate-400';
+
+                      const displayTitle = formatRaceDisplayName(item.eventName);
+                      const rankValue = matchedHistoryRecord?.playerRank ?? item.completedSummary?.playerRank;
+
+                      return (
+                        <div
+                          key={item.eventId}
+                          data-testid={`career-schedule-item-${item.eventId}`}
+                          onClick={isPastEvent ? openPastEventResults : undefined}
+                          onKeyDown={
+                            isPastEvent
+                              ? (e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    openPastEventResults();
+                                  }
+                                }
+                              : undefined
+                          }
+                          role={isPastEvent ? 'button' : undefined}
+                          tabIndex={isPastEvent ? 0 : undefined}
+                          title={
+                            isPastEvent
+                              ? matchedHistoryRecord
+                                ? 'Click to view full race summary & results'
+                                : 'Click to view race summary'
+                              : undefined
+                          }
+                          className={`relative overflow-hidden border flex flex-col transition-colors ${
+                            isPastEvent
+                              ? 'pl-3.5 pr-3 py-2 bg-[#121824]/75 border-[#2C3B59]/65 hover:border-[#00E5FF]/60 hover:bg-[#162035]/90 cursor-pointer focus:outline-none focus:border-[#00E5FF] gap-1.5'
+                              : isResumableEvent
+                                ? 'pl-4 pr-3 py-3 bg-[#1B2A44] border-[#00E5FF] gap-2'
+                                : isNext
+                                  ? 'pl-4 pr-3 py-3 bg-[#1E2940] border-[#FFD700]/90 gap-2'
+                                  : 'pl-4 pr-3 py-2.5 bg-[#1A2234] border-[#2C3B59] gap-2'
+                          }`}
+                        >
+                          {/* Color-coded left tier accent stripe */}
+                          <span
+                            aria-hidden="true"
+                            className={`absolute left-0 inset-y-0 ${isPastEvent ? 'w-[3px] opacity-60' : 'w-1'}`}
+                            style={{ backgroundColor: stripeColor }}
+                          />
+
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className={`min-w-0 flex ${isPastEvent ? 'items-center gap-2.5 flex-wrap' : 'flex-col gap-0.5'}`}>
+                              {isPastEvent ? (
+                                <>
+                                  <span className={`font-mono text-[10px] font-bold uppercase tabular-nums shrink-0 ${tierTextClass} opacity-85`}>
+                                    {tierCode}
+                                  </span>
+                                  <span className="font-outfit text-sm font-medium text-slate-300 truncate max-w-[340px] sm:max-w-[460px]">
+                                    {displayTitle}
+                                  </span>
+                                  <span className="font-mono text-[10px] text-slate-500 tabular-nums shrink-0">
+                                    {item.stageCount} {item.stageCount === 1 ? 'day' : 'stg'}
+                                  </span>
+                                  {item.eventId === lastCompletedEventId && calendarFilter === 'upcoming' && (
+                                    <span className="font-mono text-[9.5px] uppercase tracking-wider text-slate-400 shrink-0">
+                                      · Last race
+                                    </span>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] tabular-nums">
+                                    <span className={`font-bold uppercase ${tierTextClass}`}>
+                                      {tierCode}
+                                    </span>
+                                    <span className="text-slate-600" aria-hidden="true">·</span>
+                                    <span className="text-slate-300 uppercase">
+                                      {item.stageCount} {item.stageCount === 1 ? 'Day' : 'Stages'}
+                                    </span>
+                                    <span className="text-slate-600" aria-hidden="true">·</span>
+                                    {item.nominated ? (
+                                      <span className="text-emerald-300 font-semibold uppercase">
+                                        {item.mandatoryByDs ? 'Mandatory' : 'Nominated'} ({item.assignedRole})
+                                      </span>
+                                    ) : (
+                                      <span className="text-slate-400 uppercase">
+                                        {item.kind === 'worlds' && !item.inviteEligible ? 'Not Qualified' : 'Not Selected'}
+                                      </span>
+                                    )}
+                                    {isSavedMidRaceEvent && (
+                                      <span className="px-1.5 py-0.5 bg-[#00E5FF]/15 text-[#00E5FF] font-bold">
+                                        Saved · {midRaceRemainingKm} km left
+                                      </span>
+                                    )}
+                                    {isActiveTourEvent && isTourMidStage && (
+                                      <span className="px-1.5 py-0.5 bg-[#00E5FF]/15 text-[#00E5FF] font-bold">
+                                        Stage {tourStageNum} · {tourMidStageRemainingKm} km left
+                                      </span>
+                                    )}
+                                    {item.reconBuffActive && (
+                                      <span className="px-1.5 py-0.5 bg-[#FFD700]/15 text-[#FFD700] font-bold inline-flex items-center gap-0.5">
+                                        <Award className="w-3 h-3" /> -0.002 m² Recon
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="font-outfit font-bold text-[15px] text-white truncate">
+                                    {displayTitle}
+                                  </div>
+                                </>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {isPastEvent ? (
+                                <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums">
+                                  {rankValue && (
+                                    <span className="font-bold text-[#00E5FF]">
+                                      {formatOrdinalRank(rankValue)}
+                                    </span>
+                                  )}
+                                  <span className="text-slate-400 uppercase inline-flex items-center gap-1">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-400/80" />
+                                    {item.status === 'fast-simmed' ? 'Fast-Sim' : item.status}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    data-testid={`career-schedule-results-btn-${item.eventId}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openPastEventResults();
+                                    }}
+                                    className="px-2 py-0.5 bg-[#1A2234] hover:bg-[#00E5FF]/20 border border-[#2C3B59] hover:border-[#00E5FF]/70 text-[#00E5FF] font-mono text-[10px] font-bold cursor-pointer uppercase whitespace-nowrap"
+                                  >
+                                    {matchedHistoryRecord ? 'Results' : 'Summary'}
+                                  </button>
+                                </div>
+                              ) : isSavedMidRaceEvent && !career.retired ? (
                                 <button
                                   type="button"
-                                  data-testid={`career-switch-track-${par.eventId}`}
-                                  disabled={hasInProgressLock}
-                                  onClick={() => handleSwitchTrack(item, par.eventId)}
-                                  className={`px-2 py-0.5 border text-[10px] font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap ${
-                                    isMovingUp
-                                      ? 'bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border-[#00E5FF] text-[#00E5FF]'
-                                      : 'bg-emerald-500/15 hover:bg-emerald-500/30 border-emerald-400/70 text-emerald-200'
-                                  }`}
+                                  data-testid={`career-calendar-resume-${item.eventId}`}
+                                  onClick={() => {
+                                    soundManager.playClick();
+                                    onResumeCareerMidRace?.();
+                                  }}
+                                  className="px-3 py-1.5 border-2 text-xs font-outfit font-bold flex items-center gap-1.5 bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] cursor-pointer"
                                 >
-                                  {isMovingUp ? 'Lobby to Switch Track ↑' : 'Drop to Tune-Up ↓'}
+                                  <Play className="w-3.5 h-3.5 fill-current" /> Resume ({midRaceRemainingKm} km)
                                 </button>
-                              ) : null}
+                              ) : isActiveTourEvent && !career.retired ? (
+                                <button
+                                  type="button"
+                                  data-testid={`career-calendar-resume-${item.eventId}`}
+                                  onClick={() => {
+                                    soundManager.playClick();
+                                    onResumeCareerStageRace?.();
+                                  }}
+                                  className="px-3 py-1.5 border-2 text-xs font-outfit font-bold flex items-center gap-1.5 bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] cursor-pointer"
+                                >
+                                  <Play className="w-3.5 h-3.5 fill-current" /> Resume Stage {tourStageNum}
+                                  {isTourMidStage ? ` (${tourMidStageRemainingKm} km)` : ''}
+                                </button>
+                              ) : (
+                                <>
+                                  {item.nominated && item.inviteEligible && !career.retired && (
+                                    <button
+                                      type="button"
+                                      disabled={!isNext || hasInProgressLock}
+                                      onClick={() => {
+                                        soundManager.playClick();
+                                        onLaunchCareerRace(item);
+                                      }}
+                                      className={`px-3 py-1.5 border-2 text-xs font-outfit font-bold flex items-center gap-1.5 ${
+                                        isNext && !hasInProgressLock
+                                          ? 'bg-[#FFD700] border-[#FFF3A0] text-[#121824] hover:bg-[#ffe13d] cursor-pointer'
+                                          : 'bg-[#121824] border-[#2C3B59] text-slate-500 cursor-not-allowed'
+                                      }`}
+                                    >
+                                      <Play className="w-3.5 h-3.5 fill-current" /> Enter Race
+                                    </button>
+                                  )}
+                                  {!item.nominated && item.status === 'upcoming' && !career.retired && (
+                                    <button
+                                      type="button"
+                                      disabled={hasInProgressLock}
+                                      onClick={() => handleLobbyEnter(item)}
+                                      className="px-2.5 py-1.5 bg-[#00E5FF]/15 hover:bg-[#00E5FF]/30 border border-[#00E5FF]/80 text-[#00E5FF] font-outfit text-xs font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                    >
+                                      Lobby DS
+                                    </button>
+                                  )}
+                                  {isNext && !career.retired && (
+                                    <button
+                                      type="button"
+                                      disabled={hasInProgressLock}
+                                      onClick={() => {
+                                        soundManager.playClick();
+                                        setSkipPreviewId(skipPreviewId === item.eventId ? null : item.eventId);
+                                      }}
+                                      className="px-2.5 py-1.5 bg-[#121824] hover:bg-[#243049] border border-[#2C3B59] text-slate-300 font-outfit text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                    >
+                                      <SkipForward className="w-3 h-3" /> Skip / Rest
+                                    </button>
+                                  )}
+                                </>
+                              )}
                             </div>
-                          );
-                        })}
-                      </div>
-                    )}
+                          </div>
+
+                          {skipPreview && (
+                            <div className="p-2 bg-[#121824] border border-amber-400/70 flex flex-wrap items-center justify-between gap-2 text-xs">
+                              <span className="text-slate-200">
+                                {skipPreview.reason} Fatigue{' '}
+                                <b className="font-mono text-emerald-300 tabular-nums">{skipPreview.fatigueDelta}</b> · DS Trust{' '}
+                                <b className={`font-mono tabular-nums ${(skipPreview.dsTrustDelta ?? 0) < 0 ? 'text-red-300' : 'text-emerald-300'}`}>
+                                  {skipPreview.dsTrustDelta}
+                                </b>
+                              </span>
+                              <div className="flex gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleConfirmSkip(item)}
+                                  className="px-2.5 py-1 bg-amber-500 text-[#121824] font-outfit font-bold text-[11px] cursor-pointer"
+                                >
+                                  Confirm Skip &amp; Fast-Sim
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSkipPreviewId(null)}
+                                  className="px-2 py-1 bg-[#1A2234] border border-[#2C3B59] text-slate-300 font-outfit text-[11px] cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {lobbyFeedback && (
+                            <div
+                              className={`px-2 py-1 border text-[11px] ${
+                                lobbyFeedback.approved
+                                  ? 'bg-emerald-500/15 border-emerald-400/70 text-emerald-200'
+                                  : 'bg-red-500/15 border-red-400/70 text-red-200'
+                              }`}
+                            >
+                              {lobbyFeedback.text}
+                            </div>
+                          )}
+
+                          {item.parallelEvents && item.parallelEvents.length > 0 && (
+                            <div className="pt-1.5 border-t border-[#2C3B59]/55 space-y-1">
+                              {item.parallelEvents.map((par) => {
+                                const parMeta = getUciCategoryMeta(par.uciCategory, {
+                                  isStageRace: par.stageCount >= 2,
+                                  division: career.division,
+                                });
+                                const currentTier = uciCategoryToTier(
+                                  resolveUciRaceCategory({
+                                    uciCategory: item.uciCategory,
+                                    tier: item.tier,
+                                    name: item.eventName,
+                                    stageCount: item.stageCount,
+                                  })
+                                );
+                                const isMovingUp = par.tier < currentTier;
+                                const parTierText =
+                                  parMeta.category === 'worldtour'
+                                    ? 'text-[#FFD700]'
+                                    : parMeta.category === 'proseries'
+                                      ? 'text-[#C4B5FD]'
+                                      : parMeta.category === 'class1'
+                                        ? 'text-emerald-300'
+                                        : 'text-slate-400';
+                                return (
+                                  <div
+                                    key={par.eventId}
+                                    data-testid={`career-parallel-card-${par.eventId}`}
+                                    className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400"
+                                  >
+                                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                      <span className="font-mono text-[9.5px] uppercase tracking-wider text-slate-500">
+                                        Concurrent
+                                      </span>
+                                      <span className="text-slate-600" aria-hidden="true">·</span>
+                                      <span className={`font-mono text-[10px] font-bold whitespace-nowrap ${parTierText}`}>
+                                        {parMeta.uciCode}
+                                      </span>
+                                      <span className="font-outfit font-medium text-slate-300 truncate">
+                                        {formatRaceDisplayName(par.eventName)}
+                                      </span>
+                                      <span className="font-mono text-[10px] text-slate-500 tabular-nums">
+                                        ({par.stageCount} {par.stageCount === 1 ? 'd' : 'stg'})
+                                      </span>
+                                    </div>
+                                    {par.status === 'fast-simmed' ? (
+                                      <span className="font-mono text-[10px] text-emerald-300/90 shrink-0">
+                                        {par.winnerName
+                                          ? `Won: ${formatShortRiderName(par.winnerName)}${par.winnerTeam ? ` · ${par.winnerTeam}` : ''}`
+                                          : 'Fast-simmed'}
+                                      </span>
+                                    ) : item.status === 'upcoming' && !career.retired ? (
+                                      <button
+                                        type="button"
+                                        data-testid={`career-switch-track-${par.eventId}`}
+                                        disabled={hasInProgressLock}
+                                        onClick={() => handleSwitchTrack(item, par.eventId)}
+                                        className={`px-2 py-0.5 text-[10px] font-outfit font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors ${
+                                          isMovingUp
+                                            ? 'text-[#00E5FF] hover:text-white underline underline-offset-2'
+                                            : 'text-emerald-300 hover:text-emerald-100 underline underline-offset-2'
+                                        }`}
+                                      >
+                                        {isMovingUp ? 'Lobby Switch Track ↑' : 'Drop to Tune-Up ↓'}
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                );
-              })}
-            </div>
-          )}
+                )}
+
+                {calendarFilter === 'upcoming' && completedItems.length > (lastCompletedEventId ? 1 : 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundManager.playClick();
+                      setCalendarFilter('completed');
+                    }}
+                    className="w-full py-1.5 text-[11px] font-outfit text-slate-400 hover:text-[#00E5FF] bg-[#121824]/50 border border-dashed border-[#2C3B59] hover:border-[#00E5FF]/50 cursor-pointer transition-colors"
+                  >
+                    View all {completedItems.length} completed &amp; fast-simmed events →
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           {/* TAB 3: TEAM TRAINING & Z2 LAB */}
-          {activeTab === 'training' && (
-            <div className="space-y-4">
-              {hasInProgressLock && !career.retired && (
-                <div
-                  data-testid="career-training-saved-race-notice"
-                  className="px-3 py-2 bg-[#1A2234] border border-amber-400/70 text-amber-200 text-xs font-bold"
-                >
-                  {activeMidRace
-                    ? `Saved ${activeMidRace.eventName} (${midRaceRemainingKm} km left) is paused and frozen — all training rides stay unlocked (training rides cannot be saved mid-ride; XP, Trust & fatigue apply immediately).`
-                    : isTourMidStage
-                      ? `Active stage race (${activeTour!.eventName} · Stage ${tourCurrentStageIdx + 1}, ${tourMidStageRemainingKm} km left) is paused and frozen — all training rides stay unlocked (training rides cannot be saved mid-ride; XP, Trust & fatigue apply immediately).`
-                      : `Active stage race (${activeTour!.eventName}) is paused between stages — all training rides stay unlocked (training rides cannot be saved mid-ride; XP, Trust & fatigue apply immediately).`}
-                </div>
-              )}
+          {activeTab === 'training' && (() => {
+            const isTrustCapped = currentBlockUsed >= 2;
+            const blockReturnShort =
+              currentBlockUsed < 2
+                ? '100% XP · +Trust'
+                : currentBlockUsed < 4
+                  ? '50% XP · Trust Capped'
+                  : '20% XP · Trust Capped';
+            const blockBadgeCls =
+              currentBlockUsed < 2
+                ? 'bg-emerald-500/15 border-emerald-400/60 text-emerald-300'
+                : currentBlockUsed < 4
+                  ? 'bg-amber-500/15 border-amber-400/60 text-amber-300'
+                  : 'bg-rose-500/15 border-rose-400/60 text-rose-300';
+            const pauseNoticeText = activeMidRace
+              ? `Saved ${formatRaceDisplayName(activeMidRace.eventName)} (${midRaceRemainingKm} km left) is paused and frozen — training rides stay unlocked and cannot be saved mid-ride; XP, Trust & fatigue apply immediately.`
+              : isTourMidStage && activeTour
+                ? `Active stage race (${formatRaceDisplayName(activeTour.eventName)} · Stage ${tourCurrentStageIdx + 1}, ${tourMidStageRemainingKm} km left) is paused and frozen — training rides stay unlocked and cannot be saved mid-ride; XP, Trust & fatigue apply immediately.`
+                : activeTour
+                  ? `Active stage race (${formatRaceDisplayName(activeTour.eventName)}) is paused between stages — training rides stay unlocked and cannot be saved mid-ride; XP, Trust & fatigue apply immediately.`
+                  : '';
 
-              <div className="p-3 bg-[#1A2234] border-2 border-[#00E5FF]/60 flex flex-wrap items-center justify-between gap-3 text-xs">
-                <div>
-                  <div className="font-pixel text-[10px] text-[#00E5FF]">
-                    CURRENT BLOCK · {currentBlockUsed} SESSION{currentBlockUsed === 1 ? '' : 'S'} USED
-                  </div>
-                  <div className="text-slate-200 mt-0.5">
-                    Return Tier: <b className="text-[#FFD700]">{dimReturnLabel}</b> (resets after each race)
-                  </div>
-                </div>
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-1">
-                    {[20, 30, 45, 60].map((min) => (
-                      <button
-                        key={min}
-                        type="button"
-                        onClick={() => {
-                          soundManager.playClick();
-                          setTrainingDurationMin(min);
-                        }}
-                        className={`px-2 py-1 border text-[11px] font-bold cursor-pointer ${
-                          trainingDurationMin === min
-                            ? 'bg-[#00E5FF] border-[#7DF9FF] text-[#121824]'
-                            : 'bg-[#121824] border-[#2C3B59] text-slate-300'
-                        }`}
+            const defaultZ2Route = resolveEventReconRoute(nextUpcomingEvent);
+            const isZ2Overridden = Boolean(
+              z2CourseOverride &&
+                nextUpcomingEvent &&
+                z2CourseOverride.eventId === nextUpcomingEvent.eventId
+            );
+            const activeZ2Route = isZ2Overridden ? z2CourseOverride!.route : defaultZ2Route;
+            const reconRouteDisplay = formatRaceDisplayName(
+              nextUpcomingEvent?.eventName ?? 'Next Event'
+            );
+
+            const defaultShootoutRoute =
+              resolveEventReconRoute(nextUpcomingEvent) ??
+              SHIPPED_COURSE_ROUTES[0] ??
+              savedRoutes[0] ??
+              null;
+            const activeShootoutRoute = shootoutCourseOverride ?? defaultShootoutRoute;
+            const fullSquad = liveRoster.filter((r) => r.team === career.currentTeam);
+            const shootoutEval = activeShootoutRoute
+              ? evaluateShootoutPredictions({
+                  squad: fullSquad,
+                  playerRiderId: career.playerRiderId,
+                  playerFatigue: career.playerFatigue,
+                  route: activeShootoutRoute,
+                  division: tourDiv,
+                })
+              : null;
+            const playerPred =
+              shootoutEval?.predictions.find((p) => p.isPlayer) ?? null;
+            const shootoutBlockMult = getShootoutBlockMultiplier(currentBlockUsed);
+            const projectedMeetXp = shootoutEval
+              ? Math.round(shootoutEval.baseXp * shootoutBlockMult)
+              : 0;
+            const canLaunchShootout = Boolean(
+              activeShootoutRoute && !career.retired && fullSquad.length >= 2
+            );
+
+            const intervalsStatusLabel = intervalsStatus?.connected
+              ? 'Connected'
+              : intervalsStatus?.available
+                ? 'Not Connected · .ZWO/.MRC/.ERG Ready'
+                : 'Local .ZWO/.MRC/.ERG';
+            const intervalsDotCls = intervalsStatus?.connected
+              ? 'bg-emerald-400'
+              : intervalsStatus?.available
+                ? 'bg-slate-400'
+                : 'bg-amber-400';
+
+            return (
+              <div className="space-y-3">
+                {/* Compact Current Block Control Strip */}
+                <div className="px-3 py-2.5 bg-[#1A2234] border border-[#00E5FF]/55 flex flex-col gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                      <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#00E5FF]">
+                        Current Block
+                      </span>
+                      {/* Diminishing-returns session pips (6 sessions view) */}
+                      <div
+                        className="flex items-center gap-1"
+                        title={`${currentBlockUsed} session${currentBlockUsed === 1 ? '' : 's'} used in this block (resets after each race). ${dimReturnLabel}`}
+                        aria-label={`${currentBlockUsed} sessions used in current block`}
                       >
-                        {min}m
-                      </button>
-                    ))}
-                  </div>
-                  <label className="flex items-center gap-1.5 text-slate-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={rideWithLeader}
-                      onChange={(e) => setRideWithLeader(e.target.checked)}
-                    />
-                    <Users className="w-3.5 h-3.5 text-[#FFD700]" />
-                    <span>Ride w/ {squadLeaderName} (+Trust)</span>
-                  </label>
-                </div>
-              </div>
+                        {[0, 1, 2, 3, 4, 5].map((idx) => {
+                          const filled = idx < currentBlockUsed;
+                          const colorCls = !filled
+                            ? 'bg-[#121824] border-[#2C3B59]'
+                            : idx < 2
+                              ? 'bg-emerald-400 border-emerald-200'
+                              : idx < 4
+                                ? 'bg-amber-400 border-amber-200'
+                                : 'bg-rose-400 border-rose-200';
+                          return (
+                            <span
+                              key={idx}
+                              className={`w-2.5 h-2.5 border ${colorCls}`}
+                              aria-hidden="true"
+                            />
+                          );
+                        })}
+                        <span className="font-mono text-[10px] text-slate-400 tabular-nums ml-1">
+                          {currentBlockUsed}
+                        </span>
+                      </div>
+                      <span
+                        className={`px-1.5 py-0.5 border font-mono text-[10px] font-bold whitespace-nowrap ${blockBadgeCls}`}
+                      >
+                        {blockReturnShort}
+                      </span>
+                      {hasInProgressLock && !career.retired && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundManager.playClick();
+                            setShowBlockLockInfo((v) => !v);
+                          }}
+                          title={pauseNoticeText}
+                          aria-label="Paused race training note"
+                          aria-expanded={showBlockLockInfo}
+                          className="inline-flex items-center gap-1 text-[10px] font-mono text-amber-300/90 hover:text-amber-200 cursor-pointer"
+                        >
+                          <Info className="w-3.5 h-3.5" />
+                          <span className="hidden xl:inline">Race paused</span>
+                        </button>
+                      )}
+                    </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {/* Z2 Base */}
-                {(() => {
-                  const defaultZ2Route = resolveEventReconRoute(nextUpcomingEvent);
-                  const isZ2Overridden = Boolean(
-                    z2CourseOverride &&
-                      nextUpcomingEvent &&
-                      z2CourseOverride.eventId === nextUpcomingEvent.eventId
-                  );
-                  const activeZ2Route = isZ2Overridden ? z2CourseOverride!.route : defaultZ2Route;
-                  return (
-                    <div className="p-4 bg-[#1A2234] border-2 border-emerald-400/70 flex flex-col justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      {/* Segmented duration selector */}
+                      <div
+                        role="group"
+                        aria-label="Training duration"
+                        className="inline-flex items-center bg-[#121824] border border-[#2C3B59] p-0.5"
+                      >
+                        {[20, 30, 45, 60].map((min) => (
+                          <button
+                            key={min}
+                            type="button"
+                            onClick={() => {
+                              soundManager.playClick();
+                              setTrainingDurationMin(min);
+                            }}
+                            className={`px-2.5 py-1 font-mono text-[11px] font-bold cursor-pointer transition-colors ${
+                              trainingDurationMin === min
+                                ? 'bg-[#00E5FF] text-[#121824]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {min}m
+                          </button>
+                        ))}
+                      </div>
+
+                      {/* Companion toggle with muted +Trust when capped */}
+                      <label
+                        className="flex items-center gap-1.5 text-xs font-outfit text-slate-200 cursor-pointer select-none"
+                        title={
+                          isTrustCapped
+                            ? 'Trust gains are capped for this race block (resets after next race). Companion ride still works.'
+                            : `Ride with ${squadLeaderName} to earn bonus Team Chemistry Trust`
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={rideWithLeader}
+                          onChange={(e) => setRideWithLeader(e.target.checked)}
+                          className="accent-[#00E5FF]"
+                        />
+                        <Users className={`w-3.5 h-3.5 ${isTrustCapped ? 'text-slate-500' : 'text-[#FFD700]'}`} />
+                        <span className="truncate max-w-[160px]">
+                          Ride w/ <span className="font-semibold text-white">{formatShortRiderName(squadLeaderName)}</span>
+                        </span>
+                        <span
+                          className={`font-mono text-[10px] font-bold px-1 py-0.5 border whitespace-nowrap ${
+                            isTrustCapped
+                              ? 'bg-[#121824] border-[#2C3B59] text-slate-500 line-through'
+                              : 'bg-[#FFD700]/10 border-[#FFD700]/50 text-[#FFD700]'
+                          }`}
+                        >
+                          +Trust
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {hasInProgressLock && !career.retired && showBlockLockInfo && (
+                    <div
+                      data-testid="career-training-saved-race-notice"
+                      className="pt-1.5 border-t border-[#2C3B59]/70 text-[11px] font-outfit text-amber-200/90"
+                    >
+                      {pauseNoticeText}
+                    </div>
+                  )}
+                </div>
+
+                {/* Balanced 2x2 Primary Workout Grid */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch">
+                  {/* Card 1: Z2 Base */}
+                  <div className="h-full p-3.5 bg-[#1A2234] border-2 border-emerald-400/65 flex flex-col justify-between gap-2.5">
+                    <div className="space-y-2">
                       <div>
-                        <div className="font-pixel text-xs text-emerald-300 mb-1">
-                          TEAM Z2 BASE / COFFEE RIDE
+                        <div className="font-outfit text-sm font-bold text-emerald-300">
+                          Team Z2 Base / Coffee Ride
                         </div>
-                        <p className="text-xs text-slate-300">
-                          Steady 55–75% CP endurance ride. Recovers fatigue when disciplined, awards CP XP + Team Chemistry Trust.
+                        <div className="flex flex-wrap items-center gap-1 mt-1 font-mono text-[9.5px] font-bold">
+                          <span className="px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-400/50 text-emerald-200">
+                            +CP XP
+                          </span>
+                          <span className="px-1.5 py-0.5 bg-cyan-500/15 border border-cyan-400/40 text-cyan-200">
+                            Fatigue Recovery
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 border ${
+                              isTrustCapped
+                                ? 'bg-[#121824] border-[#2C3B59] text-slate-500 line-through'
+                                : 'bg-[#FFD700]/15 border-[#FFD700]/50 text-[#FFD700]'
+                            }`}
+                          >
+                            +Trust
+                          </span>
+                        </div>
+                        <p className="text-xs font-outfit text-slate-300 mt-1.5 truncate">
+                          Steady 55–75% CP endurance ride that recovers fatigue when disciplined.
                         </p>
-                        <div
-                          data-testid="career-z2-course-row"
-                          className="mt-2.5 flex items-center justify-between gap-2 p-2 bg-[#121824] border border-emerald-400/40"
-                        >
-                          <div className="min-w-0 text-[11px] leading-tight">
-                            <span className="text-slate-400 block text-[10px] uppercase font-mono">
-                              Course · {isZ2Overridden ? 'Custom' : 'Next Race'}
-                            </span>
-                            <span className="font-bold text-slate-100 truncate block">
-                              {activeZ2Route?.name ?? nextUpcomingEvent?.eventName ?? 'No upcoming event'}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            {isZ2Overridden && onResetZ2CourseOverride && (
-                              <button
-                                type="button"
-                                data-testid="career-z2-reset-course-btn"
-                                onClick={() => {
-                                  soundManager.playClick();
-                                  onResetZ2CourseOverride();
-                                }}
-                                className="px-1.5 py-1 text-[10px] font-mono font-bold bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-300 cursor-pointer whitespace-nowrap"
-                                title="Reset back to next scheduled race course"
-                              >
-                                Reset
-                              </button>
-                            )}
-                            {onOpenZ2CoursePicker && (
-                              <button
-                                type="button"
-                                data-testid="career-z2-change-course-btn"
-                                disabled={!nextUpcomingEvent || career.retired}
-                                onClick={() => {
-                                  soundManager.playClick();
-                                  if (nextUpcomingEvent) {
-                                    onOpenZ2CoursePicker(activeZ2Route, nextUpcomingEvent.eventId);
-                                  }
-                                }}
-                                className="px-2 py-1 text-[10px] font-mono font-bold bg-[#243049] hover:bg-[#2F3E5E] border border-[#3A4D73] text-[#00E5FF] cursor-pointer whitespace-nowrap disabled:opacity-50"
-                              >
-                                Change Course
-                              </button>
-                            )}
-                          </div>
+                      </div>
+
+                      <div
+                        data-testid="career-z2-course-row"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#121824] border border-emerald-400/35"
+                      >
+                        <div className="min-w-0 leading-tight">
+                          <span className="text-slate-400 block text-[9.5px] uppercase font-mono">
+                            {isZ2Overridden ? 'Custom Course' : 'Next Race Course'}
+                          </span>
+                          <span className="font-outfit text-xs font-semibold text-slate-100 truncate block">
+                            {activeZ2Route?.name
+                              ? formatRaceDisplayName(activeZ2Route.name)
+                              : nextUpcomingEvent
+                                ? formatRaceDisplayName(nextUpcomingEvent.eventName)
+                                : 'No upcoming event'}
+                          </span>
                         </div>
-                        <label
-                          className="mt-2 flex items-start gap-2 p-2 bg-[#121824] border border-emerald-400/40 cursor-pointer"
-                          title="Free-flowing race pack — no locked lanes; bots modulate speed to your 5s power to keep you in Z2"
-                        >
+                        <div className="flex items-center gap-1 shrink-0">
+                          {isZ2Overridden && onResetZ2CourseOverride && (
+                            <button
+                              type="button"
+                              data-testid="career-z2-reset-course-btn"
+                              onClick={() => {
+                                soundManager.playClick();
+                                onResetZ2CourseOverride();
+                              }}
+                              className="px-1.5 py-1 text-[10px] font-mono font-bold bg-[#1A2234] hover:bg-[#243049] border border-[#2C3B59] text-slate-300 cursor-pointer whitespace-nowrap"
+                              title="Reset back to next scheduled race course"
+                            >
+                              Reset
+                            </button>
+                          )}
+                          {onOpenZ2CoursePicker && (
+                            <button
+                              type="button"
+                              data-testid="career-z2-change-course-btn"
+                              disabled={!nextUpcomingEvent || career.retired}
+                              onClick={() => {
+                                soundManager.playClick();
+                                if (nextUpcomingEvent) {
+                                  onOpenZ2CoursePicker(activeZ2Route, nextUpcomingEvent.eventId);
+                                }
+                              }}
+                              className="px-2 py-1 text-[10px] font-mono font-bold bg-[#243049] hover:bg-[#2F3E5E] border border-[#3A4D73] text-[#00E5FF] cursor-pointer whitespace-nowrap disabled:opacity-50"
+                            >
+                              Change Course
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <label
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-[#121824] border border-emerald-400/35 cursor-pointer"
+                        title="Free-flowing race pack — no locked lanes; bots modulate speed to your 5s power to keep you in Z2"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
                           <input
                             type="checkbox"
                             data-testid="career-z2-bot-erg-toggle"
@@ -2128,212 +2926,278 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                               soundManager.playClick();
                               setBotErgEnabled(e.target.checked);
                             }}
-                            className="mt-0.5 accent-emerald-400"
+                            className="accent-emerald-400"
                           />
-                          <span className="text-[11px] leading-tight">
-                            <span className="font-bold text-emerald-200 block">
-                              Bot ERG Pacing
-                            </span>
-                            <span className="text-slate-400 text-[10px]">
-                              Free-flowing race pack — no locked lanes; bots modulate speed to your 5s power to keep you in Z2.
-                            </span>
+                          <span className="font-outfit text-xs font-semibold text-emerald-200 truncate">
+                            Bot ERG Pacing
                           </span>
-                        </label>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={!nextUpcomingEvent || career.retired}
-                        onClick={() => {
-                          soundManager.playClick();
-                          onLaunchCareerTraining({
-                            type: 'z2_group',
-                            durationMinutes: trainingDurationMin,
-                            rodeWithTeamLeader: rideWithLeader,
-                            targetEventId: nextUpcomingEvent?.eventId ?? '',
-                            reconRoute: activeZ2Route ?? undefined,
-                            botErgEnabled,
-                          });
-                        }}
-                        className="w-full py-2 bg-emerald-400 hover:bg-emerald-300 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                      >
-                        LAUNCH Z2 RIDE ({trainingDurationMin}m) →
-                      </button>
+                        </span>
+                        <span className="font-mono text-[9.5px] text-slate-400 shrink-0">
+                          5s power pack sync
+                        </span>
+                      </label>
                     </div>
-                  );
-                })()}
 
-                {/* Chaingang */}
-                <div className="p-4 bg-[#1A2234] border-2 border-[#00E5FF]/70 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="font-pixel text-xs text-[#00E5FF] mb-1">
-                      TEAM CHAINGANG
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      High-tempo rotating paceline. Earn W&apos; &amp; Flex XP plus Through-and-Off rotation micro-objectives.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!nextUpcomingEvent || career.retired}
-                    onClick={() => {
-                      soundManager.playClick();
-                      onLaunchCareerTraining({
-                        type: 'chaingang',
-                        durationMinutes: trainingDurationMin,
-                        rodeWithTeamLeader: rideWithLeader,
-                        targetEventId: nextUpcomingEvent?.eventId ?? '',
-                      });
-                    }}
-                    className="w-full py-2 bg-[#00E5FF] hover:bg-[#33ecff] text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    LAUNCH CHAINGANG ({trainingDurationMin}m) →
-                  </button>
-                </div>
-
-                {/* Structured Workout */}
-                <div className="p-4 bg-[#1A2234] border-2 border-orange-400/70 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="font-pixel text-xs text-orange-300 mb-1.5">
-                      STRUCTURED WORKOUT
-                    </div>
-                    <div className="flex flex-wrap gap-1.5 mb-2">
-                      {([
-                        { id: 'intervals_threshold', label: 'Threshold (CP)' },
-                        { id: 'intervals_vo2', label: "VO2 (W')" },
-                        { id: 'intervals_sprint', label: 'Sprint' },
-                      ] as const).map((w) => (
-                        <button
-                          key={w.id}
-                          type="button"
-                          onClick={() => setWorkoutType(w.id)}
-                          className={`px-2 py-1 border text-[10px] font-bold cursor-pointer ${
-                            workoutType === w.id
-                              ? 'bg-orange-400 text-[#121824] border-orange-200'
-                              : 'bg-[#121824] text-slate-300 border-[#2C3B59]'
-                          }`}
-                        >
-                          {w.label}
-                        </button>
-                      ))}
-                    </div>
-                    <p className="text-xs text-slate-300">
-                      Focused interval target earning high specific XP into your selected energy system.
-                    </p>
-                    <div className="mt-2 px-2 py-1 bg-[#121824] border border-[#00E5FF]/40 text-[10px] text-[#7DF9FF]">
-                      <b>Team Companion Escort:</b> teammates match your ERG/workout pace without forcing paceline pulls.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!nextUpcomingEvent || career.retired}
-                    onClick={() => {
-                      soundManager.playClick();
-                      onLaunchCareerTraining({
-                        type: workoutType,
-                        durationMinutes: trainingDurationMin,
-                        rodeWithTeamLeader: false,
-                        targetEventId: nextUpcomingEvent?.eventId ?? '',
-                      });
-                    }}
-                    className="w-full py-2 bg-orange-400 hover:bg-orange-300 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    LAUNCH WORKOUT ({trainingDurationMin}m) →
-                  </button>
-                </div>
-
-                {/* Course Recon */}
-                <div className="p-4 bg-[#1A2234] border-2 border-[#FFD700]/75 flex flex-col justify-between gap-3">
-                  <div>
-                    <div className="flex items-center justify-between gap-2 mb-1">
-                      <div className="font-pixel text-xs text-[#FFD700]">
-                        COURSE RECON RIDE
-                      </div>
-                    </div>
-                    <div className="inline-block px-1.5 py-0.5 mb-2 bg-[#121824] border border-emerald-400/60 text-[10px] font-bold text-emerald-200">
-                      Bot ERG Only · Full Course · Race Squad
-                    </div>
-                    <p className="text-xs text-slate-300 leading-relaxed">
-                      Preview <b>{nextUpcomingEvent?.eventName ?? 'Next Event'}</b> with your race squad.
-                      5m ramp 50%→70% CP, then repeating 3m @ 88% / 3m @ 70% until you finish the course.
-                      Bank a <b className="text-[#FFD700]">-0.002 m² CdA Buff</b> at 15m (≥75% in-zone).
-                      Longer rides earn more XP with zero fatigue.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={!nextUpcomingEvent || career.retired}
-                    onClick={() => {
-                      soundManager.playClick();
-                      const resolvedRecon = resolveEventReconRoute(nextUpcomingEvent);
-                      onLaunchCareerTraining({
-                        type: 'recon',
-                        durationMinutes: 0,
-                        rodeWithTeamLeader: rideWithLeader,
-                        targetEventId: nextUpcomingEvent?.eventId ?? '',
-                        reconRoute: resolvedRecon ?? undefined,
-                        grantReconBuff: Boolean(resolvedRecon),
-                        botErgEnabled: true,
-                      });
-                    }}
-                    className="w-full py-2 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50"
-                  >
-                    LAUNCH RECON →
-                  </button>
-                </div>
-
-                {/* Team Shootout (Career-Only) */}
-                {(() => {
-                  const defaultShootoutRoute =
-                    resolveEventReconRoute(nextUpcomingEvent) ??
-                    SHIPPED_COURSE_ROUTES[0] ??
-                    savedRoutes[0] ??
-                    null;
-                  const activeShootoutRoute = shootoutCourseOverride ?? defaultShootoutRoute;
-                  const fullSquad = liveRoster.filter((r) => r.team === career.currentTeam);
-                  const shootoutEval = activeShootoutRoute
-                    ? evaluateShootoutPredictions({
-                        squad: fullSquad,
-                        playerRiderId: career.playerRiderId,
-                        playerFatigue: career.playerFatigue,
-                        route: activeShootoutRoute,
-                        division: tourDiv,
-                      })
-                    : null;
-                  const playerPred =
-                    shootoutEval?.predictions.find((p) => p.isPlayer) ?? null;
-                  const shootoutBlockMult = getShootoutBlockMultiplier(currentBlockUsed);
-                  const projectedMeetXp = shootoutEval
-                    ? Math.round(shootoutEval.baseXp * shootoutBlockMult)
-                    : 0;
-                  const canLaunchShootout = Boolean(
-                    activeShootoutRoute && !career.retired && fullSquad.length >= 2
-                  );
-
-                  return (
-                    <div
-                      data-testid="career-team-shootout-card"
-                      className="p-4 bg-[#1A2234] border-2 border-rose-400/80 md:col-span-2 flex flex-col gap-3"
+                    <button
+                      type="button"
+                      disabled={!nextUpcomingEvent || career.retired}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onLaunchCareerTraining({
+                          type: 'z2_group',
+                          durationMinutes: trainingDurationMin,
+                          rodeWithTeamLeader: rideWithLeader,
+                          targetEventId: nextUpcomingEvent?.eventId ?? '',
+                          reconRoute: activeZ2Route ?? undefined,
+                          botErgEnabled,
+                        });
+                      }}
+                      className="w-full py-2 bg-emerald-400 hover:bg-emerald-300 text-[#121824] font-outfit text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors"
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
-                        <div>
-                          <div className="font-pixel text-xs text-rose-300 flex items-center gap-1.5 mb-1">
-                            <Flag className="w-3.5 h-3.5" />
-                            TEAM SHOOTOUT
-                          </div>
-                          <p className="text-xs text-slate-300">
-                            Every-man-for-himself scratch race against all {teammates.length} current teammates over the full course. No team controls, no tactics, no saving, zero fatigue.
-                          </p>
+                      Launch Z2 Ride ({trainingDurationMin}m) →
+                    </button>
+                  </div>
+
+                  {/* Card 2: Team Chaingang */}
+                  <div className="h-full p-3.5 bg-[#1A2234] border-2 border-[#00E5FF]/65 flex flex-col justify-between gap-2.5">
+                    <div className="space-y-2">
+                      <div>
+                        <div className="font-outfit text-sm font-bold text-[#00E5FF]">
+                          Team Chaingang
                         </div>
-                        <div className="text-[10px] font-mono text-slate-300 whitespace-nowrap tabular-nums">
-                          {fullSquad.length} riders
-                          <span className="mx-1.5 text-slate-600">·</span>
-                          Bib <b className="text-rose-200">{playerPred?.bibLabel ?? '01'}</b>
-                          <span className="mx-1.5 text-slate-600">·</span>
-                          Base <b className="text-white">{projectedMeetXp} XP</b>
+                        <div className="flex flex-wrap items-center gap-1 mt-1 font-mono text-[9.5px] font-bold">
+                          <span className="px-1.5 py-0.5 bg-[#00E5FF]/15 border border-[#00E5FF]/50 text-[#7DF9FF]">
+                            +W&apos; &amp; Flex XP
+                          </span>
+                          <span className="px-1.5 py-0.5 bg-[#A855F7]/15 border border-[#D8B4FE]/40 text-[#E9D5FF]">
+                            Rotation Objectives
+                          </span>
+                        </div>
+                        <p className="text-xs font-outfit text-slate-300 mt-1.5 truncate">
+                          High-tempo rotating paceline with Through-and-Off teamwork drills.
+                        </p>
+                      </div>
+
+                      <div className="px-2.5 py-2 bg-[#121824] border border-[#00E5FF]/30 grid grid-cols-2 gap-2 text-[11px]">
+                        <div>
+                          <span className="font-mono text-[9.5px] uppercase text-slate-400 block">
+                            Format
+                          </span>
+                          <span className="font-outfit font-semibold text-slate-100">
+                            Rotating Double-File
+                          </span>
+                        </div>
+                        <div>
+                          <span className="font-mono text-[9.5px] uppercase text-slate-400 block">
+                            Focus
+                          </span>
+                          <span className="font-outfit font-semibold text-slate-100">
+                            Smooth Pulls &amp; Draft
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!nextUpcomingEvent || career.retired}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onLaunchCareerTraining({
+                          type: 'chaingang',
+                          durationMinutes: trainingDurationMin,
+                          rodeWithTeamLeader: rideWithLeader,
+                          targetEventId: nextUpcomingEvent?.eventId ?? '',
+                        });
+                      }}
+                      className="w-full py-2 bg-[#00E5FF] hover:bg-[#33ecff] text-[#121824] font-outfit text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      Launch Chaingang ({trainingDurationMin}m) →
+                    </button>
+                  </div>
+
+                  {/* Card 3: Structured Workout */}
+                  <div className="h-full p-3.5 bg-[#1A2234] border-2 border-orange-400/65 flex flex-col justify-between gap-2.5">
+                    <div className="space-y-2">
+                      <div>
+                        <div className="font-outfit text-sm font-bold text-orange-300">
+                          Structured Workout
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 mt-1 font-mono text-[9.5px] font-bold">
+                          <span className="px-1.5 py-0.5 bg-orange-500/15 border border-orange-400/50 text-orange-200">
+                            {workoutType === 'intervals_threshold'
+                              ? '+High CP XP'
+                              : workoutType === 'intervals_vo2'
+                                ? "+High W' XP"
+                                : '+Sprint XP'}
+                          </span>
+                          <span className="px-1.5 py-0.5 bg-[#00E5FF]/15 border border-[#00E5FF]/40 text-[#7DF9FF]">
+                            Companion Escort
+                          </span>
+                        </div>
+                        <p className="text-xs font-outfit text-slate-300 mt-1.5 truncate">
+                          Targeted ERG intervals pushing deep specific XP into one energy system.
+                        </p>
+                      </div>
+
+                      <div
+                        role="group"
+                        aria-label="Workout focus"
+                        className="grid grid-cols-3 gap-1 bg-[#121824] border border-orange-400/35 p-1"
+                      >
+                        {([
+                          { id: 'intervals_threshold', label: 'Threshold (CP)' },
+                          { id: 'intervals_vo2', label: "VO2 (W')" },
+                          { id: 'intervals_sprint', label: 'Sprint' },
+                        ] as const).map((w) => (
+                          <button
+                            key={w.id}
+                            type="button"
+                            onClick={() => {
+                              soundManager.playClick();
+                              setWorkoutType(w.id);
+                            }}
+                            className={`py-1.5 px-1 font-mono text-[10px] font-bold cursor-pointer transition-colors whitespace-nowrap ${
+                              workoutType === w.id
+                                ? 'bg-orange-400 text-[#121824]'
+                                : 'text-slate-300 hover:text-white'
+                            }`}
+                          >
+                            {w.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="px-2.5 py-1.5 bg-[#121824] border border-[#00E5FF]/30 text-[11px] font-outfit text-slate-300">
+                        <span className="text-[#7DF9FF] font-semibold">Escort active:</span> teammates match your ERG pace without forcing pulls.
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!nextUpcomingEvent || career.retired}
+                      onClick={() => {
+                        soundManager.playClick();
+                        onLaunchCareerTraining({
+                          type: workoutType,
+                          durationMinutes: trainingDurationMin,
+                          rodeWithTeamLeader: false,
+                          targetEventId: nextUpcomingEvent?.eventId ?? '',
+                        });
+                      }}
+                      className="w-full py-2 bg-orange-400 hover:bg-orange-300 text-[#121824] font-outfit text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      Launch Workout ({trainingDurationMin}m) →
+                    </button>
+                  </div>
+
+                  {/* Card 4: Course Recon Ride */}
+                  <div className="h-full p-3.5 bg-[#1A2234] border-2 border-[#FFD700]/70 flex flex-col justify-between gap-2.5">
+                    <div className="space-y-2">
+                      <div>
+                        <div className="font-outfit text-sm font-bold text-[#FFD700]">
+                          Course Recon Ride
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1 mt-1 font-mono text-[9.5px] font-bold">
+                          <span className="px-1.5 py-0.5 bg-[#FFD700]/15 border border-[#FFD700]/55 text-[#FFD700]">
+                            -0.002 m² CdA
+                          </span>
+                          <span className="px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-400/50 text-emerald-200">
+                            0 Fatigue
+                          </span>
+                          <span className="px-1.5 py-0.5 bg-[#121824] border border-[#2C3B59] text-slate-300">
+                            Bot ERG Only
+                          </span>
+                        </div>
+                        <p className="text-xs font-outfit text-slate-300 mt-1.5 truncate">
+                          Preview <span className="font-semibold text-white">{reconRouteDisplay}</span> with your full race squad.
+                        </p>
+                      </div>
+
+                      <div className="px-2.5 py-2 bg-[#121824] border border-[#FFD700]/35 space-y-1.5">
+                        <ReconZoneProfileBar />
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-[#2C3B59]/70 font-mono text-[10px] tabular-nums">
+                          <span className="text-[#FFD700] font-bold">
+                            15m ≥75% in-zone → -0.002 m² CdA
+                          </span>
+                          <span className="text-slate-400 shrink-0">Full course</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={!nextUpcomingEvent || career.retired}
+                      onClick={() => {
+                        soundManager.playClick();
+                        const resolvedRecon = resolveEventReconRoute(nextUpcomingEvent);
+                        onLaunchCareerTraining({
+                          type: 'recon',
+                          durationMinutes: 0,
+                          rodeWithTeamLeader: rideWithLeader,
+                          targetEventId: nextUpcomingEvent?.eventId ?? '',
+                          reconRoute: resolvedRecon ?? undefined,
+                          grantReconBuff: Boolean(resolvedRecon),
+                          botErgEnabled: true,
+                        });
+                      }}
+                      className="w-full py-2 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-outfit text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors"
+                    >
+                      Launch Recon →
+                    </button>
+                  </div>
+                </div>
+
+                {/* Slim Expandable Extra: Team Shootout */}
+                <div
+                  data-testid="career-team-shootout-card"
+                  className="bg-[#1A2234] border border-rose-400/60"
+                >
+                  <button
+                    type="button"
+                    data-testid="career-shootout-expand-btn"
+                    aria-expanded={showShootoutExpanded}
+                    onClick={() => {
+                      soundManager.playClick();
+                      setShowShootoutExpanded((v) => !v);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#202A40] transition-colors"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+                      <span className="font-outfit text-xs font-bold text-rose-300 flex items-center gap-1.5 shrink-0">
+                        <Flag className="w-3.5 h-3.5" />
+                        Team Shootout
+                      </span>
+                      <span className="text-slate-600 hidden sm:inline" aria-hidden="true">·</span>
+                      <span className="font-outfit text-xs text-slate-300 truncate max-w-[220px]">
+                        {activeShootoutRoute?.name ? formatRaceDisplayName(activeShootoutRoute.name) : 'Select a course'}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400 tabular-nums whitespace-nowrap hidden md:inline">
+                        {fullSquad.length} riders · Bib <b className="text-rose-200">{playerPred?.bibLabel ?? '01'}</b> · Target #{playerPred?.predictedRank ?? 1} · {projectedMeetXp} XP
+                      </span>
+                    </div>
+                    <span className="flex items-center gap-1.5 font-mono text-[10px] text-rose-200 shrink-0">
+                      <span className="hidden sm:inline">{showShootoutExpanded ? 'Hide' : 'Expand'}</span>
+                      {showShootoutExpanded ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </span>
+                  </button>
+
+                  {showShootoutExpanded && (
+                    <div className="px-3.5 pb-3.5 pt-2.5 border-t border-rose-400/25 flex flex-col gap-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-300">
+                        <span>
+                          Every-man-for-himself scratch race against all {teammates.length} teammates. No tactics, no saving, zero fatigue.
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-300 tabular-nums whitespace-nowrap">
+                          {fullSquad.length} riders · Bib <b className="text-rose-200">{playerPred?.bibLabel ?? '01'}</b> · Base <b className="text-white">{projectedMeetXp} XP</b>
                           {shootoutBlockMult < 1 && (
                             <span className="text-amber-300 ml-1">({shootoutBlockMult}× block)</span>
                           )}
-                        </div>
+                        </span>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2 p-2 bg-[#121824] border border-rose-400/40">
@@ -2341,8 +3205,8 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                           <span className="text-slate-400 block text-[10px] font-mono">
                             {shootoutCourseOverride ? 'Selected Course' : 'Course'} · {shootoutEval?.archetypeLabel ?? 'All-Round'}
                           </span>
-                          <span className="font-bold text-slate-100 truncate block">
-                            {activeShootoutRoute?.name ?? 'Select a course'}
+                          <span className="font-outfit font-bold text-slate-100 truncate block">
+                            {activeShootoutRoute?.name ? formatRaceDisplayName(activeShootoutRoute.name) : 'Select a course'}
                           </span>
                           {shootoutEval && (
                             <span className="text-[10px] text-slate-400 font-mono tabular-nums">
@@ -2389,7 +3253,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       {showShootoutPredictions && shootoutEval && (
                         <div
                           data-testid="career-shootout-predictions-table"
-                          className="max-h-52 overflow-y-auto border border-[#2C3B59] bg-[#121824]"
+                          className="max-h-52 overflow-y-auto border border-[#2C3B59] bg-[#121824] cp-scrollbar"
                         >
                           <table className="w-full text-[11px] font-mono">
                             <thead>
@@ -2411,7 +3275,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                                   <td className="py-1 px-2.5 tabular-nums text-rose-200 font-bold">
                                     {p.bibLabel}
                                   </td>
-                                  <td className="py-1 px-2.5">
+                                  <td className="py-1 px-2.5 font-outfit">
                                     {p.riderName}
                                     {p.isPlayer ? ' (You)' : ''}
                                   </td>
@@ -2447,194 +3311,511 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                               reconRoute: activeShootoutRoute,
                             });
                           }}
-                          className="px-4 py-2 bg-rose-400 hover:bg-rose-300 text-[#121824] font-pixel text-[10px] font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          className="px-4 py-2 bg-rose-400 hover:bg-rose-300 text-[#121824] font-outfit text-xs font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
                         >
-                          LAUNCH SHOOTOUT →
+                          Launch Shootout →
                         </button>
                       </div>
                     </div>
-                  );
-                })()}
-              </div>
+                  )}
+                </div>
 
-              <CareerIntervalsWorkoutsPanel
-                intervalsStatus={intervalsStatus}
-                onConnectIntervals={onConnectIntervals}
-                referenceCpWatts={referenceCpWatts ?? career.playerStats.criticalPower}
-                nextEventName={nextUpcomingEvent?.eventName ?? 'Next Event'}
-                nextEventReconRoute={resolveEventReconRoute(nextUpcomingEvent) ?? undefined}
-                squadLeaderName={squadLeaderName}
-                disabled={!nextUpcomingEvent || career.retired}
-                onLaunchStructuredWorkout={({ workout, rideAsRecon, rodeWithTeamLeader }) => {
-                  const resolvedRecon = rideAsRecon
-                    ? resolveEventReconRoute(nextUpcomingEvent)
-                    : null;
-                  onLaunchCareerTraining({
-                    type: workout.classifiedType,
-                    durationMinutes: Math.max(5, Math.round(workout.totalDurationSec / 60)),
-                    rodeWithTeamLeader,
-                    targetEventId: nextUpcomingEvent?.eventId ?? '',
-                    reconRoute: resolvedRecon ?? undefined,
-                    structuredWorkout: workout,
-                    grantReconBuff: Boolean(rideAsRecon && resolvedRecon),
-                  });
-                }}
-              />
-            </div>
-          )}
+                {/* Slim Expandable Extra: Intervals.icu Workouts & ERG Sync */}
+                <div className="bg-[#1A2234] border border-[#00E5FF]/45">
+                  <button
+                    type="button"
+                    data-testid="career-intervals-expand-btn"
+                    aria-expanded={showIntervalsExpanded}
+                    onClick={() => {
+                      soundManager.playClick();
+                      setShowIntervalsExpanded((v) => !v);
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between gap-3 text-left cursor-pointer hover:bg-[#202A40] transition-colors"
+                  >
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
+                      <span className="font-outfit text-xs font-bold text-[#00E5FF] shrink-0">
+                        Intervals.icu Workouts &amp; Local Import
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] text-slate-300">
+                        <span className={`w-1.5 h-1.5 rounded-full ${intervalsDotCls}`} aria-hidden="true" />
+                        {intervalsStatusLabel}
+                      </span>
+                    </div>
+                    <span className="flex items-center gap-1.5 font-mono text-[10px] text-[#7DF9FF] shrink-0">
+                      <span className="hidden sm:inline">{showIntervalsExpanded ? 'Hide' : 'Expand'}</span>
+                      {showIntervalsExpanded ? (
+                        <ChevronUp className="w-4 h-4" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4" />
+                      )}
+                    </span>
+                  </button>
+
+                  {showIntervalsExpanded && (
+                    <div className="border-t border-[#2C3B59]/70">
+                      <CareerIntervalsWorkoutsPanel
+                        intervalsStatus={intervalsStatus}
+                        onConnectIntervals={onConnectIntervals}
+                        referenceCpWatts={referenceCpWatts ?? career.playerStats.criticalPower}
+                        nextEventName={nextUpcomingEvent?.eventName ?? 'Next Event'}
+                        nextEventReconRoute={resolveEventReconRoute(nextUpcomingEvent) ?? undefined}
+                        squadLeaderName={squadLeaderName}
+                        disabled={!nextUpcomingEvent || career.retired}
+                        onLaunchStructuredWorkout={({ workout, rideAsRecon, rodeWithTeamLeader }) => {
+                          const resolvedRecon = rideAsRecon
+                            ? resolveEventReconRoute(nextUpcomingEvent)
+                            : null;
+                          onLaunchCareerTraining({
+                            type: workout.classifiedType,
+                            durationMinutes: Math.max(5, Math.round(workout.totalDurationSec / 60)),
+                            rodeWithTeamLeader,
+                            targetEventId: nextUpcomingEvent?.eventId ?? '',
+                            reconRoute: resolvedRecon ?? undefined,
+                            structuredWorkout: workout,
+                            grantReconBuff: Boolean(rideAsRecon && resolvedRecon),
+                          });
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* TAB 4: STANDINGS, WORLD NEWS & OFF-SEASON CONTRACTS */}
-          {activeTab === 'standings' && (
-            <div className="space-y-4">
-              {/* Off-Season Contracts */}
-              {career.pendingContractOffers && career.pendingContractOffers.length > 0 && !career.retired && (
-                <div className="p-3 bg-[#1A2234] border-2 border-[#FFD700] space-y-2.5">
-                  <div className="font-pixel text-xs text-[#FFD700] flex items-center gap-1.5">
-                    <Zap className="w-4 h-4" />
-                    {career.seasonYear + 1} OFF-SEASON CONTRACT OFFERS
+          {activeTab === 'standings' && (() => {
+            const topRiderPts = Math.max(1, riderStandings[0]?.points ?? 0);
+            const topTeamPts = Math.max(1, teamStandings[0]?.points ?? 0);
+            const playerRiderIdx = riderStandings.findIndex((r) => r.riderId === career.playerRiderId);
+            const playerRiderStanding = playerRiderIdx >= 0 ? riderStandings[playerRiderIdx] : null;
+            const showPinnedPlayer = playerRiderIdx >= 15 && Boolean(playerRiderStanding);
+
+            const playerTeamIdx = teamStandings.findIndex((t) => t.teamName === career.currentTeam);
+            const playerTeamStanding = playerTeamIdx >= 0 ? teamStandings[playerTeamIdx] : null;
+            const showPinnedTeam = playerTeamIdx >= 12 && Boolean(playerTeamStanding);
+
+            const offerCount = hasPendingOffers ? career.pendingContractOffers!.length : 0;
+            const currentTeamPalette = getTeamPalette(career.currentTeam, tourDiv);
+            const currentTeamAeroBonus = Math.max(
+              0,
+              career.playerStats.personalCda - getEffectiveCda(career.playerStats)
+            );
+
+            const renderPodiumRankBadge = (rank: number) => {
+              if (rank === 1) {
+                return (
+                  <span className="inline-flex items-center justify-center w-6 h-5 bg-[#FFD700] text-[#121824] font-mono text-[10px] font-bold tabular-nums shrink-0">
+                    #1
+                  </span>
+                );
+              }
+              if (rank === 2) {
+                return (
+                  <span className="inline-flex items-center justify-center w-6 h-5 bg-slate-200 text-[#121824] font-mono text-[10px] font-bold tabular-nums shrink-0">
+                    #2
+                  </span>
+                );
+              }
+              if (rank === 3) {
+                return (
+                  <span className="inline-flex items-center justify-center w-6 h-5 bg-amber-600 text-white font-mono text-[10px] font-bold tabular-nums shrink-0">
+                    #3
+                  </span>
+                );
+              }
+              return (
+                <span className="inline-flex items-center justify-center w-6 font-mono text-[11px] text-slate-400 tabular-nums shrink-0">
+                  #{rank}
+                </span>
+              );
+            };
+
+            return (
+              <div className="space-y-3">
+                {/* Sub-tab bar */}
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-[#2C3B59]/80">
+                  <div
+                    role="tablist"
+                    aria-label="Standings and contracts view"
+                    className="inline-flex items-center bg-[#121824] border border-[#2C3B59] p-0.5 gap-0.5"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={standingsSubTab === 'standings'}
+                      data-testid="career-standings-subtab-uci"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setStandingsSubTab('standings');
+                      }}
+                      className={`px-3 py-1.5 text-xs font-outfit font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        standingsSubTab === 'standings'
+                          ? 'bg-[#A855F7]/25 text-white border border-[#D8B4FE]/80'
+                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                      }`}
+                    >
+                      <Trophy className="w-3.5 h-3.5" />
+                      <span>UCI Standings</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={standingsSubTab === 'contracts'}
+                      data-testid="career-standings-subtab-contracts"
+                      onClick={() => {
+                        soundManager.playClick();
+                        setStandingsSubTab('contracts');
+                      }}
+                      className={`px-3 py-1.5 text-xs font-outfit font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        standingsSubTab === 'contracts'
+                          ? 'bg-[#A855F7]/25 text-white border border-[#D8B4FE]/80'
+                          : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                      }`}
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>Contracts &amp; Offers</span>
+                      {offerCount > 0 && (
+                        <span className="px-1.5 py-0.5 bg-[#FFD700] text-[#121824] font-mono text-[9.5px] font-bold tabular-nums leading-none">
+                          {offerCount}
+                        </span>
+                      )}
+                    </button>
                   </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {career.pendingContractOffers.map((offer) => (
-                      <div
-                        key={offer.id}
-                        className="p-3 bg-[#121824] border-2 border-[#2C3B59] hover:border-[#00E5FF] flex flex-col justify-between gap-2"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between gap-2 text-[10px] font-bold mb-1">
-                            <span className="px-1.5 py-0.5 bg-[#A855F7]/20 border border-[#D8B4FE]/60 text-[#E9D5FF] uppercase">
-                              {offer.offerType}
+
+                  <div className="font-mono text-[10px] text-slate-400 tabular-nums">
+                    {career.seasonYear} Season
+                    {playerRiderStanding && (
+                      <>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span>
+                          You: <b className="text-[#00E5FF]">#{playerRiderIdx + 1}</b> ({playerRiderStanding.points} pts)
+                        </span>
+                      </>
+                    )}
+                    {playerTeamStanding && (
+                      <>
+                        <span className="mx-1.5 text-slate-600">·</span>
+                        <span>
+                          Team: <b className="text-[#FFD700]">#{playerTeamIdx + 1}</b> ({playerTeamStanding.points} pts)
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Sub-tab 1: Broadcast UCI Standings */}
+                {standingsSubTab === 'standings' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                    {/* Individual UCI Standings */}
+                    <div className="bg-[#1A2234] border-2 border-[#2C3B59] flex flex-col">
+                      <div className="px-3 py-2 border-b border-[#2C3B59] flex items-center justify-between gap-2">
+                        <span className="font-outfit text-xs font-bold text-[#FFD700]">
+                          Individual UCI Standings
+                        </span>
+                        <span className="font-mono text-[10px] uppercase text-slate-400">
+                          Top 15
+                        </span>
+                      </div>
+
+                      <div className="p-2 space-y-1 max-h-[340px] overflow-y-auto cp-scrollbar flex-1">
+                        {riderStandings.slice(0, 15).map((r, i) => {
+                          const isPlayer = r.riderId === career.playerRiderId;
+                          const pct = Math.max(2, Math.min(100, (r.points / topRiderPts) * 100));
+                          return (
+                            <div
+                              key={r.riderId}
+                              className={`relative overflow-hidden px-2 py-1.5 flex items-center justify-between gap-2 ${
+                                isPlayer
+                                  ? 'bg-[#A855F7]/20 border border-[#D8B4FE]/80'
+                                  : 'bg-[#121824] border border-transparent'
+                              }`}
+                            >
+                              <div
+                                aria-hidden="true"
+                                className={`absolute inset-y-0 left-0 pointer-events-none ${
+                                  i === 0
+                                    ? 'bg-[#FFD700]/12'
+                                    : isPlayer
+                                      ? 'bg-[#D8B4FE]/12'
+                                      : 'bg-[#00E5FF]/8'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                              <div className="relative z-10 flex items-center gap-2 min-w-0">
+                                {renderPodiumRankBadge(i + 1)}
+                                <span className="text-xs leading-none shrink-0">
+                                  {getCountryFlag(r.nationality)}
+                                </span>
+                                <span
+                                  className={`font-outfit text-xs truncate ${
+                                    isPlayer || i < 3 ? 'font-bold text-white' : 'font-medium text-slate-200'
+                                  }`}
+                                >
+                                  {r.riderName}
+                                </span>
+                              </div>
+                              <span className="relative z-10 font-mono text-xs text-[#00E5FF] font-bold tabular-nums shrink-0">
+                                {r.points} <span className="text-[10px] font-normal text-slate-400">pts</span>
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                        {riderStandings.length === 0 && (
+                          <div className="text-slate-400 font-outfit text-xs py-8 text-center">
+                            Complete or skip your first race to populate UCI standings.
+                          </div>
+                        )}
+                      </div>
+
+                      {showPinnedPlayer && playerRiderStanding && (
+                        <div className="sticky bottom-0 px-3 py-2 bg-[#161E31] border-t-2 border-[#D8B4FE]/70 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-[11px] font-bold text-[#E9D5FF] tabular-nums shrink-0">
+                              #{playerRiderIdx + 1}
                             </span>
-                            <span className="text-[#00E5FF]">
-                              Tier {offer.teamTier} · -{offer.aeroBonus.toFixed(3)} m²
+                            <span className="text-xs leading-none shrink-0">
+                              {getCountryFlag(playerRiderStanding.nationality)}
+                            </span>
+                            <span className="font-outfit text-xs font-bold text-white truncate">
+                              {playerRiderStanding.riderName}
+                            </span>
+                            <span className="font-mono text-[9.5px] uppercase text-[#E9D5FF]/80 shrink-0">
+                              You
                             </span>
                           </div>
-                          <div className="font-bold text-sm text-white">{offer.team}</div>
-                          <div className="text-[11px] text-[#FFD700] mt-0.5">
-                            {offer.promisedRole.toUpperCase()} · Start Trust {offer.startingDsTrust} · {offer.years} yr
-                          </div>
-                          <p className="text-[11px] text-slate-300 mt-1">{offer.pitch}</p>
+                          <span className="font-mono text-xs text-[#00E5FF] font-bold tabular-nums shrink-0">
+                            {playerRiderStanding.points} <span className="text-[10px] font-normal text-slate-400">pts</span>
+                          </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => handleAcceptOffer(offer)}
-                          className="w-full py-1.5 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-pixel text-[10px] font-bold cursor-pointer"
-                        >
-                          SIGN WITH {offer.team.toUpperCase()}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+                      )}
+                    </div>
 
-              {/* Standings */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3">
-                  <div className="font-pixel text-[10px] text-[#FFD700] mb-2">
-                    INDIVIDUAL UCI STANDINGS (TOP 15)
-                  </div>
-                  <div className="space-y-1 text-xs max-h-[260px] overflow-y-auto cp-scrollbar">
-                    {riderStandings.slice(0, 15).map((r, i) => (
-                      <div
-                        key={r.riderId}
-                        className={`px-2 py-1 flex items-center justify-between gap-2 ${
-                          r.riderId === career.playerRiderId
-                            ? 'bg-[#A855F7]/25 border border-[#D8B4FE]'
-                            : 'bg-[#121824]'
-                        }`}
-                      >
-                        <span className="truncate">
-                          <b className="text-slate-400 mr-1.5">#{i + 1}</b>
-                          {getCountryFlag(r.nationality)} {r.riderName}
+                    {/* Team UCI Standings */}
+                    <div className="bg-[#1A2234] border-2 border-[#2C3B59] flex flex-col">
+                      <div className="px-3 py-2 border-b border-[#2C3B59] flex items-center justify-between gap-2">
+                        <span className="font-outfit text-xs font-bold text-[#00E5FF]">
+                          Team UCI Standings
                         </span>
-                        <span className="text-[#00E5FF] font-bold tabular-nums shrink-0">
-                          {r.points} pts
+                        <span className="font-mono text-[10px] uppercase text-slate-400">
+                          Top 12
                         </span>
                       </div>
-                    ))}
-                    {riderStandings.length === 0 && (
-                      <div className="text-slate-400 text-xs py-4 text-center">
-                        Complete or skip your first race to populate UCI standings.
+
+                      <div className="p-2 space-y-1 max-h-[340px] overflow-y-auto cp-scrollbar flex-1">
+                        {teamStandings.slice(0, 12).map((t, i) => {
+                          const isPlayerTeam = t.teamName === career.currentTeam;
+                          const palette = getTeamPalette(t.teamName, tourDiv);
+                          const pct = Math.max(2, Math.min(100, (t.points / topTeamPts) * 100));
+                          return (
+                            <div
+                              key={t.teamName}
+                              className={`relative overflow-hidden px-2 py-1.5 flex items-center justify-between gap-2 ${
+                                isPlayerTeam
+                                  ? 'bg-[#FFD700]/15 border border-[#FFD700]/80'
+                                  : 'bg-[#121824] border border-transparent'
+                              }`}
+                            >
+                              <div
+                                aria-hidden="true"
+                                className={`absolute inset-y-0 left-0 pointer-events-none ${
+                                  i === 0 || isPlayerTeam ? 'bg-[#FFD700]/12' : 'bg-[#00E5FF]/8'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                              <div className="relative z-10 flex items-center gap-2 min-w-0">
+                                {renderPodiumRankBadge(i + 1)}
+                                <MiniTeamJerseySvg
+                                  primaryColor={palette.jersey}
+                                  accentColor={palette.accent}
+                                  className="w-5 h-5"
+                                />
+                                <span
+                                  className={`font-outfit text-xs truncate ${
+                                    isPlayerTeam || i < 3 ? 'font-bold text-white' : 'font-medium text-slate-200'
+                                  }`}
+                                >
+                                  {t.teamName}
+                                </span>
+                              </div>
+                              <span className="relative z-10 font-mono text-xs text-[#FFD700] font-bold tabular-nums shrink-0">
+                                {t.points} <span className="text-[10px] font-normal text-slate-400">pts</span>
+                              </span>
+                            </div>
+                          );
+                        })}
+
+                        {teamStandings.length === 0 && (
+                          <div className="text-slate-400 font-outfit text-xs py-8 text-center">
+                            No team points recorded yet this season.
+                          </div>
+                        )}
+                      </div>
+
+                      {showPinnedTeam && playerTeamStanding && (
+                        <div className="sticky bottom-0 px-3 py-2 bg-[#161E31] border-t-2 border-[#FFD700]/70 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-mono text-[11px] font-bold text-[#FFD700] tabular-nums shrink-0">
+                              #{playerTeamIdx + 1}
+                            </span>
+                            <MiniTeamJerseySvg
+                              primaryColor={currentTeamPalette.jersey}
+                              accentColor={currentTeamPalette.accent}
+                              className="w-5 h-5"
+                            />
+                            <span className="font-outfit text-xs font-bold text-white truncate">
+                              {playerTeamStanding.teamName}
+                            </span>
+                            <span className="font-mono text-[9.5px] uppercase text-[#FFD700]/80 shrink-0">
+                              Your Team
+                            </span>
+                          </div>
+                          <span className="font-mono text-xs text-[#FFD700] font-bold tabular-nums shrink-0">
+                            {playerTeamStanding.points} <span className="text-[10px] font-normal text-slate-400">pts</span>
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* Sub-tab 2: Contracts, Offers, World News & History */}
+                {standingsSubTab === 'contracts' && (
+                  <div className="space-y-3.5">
+                    {hasPendingOffers ? (
+                      <div className="p-3.5 bg-[#1A2234] border-2 border-[#FFD700] space-y-2.5">
+                        <div className="font-outfit text-sm font-bold text-[#FFD700] flex items-center gap-1.5">
+                          <Zap className="w-4 h-4" />
+                          <span>{career.seasonYear + 1} Off-Season Contract Offers</span>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          {career.pendingContractOffers!.map((offer) => {
+                            const offerPalette = getTeamPalette(offer.team, tourDiv);
+                            return (
+                              <div
+                                key={offer.id}
+                                className="p-3 bg-[#121824] border border-[#2C3B59] hover:border-[#00E5FF] flex flex-col justify-between gap-2.5 transition-colors"
+                              >
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 font-mono text-[10px] font-bold">
+                                    <span className="px-1.5 py-0.5 bg-[#A855F7]/20 border border-[#D8B4FE]/60 text-[#E9D5FF] uppercase">
+                                      {offer.offerType}
+                                    </span>
+                                    <span className="text-[#00E5FF] tabular-nums">
+                                      Tier {offer.teamTier} · -{offer.aeroBonus.toFixed(3)} m²
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-2.5">
+                                    <MiniTeamJerseySvg
+                                      primaryColor={offerPalette.jersey}
+                                      accentColor={offerPalette.accent}
+                                      className="w-8 h-8"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-outfit font-bold text-sm text-white truncate">
+                                        {offer.team}
+                                      </div>
+                                      <div className="font-mono text-[10.5px] text-[#FFD700] tabular-nums">
+                                        {offer.promisedRole.toUpperCase()} · Trust {offer.startingDsTrust} · {offer.years} yr
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <p className="font-outfit text-xs text-slate-300 leading-snug">
+                                    {offer.pitch}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAcceptOffer(offer)}
+                                  className="w-full py-2 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-outfit text-xs font-bold cursor-pointer transition-colors"
+                                >
+                                  Sign with {offer.team}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-3.5 bg-[#1A2234] border border-[#2C3B59] flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <MiniTeamJerseySvg
+                            primaryColor={currentTeamPalette.jersey}
+                            accentColor={currentTeamPalette.accent}
+                            className="w-10 h-10"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                              Active Contract · {career.seasonYear} Season
+                            </div>
+                            <div className="font-outfit text-base font-bold text-white truncate">
+                              {career.currentTeam}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-300 tabular-nums">
+                              Tier {career.currentTeamTier}
+                              <span className="mx-1.5 text-slate-600">·</span>
+                              <span className="text-[#00E5FF]">-{currentTeamAeroBonus.toFixed(3)} m² aero</span>
+                              <span className="mx-1.5 text-slate-600">·</span>
+                              <span className="text-[#FFD700]">{roleStandingLabel}</span> ({Math.round(career.dsTrust)}/100)
+                            </div>
+                          </div>
+                        </div>
+                        <div className="font-outfit text-xs text-slate-400">
+                          {career.retired
+                            ? 'Retired to the Hall of Fame.'
+                            : 'Off-season contract offers unlock after completing the season calendar.'}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* World News & History */}
+                    {(career.lastOffSeasonNews || career.careerHistory.length > 0) && (
+                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                        {career.lastOffSeasonNews && (
+                          <div className="bg-[#1A2234] border border-[#2C3B59] p-3.5 space-y-2">
+                            <div className="font-outfit text-xs font-bold text-[#D8B4FE]">
+                              {career.lastOffSeasonNews.seasonYear} World News
+                            </div>
+                            <div className="font-mono text-[10.5px] text-slate-300 tabular-nums">
+                              {career.lastOffSeasonNews.retiredCount} Retirements · {career.lastOffSeasonNews.regensCount} Neo-Pro Regens · {career.lastOffSeasonNews.transfersCount} Transfers
+                            </div>
+                            <ul className="list-disc list-inside font-outfit text-xs text-slate-300 space-y-1">
+                              {career.lastOffSeasonNews.headlines.map((h, i) => (
+                                <li key={i}>{h}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {career.careerHistory.length > 0 && (
+                          <div className="bg-[#1A2234] border border-[#2C3B59] p-3.5 space-y-1.5">
+                            <div className="font-outfit text-xs font-bold text-[#FFD700]">
+                              Career History
+                            </div>
+                            {career.careerHistory.map((h) => (
+                              <div
+                                key={h.seasonYear}
+                                className="px-2.5 py-1.5 bg-[#121824] flex flex-wrap justify-between gap-2 text-xs"
+                              >
+                                <span className="font-outfit text-slate-200">
+                                  <b className="font-mono text-white tabular-nums">{h.seasonYear}</b> · {h.team}{' '}
+                                  <span className="font-mono text-[10px] text-slate-400">(T{h.teamTier})</span>
+                                </span>
+                                <span className="font-mono text-[#FFD700] tabular-nums font-bold">
+                                  {h.endRating.toFixed(1)}★ · {h.wins}W · {h.uciPoints} pts
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
-                </div>
-
-                <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3">
-                  <div className="font-pixel text-[10px] text-[#00E5FF] mb-2">
-                    TEAM UCI STANDINGS (TOP 12)
-                  </div>
-                  <div className="space-y-1 text-xs max-h-[260px] overflow-y-auto cp-scrollbar">
-                    {teamStandings.slice(0, 12).map((t, i) => (
-                      <div
-                        key={t.teamName}
-                        className={`px-2 py-1 flex items-center justify-between gap-2 ${
-                          t.teamName === career.currentTeam
-                            ? 'bg-[#FFD700]/15 border border-[#FFD700]'
-                            : 'bg-[#121824]'
-                        }`}
-                      >
-                        <span className="truncate">
-                          <b className="text-slate-400 mr-1.5">#{i + 1}</b>
-                          {t.teamName}
-                        </span>
-                        <span className="text-[#FFD700] font-bold tabular-nums shrink-0">
-                          {t.points} pts
-                        </span>
-                      </div>
-                    ))}
-                    {teamStandings.length === 0 && (
-                      <div className="text-slate-400 text-xs py-4 text-center">
-                        No team points recorded yet this season.
-                      </div>
-                    )}
-                  </div>
-                </div>
+                )}
               </div>
-
-              {/* World News & History */}
-              {(career.lastOffSeasonNews || career.careerHistory.length > 0) && (
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {career.lastOffSeasonNews && (
-                    <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3 text-xs space-y-1.5">
-                      <div className="font-pixel text-[10px] text-[#D8B4FE]">
-                        {career.lastOffSeasonNews.seasonYear} WORLD NEWS
-                      </div>
-                      <div className="text-slate-300">
-                        {career.lastOffSeasonNews.retiredCount} Retirements · {career.lastOffSeasonNews.regensCount} Neo-Pro Regens · {career.lastOffSeasonNews.transfersCount} Transfers
-                      </div>
-                      <ul className="list-disc list-inside text-[11px] text-slate-300 space-y-0.5">
-                        {career.lastOffSeasonNews.headlines.map((h, i) => (
-                          <li key={i}>{h}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {career.careerHistory.length > 0 && (
-                    <div className="bg-[#1A2234] border-2 border-[#2C3B59] p-3 text-xs space-y-1.5">
-                      <div className="font-pixel text-[10px] text-[#FFD700]">
-                        CAREER HISTORY
-                      </div>
-                      {career.careerHistory.map((h) => (
-                        <div
-                          key={h.seasonYear}
-                          className="px-2 py-1 bg-[#121824] flex flex-wrap justify-between gap-2"
-                        >
-                          <span>
-                            <b>{h.seasonYear}</b> · {h.team} (T{h.teamTier})
-                          </span>
-                          <span className="text-[#FFD700] tabular-nums">
-                            {h.endRating.toFixed(1)}★ · {h.wins}W · {h.uciPoints}pts
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
 

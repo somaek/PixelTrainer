@@ -6,6 +6,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
   ChevronDown,
   ChevronUp,
   Search,
@@ -41,6 +42,7 @@ import type {
   TourDivision,
 } from '../game/types.ts';
 import { soundManager } from '../game/audio.ts';
+import { HierarchyRangeBar, MiniTeamJerseySvg } from './CareerVisuals.tsx';
 
 interface CareerTeamTabProps {
   career: CareerSaveState;
@@ -100,6 +102,7 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
   const [phenotypeFilter, setPhenotypeFilter] = useState<'all' | CanonicalPhenotypeId>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [inspectedRiderId, setInspectedRiderId] = useState<string | null>(null);
+  const [showAllPerkDetails, setShowAllPerkDetails] = useState<boolean>(false);
 
   // Keep default team synced when player changes teams via off-season contracts or loads another save
   useEffect(() => {
@@ -257,47 +260,59 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
     );
   };
 
-  const unlockedCount = dsMilestones.filter((m) => m.unlocked).length;
+  const unlockedMilestones = dsMilestones.filter((m) => m.unlocked);
+  const unlockedCount = unlockedMilestones.length;
 
   return (
-    <div data-testid="career-team-tab" className="space-y-4">
+    <div data-testid="career-team-tab" className="space-y-4 font-outfit">
       {/* 1. Team Identity & Command Strip */}
-      <section className="bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-3">
-        <div className="flex flex-wrap items-start justify-between gap-4">
+      <section className="bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <div
-              className="w-11 h-11 border-2 border-white/80 shrink-0 relative overflow-hidden"
-              style={{ backgroundColor: activeTeamEntry?.palette.jersey ?? '#334155' }}
-              aria-hidden="true"
-            >
-              <div
-                className="absolute inset-x-0 bottom-0 h-3"
-                style={{ backgroundColor: activeTeamEntry?.palette.accent ?? '#0f172a' }}
-              />
-            </div>
+            <MiniTeamJerseySvg
+              primaryColor={activeTeamEntry?.palette.jersey ?? '#334155'}
+              accentColor={activeTeamEntry?.palette.accent ?? '#0f172a'}
+              className="w-11 h-11"
+              title={`${resolvedTeamName} kit jersey`}
+            />
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                <span className={isOwnTeam ? 'text-[#FFD700] font-bold' : 'text-[#00E5FF] font-bold'}>
-                  {isOwnTeam ? 'Your Squad' : 'Scouting Rival Team'}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>
-                  Tier {activeTeamEntry?.tier ?? career.currentTeamTier} ({activeTeamEntry?.tierLabel ?? 'WorldTeam'})
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="tabular-nums">{squadRows.length} Riders</span>
-                {activeTeamEntry?.seasonRank !== null && activeTeamEntry?.seasonRank !== undefined && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-slate-200 tabular-nums">
-                      Division Rank #{activeTeamEntry.seasonRank}
+              {isOwnTeam ? (
+                <>
+                  <h3 className="font-outfit text-base sm:text-lg font-bold text-[#FFD700] leading-tight">
+                    Your Squad
+                  </h3>
+                  <div className="font-mono text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5 mt-0.5 tabular-nums">
+                    <span>
+                      TIER {activeTeamEntry?.tier ?? career.currentTeamTier} ({activeTeamEntry?.tierLabel ?? 'WorldTeam'})
                     </span>
-                  </>
-                )}
-              </div>
-              <h3 className="font-pixel text-sm sm:text-base text-white truncate mt-0.5">
-                {resolvedTeamName}
-              </h3>
+                    <span aria-hidden="true">·</span>
+                    <span>{squadRows.length} RIDERS</span>
+                    {activeTeamEntry?.seasonRank !== null && activeTeamEntry?.seasonRank !== undefined && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-slate-200">
+                          RANK #{activeTeamEntry.seasonRank}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#00E5FF] flex flex-wrap items-center gap-1.5 tabular-nums">
+                    <span>Scouting Rival</span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      TIER {activeTeamEntry?.tier ?? career.currentTeamTier} ({activeTeamEntry?.tierLabel ?? 'WorldTeam'})
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{squadRows.length} RIDERS</span>
+                  </div>
+                  <h3 className="font-outfit text-base sm:text-lg font-bold text-white truncate leading-tight mt-0.5">
+                    {resolvedTeamName}
+                  </h3>
+                </>
+              )}
             </div>
           </div>
 
@@ -308,9 +323,9 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
                 type="button"
                 data-testid="team-back-to-own-btn"
                 onClick={() => handleSelectTeam(career.currentTeam)}
-                className="px-3 py-1.5 bg-[#FFD700] hover:bg-[#ffe13d] border-2 border-[#FFF3A0] text-[#121824] font-pixel text-[9px] font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 bg-[#FFD700] hover:bg-[#ffe13d] border-2 border-[#FFF3A0] text-[#121824] font-outfit text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <ArrowLeft className="w-3 h-3" />
+                <ArrowLeft className="w-3.5 h-3.5" />
                 My Team
               </button>
             )}
@@ -322,7 +337,7 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
               data-testid="team-scout-switcher"
               value={resolvedTeamName}
               onChange={(e) => handleSelectTeam(e.target.value)}
-              className="px-2.5 py-1.5 bg-[#121824] border-2 border-[#2C3B59] focus:border-[#00E5FF] text-white text-xs outline-none max-w-[260px] cursor-pointer"
+              className="px-2.5 py-1.5 bg-[#121824] border-2 border-[#2C3B59] focus:border-[#00E5FF] text-white font-outfit text-xs outline-none max-w-[260px] cursor-pointer"
             >
               {directory.map((entry) => (
                 <option key={entry.teamName} value={entry.teamName}>
@@ -334,71 +349,86 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
           </div>
         </div>
 
-        {/* Key Team Metrics Strip */}
-        <div className="pt-3 border-t border-[#2C3B59] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+        {/* Key Team Metrics Strip — Hero Numbers & Quiet Captions */}
+        <div className="pt-3.5 border-t border-[#2C3B59] grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-x-4 gap-y-3">
           <div>
-            <div className="text-[10px] text-slate-400">Team Standing</div>
-            <div className="text-sm font-bold text-[#FFD700] tabular-nums mt-0.5">
-              {activeTeamEntry?.seasonRank ? `#${activeTeamEntry.seasonRank}` : 'Unranked'}
+            <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+              Team Rank
             </div>
-            <div className="text-[10px] text-slate-400 tabular-nums">
+            <div className="font-mono text-xl font-bold text-[#FFD700] tabular-nums leading-tight mt-0.5">
+              {activeTeamEntry?.seasonRank ? `#${activeTeamEntry.seasonRank}` : '—'}
+            </div>
+            <div className="font-mono text-[10px] text-slate-500 tabular-nums mt-0.5">
               {activeTeamEntry?.seasonPoints ?? 0} UCI pts
             </div>
           </div>
 
           <div>
-            <div className="text-[10px] text-slate-400">Season Results</div>
-            <div className="text-sm font-bold text-white tabular-nums mt-0.5">
-              {activeTeamEntry?.seasonWins ?? 0} Wins
+            <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+              Wins
             </div>
-            <div className="text-[10px] text-slate-400 tabular-nums">
-              {activeTeamEntry?.seasonPodiums ?? 0} Podiums
+            <div className="font-mono text-xl font-bold text-white tabular-nums leading-tight mt-0.5">
+              {activeTeamEntry?.seasonWins ?? 0}
             </div>
-          </div>
-
-          <div>
-            <div className="text-[10px] text-slate-400">Squad Strength</div>
-            <div className="text-sm font-bold text-[#00E5FF] tabular-nums mt-0.5">
-              {(activeTeamEntry?.avgRating ?? hierarchy.squadAvg.rating).toFixed(1)} avg
-            </div>
-            <div className="text-[10px] text-slate-400 tabular-nums">
-              Top: {(activeTeamEntry?.topRiderRating ?? 0).toFixed(1)}
+            <div className="font-mono text-[10px] text-slate-500 tabular-nums mt-0.5">
+              {activeTeamEntry?.seasonPodiums ?? 0} podiums
             </div>
           </div>
 
           <div>
-            <div className="text-[10px] text-slate-400">Team Aero Bonus</div>
-            <div className="text-sm font-bold text-emerald-300 tabular-nums mt-0.5">
+            <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+              Squad Avg
+            </div>
+            <div className="font-mono text-xl font-bold text-[#00E5FF] tabular-nums leading-tight mt-0.5">
+              {(activeTeamEntry?.avgRating ?? hierarchy.squadAvg.rating).toFixed(1)}
+            </div>
+            <div className="font-mono text-[10px] text-slate-500 tabular-nums mt-0.5">
+              Top {(activeTeamEntry?.topRiderRating ?? 0).toFixed(1)} OVR
+            </div>
+          </div>
+
+          <div>
+            <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+              Aero Bonus
+            </div>
+            <div className="font-mono text-xl font-bold text-emerald-300 tabular-nums leading-tight mt-0.5">
               {(activeTeamEntry?.aeroBonus ?? 0) > 0
-                ? `-${(activeTeamEntry?.aeroBonus ?? 0).toFixed(3)} m²`
-                : '0.000 m²'}
+                ? `-${(activeTeamEntry?.aeroBonus ?? 0).toFixed(3)}`
+                : '0.000'}
+              <span className="text-[11px] font-normal text-emerald-200/70 ml-0.5">m²</span>
             </div>
-            <div className="text-[10px] text-slate-400">
-              Tier {activeTeamEntry?.tier ?? career.currentTeamTier} Equipment
+            <div className="font-mono text-[10px] text-slate-500 mt-0.5">
+              Tier {activeTeamEntry?.tier ?? career.currentTeamTier} equip.
             </div>
           </div>
 
           {isOwnTeam ? (
             <>
               <div>
-                <div className="text-[10px] text-slate-400">Your Contract</div>
-                <div className="text-sm font-bold text-white tabular-nums mt-0.5">
-                  {career.contractYearsRemaining}{' '}
-                  {career.contractYearsRemaining === 1 ? 'Season Left' : 'Seasons Left'}
+                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                  Contract
                 </div>
-                <div className="text-[10px] text-slate-400">
+                <div className="font-mono text-xl font-bold text-white tabular-nums leading-tight mt-0.5">
+                  {career.contractYearsRemaining}
+                  <span className="text-xs font-normal text-slate-400 ml-1">
+                    {career.contractYearsRemaining === 1 ? 'yr' : 'yrs'}
+                  </span>
+                </div>
+                <div className="font-outfit text-[11px] text-slate-500 mt-0.5">
                   {career.contractYearsRemaining <= 1
-                    ? 'Contract expires off-season'
-                    : 'Multi-year deal active'}
+                    ? 'Expires off-season'
+                    : 'Multi-year deal'}
                 </div>
               </div>
 
               <div>
-                <div className="text-[10px] text-slate-400">Reputation / Standing</div>
-                <div className="text-sm font-bold text-[#D8B4FE] tabular-nums mt-0.5">
-                  {career.reputation ?? 0} Rep
+                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                  Reputation
                 </div>
-                <div className="text-[10px] text-slate-400">
+                <div className="font-mono text-xl font-bold text-[#D8B4FE] tabular-nums leading-tight mt-0.5">
+                  {career.reputation ?? 0}
+                </div>
+                <div className="font-outfit text-[11px] text-slate-500 mt-0.5 truncate">
                   {standingDisplay.label}
                 </div>
               </div>
@@ -406,22 +436,28 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
           ) : (
             <>
               <div>
-                <div className="text-[10px] text-slate-400">Avg Engine (CP)</div>
-                <div className="text-sm font-bold text-white tabular-nums mt-0.5">
-                  {hierarchy.squadAvg.criticalPower} W
+                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                  Avg Engine
                 </div>
-                <div className="text-[10px] text-slate-400 tabular-nums">
+                <div className="font-mono text-xl font-bold text-white tabular-nums leading-tight mt-0.5">
+                  {hierarchy.squadAvg.criticalPower}
+                  <span className="text-xs font-normal text-slate-400 ml-0.5">W</span>
+                </div>
+                <div className="font-mono text-[10px] text-slate-500 tabular-nums mt-0.5">
                   {hierarchy.squadAvg.wPerKg.toFixed(2)} W/kg avg
                 </div>
               </div>
 
               <div>
-                <div className="text-[10px] text-slate-400">Average Age</div>
-                <div className="text-sm font-bold text-white tabular-nums mt-0.5">
-                  {hierarchy.squadAvg.age.toFixed(1)} yrs
+                <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
+                  Avg Age
                 </div>
-                <div className="text-[10px] text-slate-400">
-                  Scout Comparison Active
+                <div className="font-mono text-xl font-bold text-white tabular-nums leading-tight mt-0.5">
+                  {hierarchy.squadAvg.age.toFixed(1)}
+                  <span className="text-xs font-normal text-slate-400 ml-1">yrs</span>
+                </div>
+                <div className="font-outfit text-[11px] text-slate-500 mt-0.5">
+                  Scout active
                 </div>
               </div>
             </>
@@ -432,25 +468,26 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
       {/* 2. DS Trust & Unlocked Perks + Team Hierarchy (Own Team Only) */}
       {isOwnTeam && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-          {/* DS Trust & Perks Panel */}
+          {/* Compact DS Trust & Team Perks Panel */}
           <section
             data-testid="team-ds-trust-panel"
-            className="lg:col-span-7 bg-[#1A2234] border-2 border-[#2C3B59] p-4 flex flex-col justify-between space-y-3"
+            className="lg:col-span-6 bg-[#1A2234] border-2 border-[#2C3B59] p-4 flex flex-col justify-between space-y-4"
           >
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-3.5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <Shield className="w-4 h-4 text-[#FFD700] shrink-0" />
-                  <h4 className="font-pixel text-[11px] text-[#FFD700]">
-                    DS TRUST &amp; TEAM PERKS
+                  <h4 className="font-outfit text-sm font-bold text-[#FFD700]">
+                    DS Trust &amp; Team Perks
                   </h4>
                 </div>
-                <div className="text-xs text-slate-300 tabular-nums">
-                  <span className="font-bold text-white">{career.dsTrust} / 100</span>
-                  <span className="mx-1.5 text-slate-500" aria-hidden="true">·</span>
-                  <span className="text-[#00E5FF] font-bold">{standingDisplay.label}</span>
-                  <span className="mx-1.5 text-slate-500" aria-hidden="true">·</span>
-                  <span className="text-slate-400">{unlockedCount}/{dsMilestones.length} unlocked</span>
+                <div className="flex items-baseline gap-2 font-mono tabular-nums">
+                  <span className="text-lg font-bold text-white">{career.dsTrust}</span>
+                  <span className="text-xs text-slate-400">/ 100</span>
+                  <span className="text-slate-600" aria-hidden="true">·</span>
+                  <span className="font-outfit text-xs font-semibold text-[#00E5FF]">
+                    {standingDisplay.label}
+                  </span>
                 </div>
               </div>
 
@@ -465,156 +502,190 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
                     style={{ width: `${Math.min(100, Math.max(0, career.dsTrust))}%` }}
                   />
                 </div>
-                <div className="flex justify-between text-[10px] text-slate-400 mt-1 tabular-nums">
+                <div className="flex justify-between font-mono text-[10px] text-slate-400 mt-1 tabular-nums">
                   <span>0–39 Domestique</span>
                   <span>40–69 Co-Leader</span>
-                  <span>70–100 Team Captain</span>
+                  <span>70–100 Captain</span>
                 </div>
               </div>
 
-              {/* Next Unlock Callout */}
-              <div className="px-3 py-2 bg-[#121824] border border-[#2C3B59] text-xs flex flex-wrap items-center justify-between gap-2">
-                {nextMilestone ? (
-                  <>
-                    <span className="text-slate-300">
-                      Next unlock at{' '}
-                      <b className="text-[#FFD700] tabular-nums">{nextMilestone.milestone.threshold} Trust</b>:{' '}
-                      <b className="text-white">{nextMilestone.milestone.title}</b>
+              {/* Highlighted Next Locked Milestone (only when below max) */}
+              {nextMilestone ? (
+                <div className="p-3 bg-[#121824] border border-amber-400/60 space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-amber-300">
+                      Next Unlock · {nextMilestone.milestone.threshold} Trust
                     </span>
-                    <span className="text-amber-300 font-bold tabular-nums whitespace-nowrap">
-                      +{nextMilestone.pointsNeeded} trust needed
-                    </span>
-                  </>
-                ) : (
-                  <span className="text-emerald-300 font-bold">
-                    All DS Trust thresholds unlocked — full Team Captain standing active.
-                  </span>
-                )}
-              </div>
-
-              {/* Milestone Table */}
-              <div className="divide-y divide-[#2C3B59]/70 border-t border-[#2C3B59]">
-                {dsMilestones.map((m) => (
-                  <div
-                    key={m.threshold}
-                    className="py-2 flex items-start justify-between gap-3 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span
-                          className={`font-bold tabular-nums ${
-                            m.unlocked ? 'text-[#FFD700]' : 'text-slate-400'
-                          }`}
-                        >
-                          {m.threshold}
-                        </span>
-                        <span className="text-slate-500" aria-hidden="true">·</span>
-                        <span className={m.unlocked ? 'text-white font-bold' : 'text-slate-300'}>
-                          {m.title}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
-                        {m.effect}
-                      </p>
-                    </div>
-                    <span
-                      className={`text-[10px] font-bold whitespace-nowrap shrink-0 mt-0.5 ${
-                        m.unlocked ? 'text-emerald-300' : 'text-slate-500'
-                      }`}
-                    >
-                      {m.unlocked ? 'Unlocked' : 'Locked'}
+                    <span className="font-mono text-[11px] font-bold text-[#FFD700] tabular-nums">
+                      +{nextMilestone.pointsNeeded} needed
                     </span>
                   </div>
-                ))}
+                  <div className="font-outfit text-sm font-bold text-white">
+                    {nextMilestone.milestone.title}
+                  </div>
+                  <p className="font-outfit text-xs text-slate-300 leading-snug">
+                    {nextMilestone.milestone.effect}
+                  </p>
+                </div>
+              ) : (
+                <div className="p-3 bg-[#121824] border border-emerald-400/50 flex items-center gap-2 text-xs text-emerald-300 font-semibold">
+                  <Check className="w-4 h-4 shrink-0" />
+                  All DS Trust thresholds unlocked — full Team Captain standing active.
+                </div>
+              )}
+
+              {/* Compact Unlocked Perks Pill Badges */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[10px] uppercase tracking-wider text-slate-400 tabular-nums">
+                    Unlocked Perks ({unlockedCount}/{dsMilestones.length})
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="team-toggle-perk-details"
+                    onClick={() => {
+                      soundManager.playClick();
+                      setShowAllPerkDetails((prev) => !prev);
+                    }}
+                    className="font-outfit text-[11px] font-semibold text-[#00E5FF] hover:underline cursor-pointer"
+                  >
+                    {showAllPerkDetails ? 'Hide perk details' : 'Show all perk details'}
+                  </button>
+                </div>
+
+                {unlockedMilestones.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {unlockedMilestones.map((m) => (
+                      <span
+                        key={m.threshold}
+                        title={`${m.threshold} Trust — ${m.title}: ${m.effect}`}
+                        className="px-2 py-1 bg-emerald-500/10 border border-emerald-400/40 text-emerald-200 text-[11px] font-outfit font-medium inline-flex items-center gap-1.5 cursor-help"
+                      >
+                        <span className="font-mono text-[10px] font-bold text-[#FFD700] tabular-nums">
+                          {m.threshold}
+                        </span>
+                        <span>{m.title}</span>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-400">
+                    Reach 15 DS Trust to unlock your first squad perk.
+                  </div>
+                )}
+
+                {showAllPerkDetails && (
+                  <div className="pt-2 border-t border-[#2C3B59] divide-y divide-[#2C3B59]/70">
+                    {dsMilestones.map((m) => (
+                      <div
+                        key={m.threshold}
+                        className="py-2 flex items-start justify-between gap-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`font-mono font-bold tabular-nums ${
+                                m.unlocked ? 'text-[#FFD700]' : 'text-slate-400'
+                              }`}
+                            >
+                              {m.threshold}
+                            </span>
+                            <span className="text-slate-600" aria-hidden="true">·</span>
+                            <span className={m.unlocked ? 'text-white font-semibold' : 'text-slate-300'}>
+                              {m.title}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-400 leading-snug mt-0.5">
+                            {m.effect}
+                          </p>
+                        </div>
+                        <span
+                          className={`font-mono text-[10px] font-bold uppercase whitespace-nowrap shrink-0 mt-0.5 ${
+                            m.unlocked ? 'text-emerald-300' : 'text-slate-500'
+                          }`}
+                        >
+                          {m.unlocked ? 'Unlocked' : 'Locked'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           </section>
 
-          {/* Team Hierarchy & Player Comparison Panel */}
+          {/* Visual Team Hierarchy & Standing Panel */}
           <section
             data-testid="team-hierarchy-panel"
-            className="lg:col-span-5 bg-[#1A2234] border-2 border-[#2C3B59] p-4 flex flex-col justify-between space-y-3"
+            className="lg:col-span-6 bg-[#1A2234] border-2 border-[#2C3B59] p-4 flex flex-col justify-between space-y-3"
           >
-            <div className="space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <h4 className="font-pixel text-[11px] text-[#00E5FF]">
-                  TEAM HIERARCHY &amp; STANDING
+            <div className="space-y-2.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <h4 className="font-outfit text-sm font-bold text-[#00E5FF]">
+                  Team Hierarchy &amp; Standing
                 </h4>
                 {hierarchy.playerRow && (
-                  <span className="text-xs font-bold text-[#FFD700] tabular-nums whitespace-nowrap">
+                  <span className="font-mono text-xs font-bold text-[#FFD700] tabular-nums whitespace-nowrap">
                     #{hierarchy.playerRow.squadRank} of {hierarchy.squadSize} Overall
                   </span>
                 )}
               </div>
 
-              <p className="text-[11px] text-slate-400 leading-snug">
-                Your current rank inside {career.currentTeam} across core physiological and aerodynamic benchmarks.
-              </p>
+              {/* Compact legend */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[10px] text-slate-400">
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-2 h-2 rounded-full bg-[#00E5FF]" aria-hidden="true" />
+                  You
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-0.5 h-2.5 bg-slate-300/80" aria-hidden="true" />
+                  Squad Avg
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="inline-block w-1 h-2.5 bg-[#FFD700]/75" aria-hidden="true" />
+                  Leader Ceiling
+                </span>
+              </div>
 
-              {hierarchy.categories.length > 0 ? (
+              {hierarchy.categories.length > 0 && hierarchy.playerRow ? (
                 <div className="divide-y divide-[#2C3B59]/70 border-t border-[#2C3B59]">
                   {hierarchy.categories.map((cat) => {
                     const leaderRow = squadRows.find((r) => r.name === cat.leaderName);
+                    const vals = squadRows.map((r) => r[cat.key]);
+                    const minVal = vals.length > 0 ? Math.min(...vals) : 0;
+                    const maxVal = vals.length > 0 ? Math.max(...vals) : 1;
+                    const avgVal =
+                      vals.length > 0 ? vals.reduce((s, v) => s + v, 0) / vals.length : 0;
+                    const playerVal = hierarchy.playerRow![cat.key];
+                    const lowerIsBetter = cat.key === 'cda';
+
                     return (
-                      <div key={cat.key} className="py-2.5 space-y-1 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-200 font-bold">{cat.label}</span>
-                          <span className="tabular-nums">
-                            <b
-                              className={
-                                cat.playerRank === 1
-                                  ? 'text-[#FFD700]'
-                                  : cat.playerRank <= 3
-                                    ? 'text-[#00E5FF]'
-                                    : 'text-white'
+                      <HierarchyRangeBar
+                        key={cat.key}
+                        label={cat.label}
+                        playerRank={cat.playerRank}
+                        squadSize={cat.squadSize}
+                        playerValueText={cat.playerValueText}
+                        squadAvgText={cat.squadAvgText}
+                        deltaVsAvgText={cat.deltaVsAvgText}
+                        isBetterThanAvg={cat.isBetterThanAvg}
+                        leaderName={cat.leaderName}
+                        leaderValueText={cat.leaderValueText}
+                        isPlayerLeader={cat.isPlayerLeader}
+                        minValue={minVal}
+                        maxValue={maxVal}
+                        avgValue={avgVal}
+                        playerValue={playerVal}
+                        lowerIsBetter={lowerIsBetter}
+                        onInspectLeader={
+                          !cat.isPlayerLeader && leaderRow
+                            ? () => {
+                                soundManager.playClick();
+                                setInspectedRiderId(leaderRow.id);
                               }
-                            >
-                              {formatOrdinal(cat.playerRank)}
-                            </b>
-                            <span className="text-slate-400"> / {cat.squadSize}</span>
-                          </span>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums">
-                          <span>
-                            You: <b className="text-white">{cat.playerValueText}</b>
-                            <span className="mx-1.5 text-slate-500" aria-hidden="true">·</span>
-                            <span className="text-slate-400">Avg {cat.squadAvgText}</span>
-                          </span>
-                          <span
-                            className={
-                              cat.isBetterThanAvg ? 'text-emerald-300 font-bold' : 'text-amber-300'
-                            }
-                          >
-                            {cat.deltaVsAvgText}
-                          </span>
-                        </div>
-
-                        <div className="text-[10px] text-slate-400 flex items-center justify-between gap-2">
-                          <span>
-                            Squad leader:{' '}
-                            {cat.isPlayerLeader ? (
-                              <b className="text-[#FFD700]">You</b>
-                            ) : leaderRow ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  soundManager.playClick();
-                                  setInspectedRiderId(leaderRow.id);
-                                }}
-                                className="text-[#00E5FF] hover:underline cursor-pointer"
-                              >
-                                {cat.leaderName}
-                              </button>
-                            ) : (
-                              <span className="text-slate-200">{cat.leaderName}</span>
-                            )}
-                          </span>
-                          <span className="tabular-nums text-slate-300">
-                            {cat.leaderValueText}
-                          </span>
-                        </div>
-                      </div>
+                            : undefined
+                        }
+                      />
                     );
                   })}
                 </div>
@@ -625,8 +696,8 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
               )}
             </div>
 
-            <div className="pt-2 border-t border-[#2C3B59] text-[10px] text-slate-400">
-              Tip: Top-3 course-fit and top-4 rating on your team unlock earlier ProSeries and WorldTour race lobbies.
+            <div className="pt-2 border-t border-[#2C3B59] font-outfit text-[11px] text-slate-400">
+              Top-3 course-fit and top-4 rating unlock earlier ProSeries and WorldTour race lobbies.
             </div>
           </section>
         </div>
@@ -641,13 +712,16 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <Users className="w-4 h-4 text-[#FFD700] shrink-0" />
-              <h4 className="font-pixel text-[11px] text-[#FFD700]">
-                SQUAD ROSTER ({filteredAndSortedRows.length}
-                {filteredAndSortedRows.length !== squadRows.length ? ` OF ${squadRows.length}` : ''})
+              <h4 className="font-outfit text-sm font-bold text-[#FFD700]">
+                Squad Roster{' '}
+                <span className="font-mono text-xs font-semibold text-slate-400 tabular-nums">
+                  ({filteredAndSortedRows.length}
+                  {filteredAndSortedRows.length !== squadRows.length ? ` of ${squadRows.length}` : ''})
+                </span>
               </h4>
             </div>
-            <p className="text-[11px] text-slate-400 mt-0.5">
-              Click any column header to sort, or select any rider to inspect stats and compare head-to-head against you.
+            <p className="font-outfit text-xs text-slate-400 mt-0.5">
+              Click any column header to sort, or select a rider to inspect stats and compare head-to-head.
             </p>
           </div>
 
@@ -727,9 +801,9 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
 
         {/* Data Table */}
         <div className="overflow-x-auto border border-[#2C3B59] bg-[#121824]">
-          <table className="w-full text-left border-collapse text-xs tabular-nums">
+          <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="bg-[#141C2B] border-b border-[#2C3B59] text-[10px] text-slate-400 select-none">
+              <tr className="bg-[#141C2B] border-b border-[#2C3B59] font-mono text-[10px] uppercase text-slate-400 select-none">
                 <th className="py-2 px-2.5 font-bold w-10 text-right">#</th>
                 <th className="py-2 px-2.5 font-bold">
                   <button
@@ -865,53 +939,53 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
                           : 'hover:bg-[#1B2438] text-slate-200'
                     }`}
                   >
-                    <td className="py-2.5 px-2.5 text-right text-slate-400">
+                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-400">
                       {row.squadRank}
                     </td>
                     <td className="py-2.5 px-2.5">
-                      <div className="flex items-center gap-1.5 min-w-[150px]">
+                      <div className="flex items-center gap-1.5 min-w-[150px] font-outfit">
                         <span aria-hidden="true">{getCountryFlag(row.nationality)}</span>
-                        <span className={`truncate ${row.isPlayer ? 'font-bold text-[#FFD700]' : 'font-bold text-white'}`}>
+                        <span className={`truncate ${row.isPlayer ? 'font-bold text-[#FFD700]' : 'font-semibold text-white'}`}>
                           {row.name}
                         </span>
                         {row.isPlayer && (
-                          <span className="text-[10px] text-[#D8B4FE] font-bold shrink-0">
-                            · You
+                          <span className="font-mono text-[10px] text-[#D8B4FE] font-bold shrink-0">
+                            · YOU
                           </span>
                         )}
                         {!row.isPlayer && row.isRegen && (
-                          <span className="text-[10px] text-emerald-300 shrink-0">
-                            · Neo-Pro
+                          <span className="font-mono text-[10px] text-emerald-300 shrink-0">
+                            · NEO
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="py-2.5 px-2.5 text-slate-300 whitespace-nowrap">
+                    <td className="py-2.5 px-2.5 font-outfit text-slate-300 whitespace-nowrap">
                       {row.phenotype}
                     </td>
-                    <td className="py-2.5 px-2 text-right text-slate-300">{row.age}</td>
-                    <td className="py-2.5 px-2 text-right font-bold text-[#FFD700]">
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-300">{row.age}</td>
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums font-bold text-[#FFD700]">
                       {row.rating.toFixed(1)}
                     </td>
-                    <td className="py-2.5 px-2 text-right text-white">
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-white">
                       {row.criticalPower}
                     </td>
-                    <td className="py-2.5 px-2 text-right text-[#00E5FF]">
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-[#00E5FF]">
                       {row.wPerKg.toFixed(2)}
                     </td>
-                    <td className="py-2.5 px-2 text-right text-slate-300">
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-300">
                       {row.wPrimeKj.toFixed(1)}
                     </td>
-                    <td className="py-2.5 px-2 text-right text-slate-200">
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-200">
                       {row.maxSprintPower}
                     </td>
-                    <td className="py-2.5 px-2 text-right text-emerald-300">
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-emerald-300">
                       {row.cda.toFixed(3)}
                     </td>
-                    <td className="py-2.5 px-2 text-right text-slate-200">
+                    <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-200">
                       {row.seasonPoints}
                     </td>
-                    <td className="py-2.5 px-2.5 text-right text-slate-200">
+                    <td className="py-2.5 px-2.5 text-right font-mono tabular-nums text-slate-200">
                       {row.seasonWins}
                     </td>
                   </tr>
@@ -948,12 +1022,12 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
             isOwnTeam ? 'lg:col-span-6' : ''
           } bg-[#1A2234] border-2 border-[#2C3B59] p-4 space-y-4`}
         >
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="font-pixel text-[11px] text-[#00E5FF]">
-              SQUAD ARCHETYPE BALANCE
+          <div className="flex items-baseline justify-between gap-2">
+            <h4 className="font-outfit text-sm font-bold text-[#00E5FF]">
+              Squad Archetype Balance
             </h4>
-            <span className="text-[11px] text-slate-400 tabular-nums">
-              {archetypeBreakdown.totalRiders} active riders
+            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+              {archetypeBreakdown.totalRiders} riders
             </span>
           </div>
 
@@ -961,15 +1035,16 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
             {archetypeBreakdown.slices.map((slice) => (
               <div key={slice.id} className="space-y-1 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-slate-200 font-bold">{slice.label}</span>
-                  <span className="text-slate-400 tabular-nums text-[11px]">
+                  <span className="font-outfit text-slate-200 font-semibold">{slice.label}</span>
+                  <span className="font-mono text-slate-400 tabular-nums text-[11px]">
                     <b className="text-white">{slice.primaryCount}</b> ({slice.sharePct}%)
                     {slice.topRiderName && (
                       <>
                         <span className="mx-1.5 text-slate-600" aria-hidden="true">·</span>
-                        <span>
-                          Top: {slice.topRiderName} ({slice.topRiderRating?.toFixed(1)})
-                        </span>
+                        <span className="font-outfit">
+                          Top: {slice.topRiderName}
+                        </span>{' '}
+                        <span>({slice.topRiderRating?.toFixed(1)})</span>
                       </>
                     )}
                   </span>
@@ -987,7 +1062,7 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
           {/* Squad Trait Leaders */}
           {archetypeBreakdown.traitLeaders.length > 0 && (
             <div className="pt-3 border-t border-[#2C3B59] space-y-1.5">
-              <div className="text-[10px] text-slate-400 font-bold uppercase">
+              <div className="font-mono text-[10px] text-slate-400 font-bold uppercase tracking-wider">
                 Squad Trait Leaders
               </div>
               <div className="divide-y divide-[#2C3B59]/60">
@@ -996,7 +1071,7 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
                     key={leader.trait}
                     className="py-1.5 flex items-center justify-between gap-2 text-xs"
                   >
-                    <span className="text-slate-400">{leader.trait}</span>
+                    <span className="font-outfit text-slate-400">{leader.trait}</span>
                     <div className="flex items-center gap-2 min-w-0">
                       <button
                         type="button"
@@ -1004,14 +1079,14 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
                           soundManager.playClick();
                           setInspectedRiderId(leader.riderId);
                         }}
-                        className={`truncate hover:underline cursor-pointer ${
-                          leader.isPlayer ? 'text-[#FFD700] font-bold' : 'text-white'
+                        className={`font-outfit truncate hover:underline cursor-pointer ${
+                          leader.isPlayer ? 'text-[#FFD700] font-bold' : 'text-white font-medium'
                         }`}
                       >
                         {leader.riderName}
                         {leader.isPlayer ? ' (You)' : ''}
                       </button>
-                      <span className="text-[#00E5FF] font-bold tabular-nums shrink-0">
+                      <span className="font-mono text-[#00E5FF] font-bold tabular-nums shrink-0">
                         {leader.valueText}
                       </span>
                     </div>
@@ -1022,7 +1097,7 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
           )}
 
           {archetypeBreakdown.depthNotes.length > 0 && (
-            <div className="pt-3 border-t border-[#2C3B59] space-y-1 text-[11px] text-slate-300">
+            <div className="pt-3 border-t border-[#2C3B59] space-y-1 font-outfit text-xs text-slate-300">
               {archetypeBreakdown.depthNotes.map((note, idx) => (
                 <div key={idx}>{note}</div>
               ))}
@@ -1036,34 +1111,34 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
             data-testid="team-ds-grades-panel"
             className="lg:col-span-6 bg-[#1A2234] border-2 border-[#2C3B59] p-4 flex flex-col space-y-3"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h4 className="font-pixel text-[11px] text-[#FFD700]">
-                RECENT DS GRADES &amp; COMPLIANCE
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h4 className="font-outfit text-sm font-bold text-[#FFD700]">
+                Recent DS Grades &amp; Compliance
               </h4>
-              <span className="text-[11px] text-slate-400 tabular-nums">
+              <span className="font-mono text-[11px] text-slate-400 tabular-nums">
                 {career.seasonYear} Season
               </span>
             </div>
 
             {/* Summary KPIs */}
-            <div className="grid grid-cols-3 gap-3 pb-3 border-b border-[#2C3B59] text-xs">
+            <div className="grid grid-cols-3 gap-3 pb-3 border-b border-[#2C3B59]">
               <div>
-                <div className="text-[10px] text-slate-400">Graded Races</div>
-                <div className="text-sm font-bold text-white tabular-nums mt-0.5">
+                <div className="font-mono text-[10px] uppercase text-slate-400">Graded Races</div>
+                <div className="font-mono text-lg font-bold text-white tabular-nums mt-0.5">
                   {dsGradeSummary.gradedCount}
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-400">Avg Compliance</div>
-                <div className="text-sm font-bold text-[#00E5FF] tabular-nums mt-0.5">
+                <div className="font-mono text-[10px] uppercase text-slate-400">Avg Compliance</div>
+                <div className="font-mono text-lg font-bold text-[#00E5FF] tabular-nums mt-0.5">
                   {dsGradeSummary.avgCompliancePct !== null
                     ? `${dsGradeSummary.avgCompliancePct}%`
                     : '—'}
                 </div>
               </div>
               <div>
-                <div className="text-[10px] text-slate-400">Best / Latest</div>
-                <div className="text-sm font-bold tabular-nums mt-0.5">
+                <div className="font-mono text-[10px] uppercase text-slate-400">Best / Latest</div>
+                <div className="font-mono text-lg font-bold tabular-nums mt-0.5">
                   <span
                     className={
                       dsGradeSummary.bestGrade
@@ -1096,16 +1171,16 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
                     className="py-2.5 flex items-start justify-between gap-3 text-xs"
                   >
                     <div className="min-w-0">
-                      <div className="text-white font-bold truncate">
+                      <div className="font-outfit text-white font-semibold truncate">
                         {entry.eventName}
                       </div>
-                      <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5 mt-0.5 tabular-nums">
-                        <span>{formatTeamRoleLabel(entry.assignedRole)}</span>
+                      <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5 mt-0.5">
+                        <span className="font-outfit">{formatTeamRoleLabel(entry.assignedRole)}</span>
                         {entry.finishRank !== null && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-slate-200">
-                              Finished {formatOrdinal(entry.finishRank)}
+                            <span className="font-mono text-slate-200 tabular-nums">
+                              {formatOrdinal(entry.finishRank)}
                               {entry.fieldSize ? ` / ${entry.fieldSize}` : ''}
                             </span>
                           </>
@@ -1113,21 +1188,21 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
                         {entry.compliancePct !== null && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span>{entry.compliancePct}% compliance</span>
+                            <span className="font-mono tabular-nums">{entry.compliancePct}% comp.</span>
                           </>
                         )}
                         {entry.xpEarned !== null && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-[#00E5FF]">+{entry.xpEarned} XP</span>
+                            <span className="font-mono text-[#00E5FF] tabular-nums">+{entry.xpEarned} XP</span>
                           </>
                         )}
                       </div>
                     </div>
 
-                    <div className="text-right shrink-0 tabular-nums">
+                    <div className="text-right shrink-0 font-mono tabular-nums">
                       <div
-                        className={`font-pixel text-xs font-bold ${
+                        className={`text-sm font-bold leading-tight ${
                           entry.dsGrade ? GRADE_TEXT_COLOR[entry.dsGrade] : 'text-slate-500'
                         }`}
                       >
@@ -1152,8 +1227,8 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
                 ))}
               </div>
             ) : (
-              <div className="flex-1 flex flex-col items-center justify-center py-10 text-center space-y-1.5 text-xs text-slate-400">
-                <div className="text-slate-200 font-bold">No DS race grades recorded yet</div>
+              <div className="flex-1 flex flex-col items-center justify-center py-10 text-center space-y-1.5 font-outfit text-xs text-slate-400">
+                <div className="text-slate-200 font-semibold">No DS race grades recorded yet</div>
                 <p className="max-w-xs text-[11px] leading-relaxed">
                   Complete a race or stage from the Calendar tab to receive your DS execution grade, tactical compliance score, and trust progression.
                 </p>
@@ -1171,30 +1246,30 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
           onClick={() => setInspectedRiderId(null)}
         >
           <aside
-            className="w-full max-w-md h-full bg-[#121824] border-l-2 border-[#00E5FF] p-5 overflow-y-auto cp-scrollbar space-y-4 font-mono shadow-[-8px_0_24px_rgba(0,0,0,0.6)]"
+            className="w-full max-w-md h-full bg-[#121824] border-l-2 border-[#00E5FF] p-5 overflow-y-auto cp-scrollbar space-y-4 font-outfit shadow-[-8px_0_24px_rgba(0,0,0,0.6)]"
             onClick={(e) => e.stopPropagation()}
             aria-label={`${inspectedRider.name} rider details`}
           >
             {/* Drawer Header */}
             <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#2C3B59]">
               <div className="min-w-0">
-                <div className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
+                <div className="font-mono text-[10px] uppercase text-slate-400 flex flex-wrap items-center gap-1.5">
                   <span className="text-[#FFD700] font-bold tabular-nums">
-                    #{inspectedRider.squadRank} on Squad
+                    #{inspectedRider.squadRank} ON SQUAD
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{inspectedRider.phenotype}</span>
                   {inspectedRider.isPlayer && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className="text-[#D8B4FE] font-bold">Your Rider</span>
+                      <span className="text-[#D8B4FE] font-bold">YOUR RIDER</span>
                     </>
                   )}
                 </div>
-                <h3 className="font-pixel text-sm text-white mt-1 break-words">
+                <h3 className="font-outfit text-lg font-bold text-white mt-1 break-words">
                   {getCountryFlag(inspectedRider.nationality)} {inspectedRider.name}
                 </h3>
-                <div className="text-xs text-slate-400 mt-0.5 tabular-nums">
+                <div className="font-mono text-xs text-slate-400 mt-0.5 tabular-nums">
                   {inspectedRider.team} · Age {inspectedRider.age} · {inspectedRider.heightCm} cm ·{' '}
                   {inspectedRider.weightKg.toFixed(1)} kg
                 </div>
@@ -1215,11 +1290,11 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
 
             {/* Tactical Tendency */}
             <div className="space-y-1">
-              <div className="text-[10px] text-slate-400 uppercase font-bold">
+              <div className="font-mono text-[10px] tracking-wider text-slate-400 uppercase font-bold">
                 Racing Style &amp; Tendency
               </div>
               {inspectedRider.tendencies.map((t, i) => (
-                <p key={i} className="text-xs text-slate-200 leading-relaxed">
+                <p key={i} className="font-outfit text-xs text-slate-200 leading-relaxed">
                   {t}
                 </p>
               ))}
@@ -1227,18 +1302,18 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
 
             {/* Core Stats & Head-to-Head Comparison */}
             <div className="pt-3 border-t border-[#2C3B59] space-y-2">
-              <div className="flex items-center justify-between text-[10px] uppercase font-bold">
+              <div className="flex items-center justify-between font-mono text-[10px] tracking-wider uppercase font-bold">
                 <span className="text-[#00E5FF]">
                   {inspectedRider.isPlayer
                     ? 'Core Stats vs. Squad Avg'
                     : 'Head-to-Head vs. You'}
                 </span>
                 <span className="text-slate-400">
-                  {inspectedRider.isPlayer ? 'You / Squad Avg' : 'Rider / Delta vs You'}
+                  {inspectedRider.isPlayer ? 'You / Avg' : 'Stat / Delta'}
                 </span>
               </div>
 
-              <div className="divide-y divide-[#2C3B59]/70 border-y border-[#2C3B59] text-xs tabular-nums">
+              <div className="divide-y divide-[#2C3B59]/70 border-y border-[#2C3B59] text-xs">
                 {(() => {
                   const ref = inspectedRider.isPlayer
                     ? {
@@ -1365,8 +1440,8 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
 
                     return (
                       <div key={m.label} className="py-2 flex items-center justify-between gap-2">
-                        <span className="text-slate-400">{m.label}</span>
-                        <div className="flex items-center gap-3">
+                        <span className="font-outfit text-slate-300">{m.label}</span>
+                        <div className="flex items-center gap-3 font-mono tabular-nums">
                           <span className="text-white font-bold">{m.valText}</span>
                           <span className={`w-24 text-right font-bold ${deltaColor}`}>
                             {m.deltaText}
@@ -1378,7 +1453,7 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
                 })()}
               </div>
               {!inspectedRider.isPlayer && (
-                <div className="text-[10px] text-slate-400">
+                <div className="font-outfit text-[11px] text-slate-400">
                   Delta shows {inspectedRider.name} minus your current stats (lower CdA is more aerodynamic).
                 </div>
               )}
@@ -1386,32 +1461,32 @@ export const CareerTeamTab: React.FC<CareerTeamTabProps> = ({
 
             {/* Season Results Breakdown */}
             <div className="pt-3 border-t border-[#2C3B59] space-y-2">
-              <div className="text-[10px] text-[#FFD700] uppercase font-bold">
+              <div className="font-mono text-[10px] tracking-wider text-[#FFD700] uppercase font-bold">
                 {career.seasonYear} Season Record
               </div>
-              <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
-                <div className="p-2 bg-[#1A2234] border border-[#2C3B59]">
-                  <div className="text-[10px] text-slate-400">UCI Points</div>
-                  <div className="text-sm font-bold text-[#00E5FF] mt-0.5">
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div className="p-2.5 bg-[#1A2234] border border-[#2C3B59]">
+                  <div className="font-mono text-[10px] uppercase text-slate-400">UCI Pts</div>
+                  <div className="font-mono text-base font-bold text-[#00E5FF] tabular-nums mt-0.5">
                     {inspectedRider.seasonPoints}
                   </div>
                 </div>
-                <div className="p-2 bg-[#1A2234] border border-[#2C3B59]">
-                  <div className="text-[10px] text-slate-400">Total Wins</div>
-                  <div className="text-sm font-bold text-[#FFD700] mt-0.5">
+                <div className="p-2.5 bg-[#1A2234] border border-[#2C3B59]">
+                  <div className="font-mono text-[10px] uppercase text-slate-400">Wins</div>
+                  <div className="font-mono text-base font-bold text-[#FFD700] tabular-nums mt-0.5">
                     {inspectedRider.seasonWins}
                   </div>
                 </div>
-                <div className="p-2 bg-[#1A2234] border border-[#2C3B59]">
-                  <div className="text-[10px] text-slate-400">Podiums</div>
-                  <div className="text-sm font-bold text-white mt-0.5">
+                <div className="p-2.5 bg-[#1A2234] border border-[#2C3B59]">
+                  <div className="font-mono text-[10px] uppercase text-slate-400">Podiums</div>
+                  <div className="font-mono text-base font-bold text-white tabular-nums mt-0.5">
                     {inspectedRider.podiums}
                   </div>
                 </div>
               </div>
-              <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
+              <div className="font-mono text-[11px] text-slate-300 flex flex-wrap gap-x-3 gap-y-1 tabular-nums">
                 <span>Events: {inspectedRider.eventsEntered}</span>
-                <span>GC Wins: {inspectedRider.gcWins}</span>
+                <span>GC: {inspectedRider.gcWins}</span>
                 <span>Monuments: {inspectedRider.monumentWins}</span>
                 <span>Classics: {inspectedRider.classicWins}</span>
                 <span>Stages: {inspectedRider.stageWins}</span>
