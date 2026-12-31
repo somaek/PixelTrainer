@@ -93,6 +93,7 @@ import {
 import type { IntervalsStatus } from '../game/intervalsClient.ts';
 import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.ts';
 import { CareerIntervalsWorkoutsPanel } from './CareerIntervalsWorkoutsPanel.tsx';
+import { CareerTeamTab } from './CareerTeamTab.tsx';
 import { soundManager } from '../game/audio.ts';
 import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
 import {
@@ -139,7 +140,7 @@ interface CareerHubModalProps {
   onReturnToTitle: () => void;
 }
 
-type HubTab = 'rider' | 'calendar' | 'training' | 'standings';
+type HubTab = 'rider' | 'team' | 'calendar' | 'training' | 'standings';
 
 const STAT_META: Array<{ key: StatKey; label: string; unit: string }> = [
   { key: 'criticalPower', label: 'Critical Power (CP)', unit: 'W' },
@@ -869,6 +870,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
         <div className="px-4 py-2 bg-[#141C2B] border-b-2 border-[#2C3B59] flex flex-wrap gap-2 font-pixel text-[10px]">
           {([
             { id: 'rider', label: 'RIDER & UPGRADE LAB', icon: Dumbbell },
+            { id: 'team', label: 'TEAM', icon: Users },
             { id: 'calendar', label: 'CALENDAR & NEXT EVENT', icon: Calendar },
             { id: 'training', label: 'TEAM TRAINING & Z2', icon: Activity },
             { id: 'standings', label: 'STANDINGS & CONTRACTS', icon: Trophy },
@@ -881,7 +883,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 soundManager.playClick();
                 setActiveTab(id);
               }}
-              className={`px-3 py-1.5 border-2 flex items-center gap-1.5 cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 border-2 flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                 activeTab === id
                   ? 'bg-[#A855F7]/25 border-[#D8B4FE] text-white'
                   : 'bg-[#1A2234] border-[#2C3B59] text-slate-400 hover:text-white'
@@ -1455,7 +1457,18 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: CALENDAR & NEXT EVENT */}
+          {/* TAB 2: TEAM */}
+          {activeTab === 'team' && (
+            <CareerTeamTab
+              career={career}
+              tourDiv={tourDiv}
+              liveRoster={liveRoster}
+              riderStandings={riderStandings}
+              teamStandings={teamStandings}
+            />
+          )}
+
+          {/* TAB 3: CALENDAR & NEXT EVENT */}
           {activeTab === 'calendar' && (
             <div className="space-y-2.5">
               {hasInProgressLock && !career.retired && (
