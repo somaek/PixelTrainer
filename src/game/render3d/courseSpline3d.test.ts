@@ -989,3 +989,76 @@ test('Urban corner retaining walls emit sealed toe-skirts, end-curtains, zero tr
     built.dispose();
   }
 });
+
+test('Sharp 100-degree left GPX intersection bounded by 13.5m and 6.3m junction chords keeps R >= 8.0m and full 3.75m road width', () => {
+  // Incoming 13.5m chord headings ~8 deg east of north; outgoing 6.3m chord turns 100 deg left
+  // to ~92 deg west of north (slightly south of due west), matching Diest junction chord geometry.
+  const inAngle = (8 * Math.PI) / 180;
+  const outAngle = (-92 * Math.PI) / 180;
+  const inDx = Math.sin(inAngle);
+  const inDy = Math.cos(inAngle);
+  const outDx = Math.sin(outAngle);
+  const outDy = Math.cos(outAngle);
+
+  const cornerE = 13.5 * inDx;
+  const cornerN = 160 + 13.5 * inDy;
+  const out1E = cornerE + 6.3 * outDx;
+  const out1N = cornerN + 6.3 * outDy;
+
+  const course = buildLocalMetersGpxCourse('test-100deg-gpx-junction', [
+    { eastM: 0, northM: 0, eleM: 45 },
+    { eastM: 0, northM: 60, eleM: 45.2 },
+    { eastM: 0, northM: 120, eleM: 45.4 },
+    { eastM: 0, northM: 160, eleM: 45.5 },
+    { eastM: cornerE, northM: cornerN, eleM: 45.6 },
+    { eastM: out1E, northM: out1N, eleM: 45.65 },
+    { eastM: out1E + 35 * outDx, northM: out1N + 35 * outDy, eleM: 45.8 },
+    { eastM: out1E + 95 * outDx, northM: out1N + 95 * outDy, eleM: 46.0 },
+    { eastM: out1E + 155 * outDx, northM: out1N + 155 * outDy, eleM: 46.2 },
+  ]);
+
+  const spline = new CourseSpline3D(course, { stepMeters: 2.0, leadInMeters: 0, leadOutMeters: 0 });
+  const limits = createHairpinCrossSectionLimits();
+  let peakAbsCurv = 0;
+  let minLeftHalfW = Infinity;
+  let minRightHalfW = Infinity;
+
+  for (let d = 0; d <= spline.totalDistanceM; d += 0.5) {
+    const curv = spline.sampleRoadCurvature(d);
+    const absCurv = Math.abs(curv);
+    if (absCurv > peakAbsCurv) peakAbsCurv = absCurv;
+
+    computeHairpinCrossSectionLimits(curv, 3.75, 0.35, 0.65, 12.25, limits);
+    if (limits.leftRoadHalfW < minLeftHalfW) minLeftHalfW = limits.leftRoadHalfW;
+    if (limits.rightRoadHalfW < minRightHalfW) minRightHalfW = limits.rightRoadHalfW;
+  }
+
+  assert.ok(
+    peakAbsCurv <= 1 / 8.0,
+    `expected peak |sampleRoadCurvature| <= ${(1 / 8.0).toFixed(4)} rad/m (R >= 8.0m), got ${peakAbsCurv.toFixed(4)} (R=${(1 / peakAbsCurv).toFixed(2)}m)`
+  );
+  assert.ok(
+    peakAbsCurv >= 0.05,
+    `expected genuinely sharp corner with peak |sampleRoadCurvature| >= 0.05 rad/m, got ${peakAbsCurv.toFixed(4)}`
+  );
+  assert.equal(
+    minLeftHalfW,
+    3.75,
+    `expected zero left-side cutout (3.75m half-width preserved), got ${minLeftHalfW.toFixed(3)}m`
+  );
+  assert.equal(
+    minRightHalfW,
+    3.75,
+    `expected zero right-side cutout (3.75m half-width preserved), got ${minRightHalfW.toFixed(3)}m`
+  );
+
+  // Confirm exit tangent matches outgoing leg direction (in XZ, north is -Z, east is +X)
+  const exitFrame = createRoadFrame3D();
+  spline.sampleRoadFrame(spline.totalDistanceM - 25, 0, exitFrame);
+  const exitDot = exitFrame.tangent.x * outDx + exitFrame.tangent.z * -outDy;
+  assert.ok(
+    exitDot > 0.99,
+    `expected exit heading to match outgoing leg (dot > 0.99), got ${exitDot.toFixed(4)}`
+  );
+});
+

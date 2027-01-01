@@ -214,6 +214,8 @@ export interface CareerOffSeasonNewsSummary {
   regensCount: number;
   transfersCount: number;
   headlines: string[];
+  offerCount?: number;
+  mode?: 'contracts-only';
 }
 
 export interface CareerStageDebriefEntry {
@@ -705,10 +707,7 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
     activeJerseys: [],
     worldRosterOverlay: {
       seasonYear,
-      deltas: seedUniformRosterAgesIfNeeded(
-        input.baseRoster,
-        seasonYear * 131 + (input.division === 'women' ? 7919 : 3571)
-      ),
+      deltas: {},
       regens: [],
     },
     activeSeasonState: null,
@@ -847,10 +846,7 @@ export function createCareerFromCustomRiderProfile(
     activeJerseys: [],
     worldRosterOverlay: {
       seasonYear,
-      deltas: seedUniformRosterAgesIfNeeded(
-        baseRoster,
-        seasonYear * 131 + (division === 'women' ? 7919 : 3571)
-      ),
+      deltas: {},
       regens: [],
     },
     activeSeasonState: null,
@@ -997,14 +993,8 @@ export function createExistingProCareer(
     aeroBonus: TEAM_TIER_AERO_BONUS[2],
   };
 
-  // Seed uniform-age rosters (e.g. Women's CSV) first, capture the player's seeded age,
-  // then delete their delta so canonical player age lives strictly on CareerSaveState.age.
-  const seededDeltas = seedUniformRosterAgesIfNeeded(
-    input.baseRoster,
-    seasonYear * 131 + (input.division === 'women' ? 7919 : 3571)
-  );
-  const startingAge = seededDeltas[pro.id]?.age ?? pro.age;
-  delete seededDeltas[pro.id];
+  // Use the maintained base database age directly (no synthetic uniform-age seeding).
+  const startingAge = pro.age;
 
   const baseProCda =
     typeof pro.cda === 'number' && Number.isFinite(pro.cda) ? pro.cda : 0.285;
@@ -1063,7 +1053,7 @@ export function createExistingProCareer(
     activeJerseys: [],
     worldRosterOverlay: {
       seasonYear,
-      deltas: seededDeltas,
+      deltas: {},
       regens: [],
     },
     activeSeasonState: null,
@@ -1086,14 +1076,10 @@ export function createExistingProCareer(
 export function getExistingProPreviewList(
   division: Division,
   baseRoster: ReadonlyArray<ProRiderDefinition>,
-  startYear: number = 2026
+  _startYear: number = 2026
 ): ExistingProPreviewItem[] {
   const tourDiv = toTourDivision(division);
   const tierMap = classifyTeamTiers(baseRoster);
-  const seededDeltas = seedUniformRosterAgesIfNeeded(
-    baseRoster,
-    startYear * 131 + (division === 'women' ? 7919 : 3571)
-  );
 
   // Group & rank every team once
   const byTeam = new Map<
@@ -1137,7 +1123,7 @@ export function getExistingProPreviewList(
         leaderRating,
         runnerUpRating
       );
-      const age = seededDeltas[r.id]?.age ?? r.age;
+      const age = r.age;
       const baseProCda =
         typeof r.cda === 'number' && Number.isFinite(r.cda) ? r.cda : 0.285;
       const personalCda = Number((baseProCda + teamInfo.aeroBonus).toFixed(4));

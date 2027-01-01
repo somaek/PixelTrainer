@@ -577,6 +577,122 @@ function fitSmoothCentripetalPolylineXZ(
     }
   }
 
+  // Collapse redundant collinear/micro-jag vertices and short OSM junction/roundabout chords
+  // before filleting so tight consecutive vertices do not starve corner reach (keep endpoints pinned).
+  // Evaluate sequentially against the last kept vertex and verify all skipped vertices stay within
+  // the perpendicular error bound so densely sampled smooth curves are never flattened into chords.
+  for (let pass = 0; pass < 3 && ctrlXList.length > 3; pass++) {
+    const len = ctrlXList.length;
+    const nextX: number[] = [ctrlXList[0]];
+    const nextZ: number[] = [ctrlZList[0]];
+    let lastKeptIdx = 0;
+    let dropped = false;
+    for (let i = 1; i < len - 1; i++) {
+      const ax = ctrlXList[lastKeptIdx];
+      const az = ctrlZList[lastKeptIdx];
+      const px = ctrlXList[i];
+      const pz = ctrlZList[i];
+      const bx = ctrlXList[i + 1];
+      const bz = ctrlZList[i + 1];
+
+      const dxIn = px - ax;
+      const dzIn = pz - az;
+      const dxOut = bx - px;
+      const dzOut = bz - pz;
+      const lenIn = Math.hypot(dxIn, dzIn);
+      const lenOut = Math.hypot(dxOut, dzOut);
+
+      const chordDx = bx - ax;
+      const chordDz = bz - az;
+      const chordLen = Math.hypot(chordDx, chordDz);
+      const perpDist =
+        chordLen > 1e-6
+          ? Math.abs(chordDx * dzIn - chordDz * dxIn) / chordLen
+          : lenIn;
+
+      // Local geometry relative to immediate neighbors P[i-1] -> P[i] -> P[i+1]
+      const prevX = ctrlXList[i - 1];
+      const prevZ = ctrlZList[i - 1];
+      const localDxIn = px - prevX;
+      const localDzIn = pz - prevZ;
+      const localLenIn = Math.hypot(localDxIn, localDzIn);
+      const localChordDx = bx - prevX;
+      const localChordDz = bz - prevZ;
+      const localChordLen = Math.hypot(localChordDx, localChordDz);
+      const localPerpDist =
+        localChordLen > 1e-6
+          ? Math.abs(localChordDx * localDzIn - localChordDz * localDxIn) / localChordLen
+          : localLenIn;
+      let localTurnRad = 0;
+      if (localLenIn > 1e-6 && lenOut > 1e-6) {
+        const cosLocal = (localDxIn * dxOut + localDzIn * dzOut) / (localLenIn * lenOut);
+        localTurnRad = Math.acos(cosLocal < -1 ? -1 : cosLocal > 1 ? 1 : cosLocal);
+      }
+
+      // Collinear/micro-jag bound stays capped at 2.2m (and <= 0.6% of local chord so smooth arcs
+      // and tight hairpins are never flattened into polygonal corners exceeding cornerThreshRad).
+      const collinearLimit = Math.min(2.2, 0.006 * localChordLen);
+      const isCollinear = perpDist < collinearLimit && localPerpDist < collinearLimit;
+      const isMicroJunction =
+        Math.min(localLenIn, lenOut) < 10.0 &&
+        localTurnRad > 35 * DEG_TO_RAD &&
+        localPerpDist < 3.5 &&
+        perpDist < 3.5;
+
+      // Preserve smooth S-curve inflection vertices where adjacent legs bend in strictly
+      // opposite directions (dropping the inflection vertex sharpens the curvature transition).
+      let isInflection = false;
+      if (
+        isCollinear &&
+        !isMicroJunction &&
+        i >= 2 &&
+        i <= len - 3 &&
+        Math.min(localLenIn, lenOut) < 12.0
+      ) {
+        const cPrev =
+          (prevX - ctrlXList[i - 2]) * localDzIn - (prevZ - ctrlZList[i - 2]) * localDxIn;
+        const cNext =
+          dxOut * (ctrlZList[i + 2] - bz) - dzOut * (ctrlXList[i + 2] - bx);
+        isInflection = cPrev * cNext < 0;
+      }
+
+      let canDrop = (isCollinear && !isInflection) || isMicroJunction;
+      if (canDrop && i - lastKeptIdx > 1) {
+        const maxAllowedPerp = isMicroJunction ? 3.5 : collinearLimit;
+        for (let k = lastKeptIdx + 1; k < i; k++) {
+          const kDx = ctrlXList[k] - ax;
+          const kDz = ctrlZList[k] - az;
+          const kPerp =
+            chordLen > 1e-6
+              ? Math.abs(chordDx * kDz - chordDz * kDx) / chordLen
+              : Math.hypot(kDx, kDz);
+          if (kPerp >= maxAllowedPerp) {
+            canDrop = false;
+            break;
+          }
+        }
+      }
+
+      if (canDrop) {
+        dropped = true;
+        continue;
+      }
+
+      nextX.push(px);
+      nextZ.push(pz);
+      lastKeptIdx = i;
+    }
+    nextX.push(ctrlXList[len - 1]);
+    nextZ.push(ctrlZList[len - 1]);
+    if (!dropped) break;
+    ctrlXList.length = 0;
+    ctrlZList.length = 0;
+    for (let i = 0; i < nextX.length; i++) {
+      ctrlXList.push(nextX[i]);
+      ctrlZList.push(nextZ[i]);
+    }
+  }
+
   const rawCtrlLen = ctrlXList.length;
   if (rawCtrlLen === 2) {
     const c = new Float64Array(2);
@@ -597,8 +713,6 @@ function fitSmoothCentripetalPolylineXZ(
   const smoothZList: number[] = [ctrlZList[0]];
   const cornerThreshRad = 5 * DEG_TO_RAD;
   const cornerThreshCos = Math.cos(cornerThreshRad);
-  const tightCornerStartRad = 68 * DEG_TO_RAD;
-  const tightCornerSpanRad = 52 * DEG_TO_RAD;
   for (let i = 1; i < rawCtrlLen - 1; i++) {
     const px = ctrlXList[i];
     const pz = ctrlZList[i];
@@ -616,12 +730,9 @@ function fitSmoothCentripetalPolylineXZ(
         const weight = tW * tW * (3 - 2 * tW);
         const minLeg = Math.min(lenIn, lenOut);
         const legScale = Math.min(1, Math.max(0, (minLeg - 10) / 48));
-        const tightCap =
-          turnRad > tightCornerStartRad
-            ? 1.0 - 0.45 * Math.min(1, (turnRad - tightCornerStartRad) / tightCornerSpanRad)
-            : 1.0;
-        const targetReach = (11.0 + 17.0 * legScale) * weight * tightCap;
-        const reach = Math.min(targetReach, 0.44 * minLeg);
+        const radiusReach = 9.0 * Math.tan(Math.min(turnRad, 135 * DEG_TO_RAD) * 0.5);
+        const targetReach = Math.max(radiusReach, 11.0 + 14.0 * legScale) * weight;
+        const reach = Math.min(targetReach, 0.48 * minLeg);
         if (reach >= 0.4) {
           const ax = px - (dxIn / lenIn) * reach;
           const az = pz - (dzIn / lenIn) * reach;
@@ -723,6 +834,73 @@ function fitSmoothCentripetalPolylineXZ(
   const denseCount = denseXList.length;
   const denseX = Float64Array.from(denseXList);
   const denseZ = Float64Array.from(denseZList);
+
+  // Locally relax only samples exceeding MAX_CENTERLINE_CURV (R_min = 8.5m) so
+  // turnRadiusM - 1.35 >= 7.15m > 3.75m and computeHairpinCrossSectionLimits never
+  // carves cutouts into normal intersections or GPX hairpins.
+  if (denseCount >= 3) {
+    const MAX_CENTERLINE_CURV = 1 / 8.5;
+    const nextX = new Float64Array(denseCount);
+    const nextZ = new Float64Array(denseCount);
+    const excessBlend = new Float64Array(denseCount);
+    const lastInterior = denseCount - 2;
+
+    for (let pass = 0; pass < 120; pass++) {
+      excessBlend.fill(0);
+      let maxAbsCurv = 0;
+
+      for (let j = 1; j <= lastInterior; j++) {
+        const dx1 = denseX[j] - denseX[j - 1];
+        const dz1 = denseZ[j] - denseZ[j - 1];
+        const dx2 = denseX[j + 1] - denseX[j];
+        const dz2 = denseZ[j + 1] - denseZ[j];
+        const l1 = Math.hypot(dx1, dz1);
+        const l2 = Math.hypot(dx2, dz2);
+        if (l1 < 1e-4 || l2 < 1e-4) continue;
+
+        const absCurv =
+          Math.abs(Math.atan2(dx1 * dz2 - dz1 * dx2, dx1 * dx2 + dz1 * dz2)) /
+          (0.5 * (l1 + l2));
+        if (absCurv > maxAbsCurv) maxAbsCurv = absCurv;
+
+        if (absCurv > MAX_CENTERLINE_CURV) {
+          const b =
+            Math.min(0.45, Math.max(0.08, (absCurv - MAX_CENTERLINE_CURV) / absCurv)) * 0.55;
+          if (b > excessBlend[j]) excessBlend[j] = b;
+          const b1 = 0.8 * b;
+          const b2 = 0.6 * b;
+          const b3 = 0.4 * b;
+          const b4 = 0.2 * b;
+          if (j - 1 >= 1 && b1 > excessBlend[j - 1]) excessBlend[j - 1] = b1;
+          if (j + 1 <= lastInterior && b1 > excessBlend[j + 1]) excessBlend[j + 1] = b1;
+          if (j - 2 >= 1 && b2 > excessBlend[j - 2]) excessBlend[j - 2] = b2;
+          if (j + 2 <= lastInterior && b2 > excessBlend[j + 2]) excessBlend[j + 2] = b2;
+          if (j - 3 >= 1 && b3 > excessBlend[j - 3]) excessBlend[j - 3] = b3;
+          if (j + 3 <= lastInterior && b3 > excessBlend[j + 3]) excessBlend[j + 3] = b3;
+          if (j - 4 >= 1 && b4 > excessBlend[j - 4]) excessBlend[j - 4] = b4;
+          if (j + 4 <= lastInterior && b4 > excessBlend[j + 4]) excessBlend[j + 4] = b4;
+        }
+      }
+
+      if (maxAbsCurv <= MAX_CENTERLINE_CURV * 1.02) break;
+
+      nextX.set(denseX);
+      nextZ.set(denseZ);
+      for (let j = 1; j <= lastInterior; j++) {
+        const b = excessBlend[j];
+        if (b > 0) {
+          const sp = Math.min(4, j, denseCount - 1 - j);
+          const midX = 0.5 * (denseX[j - sp] + denseX[j + sp]);
+          const midZ = 0.5 * (denseZ[j - sp] + denseZ[j + sp]);
+          nextX[j] = denseX[j] + (midX - denseX[j]) * b;
+          nextZ[j] = denseZ[j] + (midZ - denseZ[j]) * b;
+        }
+      }
+      denseX.set(nextX);
+      denseZ.set(nextZ);
+    }
+  }
+
   const denseCumS = new Float64Array(denseCount);
   for (let j = 1; j < denseCount; j++) {
     denseCumS[j] =

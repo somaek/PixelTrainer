@@ -6,6 +6,7 @@
 import {
   classifyTeamTiers,
   getStandingRoleTier,
+  type CareerOffSeasonNewsSummary,
   type CareerSaveState,
   type CareerSeasonSummary,
   type ContractOffer,
@@ -352,5 +353,38 @@ export function acceptContractOffer(
     activeCareerStageRace: null,
     schedule: [],
     pendingContractOffers: null,
+  };
+}
+
+export function buildContractWindowSummary(
+  nextSeasonYear: number,
+  seasonSummary: CareerSeasonSummary,
+  offers: ReadonlyArray<ContractOffer>
+): CareerOffSeasonNewsSummary {
+  const offerTeams = offers.map((o) => o.team);
+  const headlines: string[] = [
+    `${seasonSummary.seasonYear} season: ${seasonSummary.team} · ${seasonSummary.endRating.toFixed(1)}★ · ${seasonSummary.wins}W · ${seasonSummary.podiums} podiums · ${seasonSummary.uciPoints} UCI pts.`,
+  ];
+
+  if (offerTeams.length > 0) {
+    headlines.push(
+      `Offers on the table (${offerTeams.length}): ${offerTeams.join(', ')}.`
+    );
+  } else {
+    headlines.push('No external contract offers generated for this window.');
+  }
+
+  headlines.push(
+    'Pro peloton stays synced to the live base database (no AI transfers, retirements, or rating drift).'
+  );
+
+  return {
+    seasonYear: nextSeasonYear,
+    retiredCount: 0,
+    regensCount: 0,
+    transfersCount: 0,
+    offerCount: offers.length,
+    mode: 'contracts-only',
+    headlines,
   };
 }

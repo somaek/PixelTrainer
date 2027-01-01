@@ -207,10 +207,9 @@ test('Womens seeded age sync clears player delta and survives 5 off-season world
     startYear,
   });
 
-  const expectedAge = expectedSeeded[target.id]?.age ?? target.age;
-  assert.equal(career.age, expectedAge);
-  assert.ok(career.age >= 19 && career.age <= 34);
-  assert.equal(career.worldRosterOverlay.deltas[target.id], undefined);
+  assert.equal(career.age, target.age);
+  assert.equal(Object.keys(career.worldRosterOverlay.deltas).length, 0);
+  assert.equal(career.worldRosterOverlay.regens.length, 0);
 
   // Elite riders (rating >= 85) must be clamped to prime 24-31 to prevent U23 growth stacking
   const eliteWomen = WOMENS_PRO_ROSTER.filter((r) => {

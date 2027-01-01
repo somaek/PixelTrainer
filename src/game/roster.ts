@@ -54,10 +54,12 @@ import {
 } from "./teamTiers.ts";
 import { resolveUciRaceCategory, type UciRaceCategory } from "./uciCategories.ts";
 import {
+  buildDomesticNationalChampFillers,
   getMaxWorldChampionshipsPelotonSize,
   getNationalTeamDisplayName,
   getNationalTeamSpec,
   NATIONAL_CHAMPIONSHIPS_MAX_RIDERS,
+  NATIONAL_CHAMPIONSHIPS_MIN_RIDERS,
   NationalKitPalette,
   resolveClashFreeNationalPalettes,
   WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY,
@@ -1140,6 +1142,33 @@ export function createConfiguredPeloton(config: PelotonConfig = {}): RiderState[
       opp.isUserTeam = false;
       peloton.push(opp);
     });
+
+    // Pad small nations (< 12 total riders) with deterministic domestic club riders of the same nationality
+    const neededFillers = Math.max(0, NATIONAL_CHAMPIONSHIPS_MIN_RIDERS - peloton.length);
+    if (neededFillers > 0) {
+      const existingNames = new Set<string>(peloton.map((r) => r.name));
+      const domesticFillers = buildDomesticNationalChampFillers({
+        countryCode: playerNation || "ZZZ",
+        division,
+        neededCount: neededFillers,
+        existingNames,
+      });
+      domesticFillers.forEach((fillerDef, idx) => {
+        const slotIdx = selectedCompatriots.length + idx;
+        const opp = createRiderStateFromPro(
+          fillerDef,
+          false,
+          slotIdx + 2,
+          (slotIdx + 1) * 0.7,
+          slotIdx < 10,
+          false,
+          division
+        );
+        opp.raceMode = "national-championships";
+        opp.isUserTeam = false;
+        peloton.push(opp);
+      });
+    }
 
     assignUciBibNumbers(peloton);
     return randomizeStartingGrid(peloton);

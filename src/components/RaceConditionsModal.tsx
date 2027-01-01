@@ -35,6 +35,7 @@ import {
   getNationalTeamDisplayName,
   getNationalTeamSpec,
   NATIONAL_CHAMPIONSHIPS_MAX_RIDERS,
+  NATIONAL_CHAMPIONSHIPS_MIN_RIDERS,
   WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY,
 } from '../game/nationalTeams.ts';
 import { soundManager } from '../game/audio.ts';
@@ -121,12 +122,15 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
     tourDivision
   );
   const worldChampPresets = getWorldChampionshipsPelotonPresets(tourDivision);
-  const nationalChampFieldSize = Math.min(
-    NATIONAL_CHAMPIONSHIPS_MAX_RIDERS,
-    playerCountryRiderCount
+  const nationalChampFieldSize = Math.max(
+    NATIONAL_CHAMPIONSHIPS_MIN_RIDERS,
+    Math.min(NATIONAL_CHAMPIONSHIPS_MAX_RIDERS, playerCountryRiderCount)
   );
-  const isNationalChampInsufficient =
-    makeup === 'national-championships' && playerCountryRiderCount < 2;
+  const nationalChampDomesticFillers = Math.max(
+    0,
+    NATIONAL_CHAMPIONSHIPS_MIN_RIDERS - playerCountryRiderCount
+  );
+  const isNationalChampInsufficient = false;
 
   const maxAllowedInput =
     makeup === 'world-championships' ? maxWorldChampSize : 150;
@@ -402,14 +406,18 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     </span>
                   </div>
                   <p className="font-mono text-[13px] text-slate-300 mt-0.5">
-                    Choose your rider on the next step to set the host nation (any country with 2+ pros in the{' '}
-                    {tourDivision === 'womens' ? "Women's" : "Men's"} database). Everyone races independently in their trade-team jersey.
+                    Choose your rider on the next step to set the host nation (any country in the{' '}
+                    {tourDivision === 'womens' ? "Women's" : "Men's"} database; smaller nations are padded to {NATIONAL_CHAMPIONSHIPS_MIN_RIDERS} with domestic club riders). Everyone races independently in their trade-team jersey.
                     {!isNationalChampInsufficient && (
                       <>
                         {' '}
                         Current preset:{' '}
                         <b className="text-[#FFD700]">
-                          {playerCountryFlag} {playerCountryName} ({nationalChampFieldSize} riders)
+                          {playerCountryFlag} {playerCountryName} ({nationalChampFieldSize} riders
+                          {nationalChampDomesticFillers > 0
+                            ? `, incl. ${nationalChampDomesticFillers} domestic`
+                            : ''}
+                          )
                         </b>
                         .
                       </>
@@ -417,9 +425,7 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                   </p>
                 </div>
                 <div className="px-3 py-1.5 bg-emerald-400 border border-[#070B14] font-pixel text-xs text-[#121824] font-bold shrink-0 text-center tabular-nums">
-                  {isNationalChampInsufficient
-                    ? 'PICK NATION NEXT'
-                    : `${nationalChampFieldSize} RIDERS`}
+                  {`${nationalChampFieldSize} RIDERS`}
                 </div>
               </div>
             </div>
@@ -655,7 +661,10 @@ export const RaceConditionsModal: React.FC<RaceConditionsModalProps> = ({
                     {playerCountryName.toUpperCase()} · {nationalChampFieldSize} INDEPENDENT
                   </span>
                   <p className="font-mono text-[13px] text-slate-300 leading-snug">
-                    Best {nationalChampFieldSize} {playerCountryName} pros (up to 50 max). Every rider competes independently in their regular trade-team jersey.
+                    {nationalChampDomesticFillers > 0
+                      ? `${playerCountryRiderCount} ${playerCountryName} pro${playerCountryRiderCount === 1 ? '' : 's'} + ${nationalChampDomesticFillers} domestic club riders.`
+                      : `Best ${nationalChampFieldSize} ${playerCountryName} pros (up to 50 max).`}{' '}
+                    Every rider competes independently in their regular trade-team jersey.
                   </p>
                 </div>
                 <div className={`mt-3 pt-2 border-t border-[#2C3B59] text-xs font-pixel font-bold ${makeup === 'national-championships' ? 'text-[#FFD700]' : 'text-slate-400'}`}>

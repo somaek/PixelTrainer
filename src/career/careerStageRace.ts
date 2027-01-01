@@ -30,8 +30,10 @@ import {
   type RaceExecutionGradeResult,
   type RaceExecutionOutcome,
 } from './dsExecutionGrader.ts';
-import { runOffSeasonWorldTick } from './worldEvolution.ts';
-import { generateOffSeasonOffers } from './contractEngine.ts';
+import {
+  buildContractWindowSummary,
+  generateOffSeasonOffers,
+} from './contractEngine.ts';
 import {
   BASE_W_PRIME_JOULES,
   getTeamPalette,
@@ -665,14 +667,12 @@ export function settleCareerTourFinale(params: {
     };
 
     const nextYear = updatedCareer.seasonYear + 1;
-    const tick = runOffSeasonWorldTick(
-      baseRoster,
-      updatedCareer.worldRosterOverlay,
-      updatedCareer.playerRiderId,
-      nextYear,
-      nextYear * 4099 + updatedCareer.slotId.length * 17
-    );
-    const nextRoster = materializeWorldRoster(baseRoster, tick.nextOverlay, updatedCareer);
+    const syncedOverlay = {
+      seasonYear: updatedCareer.seasonYear,
+      deltas: {},
+      regens: [],
+    };
+    const nextRoster = materializeWorldRoster(baseRoster, syncedOverlay, updatedCareer);
     const offers = generateOffSeasonOffers(
       updatedCareer,
       nextRoster,
@@ -680,27 +680,12 @@ export function settleCareerTourFinale(params: {
       nextYear * 7919
     );
 
-    const headlines: string[] = [
-      ...tick.news.retired
-        .slice(0, 3)
-        .map((r) => `${r.name} (${r.team}, age ${r.age}) retired.`),
-      ...tick.news.transfers
-        .slice(0, 4)
-        .map((t) => `${t.name}: ${t.fromTeam} → ${t.toTeam}`),
-    ];
-
     updatedCareer = {
       ...updatedCareer,
-      worldRosterOverlay: tick.nextOverlay,
+      worldRosterOverlay: syncedOverlay,
       careerHistory: [...updatedCareer.careerHistory, summary],
       pendingContractOffers: offers,
-      lastOffSeasonNews: {
-        seasonYear: nextYear,
-        retiredCount: tick.news.retired.length,
-        regensCount: tick.news.regens.length,
-        transfersCount: tick.news.transfers.length,
-        headlines,
-      },
+      lastOffSeasonNews: buildContractWindowSummary(nextYear, summary, offers),
       updatedAt: Date.now(),
     };
   }

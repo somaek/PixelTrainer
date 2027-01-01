@@ -10,6 +10,7 @@ import {
   getMaxWorldChampionshipsPelotonSize,
   getNationalTeamDisplayName,
   NATIONAL_CHAMPIONSHIPS_MAX_RIDERS,
+  NATIONAL_CHAMPIONSHIPS_MIN_RIDERS,
   NATIONAL_KIT_MIN_DELTA_E,
   NATIONAL_KIT_MIN_DISTANCE,
   NATIONAL_TEAM_JERSEY_PALETTES,
@@ -202,17 +203,65 @@ test("National Championships pulls up to top 50 from player's country, races ind
     "All selected National Championships opponents must be from the top 49 compatriots"
   );
 
-  // Small country: Slovenia in Men's (9 pros -> strictly 9 riders, no foreign fillers)
+  // Small country: Slovenia in Men's (9 real pros + 3 deterministic domestic SLO riders = 12)
   const sloCount = getCountryRiderCount("SLO", "mens");
-  assert.ok(sloCount > 1 && sloCount < 50);
+  assert.ok(sloCount > 1 && sloCount < NATIONAL_CHAMPIONSHIPS_MIN_RIDERS);
   const sloPro = PRO_ROSTER.find((r) => r.nationality === "SLO")!;
   const sloPeloton = createConfiguredPeloton({
     playerRiderId: sloPro.id,
     makeup: "national-championships",
     division: "mens",
   });
-  assert.equal(sloPeloton.length, sloCount);
+  assert.equal(sloPeloton.length, NATIONAL_CHAMPIONSHIPS_MIN_RIDERS);
   assert.ok(sloPeloton.every((r) => r.nationality === "SLO"));
+  assert.equal(
+    sloPeloton.filter((r) => r.id.startsWith("nat-dom-slo-mens-")).length,
+    NATIONAL_CHAMPIONSHIPS_MIN_RIDERS - sloCount
+  );
+
+  // 1-rider nation (SWE Men's): 1 real pro + 11 domestic Swedish club riders, deterministic
+  const swePro = PRO_ROSTER.find((r) => r.nationality === "SWE")!;
+  const sweA = createConfiguredPeloton({
+    playerRiderId: swePro.id,
+    makeup: "national-championships",
+    division: "mens",
+  });
+  const sweB = createConfiguredPeloton({
+    playerRiderId: swePro.id,
+    makeup: "national-championships",
+    division: "mens",
+  });
+  assert.equal(sweA.length, NATIONAL_CHAMPIONSHIPS_MIN_RIDERS);
+  assert.ok(sweA.every((r) => r.nationality === "SWE"));
+  assert.equal(sweA.filter((r) => r.id.startsWith("nat-dom-swe-mens-")).length, 11);
+  assert.deepEqual(
+    sweA.filter((r) => r.id.startsWith("nat-dom-")).map((r) => `${r.id}:${r.name}`).sort(),
+    sweB.filter((r) => r.id.startsWith("nat-dom-")).map((r) => `${r.id}:${r.name}`).sort()
+  );
+
+  // 2-rider nation (MEX Men's): both real pros + 10 domestic Mexican club riders
+  const mexPros = PRO_ROSTER.filter((r) => r.nationality === "MEX");
+  assert.equal(mexPros.length, 2);
+  const mexPeloton = createConfiguredPeloton({
+    playerRiderId: mexPros[0].id,
+    makeup: "national-championships",
+    division: "mens",
+  });
+  assert.equal(mexPeloton.length, NATIONAL_CHAMPIONSHIPS_MIN_RIDERS);
+  assert.ok(mexPeloton.every((r) => r.nationality === "MEX"));
+  assert.ok(mexPeloton.some((r) => r.id === mexPros[1].id));
+  assert.equal(mexPeloton.filter((r) => r.id.startsWith("nat-dom-mex-mens-")).length, 10);
+
+  // 1-rider nation (SLO Women's): 1 real pro + 11 domestic Slovenian club riders
+  const sloWoman = WOMENS_PRO_ROSTER.find((r) => r.nationality === "SLO")!;
+  const sloWomensNat = createConfiguredPeloton({
+    playerRiderId: sloWoman.id,
+    makeup: "national-championships",
+    division: "womens",
+  });
+  assert.equal(sloWomensNat.length, NATIONAL_CHAMPIONSHIPS_MIN_RIDERS);
+  assert.ok(sloWomensNat.every((r) => r.nationality === "SLO"));
+  assert.equal(sloWomensNat.filter((r) => r.id.startsWith("nat-dom-slo-womens-")).length, 11);
 
   // Women's large country: Netherlands (68 pros -> capped at 50)
   const nedWoman = WOMENS_PRO_ROSTER.find((r) => r.nationality === "NED")!;

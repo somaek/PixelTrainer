@@ -548,7 +548,6 @@ import {
   settleCareerStageResult,
   syncCareerStageRaceSaveWithCareer,
 } from './career/careerStageRace.ts';
-import { runOffSeasonWorldTick } from './career/worldEvolution.ts';
 import { generateOffSeasonOffers } from './career/contractEngine.ts';
 import {
   clearEphemeralRosterOverrides,
@@ -624,7 +623,10 @@ import {
   PelotonMakeup,
   resizeStageRaceTeamSelection,
 } from './game/roster.ts';
-import { getNationalTeamDisplayName } from './game/nationalTeams.ts';
+import {
+  getNationalTeamDisplayName,
+  NATIONAL_CHAMPIONSHIPS_MIN_RIDERS,
+} from './game/nationalTeams.ts';
 import {
   analyzeStageProfile,
   applyStageJobsToPeloton,
@@ -7793,7 +7795,10 @@ export default function App() {
               .filter((r) => (r.nationality || '').toUpperCase() === natCode)
               .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0))
           : rankedRoster;
-        const natFieldSize = Math.max(1, Math.min(36, natField.length));
+        const natFieldSize = Math.max(
+          NATIONAL_CHAMPIONSHIPS_MIN_RIDERS,
+          Math.min(36, natField.length)
+        );
         const natRatingIdx = natField.findIndex((r) => r.id === career.playerRiderId);
         const natPreRaceRank = natRatingIdx >= 0 ? Math.min(natFieldSize, natRatingIdx + 1) : clampedPreRaceRank;
         const natExpectedRank = computeExpectedRank({
@@ -16477,14 +16482,13 @@ export default function App() {
           wizardStepLabel="SINGLE RACE · STEP 3: SELECT YOUR RIDER"
           wizardSubtitle={
             competitorMakeup === 'national-championships'
-              ? 'Pick any rider from a nation with 2+ pros to set the National Championships field. Bluetooth pairing follows at the start line.'
+              ? 'Pick any rider to set the National Championships host nation. Smaller nations are padded to 12 with domestic club riders.'
               : 'Pick your pro cyclist for this race. Smart Trainer pairing follows at the start line.'
           }
           backLabel="← BACK TO RACE TYPE"
           confirmLabel={
             bleState.trainerStatus === 'connected' ? 'START RACE' : 'TO START LINE'
           }
-          requireMinCountryRiders={competitorMakeup === 'national-championships' ? 2 : undefined}
           selectedRiderId={selectedPlayerRiderId}
           onConfirmRider={(id) => {
             setSelectedPlayerRiderId(id);

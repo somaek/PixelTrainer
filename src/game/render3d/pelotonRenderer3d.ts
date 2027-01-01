@@ -2540,13 +2540,16 @@ export class PelotonRenderer3D {
       // Right-handed road-tangent wheelbase basis:
       // Keep vertical pitch & tire grounding strictly on the ±0.50m wheelbase (ff/rf) so tires
       // stay glued to crests, while computing horizontal XZ heading across a compact speed-scaled
-      // symmetric centered chord (±0.50m..±2.0m) so bike orientation stays tangent through crit bends.
+      // symmetric centered chord (±0.50m..±2.0m) along the centerline (laneOffsetM = 0) so
+      // inside-lane positions can never fold backwards or spin 180° through tight bends.
       const fwdDx = ff.position.x - rf.position.x;
       const fwdDy = ff.position.y - rf.position.y;
       const fwdDz = ff.position.z - rf.position.z;
       const chordLen = Math.hypot(fwdDx, fwdDy, fwdDz);
       const pitchY =
-        chordLen > 1e-4 ? clamp(fwdDy / chordLen, -0.35, 0.35) : clamp(f.tangent.y, -0.35, 0.35);
+        chordLen >= 0.25 * BIKE_WHEELBASE_M
+          ? clamp(fwdDy / chordLen, -0.35, 0.35)
+          : clamp(f.tangent.y, -0.35, 0.35);
 
       const headingHalfSpanM = clamp(
         BIKE_HALF_WHEELBASE_M + speed * 0.10,
@@ -2558,12 +2561,12 @@ export class PelotonRenderer3D {
       if (headingHalfSpanM > BIKE_HALF_WHEELBASE_M + 0.05) {
         spline.sampleRoadFrame(
           state.smoothDistM + headingHalfSpanM,
-          state.smoothLaneM,
+          0,
           this.tmpHeadingFrontFrame
         );
         spline.sampleRoadFrame(
           state.smoothDistM - headingHalfSpanM,
-          state.smoothLaneM,
+          0,
           this.tmpHeadingRearFrame
         );
         const arcDx = this.tmpHeadingFrontFrame.position.x - this.tmpHeadingRearFrame.position.x;
@@ -2573,7 +2576,15 @@ export class PelotonRenderer3D {
           hFwdZ = arcDz;
         }
       }
-      const horizChordLen = Math.hypot(hFwdX, hFwdZ);
+      let horizChordLen = Math.hypot(hFwdX, hFwdZ);
+      if (
+        horizChordLen <= 1e-4 ||
+        hFwdX * f.tangent.x + hFwdZ * f.tangent.z <= 0.25 * horizChordLen
+      ) {
+        hFwdX = f.tangent.x;
+        hFwdZ = f.tangent.z;
+        horizChordLen = Math.hypot(hFwdX, hFwdZ);
+      }
       if (horizChordLen > 1e-4) {
         const horizScale = Math.sqrt(Math.max(1e-6, 1 - pitchY * pitchY));
         this.tmpFwdAxis.set(

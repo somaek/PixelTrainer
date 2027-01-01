@@ -21,6 +21,7 @@ import {
 import { runOffSeasonWorldTick } from './worldEvolution.ts';
 import {
   acceptContractOffer,
+  buildContractWindowSummary,
   generateOffSeasonOffers,
   ROLE_TRUST_FLOOR,
 } from './contractEngine.ts';
@@ -180,30 +181,12 @@ test('5-season runOffSeasonWorldTick on Men and Women rosters keeps headcount co
     const startMean = meanRating(d.base);
     let overlay = career.worldRosterOverlay;
 
-    if (d.div === 'women') {
-      const seededRoster = materializeWorldRoster(d.base, overlay);
-      const ageCounts = new Map<number, number>();
-      for (const r of seededRoster) {
-        ageCounts.set(r.age, (ageCounts.get(r.age) ?? 0) + 1);
-      }
-      const maxShare = Math.max(...ageCounts.values()) / seededRoster.length;
-      const minSeedAge = Math.min(...seededRoster.map((r) => r.age));
-      const maxSeedAge = Math.max(...seededRoster.map((r) => r.age));
-      assert.ok(
-        maxShare <= 0.4,
-        `Women's seeded ages should be bell-curved (max single-age share <= 40%), got ${(maxShare * 100).toFixed(1)}%`
-      );
-      assert.ok(
-        minSeedAge >= 19 && maxSeedAge <= 34,
-        `Women's seeded ages should span 19..34, got ${minSeedAge}..${maxSeedAge}`
-      );
-    } else {
-      assert.equal(
-        Object.keys(overlay.deltas).length,
-        0,
-        "Men's PRO_ROSTER already has diverse ages and should start with empty overlay deltas"
-      );
-    }
+    assert.equal(
+      Object.keys(overlay.deltas).length,
+      0,
+      `${d.label} should start with empty overlay deltas synced directly to the base database`
+    );
+    assert.equal(overlay.regens.length, 0);
 
     let totalRetired = 0;
     let totalRegens = 0;
@@ -417,4 +400,69 @@ test('generateOffSeasonOffers frames the 3-way cycling dilemma and acceptContrac
   assert.equal(career.seasonYear, 2026);
   assert.equal(career.currentTeam, tier3Team);
   assert.equal(career.playerStats.teamAeroBonus, 0);
+});
+
+test('buildContractWindowSummary and static off-season preserve exact AI database while advancing player', () => {
+  const career = createNewCareer({
+    slotId: 'career-slot-0',
+    division: 'men',
+    playerName: 'Static World Tester',
+    nationality: 'USA',
+    phenotype: 'All-Rounder',
+    originTier: 'worldtour_prospect',
+    heightCm: 180,
+    weightKg: 70,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+
+  const summary: CareerSeasonSummary = {
+    seasonYear: 2026,
+    team: career.currentTeam,
+    teamTier: career.currentTeamTier,
+    endRating: computeCareerRiderRating(career.playerStats).rating,
+    uciPoints: 320,
+    wins: 2,
+    podiums: 4,
+    jerseyWins: [],
+    endDsTrust: career.dsTrust,
+    endReputation: career.reputation,
+  };
+
+  const syncedOverlay = { seasonYear: 2026, deltas: {}, regens: [] };
+  const roster = materializeWorldRoster(PRO_ROSTER, syncedOverlay, career);
+  const offers = generateOffSeasonOffers(career, roster, summary, 2027 * 7919);
+  assert.ok(offers.length > 0);
+
+  const windowNews = buildContractWindowSummary(2027, summary, offers);
+  assert.equal(windowNews.mode, 'contracts-only');
+  assert.equal(windowNews.seasonYear, 2027);
+  assert.equal(windowNews.offerCount, offers.length);
+  assert.equal(windowNews.retiredCount, 0);
+  assert.equal(windowNews.regensCount, 0);
+  assert.equal(windowNews.transfersCount, 0);
+
+  const chosen = offers.find((o) => o.team !== career.currentTeam) ?? offers[0];
+  const nextCareer = acceptContractOffer(career, chosen, 2027, {
+    seasonYear: 2027,
+    deltas: {},
+    regens: [],
+  });
+  assert.equal(nextCareer.age, career.age + 1);
+  assert.equal(nextCareer.currentTeam, chosen.team);
+
+  const nextRoster = materializeWorldRoster(
+    PRO_ROSTER,
+    nextCareer.worldRosterOverlay,
+    nextCareer
+  );
+  assert.equal(nextRoster.length, PRO_ROSTER.length + 1);
+  for (const base of PRO_ROSTER) {
+    const live = nextRoster.find((r) => r.id === base.id);
+    assert.ok(live, `Missing base rider ${base.id}`);
+    assert.equal(live.team, base.team);
+    assert.equal(live.age, base.age);
+    assert.equal(live.criticalPower, base.criticalPower);
+    assert.equal(live.wPrimeJoules, base.wPrimeJoules);
+  }
 });

@@ -105,6 +105,11 @@ export function normalizeCareerSaveState(raw: CareerSaveState): CareerSaveState 
     ...rest,
     ...(sanitizedSkinTone ? { skinTone: sanitizedSkinTone } : {}),
     careerOriginMode: raw.careerOriginMode ?? 'custom',
+    worldRosterOverlay: {
+      seasonYear: raw.seasonYear,
+      deltas: {},
+      regens: [],
+    },
     schedule: normalizedSchedule,
     activeCareerMidRace: raw.activeCareerMidRace
       ? {

@@ -21,6 +21,7 @@ export interface NationalTeamColorSpec {
 }
 
 export const WORLD_CHAMPIONSHIPS_MAX_PER_COUNTRY = 5;
+export const NATIONAL_CHAMPIONSHIPS_MIN_RIDERS = 12;
 export const NATIONAL_CHAMPIONSHIPS_MAX_RIDERS = 50;
 
 export const NATIONAL_KIT_MIN_DELTA_E = 15.0;
@@ -776,4 +777,196 @@ export function resolveClashFreeNationalPalettes(
   }
 
   return assigned;
+}
+
+const DOMESTIC_CLUB_SUFFIXES = [
+  "Continental",
+  "Cycling Club",
+  "Velo Dev",
+  "Regional",
+  "U23 Select",
+] as const;
+
+const DOMESTIC_PHENOTYPES = [
+  "All-Rounder",
+  "Rouleur",
+  "Climber",
+  "Puncheur",
+  "Sprinter",
+  "Domestique",
+] as const;
+
+const DOMESTIC_FIRST_NAMES_MENS: Record<string, readonly string[]> = {
+  nordic: ["Erik", "Lukas", "Oskar", "Anders", "Mikkel", "Henrik", "Kasper", "Johan", "Mads", "Viktor", "Niklas", "Emil"],
+  latin: ["Mateo", "Diego", "Lucas", "Gabriel", "Carlos", "Santiago", "Nicolás", "Rafael", "Sebastián", "Daniel", "Andrés", "Tomás"],
+  east: ["Luka", "Marko", "Jakub", "Marek", "Piotr", "Tomasz", "Dávid", "Bence", "Andrei", "Ivan", "Denis", "Miha"],
+  euro: ["Julien", "Marco", "Stefan", "Thomas", "Matthias", "Wouter", "Sander", "Filippo", "Kevin", "Robin", "Florian", "Simon"],
+  global: ["Liam", "Noah", "David", "Daniel", "Samuel", "Alex", "Jordan", "Ryan", "Adam", "Benjamin", "Oliver", "Nathan"],
+};
+
+const DOMESTIC_FIRST_NAMES_WOMENS: Record<string, readonly string[]> = {
+  nordic: ["Emma", "Astrid", "Maja", "Freja", "Sofia", "Ingrid", "Ida", "Lina", "Hanna", "Klara", "Nora", "Tuva"],
+  latin: ["Camila", "Sofia", "Valeria", "Lucía", "Gabriela", "Mariana", "Isabela", "Paula", "Daniela", "Ana", "Elena", "Juliana"],
+  east: ["Anna", "Katarina", "Petra", "Ewa", "Zofia", "Eva", "Maja", "Dóra", "Olena", "Nika", "Tereza", "Zuzana"],
+  euro: ["Claire", "Lisa", "Julia", "Chiara", "Laura", "Sophie", "Lotte", "Sarah", "Marie", "Hannah", "Nina", "Eva"],
+  global: ["Grace", "Chloe", "Hannah", "Emily", "Maya", "Ella", "Zoe", "Ruby", "Alice", "Sara", "Olivia", "Rachel"],
+};
+
+const DOMESTIC_SURNAMES: Record<string, readonly string[]> = {
+  nordic: ["Lindholm", "Svensson", "Bergstrom", "Nystrom", "Hansen", "Olsen", "Korhonen", "Maki", "Holm", "Lund", "Dahl", "Ekstrom"],
+  latin: ["Herrera", "Vargas", "Mendoza", "Rojas", "Silva", "Pereira", "Gomez", "Castro", "Ortega", "Reyes", "Navarro", "Morales"],
+  east: ["Novak", "Kovacs", "Horvat", "Nowak", "Kowalski", "Toth", "Popescu", "Dvorak", "Nagy", "Varga", "Kral", "Marek"],
+  euro: ["Bauer", "Weber", "Meyer", "Laurent", "Bernard", "Richter", "Peeters", "Janssen", "De Vries", "Moretti", "Conti", "Rossi"],
+  global: ["Walker", "Bennett", "Parker", "Hughes", "Clark", "Foster", "Reed", "Ward", "Morgan", "Grant", "Ellis", "Cole"],
+};
+
+const NORDIC_CODES = new Set(["SWE", "NOR", "DEN", "FIN", "ISL"]);
+const LATIN_CODES = new Set(["ARG", "BRA", "CHI", "COL", "CRC", "CUB", "ECU", "GUA", "MEX", "PAN", "PER", "POR", "PUR", "URU", "VEN"]);
+const EAST_CODES = new Set(["BLR", "BUL", "CRO", "CZE", "EST", "HUN", "LAT", "LTU", "POL", "ROU", "RUS", "SLO", "SRB", "SVK", "UKR", "UZB", "KAZ"]);
+const EURO_CODES = new Set(["AUT", "BEL", "ESP", "FRA", "GER", "ITA", "LUX", "NED", "SUI"]);
+
+function getDomesticNameRegion(code: string): "nordic" | "latin" | "east" | "euro" | "global" {
+  if (NORDIC_CODES.has(code)) return "nordic";
+  if (LATIN_CODES.has(code)) return "latin";
+  if (EAST_CODES.has(code)) return "east";
+  if (EURO_CODES.has(code)) return "euro";
+  return "global";
+}
+
+function hashNationalSeed(input: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h || 1;
+}
+
+function createMulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Generates deterministic domestic club/continental riders of the SAME nationality
+ * to pad small-nation National Championships up to NATIONAL_CHAMPIONSHIPS_MIN_RIDERS (12).
+ * Never mutates base rosters or Career world evolution state.
+ */
+export function buildDomesticNationalChampFillers(params: {
+  countryCode: string;
+  division: TourDivision;
+  neededCount: number;
+  existingNames?: ReadonlySet<string>;
+}): ProRiderDefinition[] {
+  const { countryCode, division, neededCount, existingNames } = params;
+  if (neededCount <= 0) return [];
+
+  const code = (countryCode || "ZZZ").toUpperCase().trim() || "ZZZ";
+  const countryName = getNationalTeamDisplayName(code);
+  const region = getDomesticNameRegion(code);
+  const firstPool =
+    division === "womens"
+      ? DOMESTIC_FIRST_NAMES_WOMENS[region]
+      : DOMESTIC_FIRST_NAMES_MENS[region];
+  const lastPool = DOMESTIC_SURNAMES[region];
+  const isWomens = division === "womens";
+
+  const rng = createMulberry32(hashNationalSeed(`${code}|${division}|nat-dom-v1`));
+  const usedNames = new Set<string>(
+    existingNames ? Array.from(existingNames, (n) => n.toLowerCase()) : []
+  );
+
+  const fillers: ProRiderDefinition[] = [];
+  for (let i = 0; i < neededCount; i++) {
+    let fullName = "";
+    for (let attempt = 0; attempt < 24; attempt++) {
+      const fn = firstPool[(Math.floor(rng() * firstPool.length) + i) % firstPool.length];
+      const ln = lastPool[(Math.floor(rng() * lastPool.length) + attempt + i) % lastPool.length];
+      const cand = `${fn} ${ln}`;
+      if (!usedNames.has(cand.toLowerCase())) {
+        fullName = cand;
+        usedNames.add(cand.toLowerCase());
+        break;
+      }
+    }
+    if (!fullName) {
+      fullName = `${firstPool[i % firstPool.length]} ${lastPool[i % lastPool.length]} ${i + 1}`;
+      usedNames.add(fullName.toLowerCase());
+    }
+
+    const phenotype = DOMESTIC_PHENOTYPES[(i + Math.floor(rng() * 3)) % DOMESTIC_PHENOTYPES.length];
+    const team = `${countryName} ${DOMESTIC_CLUB_SUFFIXES[i % DOMESTIC_CLUB_SUFFIXES.length]}`;
+    const skill = rng(); // 0..1 across domestic amateur/continental spread
+
+    const isClimber = phenotype === "Climber";
+    const isSprinter = phenotype === "Sprinter";
+    const isRouleur = phenotype === "Rouleur";
+
+    const heightCm = isWomens
+      ? Math.round(161 + (isClimber ? 0 : isSprinter || isRouleur ? 6 : 3) + rng() * 8)
+      : Math.round(171 + (isClimber ? 0 : isSprinter || isRouleur ? 7 : 4) + rng() * 9);
+    const weightKg = isWomens
+      ? Math.round((52 + (isClimber ? -1 : isSprinter ? 8 : isRouleur ? 5 : 2) + rng() * 6) * 10) / 10
+      : Math.round((63 + (isClimber ? -2 : isSprinter ? 9 : isRouleur ? 6 : 3) + rng() * 7) * 10) / 10;
+    const criticalPower = Math.round(
+      isWomens
+        ? 218 + skill * 44 + (isRouleur ? 6 : isSprinter ? -4 : 0)
+        : 308 + skill * 50 + (isRouleur ? 8 : isSprinter ? -6 : 0)
+    );
+    const wPrimeJoules = Math.round(
+      isWomens
+        ? 10500 + rng() * 4500 + (isSprinter ? 1800 : 0)
+        : 15000 + rng() * 6000 + (isSprinter ? 2400 : 0)
+    );
+    const maxSprintPower = Math.round(
+      isWomens
+        ? 650 + rng() * 240 + (isSprinter ? 160 : isClimber ? -60 : 0)
+        : 860 + rng() * 300 + (isSprinter ? 220 : isClimber ? -80 : 0)
+    );
+    const cda =
+      Math.round((isWomens ? 0.242 + rng() * 0.018 : 0.258 + rng() * 0.020) * 1000) / 1000;
+    const age = Math.round(19 + rng() * 11);
+    const dobMonths = [
+      "January",
+      "February",
+      "March",
+      "April",
+      "May",
+      "June",
+      "July",
+      "August",
+      "September",
+      "October",
+      "November",
+      "December",
+    ];
+    const dobMonth = dobMonths[Math.floor(rng() * dobMonths.length)];
+    const dobDay = 1 + Math.floor(rng() * 28);
+    const dobYear = 2026 - age;
+    const dob = `${dobDay} ${dobMonth} ${dobYear}`;
+
+    fillers.push({
+      id: `nat-dom-${code.toLowerCase()}-${division}-${i + 1}`,
+      name: fullName,
+      team,
+      nationality: code,
+      phenotype,
+      age,
+      dob,
+      heightCm,
+      weightKg,
+      criticalPower,
+      wPrimeJoules,
+      maxSprintPower,
+      cda,
+    });
+  }
+
+  return fillers;
 }

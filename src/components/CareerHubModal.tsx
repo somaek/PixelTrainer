@@ -70,9 +70,9 @@ import {
   type CareerSlotSwapOption,
   type FutureCalendarUpdateResult,
 } from '../career/careerCalendarAndFastSim.ts';
-import { runOffSeasonWorldTick } from '../career/worldEvolution.ts';
 import {
   acceptContractOffer,
+  buildContractWindowSummary,
   generateOffSeasonOffers,
 } from '../career/contractEngine.ts';
 import {
@@ -784,35 +784,20 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
     };
 
     const nextYear = career.seasonYear + 1;
-    const tick = runOffSeasonWorldTick(
-      baseRoster,
-      career.worldRosterOverlay,
-      career.playerRiderId,
-      nextYear,
-      nextYear * 4099 + career.slotId.length * 17
-    );
-    const nextRoster = materializeWorldRoster(baseRoster, tick.nextOverlay, career);
+    const syncedOverlay = {
+      seasonYear: career.seasonYear,
+      deltas: {},
+      regens: [],
+    };
+    const nextRoster = materializeWorldRoster(baseRoster, syncedOverlay, career);
     const offers = generateOffSeasonOffers(career, nextRoster, summary, nextYear * 7919);
-
-    const headlines: string[] = [
-      ...tick.news.retired.slice(0, 3).map((r) => `${r.name} (${r.team}, age ${r.age}) retired.`),
-      ...tick.news.transfers
-        .slice(0, 4)
-        .map((t) => `${t.name}: ${t.fromTeam} → ${t.toTeam}`),
-    ];
 
     onUpdateCareer({
       ...career,
-      worldRosterOverlay: tick.nextOverlay,
+      worldRosterOverlay: syncedOverlay,
       careerHistory: [...career.careerHistory, summary],
       pendingContractOffers: offers,
-      lastOffSeasonNews: {
-        seasonYear: nextYear,
-        retiredCount: tick.news.retired.length,
-        regensCount: tick.news.regens.length,
-        transfersCount: tick.news.transfers.length,
-        headlines,
-      },
+      lastOffSeasonNews: buildContractWindowSummary(nextYear, summary, offers),
       updatedAt: Date.now(),
     });
     setActiveTab('standings');
@@ -822,7 +807,11 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const handleAcceptOffer = (offer: ContractOffer) => {
     soundManager.playClick();
     const nextYear = career.seasonYear + 1;
-    const accepted = acceptContractOffer(career, offer, nextYear, career.worldRosterOverlay);
+    const accepted = acceptContractOffer(career, offer, nextYear, {
+      seasonYear: nextYear,
+      deltas: {},
+      regens: [],
+    });
     const nextLiveRoster = materializeWorldRoster(baseRoster, accepted.worldRosterOverlay, accepted);
     const nextCalendar = buildDefaultSeasonCalendar(
       tourDiv,
@@ -2240,7 +2229,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                 {allEventsFinished && !career.retired && !hasInProgressLock && (
                   <div className="p-3 bg-[#FFD700]/15 border-2 border-[#FFD700] flex flex-wrap items-center justify-between gap-2">
                     <div className="text-xs font-semibold text-[#FFD700]">
-                      All {career.seasonYear} events complete! Ready for Off-Season Aging, Transfers &amp; Contract Offers.
+                      All {career.seasonYear} events complete! Ready for Off-Season Contract Offers.
                     </div>
                     <button
                       type="button"
@@ -4020,24 +4009,45 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                       </div>
                     )}
 
-                    {/* World News & History */}
+                    {/* Contract Window Summary & History */}
                     {(career.lastOffSeasonNews || career.careerHistory.length > 0) && (
                       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
-                        {career.lastOffSeasonNews && (
-                          <div className="bg-[#1A2234] border border-[#2C3B59] p-3.5 space-y-2">
-                            <div className="font-outfit text-xs font-bold text-[#D8B4FE]">
-                              {career.lastOffSeasonNews.seasonYear} World News
+                        {career.lastOffSeasonNews && (() => {
+                          const summaryNews = career.lastOffSeasonNews;
+                          const isContractsOnly = summaryNews.mode === 'contracts-only';
+                          const offerCount =
+                            summaryNews.offerCount ??
+                            (career.pendingContractOffers?.length ?? 0);
+                          return (
+                            <div className="bg-[#1A2234] border border-[#2C3B59] p-3.5 space-y-2">
+                              <div className="font-outfit text-xs font-bold text-[#00E5FF]">
+                                {summaryNews.seasonYear} Contract Window
+                              </div>
+                              <div className="font-mono text-[10.5px] text-slate-300 tabular-nums">
+                                {offerCount > 0
+                                  ? `${offerCount} contract ${offerCount === 1 ? 'offer' : 'offers'} ready`
+                                  : 'Off-season contract window complete'}{' '}
+                                · Live pro database synced
+                              </div>
+                              <ul className="list-disc list-inside font-outfit text-xs text-slate-300 space-y-1">
+                                {isContractsOnly ? (
+                                  summaryNews.headlines.map((h, i) => (
+                                    <li key={i}>{h}</li>
+                                  ))
+                                ) : (
+                                  <>
+                                    <li>
+                                      Pro teams and riders remain synced directly to the live base database.
+                                    </li>
+                                    <li>
+                                      Only your rider ages, develops, and moves teams through contract offers.
+                                    </li>
+                                  </>
+                                )}
+                              </ul>
                             </div>
-                            <div className="font-mono text-[10.5px] text-slate-300 tabular-nums">
-                              {career.lastOffSeasonNews.retiredCount} Retirements · {career.lastOffSeasonNews.regensCount} Neo-Pro Regens · {career.lastOffSeasonNews.transfersCount} Transfers
-                            </div>
-                            <ul className="list-disc list-inside font-outfit text-xs text-slate-300 space-y-1">
-                              {career.lastOffSeasonNews.headlines.map((h, i) => (
-                                <li key={i}>{h}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
+                          );
+                        })()}
 
                         {career.careerHistory.length > 0 && (
                           <div className="bg-[#1A2234] border border-[#2C3B59] p-3.5 space-y-1.5">

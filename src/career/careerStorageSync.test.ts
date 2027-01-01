@@ -113,11 +113,19 @@ test('3-slot Career storage isolates slots, preserves full state round-trip, and
   assert.equal(loaded[0]?.specificXpPools.criticalPower, 185);
   assert.equal(loaded[0]?.activeJerseys.length, 1);
   assert.equal(loaded[0]?.activeJerseys[0].type, 'national');
-  assert.deepEqual(loaded[0]?.worldRosterOverlay, enrichedMen.worldRosterOverlay);
+  assert.deepEqual(loaded[0]?.worldRosterOverlay, {
+    seasonYear: enrichedMen.seasonYear,
+    deltas: {},
+    regens: [],
+  });
 
   assert.equal(loaded[2]?.playerName, 'Lotte Van Dijk');
   assert.equal(loaded[2]?.division, 'women');
-  assert.ok(Object.keys(loaded[2]!.worldRosterOverlay.deltas).length > 50);
+  assert.deepEqual(loaded[2]?.worldRosterOverlay, {
+    seasonYear: womenCareer.seasonYear,
+    deltas: {},
+    regens: [],
+  });
 
   const summary = getCareerSlotSummary(loaded[0]!, 0);
   assert.equal(summary.slotIndex, 0);

@@ -1286,5 +1286,168 @@ test('Zero visual phase lag on 90° R=25m bend at 45 km/h (V2 + PelotonRenderer3
   );
 });
 
+test('Chunk 3: Inside-line rider (lane3dM = -2.85m) stays tangent with zero 180° spin on R=8.5m and extreme R=3.0m left bends', () => {
+  const dt = 1 / 60;
+  const speed = 7.5; // headingHalfSpanM = 0.5 + 0.75 = 1.25m (> BIKE_HALF_WHEELBASE_M + 0.05)
+  const insideLaneM = -2.85;
 
+  const verifyInsideBend = (label: string, radiusM: number, useExactArc: boolean) => {
+    const course = makeHairpinCourse(Math.max(radiusM, 8.5), -1, 0);
+    const spline = new CourseSpline3D(course, { stepMeters: 1.5, leadInMeters: 0, leadOutMeters: 0 });
+    const arcStart = 150;
+    const arcLen = Math.PI * radiusM;
+    const arcEnd = arcStart + arcLen;
 
+    if (useExactArc) {
+      // Exact synthetic R=3.0m left hairpin where lane3dM = -2.85m folds close to turn center
+      spline.sampleRoadFrame = (distM, laneOffsetM, out) => {
+        const d = Math.max(0, Math.min(spline.totalDistanceM, distM));
+        let cx: number;
+        let cz: number;
+        let tx: number;
+        let tz: number;
+        let rx: number;
+        let rz: number;
+        let curv = 0;
+
+        if (d < arcStart) {
+          cx = 0;
+          cz = -d;
+          tx = 0;
+          tz = -1;
+          rx = 1;
+          rz = 0;
+        } else if (d <= arcEnd) {
+          const theta = (d - arcStart) / radiusM;
+          cx = -radiusM * (1 - Math.cos(theta));
+          cz = -arcStart - radiusM * Math.sin(theta);
+          tx = -Math.sin(theta);
+          tz = -Math.cos(theta);
+          rx = Math.cos(theta);
+          rz = -Math.sin(theta);
+          curv = -1 / radiusM;
+        } else {
+          const sOut = d - arcEnd;
+          cx = -2 * radiusM;
+          cz = -arcStart + sOut;
+          tx = 0;
+          tz = 1;
+          rx = -1;
+          rz = 0;
+        }
+
+        out.position.x = cx + rx * laneOffsetM;
+        out.position.y = 1400;
+        out.position.z = cz + rz * laneOffsetM;
+        out.tangent.x = tx;
+        out.tangent.y = 0;
+        out.tangent.z = tz;
+        out.right.x = rx;
+        out.right.y = 0;
+        out.right.z = rz;
+        out.up.x = 0;
+        out.up.y = 1;
+        out.up.z = 0;
+        out.grade = 0;
+        out.curvature = curv;
+        out.overlapType = 'none';
+        out.isCanonicalPass = true;
+        out.twoWayBlend = 0;
+        return out;
+      };
+    }
+
+    const renderer = new PelotonRenderer3D(4);
+    const rider = makeTestRider({
+      id: `inside-spin-${label}`,
+      isPlayer: true,
+      distance: arcStart - 12,
+      speed,
+      currentGradient: 0,
+      lane3dM: insideLaneM,
+    });
+
+    const mockPlacement = {
+      laneM: insideLaneM,
+      visualDistM: rider.distance,
+      laneVelMps: 0,
+      latAccelMps2: 0,
+      steerYawRad: 0,
+      idealLineOffsetM: insideLaneM,
+      idealLineSlopeMps: 0,
+      idealPathCurvRadPerM: 0,
+    };
+    const mockPack = {
+      update: () => {},
+      reset: () => {},
+      getPlacement: () => mockPlacement,
+      getPlacementByIndex: () => mockPlacement,
+      getRiderSpatialState: () => undefined,
+      getDebugStats: () => ({} as never),
+      setTuningOverride: () => {},
+      getTuningOverride: () => ({}),
+    };
+
+    const bikes = renderer.root.getObjectByName('peloton-bike-frames') as THREE.InstancedMesh;
+    const mat = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    const bikeFwd = new THREE.Vector3();
+    const centerFrame = createRoadFrame3D();
+
+    let minHorizDot = Infinity;
+    let tickCount = 0;
+
+    while (rider.distance <= arcEnd + 12) {
+      rider.distance += speed * dt;
+      mockPlacement.visualDistM = rider.distance;
+      renderer.update(
+        [rider],
+        spline,
+        rider.id,
+        dt,
+        false,
+        null,
+        spline.totalDistanceM,
+        [],
+        null,
+        course,
+        null,
+        null,
+        0,
+        mockPack
+      );
+
+      const st = renderer.getRiderVisualState(rider.id)!;
+      bikes.getMatrixAt(0, mat);
+      mat.decompose(pos, quat, scl);
+      bikeFwd.set(0, 0, 1).applyQuaternion(quat);
+      const bHorizLen = Math.hypot(bikeFwd.x, bikeFwd.z);
+      assert.ok(bHorizLen > 1e-4, `${label}: bike forward horizontal length must be non-zero`);
+
+      spline.sampleRoadFrame(st.smoothDistM, 0, centerFrame);
+      const tHorizLen = Math.hypot(centerFrame.tangent.x, centerFrame.tangent.z);
+      const horizDot =
+        (bikeFwd.x * centerFrame.tangent.x + bikeFwd.z * centerFrame.tangent.z) /
+        (bHorizLen * tHorizLen);
+
+      if (horizDot < minHorizDot) minHorizDot = horizDot;
+      assert.ok(
+        horizDot > 0.85,
+        `${label} tick ${tickCount} (d=${rider.distance.toFixed(2)}m): bike forward horizontal dot with centerline tangent must stay > 0.85 (got ${horizDot.toFixed(4)})`
+      );
+      tickCount++;
+    }
+
+    assert.ok(tickCount > 100, `${label}: expected > 100 ticks through bend, got ${tickCount}`);
+    renderer.dispose();
+    return minHorizDot;
+  };
+
+  const minDotR85 = verifyInsideBend('R=8.5m', 8.5, false);
+  const minDotR30 = verifyInsideBend('R=3.0m', 3.0, true);
+  console.log(
+    `[InsideLineHeadingTest] lane=${insideLaneM}m | R=8.5m minDot=${minDotR85.toFixed(4)} | R=3.0m minDot=${minDotR30.toFixed(4)}`
+  );
+});
