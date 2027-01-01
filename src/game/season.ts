@@ -68,6 +68,7 @@ import {
   getAdjacentUciCategories,
   isStandardCalendarExcludedCategory,
   isMonumentCourse,
+  normalizeRaceEventName,
   resolveUciRaceCategory,
   type SeasonCampaignLevel,
   type UciRaceCategory,
@@ -461,8 +462,9 @@ export function getAvailableSeasonClassicRoutes(
   savedRoutes: CourseRoute[] = []
 ): CourseRoute[] {
   const byId = new Map<string, CourseRoute>();
+  const byName = new Map<string, string>();
 
-  // Prioritize dedicated one-day classic routes first, then all other routes
+  // Custom saved routes take precedence on identical race names, followed by dedicated classics, then shipped others
   const shippedClassics = SHIPPED_COURSE_ROUTES.filter(
     (r) =>
       r.raceClassification === 'classic' ||
@@ -474,10 +476,13 @@ export function getAvailableSeasonClassicRoutes(
       !r.id.toLowerCase().startsWith('classic-')
   );
 
-  for (const r of [...shippedClassics, ...savedRoutes, ...shippedOthers]) {
-    if (r && r.id && !isStandardCalendarExcludedCategory(r.uciCategory) && !byId.has(r.id)) {
-      byId.set(r.id, r);
-    }
+  for (const r of [...savedRoutes, ...shippedClassics, ...shippedOthers]) {
+    if (!r || !r.id || isStandardCalendarExcludedCategory(r.uciCategory)) continue;
+    if (byId.has(r.id)) continue;
+    const normName = normalizeRaceEventName(r.name);
+    if (normName && byName.has(normName)) continue;
+    byId.set(r.id, r);
+    if (normName) byName.set(normName, r.id);
   }
 
   if (byId.size === 0) {
@@ -488,6 +493,7 @@ export function getAvailableSeasonClassicRoutes(
 
 /**
  * Returns all selectable stage races (shipped presets + saved custom tours + Men's Tour de France fallback).
+ * Deduplicates by both ID and normalized name so saved custom tours replace same-named shipped presets cleanly.
  */
 export function getAvailableSeasonStageRaces(
   division: TourDivision,
@@ -495,9 +501,23 @@ export function getAvailableSeasonStageRaces(
   savedRoutes: CourseRoute[] = []
 ): StageRaceDefinition[] {
   const byId = new Map<string, StageRaceDefinition>();
+  const byName = new Map<string, string>();
+
+  const registerTour = (tour: StageRaceDefinition) => {
+    const normName = normalizeRaceEventName(tour.name);
+    if (normName) {
+      const prevId = byName.get(normName);
+      if (prevId && prevId !== tour.id) {
+        byId.delete(prevId);
+      }
+      byName.set(normName, tour.id);
+    }
+    byId.set(tour.id, tour);
+  };
+
   for (const preset of STAGE_RACE_PRESETS) {
     if (!isStandardCalendarExcludedCategory(preset.preset.uciCategory)) {
-      byId.set(preset.preset.id, preset.preset);
+      registerTour(preset.preset);
     }
   }
   for (const custom of savedCustomTours) {
@@ -507,7 +527,7 @@ export function getAvailableSeasonStageRaces(
       custom.stages?.length > 0 &&
       !isStandardCalendarExcludedCategory(custom.uciCategory)
     ) {
-      byId.set(custom.id, custom);
+      registerTour(custom);
     }
   }
   const gtFinale = resolveGrandTourFinaleForDivision(
@@ -515,10 +535,33 @@ export function getAvailableSeasonStageRaces(
     savedCustomTours,
     getAvailableSeasonClassicRoutes(savedRoutes)
   );
-  if (!byId.has(gtFinale.id)) {
-    byId.set(gtFinale.id, gtFinale);
+  if (!byId.has(gtFinale.id) && !byName.has(normalizeRaceEventName(gtFinale.name))) {
+    registerTour(gtFinale);
   }
   return Array.from(byId.values());
+}
+
+function isCandidateUnused(
+  id: string,
+  name: string,
+  usedIds: Set<string>,
+  usedNames: Set<string>
+): boolean {
+  if (usedIds.has(id)) return false;
+  const norm = normalizeRaceEventName(name);
+  if (norm && usedNames.has(norm)) return false;
+  return true;
+}
+
+function markCandidateUsed(
+  id: string,
+  name: string,
+  usedIds: Set<string>,
+  usedNames: Set<string>
+): void {
+  usedIds.add(id);
+  const norm = normalizeRaceEventName(name);
+  if (norm) usedNames.add(norm);
 }
 
 function pickSeasonCourseByCategory(params: {
@@ -526,35 +569,38 @@ function pickSeasonCourseByCategory(params: {
   shippedPool: ReadonlyArray<CourseRoute>;
   targetCategory: UciRaceCategory;
   usedIds: Set<string>;
+  usedNames: Set<string>;
   fallback: CourseRoute;
 }): CourseRoute {
-  const { customPool, shippedPool, targetCategory, usedIds, fallback } = params;
+  const { customPool, shippedPool, targetCategory, usedIds, usedNames, fallback } = params;
   const order = getAdjacentUciCategories(targetCategory);
 
   for (const cat of order) {
     const customMatch = customPool.find(
       (r) =>
-        !usedIds.has(r.id) &&
+        isCandidateUnused(r.id, r.name, usedIds, usedNames) &&
         resolveUciRaceCategory({ uciCategory: r.uciCategory, id: r.id, name: r.name }) === cat
     );
     if (customMatch) {
-      usedIds.add(customMatch.id);
+      markCandidateUsed(customMatch.id, customMatch.name, usedIds, usedNames);
       return customMatch;
     }
     const shippedMatch = shippedPool.find(
       (r) =>
-        !usedIds.has(r.id) &&
+        isCandidateUnused(r.id, r.name, usedIds, usedNames) &&
         resolveUciRaceCategory({ uciCategory: r.uciCategory, id: r.id, name: r.name }) === cat
     );
     if (shippedMatch) {
-      usedIds.add(shippedMatch.id);
+      markCandidateUsed(shippedMatch.id, shippedMatch.name, usedIds, usedNames);
       return shippedMatch;
     }
   }
 
-  const anyUnused = [...customPool, ...shippedPool].find((r) => !usedIds.has(r.id));
+  const anyUnused = [...customPool, ...shippedPool].find((r) =>
+    isCandidateUnused(r.id, r.name, usedIds, usedNames)
+  );
   if (anyUnused) {
-    usedIds.add(anyUnused.id);
+    markCandidateUsed(anyUnused.id, anyUnused.name, usedIds, usedNames);
     return anyUnused;
   }
   return fallback;
@@ -565,18 +611,32 @@ function pickSeasonTourByCategory(params: {
   shippedPool: ReadonlyArray<StageRaceDefinition>;
   targetCategory: UciRaceCategory;
   usedIds: Set<string>;
+  usedNames: Set<string>;
   preferGrandTour?: boolean;
+  excludeGrandTours?: boolean;
   fallback: StageRaceDefinition;
 }): StageRaceDefinition {
-  const { customPool, shippedPool, targetCategory, usedIds, preferGrandTour, fallback } = params;
+  const {
+    customPool,
+    shippedPool,
+    targetCategory,
+    usedIds,
+    usedNames,
+    preferGrandTour,
+    excludeGrandTours,
+    fallback,
+  } = params;
   const order = getAdjacentUciCategories(targetCategory);
-  const lengthMatch = (t: StageRaceDefinition) =>
-    preferGrandTour ? t.stages.length >= 8 : t.stages.length >= 1;
+  const lengthMatch = (t: StageRaceDefinition) => {
+    if (preferGrandTour) return t.stages.length >= 8;
+    if (excludeGrandTours) return t.stages.length >= 1 && t.stages.length < 8;
+    return t.stages.length >= 1;
+  };
 
   for (const cat of order) {
     const customMatch = customPool.find(
       (t) =>
-        !usedIds.has(t.id) &&
+        isCandidateUnused(t.id, t.name, usedIds, usedNames) &&
         lengthMatch(t) &&
         resolveUciRaceCategory({
           uciCategory: t.uciCategory,
@@ -586,12 +646,12 @@ function pickSeasonTourByCategory(params: {
         }) === cat
     );
     if (customMatch) {
-      usedIds.add(customMatch.id);
+      markCandidateUsed(customMatch.id, customMatch.name, usedIds, usedNames);
       return customMatch;
     }
     const shippedMatch = shippedPool.find(
       (t) =>
-        !usedIds.has(t.id) &&
+        isCandidateUnused(t.id, t.name, usedIds, usedNames) &&
         lengthMatch(t) &&
         resolveUciRaceCategory({
           uciCategory: t.uciCategory,
@@ -601,21 +661,24 @@ function pickSeasonTourByCategory(params: {
         }) === cat
     );
     if (shippedMatch) {
-      usedIds.add(shippedMatch.id);
+      markCandidateUsed(shippedMatch.id, shippedMatch.name, usedIds, usedNames);
       return shippedMatch;
     }
   }
 
-  if (preferGrandTour) {
+  if (preferGrandTour || excludeGrandTours) {
     return pickSeasonTourByCategory({
       ...params,
       preferGrandTour: false,
+      excludeGrandTours: false,
     });
   }
 
-  const anyUnused = [...customPool, ...shippedPool].find((t) => !usedIds.has(t.id));
+  const anyUnused = [...customPool, ...shippedPool].find((t) =>
+    isCandidateUnused(t.id, t.name, usedIds, usedNames)
+  );
   if (anyUnused) {
-    usedIds.add(anyUnused.id);
+    markCandidateUsed(anyUnused.id, anyUnused.name, usedIds, usedNames);
     return anyUnused;
   }
   return fallback;
@@ -643,6 +706,7 @@ export function buildDefaultSeasonCalendar(
   const shorterTours = allTours.filter(
     (t) =>
       t.id !== grandTourFinale.id &&
+      normalizeRaceEventName(t.name) !== normalizeRaceEventName(grandTourFinale.name) &&
       !t.name.toLowerCase().includes('tour de france')
   );
 
@@ -655,6 +719,17 @@ export function buildDefaultSeasonCalendar(
   let classic3: CourseRoute;
   let classic4: CourseRoute;
   let monument2: CourseRoute;
+
+  const isWomens = division === 'womens';
+  const matchesDivisionTour = (t: StageRaceDefinition): boolean => {
+    if (t.isCustom) return true;
+    const nameLower = t.name.toLowerCase();
+    const isFemmes = nameLower.includes('femmes');
+    const isTdf = nameLower.includes('tour de france');
+    if (isWomens && isTdf && !isFemmes) return false;
+    if (!isWomens && isFemmes) return false;
+    return true;
+  };
 
   if (campaignLevel !== 'mixed') {
     const customRoutes = savedRoutes.filter(
@@ -680,11 +755,13 @@ export function buildDefaultSeasonCalendar(
         !isStandardCalendarExcludedCategory(t.uciCategory)
     );
     const shippedTourPool = STAGE_RACE_PRESETS.map((p) => p.preset).filter(
-      (t) => !isStandardCalendarExcludedCategory(t.uciCategory)
+      (t) => !isStandardCalendarExcludedCategory(t.uciCategory) && matchesDivisionTour(t)
     );
 
     const usedRouteIds = new Set<string>();
+    const usedRouteNames = new Set<string>();
     const usedTourIds = new Set<string>();
+    const usedTourNames = new Set<string>();
     const fallbackRoute = allRoutes[0] || CLASSIC_ROUTE;
     const fallbackTour = shorterTours[0] || allTours[0] || grandTourFinale;
 
@@ -696,24 +773,37 @@ export function buildDefaultSeasonCalendar(
             shippedPool: shippedTourPool,
             targetCategory: campaignLevel,
             usedIds: usedTourIds,
+            usedNames: usedTourNames,
             preferGrandTour: false,
             fallback: grandTourFinale,
           });
-    usedTourIds.add(finaleTour.id);
+    markCandidateUsed(finaleTour.id, finaleTour.name, usedTourIds, usedTourNames);
 
     stageRace1 = pickSeasonTourByCategory({
       customPool: customTourPool,
       shippedPool: shippedTourPool,
       targetCategory: campaignLevel,
       usedIds: usedTourIds,
+      usedNames: usedTourNames,
+      excludeGrandTours: true,
       fallback: fallbackTour,
     });
+    const unusedFallbackTour =
+      shorterTours.find((t) =>
+        isCandidateUnused(t.id, t.name, usedTourIds, usedTourNames)
+      ) ||
+      allTours.find((t) =>
+        isCandidateUnused(t.id, t.name, usedTourIds, usedTourNames)
+      ) ||
+      stageRace1;
     stageRace2 = pickSeasonTourByCategory({
       customPool: customTourPool,
       shippedPool: shippedTourPool,
       targetCategory: campaignLevel,
       usedIds: usedTourIds,
-      fallback: stageRace1,
+      usedNames: usedTourNames,
+      excludeGrandTours: true,
+      fallback: unusedFallbackTour,
     });
 
     classic1 = pickSeasonCourseByCategory({
@@ -721,6 +811,7 @@ export function buildDefaultSeasonCalendar(
       shippedPool: shippedRoutePool,
       targetCategory: campaignLevel,
       usedIds: usedRouteIds,
+      usedNames: usedRouteNames,
       fallback: fallbackRoute,
     });
     classic2 = pickSeasonCourseByCategory({
@@ -728,6 +819,7 @@ export function buildDefaultSeasonCalendar(
       shippedPool: shippedRoutePool,
       targetCategory: campaignLevel,
       usedIds: usedRouteIds,
+      usedNames: usedRouteNames,
       fallback: fallbackRoute,
     });
     monument1 = pickSeasonCourseByCategory({
@@ -735,6 +827,7 @@ export function buildDefaultSeasonCalendar(
       shippedPool: shippedRoutePool,
       targetCategory: campaignLevel,
       usedIds: usedRouteIds,
+      usedNames: usedRouteNames,
       fallback: fallbackRoute,
     });
     classic3 = pickSeasonCourseByCategory({
@@ -742,6 +835,7 @@ export function buildDefaultSeasonCalendar(
       shippedPool: shippedRoutePool,
       targetCategory: campaignLevel,
       usedIds: usedRouteIds,
+      usedNames: usedRouteNames,
       fallback: fallbackRoute,
     });
     classic4 = pickSeasonCourseByCategory({
@@ -749,6 +843,7 @@ export function buildDefaultSeasonCalendar(
       shippedPool: shippedRoutePool,
       targetCategory: campaignLevel,
       usedIds: usedRouteIds,
+      usedNames: usedRouteNames,
       fallback: fallbackRoute,
     });
     monument2 = pickSeasonCourseByCategory({
@@ -756,20 +851,54 @@ export function buildDefaultSeasonCalendar(
       shippedPool: shippedRoutePool,
       targetCategory: campaignLevel,
       usedIds: usedRouteIds,
+      usedNames: usedRouteNames,
       fallback: fallbackRoute,
     });
   } else {
-    stageRace1 = shorterTours[0] || allTours[0] || grandTourFinale;
-    stageRace2 = shorterTours[1] || shorterTours[0] || allTours[0] || grandTourFinale;
+    const usedTourIds = new Set<string>();
+    const usedTourNames = new Set<string>();
     finaleTour = grandTourFinale;
+    markCandidateUsed(finaleTour.id, finaleTour.name, usedTourIds, usedTourNames);
 
+    const pickNextMixedTour = (fallback: StageRaceDefinition): StageRaceDefinition => {
+      const next =
+        shorterTours.find((t) =>
+          isCandidateUnused(t.id, t.name, usedTourIds, usedTourNames)
+        ) ||
+        allTours.find((t) =>
+          isCandidateUnused(t.id, t.name, usedTourIds, usedTourNames)
+        );
+      if (next) {
+        markCandidateUsed(next.id, next.name, usedTourIds, usedTourNames);
+        return next;
+      }
+      return fallback;
+    };
+
+    stageRace1 = pickNextMixedTour(allTours[0] || grandTourFinale);
+    stageRace2 = pickNextMixedTour(stageRace1);
+
+    const usedRouteIds = new Set<string>();
+    const usedRouteNames = new Set<string>();
     const findRoute = (idSubstring: string, fallbackIdx: number): CourseRoute => {
       const matched = allRoutes.find(
         (r) =>
-          r.id.toLowerCase().includes(idSubstring) ||
-          r.name.toLowerCase().includes(idSubstring)
+          isCandidateUnused(r.id, r.name, usedRouteIds, usedRouteNames) &&
+          (r.id.toLowerCase().includes(idSubstring) ||
+            r.name.toLowerCase().includes(idSubstring))
       );
-      return matched || allRoutes[fallbackIdx % allRoutes.length] || CLASSIC_ROUTE;
+      if (matched) {
+        markCandidateUsed(matched.id, matched.name, usedRouteIds, usedRouteNames);
+        return matched;
+      }
+      const anyUnused = allRoutes.find((r) =>
+        isCandidateUnused(r.id, r.name, usedRouteIds, usedRouteNames)
+      );
+      if (anyUnused) {
+        markCandidateUsed(anyUnused.id, anyUnused.name, usedRouteIds, usedRouteNames);
+        return anyUnused;
+      }
+      return allRoutes[fallbackIdx % allRoutes.length] || CLASSIC_ROUTE;
     };
 
     // Default 4 Classics & 2 Monuments from built-in classics

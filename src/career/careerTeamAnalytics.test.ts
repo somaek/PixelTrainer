@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildDivisionTeamDirectory,
+  buildPlayerComparisonRow,
   buildTeamRosterRows,
   computeSquadArchetypeBreakdown,
   computeTeamHierarchySummary,
@@ -258,3 +259,77 @@ test('extractRecentDsRaceGrades and roster builder gracefully handle legacy save
   assert.equal(gradeSummary.latestGrade, 'A');
   assert.equal(gradeSummary.bestGrade, 'A');
 });
+
+test('buildPlayerComparisonRow computes effective CdA, W/kg, W\', and optional standings without mutating career', () => {
+  const baseRoster = getDefaultRosterForDivision('mens');
+  const startingTeam = baseRoster[0].team;
+  const career = createNewCareer({
+    slotId: 'career-slot-1',
+    division: 'men',
+    playerName: 'Morgan Preview',
+    nationality: 'BEL',
+    phenotype: 'Puncheur / Climber',
+    originTier: 'worldtour_prospect',
+    heightCm: 178,
+    weightKg: 66.4,
+    baseRoster,
+    startingTeam,
+    startYear: 2026,
+  });
+
+  const beforeSnapshot = JSON.stringify(career);
+
+  const previewRow = buildPlayerComparisonRow({
+    career,
+    tourDiv: 'mens',
+  });
+
+  const expectedCda = Math.max(
+    0.18,
+    Math.round((career.playerStats.personalCda - career.playerStats.teamAeroBonus) * 10000) / 10000
+  );
+  assert.equal(previewRow.isPlayer, true);
+  assert.equal(previewRow.id, career.playerRiderId);
+  assert.equal(previewRow.name, 'Morgan Preview');
+  assert.equal(previewRow.criticalPower, Math.round(career.playerStats.criticalPower));
+  assert.equal(previewRow.wPrimeKj, Math.round((Math.round(career.playerStats.wPrimeJoules) / 1000) * 10) / 10);
+  assert.equal(previewRow.cda, expectedCda);
+  assert.ok(previewRow.rating > 0);
+  assert.equal(previewRow.squadRank, 0);
+  assert.equal(previewRow.seasonPoints, 0);
+  assert.equal(previewRow.seasonWins, 0);
+
+  const withStandings = buildPlayerComparisonRow({
+    career,
+    tourDiv: 'mens',
+    squadRank: 3,
+    riderStandings: [
+      {
+        riderId: career.playerRiderId,
+        riderName: career.playerName,
+        teamName: career.currentTeam,
+        nationality: career.nationality,
+        jerseyColor: '#ffffff',
+        rating: previewRow.rating,
+        phenotype: career.phenotype,
+        points: 315,
+        stageWins: 2,
+        classicWins: 1,
+        monumentWins: 0,
+        gcWins: 1,
+        sprintJerseys: 1,
+        komJerseys: 0,
+        podiums: 5,
+        eventsEntered: 8,
+        isUserTeam: true,
+      },
+    ],
+  });
+
+  assert.equal(withStandings.squadRank, 3);
+  assert.equal(withStandings.seasonPoints, 315);
+  assert.equal(withStandings.seasonWins, 4);
+  assert.equal(withStandings.podiums, 5);
+  assert.equal(JSON.stringify(career), beforeSnapshot);
+});
+

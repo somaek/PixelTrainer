@@ -454,6 +454,101 @@ export function buildTeamRosterRows(params: {
   return rankedByRating;
 }
 
+export function buildPlayerComparisonRow(params: {
+  career: Pick<
+    CareerSaveState,
+    | 'playerRiderId'
+    | 'playerName'
+    | 'currentTeam'
+    | 'nationality'
+    | 'age'
+    | 'phenotype'
+    | 'playerStats'
+  >;
+  tourDiv: TourDivision;
+  riderStandings?: ReadonlyArray<SeasonRiderStanding>;
+  squadRank?: number;
+}): TeamRosterRow {
+  const { career, tourDiv, riderStandings = [], squadRank = 0 } = params;
+  const stats = career.playerStats;
+  const weightKg = Math.round((stats.weightKg || 68) * 10) / 10;
+  const heightCm = Math.round(
+    getRiderHeightCm({
+      heightCm: stats.heightCm,
+      weightKg,
+      phenotype: career.phenotype,
+    })
+  );
+  const criticalPower = Math.round(stats.criticalPower || 300);
+  const wPerKg = Math.round((criticalPower / Math.max(35, weightKg)) * 100) / 100;
+  const wPrimeJoules = Math.round(stats.wPrimeJoules || 18000);
+  const wPrimeKj = Math.round((wPrimeJoules / 1000) * 10) / 10;
+  const maxSprintPower = Math.round(stats.maxSprintPower || 900);
+  const personalCda = Number.isFinite(stats.personalCda) ? stats.personalCda : 0.295;
+  const teamAeroBonus = Number.isFinite(stats.teamAeroBonus) ? stats.teamAeroBonus : 0;
+  const cda = Math.max(0.18, Math.round((personalCda - teamAeroBonus) * 10000) / 10000);
+
+  const syntheticDef: ProRiderDefinition = {
+    id: career.playerRiderId,
+    name: career.playerName,
+    team: career.currentTeam,
+    nationality: career.nationality || 'INT',
+    dob: '2000-01-01',
+    age: Number.isFinite(career.age) ? Math.round(career.age) : 23,
+    phenotype: career.phenotype || 'All-Rounder',
+    criticalPower,
+    weightKg,
+    heightCm,
+    wPrimeJoules,
+    maxSprintPower,
+    cda,
+  };
+
+  const ratingEval = calculateRiderRating(syntheticDef, tourDiv);
+  const pheno = resolvePhenotypeMetadata(career.phenotype);
+  const st = riderStandings.find((s) => s.riderId === career.playerRiderId);
+  const stageWins = st?.stageWins ?? 0;
+  const classicWins = st?.classicWins ?? 0;
+  const monumentWins = st?.monumentWins ?? 0;
+  const gcWins = st?.gcWins ?? 0;
+
+  return {
+    id: career.playerRiderId,
+    name: career.playerName,
+    team: career.currentTeam,
+    nationality: career.nationality || 'INT',
+    age: syntheticDef.age,
+    phenotype: career.phenotype || pheno.primaryLabel,
+    primaryPhenotypeId: pheno.primaryId,
+    primaryPhenotypeLabel: pheno.primaryLabel,
+    matchedPhenotypeIds: pheno.matchedIds,
+    tendencies: pheno.tendencies,
+    rating: ratingEval.rating,
+    criticalPower,
+    weightKg,
+    heightCm,
+    wPerKg,
+    wPrimeJoules,
+    wPrimeKj,
+    maxSprintPower,
+    cda,
+    fiveMinutePower: ratingEval.fiveMinutePower,
+    isPlayer: true,
+    isRegen: false,
+    squadRank,
+    seasonPoints: st?.points ?? 0,
+    seasonWins: stageWins + classicWins + monumentWins + gcWins,
+    stageWins,
+    classicWins,
+    monumentWins,
+    gcWins,
+    podiums: st?.podiums ?? 0,
+    eventsEntered: st?.eventsEntered ?? 0,
+    sprintJerseys: st?.sprintJerseys ?? 0,
+    komJerseys: st?.komJerseys ?? 0,
+  };
+}
+
 export function buildDivisionTeamDirectory(params: {
   liveRoster: ReadonlyArray<ProRiderDefinition>;
   teamStandings: ReadonlyArray<SeasonTeamStanding>;

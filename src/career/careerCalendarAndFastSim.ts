@@ -45,8 +45,10 @@ import {
 import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
 import { classifyCourseArchetype } from '../game/courseArchetype.ts';
 import {
+  getAdjacentUciCategories,
   isMonumentCourse,
   isStandardCalendarExcludedCategory,
+  normalizeRaceEventName,
   resolveUciRaceCategory,
   uciCategoryToTier,
 } from '../game/uciCategories.ts';
@@ -372,14 +374,46 @@ function buildShippedClassicPool(): CourseRoute[] {
   return Array.from(shippedClassicByName.values());
 }
 
+function isIdOrNameUnused(
+  id: string | undefined,
+  name: string | undefined,
+  usedIds: ReadonlySet<string>,
+  usedNames?: ReadonlySet<string>
+): boolean {
+  if (id && usedIds.has(id)) return false;
+  if (usedNames) {
+    const norm = normalizeRaceEventName(name);
+    if (norm && usedNames.has(norm)) return false;
+  }
+  return true;
+}
+
+function markIdAndNameUsed(
+  id: string | undefined,
+  name: string | undefined,
+  usedIds: Set<string>,
+  usedNames?: Set<string>
+): void {
+  if (id) usedIds.add(id);
+  if (usedNames) {
+    const norm = normalizeRaceEventName(name);
+    if (norm) usedNames.add(norm);
+  }
+}
+
 function pickExactRoute(
   customRoutes: ReadonlyArray<CourseRoute>,
   shippedRoutes: ReadonlyArray<CourseRoute>,
   category: UciRaceCategory,
   usedRouteIds: Set<string>,
-  opts?: { monumentMode?: 'require' | 'exclude' | 'any'; fitCtx?: FitSelectionContext }
+  opts?: {
+    monumentMode?: 'require' | 'exclude' | 'any';
+    fitCtx?: FitSelectionContext;
+    usedRouteNames?: Set<string>;
+  }
 ): { route: CourseRoute; source: 'custom' | 'shipped' } | null {
   const monumentMode = opts?.monumentMode ?? 'any';
+  const usedRouteNames = opts?.usedRouteNames;
   const matchesMonumentMode = (r: CourseRoute): boolean => {
     if (monumentMode === 'require') return isMonumentCourse(r.id, r.name);
     if (monumentMode === 'exclude') return !isMonumentCourse(r.id, r.name);
@@ -392,25 +426,25 @@ function pickExactRoute(
 
   const customMatches = customRoutes.filter(
     (r) =>
-      !usedRouteIds.has(r.id) &&
+      isIdOrNameUnused(r.id, r.name, usedRouteIds, usedRouteNames) &&
       getRouteUciCategory(r) === category &&
       matchesMonumentMode(r)
   );
   const customMatch = selectBestFitCandidate(customMatches, scoreRoute, opts?.fitCtx);
   if (customMatch) {
-    usedRouteIds.add(customMatch.id);
+    markIdAndNameUsed(customMatch.id, customMatch.name, usedRouteIds, usedRouteNames);
     return { route: customMatch, source: 'custom' };
   }
 
   const shippedMatches = shippedRoutes.filter(
     (r) =>
-      !usedRouteIds.has(r.id) &&
+      isIdOrNameUnused(r.id, r.name, usedRouteIds, usedRouteNames) &&
       getRouteUciCategory(r) === category &&
       matchesMonumentMode(r)
   );
   const shippedMatch = selectBestFitCandidate(shippedMatches, scoreRoute, opts?.fitCtx);
   if (shippedMatch) {
-    usedRouteIds.add(shippedMatch.id);
+    markIdAndNameUsed(shippedMatch.id, shippedMatch.name, usedRouteIds, usedRouteNames);
     return { route: shippedMatch, source: 'shipped' };
   }
   return null;
@@ -421,8 +455,14 @@ function pickExactTour(
   shippedTours: ReadonlyArray<StageRaceDefinition>,
   category: UciRaceCategory,
   usedTourIds: Set<string>,
-  opts?: { preferGrandTour?: boolean; excludeGrandTours?: boolean; fitCtx?: FitSelectionContext }
+  opts?: {
+    preferGrandTour?: boolean;
+    excludeGrandTours?: boolean;
+    fitCtx?: FitSelectionContext;
+    usedTourNames?: Set<string>;
+  }
 ): { tour: StageRaceDefinition; source: 'custom' | 'shipped' } | null {
+  const usedTourNames = opts?.usedTourNames;
   const matchesLength = (t: StageRaceDefinition) => {
     if (opts?.preferGrandTour) return t.stages.length >= 8;
     if (opts?.excludeGrandTours) return t.stages.length >= 1 && t.stages.length < 8;
@@ -435,27 +475,27 @@ function pickExactTour(
 
   const customMatches = customTours.filter(
     (t) =>
-      !usedTourIds.has(t.id) &&
+      isIdOrNameUnused(t.id, t.name, usedTourIds, usedTourNames) &&
       t.stages?.length > 0 &&
       matchesLength(t) &&
       getTourUciCategory(t) === category
   );
   const customMatch = selectBestFitCandidate(customMatches, scoreTour, opts?.fitCtx);
   if (customMatch) {
-    usedTourIds.add(customMatch.id);
+    markIdAndNameUsed(customMatch.id, customMatch.name, usedTourIds, usedTourNames);
     return { tour: customMatch, source: 'custom' };
   }
 
   const shippedMatches = shippedTours.filter(
     (t) =>
-      !usedTourIds.has(t.id) &&
+      isIdOrNameUnused(t.id, t.name, usedTourIds, usedTourNames) &&
       t.stages?.length > 0 &&
       matchesLength(t) &&
       getTourUciCategory(t) === category
   );
   const shippedMatch = selectBestFitCandidate(shippedMatches, scoreTour, opts?.fitCtx);
   if (shippedMatch) {
-    usedTourIds.add(shippedMatch.id);
+    markIdAndNameUsed(shippedMatch.id, shippedMatch.name, usedTourIds, usedTourNames);
     return { tour: shippedMatch, source: 'shipped' };
   }
   return null;
@@ -561,7 +601,9 @@ export function buildCareerParallelCalendarBlocks(
   savedCustomTours: ReadonlyArray<StageRaceDefinition> = [],
   options?: {
     reservedRouteIds?: ReadonlySet<string>;
+    reservedRouteNames?: ReadonlySet<string>;
     reservedTourIds?: ReadonlySet<string>;
+    reservedTourNames?: ReadonlySet<string>;
     lockedBlockIndices?: ReadonlySet<number>;
     playerDef?: ProRiderDefinition;
     seasonYear?: number;
@@ -588,28 +630,48 @@ export function buildCareerParallelCalendarBlocks(
     if (!isWomens && isFemmes) return false;
     return true;
   };
-  const shippedTours = SHIPPED_STAGE_RACE_PRESETS.map((p) => p.preset).filter(
+  const shippedToursRaw = SHIPPED_STAGE_RACE_PRESETS.map((p) => p.preset).filter(
     (t) => !isStandardCalendarExcludedCategory(t.uciCategory) && matchesDivisionTour(t)
   );
+  const shippedTourByName = new Map<string, StageRaceDefinition>();
+  for (const t of shippedToursRaw) {
+    const norm = normalizeRaceEventName(t.name);
+    if (norm && !shippedTourByName.has(norm)) {
+      shippedTourByName.set(norm, t);
+    }
+  }
+  const shippedTours = Array.from(shippedTourByName.values());
 
   const usedRouteIds = new Set<string>(options?.reservedRouteIds ?? []);
+  const usedRouteNames = new Set<string>(
+    Array.from(options?.reservedRouteNames ?? [], (n) => normalizeRaceEventName(n)).filter(Boolean)
+  );
   const usedTourIds = new Set<string>(options?.reservedTourIds ?? []);
+  const usedTourNames = new Set<string>(
+    Array.from(options?.reservedTourNames ?? [], (n) => normalizeRaceEventName(n)).filter(Boolean)
+  );
   const lockedBlockIndices = options?.lockedBlockIndices;
   const primaries: CareerParallelTrackCandidate[] = [];
 
   // Reserve the division Grand Tour for Block 9 so regular stage-race blocks never steal it
   const grandTourBp = CAREER_PARALLEL_BLOCK_BLUEPRINT.find((b) => b.slotType === 'grand-tour');
   const grandTourCalEvt = grandTourBp ? baseCalendar[grandTourBp.eventIndex] : undefined;
-  const reservedGrandTourId =
+  const reservedGrandTour =
     grandTourBp &&
     !lockedBlockIndices?.has(grandTourBp.blockIndex) &&
     grandTourCalEvt?.tour &&
     !isStandardCalendarExcludedCategory(grandTourCalEvt.tour.uciCategory) &&
-    !usedTourIds.has(grandTourCalEvt.tour.id)
-      ? grandTourCalEvt.tour.id
+    isIdOrNameUnused(
+      grandTourCalEvt.tour.id,
+      grandTourCalEvt.tour.name,
+      usedTourIds,
+      usedTourNames
+    )
+      ? grandTourCalEvt.tour
       : undefined;
-  if (reservedGrandTourId) {
-    usedTourIds.add(reservedGrandTourId);
+  const reservedGrandTourId = reservedGrandTour?.id;
+  if (reservedGrandTour) {
+    markIdAndNameUsed(reservedGrandTour.id, reservedGrandTour.name, usedTourIds, usedTourNames);
   }
 
   const makeFitCtx = (seedKey: string): FitSelectionContext | undefined =>
@@ -649,16 +711,16 @@ export function buildCareerParallelCalendarBlocks(
       const fitCtx = makeFitCtx(`b${bp.blockIndex}-primary-${bp.primaryCategory}`);
 
       if (isGrandTour) {
-        if (reservedGrandTourId && calEvt?.tour?.id === reservedGrandTourId) {
+        if (reservedGrandTour && calEvt?.tour?.id === reservedGrandTour.id) {
           chosenTour = calEvt.tour;
           chosenSource = calEvt.tour.isCustom ? 'custom' : 'calendar';
         } else if (
           calEvt?.tour &&
           !isStandardCalendarExcludedCategory(calEvt.tour.uciCategory) &&
-          !usedTourIds.has(calEvt.tour.id)
+          isIdOrNameUnused(calEvt.tour.id, calEvt.tour.name, usedTourIds, usedTourNames)
         ) {
           chosenTour = calEvt.tour;
-          usedTourIds.add(calEvt.tour.id);
+          markIdAndNameUsed(calEvt.tour.id, calEvt.tour.name, usedTourIds, usedTourNames);
           chosenSource = calEvt.tour.isCustom ? 'custom' : 'calendar';
         } else {
           const picked = pickExactTour(
@@ -666,7 +728,7 @@ export function buildCareerParallelCalendarBlocks(
             shippedTours,
             'worldtour',
             usedTourIds,
-            { preferGrandTour: true, fitCtx }
+            { preferGrandTour: true, fitCtx, usedTourNames }
           );
           if (picked) {
             chosenTour = picked.tour;
@@ -679,7 +741,7 @@ export function buildCareerParallelCalendarBlocks(
           shippedTours,
           bp.primaryCategory,
           usedTourIds,
-          { excludeGrandTours: true, fitCtx }
+          { excludeGrandTours: true, fitCtx, usedTourNames }
         );
         if (picked) {
           chosenTour = picked.tour;
@@ -687,28 +749,38 @@ export function buildCareerParallelCalendarBlocks(
         } else if (
           calEvt?.tour &&
           !isStandardCalendarExcludedCategory(calEvt.tour.uciCategory) &&
-          !usedTourIds.has(calEvt.tour.id) &&
+          isIdOrNameUnused(calEvt.tour.id, calEvt.tour.name, usedTourIds, usedTourNames) &&
           calEvt.tour.stages.length < 8 &&
           getTourUciCategory(calEvt.tour) !== 'class1'
         ) {
           chosenTour = calEvt.tour;
-          usedTourIds.add(calEvt.tour.id);
+          markIdAndNameUsed(calEvt.tour.id, calEvt.tour.name, usedTourIds, usedTourNames);
           chosenSource = calEvt.tour.isCustom ? 'custom' : 'calendar';
         } else {
-          const proTour = pickExactTour(
-            customTours,
-            shippedTours,
-            'proseries',
-            usedTourIds,
-            { excludeGrandTours: true, fitCtx: makeFitCtx(`b${bp.blockIndex}-primary-pro`) }
-          );
-          if (proTour) {
-            chosenTour = proTour.tour;
-            chosenSource = proTour.source;
-          } else {
+          // Step cleanly to unused adjacent-tier shorter stage races (ProSeries -> Class 1)
+          for (const adjCat of getAdjacentUciCategories(bp.primaryCategory)) {
+            if (adjCat === bp.primaryCategory) continue;
+            const adjTour = pickExactTour(
+              customTours,
+              shippedTours,
+              adjCat,
+              usedTourIds,
+              {
+                excludeGrandTours: true,
+                fitCtx: makeFitCtx(`b${bp.blockIndex}-primary-${adjCat}`),
+                usedTourNames,
+              }
+            );
+            if (adjTour) {
+              chosenTour = adjTour.tour;
+              chosenSource = adjTour.source;
+              break;
+            }
+          }
+          if (!chosenTour) {
             const fallbackPool = [...customTours, ...shippedTours].filter(
               (t) =>
-                !usedTourIds.has(t.id) &&
+                isIdOrNameUnused(t.id, t.name, usedTourIds, usedTourNames) &&
                 t.stages.length > 0 &&
                 t.stages.length < 8 &&
                 !t.name.toLowerCase().includes('tour de france')
@@ -723,15 +795,21 @@ export function buildCareerParallelCalendarBlocks(
             );
             if (fallback) {
               chosenTour = fallback;
-              usedTourIds.add(fallback.id);
+              markIdAndNameUsed(fallback.id, fallback.name, usedTourIds, usedTourNames);
               chosenSource = fallback.isCustom ? 'custom' : 'shipped';
             }
           }
         }
       }
 
-      if (!chosenTour && calEvt?.tour && !isStandardCalendarExcludedCategory(calEvt.tour.uciCategory)) {
+      if (
+        !chosenTour &&
+        calEvt?.tour &&
+        !isStandardCalendarExcludedCategory(calEvt.tour.uciCategory) &&
+        isIdOrNameUnused(calEvt.tour.id, calEvt.tour.name, usedTourIds, usedTourNames)
+      ) {
         chosenTour = calEvt.tour;
+        markIdAndNameUsed(calEvt.tour.id, calEvt.tour.name, usedTourIds, usedTourNames);
       }
 
       const name = chosenTour?.name ?? calEvt?.title ?? `Stage Race ${bp.blockIndex}`;
@@ -761,7 +839,7 @@ export function buildCareerParallelCalendarBlocks(
         shippedClassics,
         bp.primaryCategory,
         usedRouteIds,
-        { monumentMode: preferredMonumentMode, fitCtx }
+        { monumentMode: preferredMonumentMode, fitCtx, usedRouteNames }
       );
       if (exactPreferred) {
         chosenRoute = exactPreferred.route;
@@ -769,55 +847,75 @@ export function buildCareerParallelCalendarBlocks(
       } else if (
         calEvt?.route &&
         !isStandardCalendarExcludedCategory(calEvt.route.uciCategory) &&
-        !usedRouteIds.has(calEvt.route.id) &&
+        isIdOrNameUnused(calEvt.route.id, calEvt.route.name, usedRouteIds, usedRouteNames) &&
         getRouteUciCategory(calEvt.route, isMonument) === bp.primaryCategory &&
         (isMonument
           ? isMonumentCourse(calEvt.route.id, calEvt.route.name)
           : !isMonumentCourse(calEvt.route.id, calEvt.route.name))
       ) {
         chosenRoute = calEvt.route;
-        usedRouteIds.add(calEvt.route.id);
+        markIdAndNameUsed(calEvt.route.id, calEvt.route.name, usedRouteIds, usedRouteNames);
         chosenSource = calEvt.route.isCustom ? 'custom' : 'calendar';
       } else {
-        // Prefer stepping cleanly to an unused ProSeries route before ever touching a Monument or Class 1
-        const proFallback =
-          !isMonument
-            ? pickExactRoute(
-                customRoutes,
-                shippedClassics,
-                'proseries',
-                usedRouteIds,
-                { monumentMode: 'exclude', fitCtx: makeFitCtx(`b${bp.blockIndex}-primary-pro`) }
-              )
-            : null;
-        if (proFallback) {
-          chosenRoute = proFallback.route;
-          chosenSource = proFallback.source;
-        } else {
+        // Step cleanly to an unused adjacent-tier non-Monument route before touching Monuments/Class 1
+        for (const adjCat of getAdjacentUciCategories(bp.primaryCategory)) {
+          if (adjCat === bp.primaryCategory) continue;
+          if (isMonument && adjCat === 'class1') continue;
+          const adjFallback = pickExactRoute(
+            customRoutes,
+            shippedClassics,
+            adjCat,
+            usedRouteIds,
+            {
+              monumentMode: isMonument ? 'any' : 'exclude',
+              fitCtx: makeFitCtx(`b${bp.blockIndex}-primary-${adjCat}`),
+              usedRouteNames,
+            }
+          );
+          if (adjFallback) {
+            chosenRoute = adjFallback.route;
+            chosenSource = adjFallback.source;
+            break;
+          }
+        }
+        if (!chosenRoute) {
           const exactAny = pickExactRoute(
             customRoutes,
             shippedClassics,
             bp.primaryCategory,
             usedRouteIds,
-            { fitCtx }
+            { fitCtx, usedRouteNames }
           );
           if (exactAny) {
             chosenRoute = exactAny.route;
             chosenSource = exactAny.source;
-          } else if (
-            calEvt?.route &&
-            !isStandardCalendarExcludedCategory(calEvt.route.uciCategory) &&
-            !usedRouteIds.has(calEvt.route.id)
-          ) {
-            chosenRoute = calEvt.route;
-            usedRouteIds.add(calEvt.route.id);
-            chosenSource = calEvt.route.isCustom ? 'custom' : 'calendar';
+          } else {
+            for (const adjCat of getAdjacentUciCategories(bp.primaryCategory)) {
+              const anyAdj = pickExactRoute(
+                customRoutes,
+                shippedClassics,
+                adjCat,
+                usedRouteIds,
+                { fitCtx, usedRouteNames }
+              );
+              if (anyAdj) {
+                chosenRoute = anyAdj.route;
+                chosenSource = anyAdj.source;
+                break;
+              }
+            }
           }
         }
       }
 
-      if (!chosenRoute && calEvt?.route && !isStandardCalendarExcludedCategory(calEvt.route.uciCategory)) {
+      if (
+        !chosenRoute &&
+        calEvt?.route &&
+        !isStandardCalendarExcludedCategory(calEvt.route.uciCategory) &&
+        isIdOrNameUnused(calEvt.route.id, calEvt.route.name, usedRouteIds, usedRouteNames)
+      ) {
         chosenRoute = calEvt.route;
+        markIdAndNameUsed(calEvt.route.id, calEvt.route.name, usedRouteIds, usedRouteNames);
       }
 
       const name = chosenRoute?.name ?? calEvt?.title ?? `Classic ${bp.blockIndex}`;
@@ -839,7 +937,7 @@ export function buildCareerParallelCalendarBlocks(
   }
 
   // Pass 2: Attach ALL available exact-category concurrent tracks (up to 2 -> 3-track blocks).
-  // Missing tiers collapse cleanly with zero duplicate courses or tours.
+  // Missing tiers collapse cleanly with zero duplicate courses or tours (by ID or name).
   return CAREER_PARALLEL_BLOCK_BLUEPRINT.map((bp, idx) => {
     const primary = primaries[idx];
     const concurrentTracks: CareerParallelTrackCandidate[] = [];
@@ -862,7 +960,7 @@ export function buildCareerParallelCalendarBlocks(
             shippedTours,
             targetCat,
             usedTourIds,
-            { excludeGrandTours: true, fitCtx }
+            { excludeGrandTours: true, fitCtx, usedTourNames }
           );
           if (picked) {
             const cat = getTourUciCategory(picked.tour);
@@ -886,7 +984,7 @@ export function buildCareerParallelCalendarBlocks(
             shippedClassics,
             targetCat,
             usedRouteIds,
-            { monumentMode: 'exclude', fitCtx }
+            { monumentMode: 'exclude', fitCtx, usedRouteNames }
           );
           if (picked) {
             const cat = getRouteUciCategory(picked.route);
@@ -954,7 +1052,9 @@ export function buildCareerSeasonSchedule(
     savedRoutes?: ReadonlyArray<CourseRoute>;
     savedCustomTours?: ReadonlyArray<StageRaceDefinition>;
     reservedRouteIds?: ReadonlySet<string>;
+    reservedRouteNames?: ReadonlySet<string>;
     reservedTourIds?: ReadonlySet<string>;
+    reservedTourNames?: ReadonlySet<string>;
     lockedBlockIndices?: ReadonlySet<number>;
     seasonYear?: number;
   }
@@ -989,7 +1089,9 @@ export function buildCareerSeasonSchedule(
     options?.savedCustomTours ?? [],
     {
       reservedRouteIds: options?.reservedRouteIds,
+      reservedRouteNames: options?.reservedRouteNames,
       reservedTourIds: options?.reservedTourIds,
+      reservedTourNames: options?.reservedTourNames,
       lockedBlockIndices: options?.lockedBlockIndices,
       playerDef,
       seasonYear: options?.seasonYear ?? careerState.seasonYear,
@@ -2424,7 +2526,9 @@ export function previewFutureCalendarUpdate(params: {
   const nextUpcomingIdx = schedule.findIndex((item) => item.status === 'upcoming');
   const lockedIdxSet = new Set<number>();
   const reservedRouteIds = new Set<string>();
+  const reservedRouteNames = new Set<string>();
   const reservedTourIds = new Set<string>();
+  const reservedTourNames = new Set<string>();
   const lockedBlockIndices = new Set<number>();
 
   // Infer blockIndex for legacy season items missing explicit blockIndex
@@ -2448,11 +2552,27 @@ export function previewFutureCalendarUpdate(params: {
     if (!isLocked) continue;
     lockedIdxSet.add(i);
 
+    const itemIsTour = Boolean(item.tourId) || item.stageCount >= 2;
     if (item.routeId) reservedRouteIds.add(item.routeId);
     if (item.tourId) reservedTourIds.add(item.tourId);
+    const normItemName = normalizeRaceEventName(item.eventName);
+    if (normItemName) {
+      if (itemIsTour) reservedTourNames.add(normItemName);
+      else reservedRouteNames.add(normItemName);
+    }
     for (const sib of item.parallelEvents ?? []) {
+      const sibIsTour =
+        sib.slotType === 'stage-race' ||
+        sib.slotType === 'grand-tour' ||
+        Boolean(sib.tourId) ||
+        sib.stageCount >= 2;
       if (sib.routeId) reservedRouteIds.add(sib.routeId);
       if (sib.tourId) reservedTourIds.add(sib.tourId);
+      const normSibName = normalizeRaceEventName(sib.eventName);
+      if (normSibName) {
+        if (sibIsTour) reservedTourNames.add(normSibName);
+        else reservedRouteNames.add(normSibName);
+      }
     }
     if (item.kind === 'season') {
       const bIdx = seasonOrderBlockByScheduleIdx.get(i);
@@ -2483,7 +2603,9 @@ export function previewFutureCalendarUpdate(params: {
       savedRoutes: options?.savedRoutes,
       savedCustomTours: options?.savedCustomTours,
       reservedRouteIds,
+      reservedRouteNames,
       reservedTourIds,
+      reservedTourNames,
       lockedBlockIndices,
     }
   );
@@ -2675,7 +2797,9 @@ export function previewFutureCalendarUpdate(params: {
     options?.savedCustomTours ?? [],
     {
       reservedRouteIds,
+      reservedRouteNames,
       reservedTourIds,
+      reservedTourNames,
       lockedBlockIndices,
       playerDef,
       seasonYear: career.seasonYear,
@@ -2847,20 +2971,39 @@ export function getCareerSlotSwapOptions(params: {
   const target = resolveSlotKindForSwap(item, targetParallelEventId);
   if (!target) return [];
 
-  // Collect all route/tour IDs currently assigned anywhere on the season schedule
+  // Collect all route/tour IDs and normalized names currently assigned anywhere on the season schedule
   const usedRouteIds = new Set<string>();
+  const usedRouteNames = new Set<string>();
   const usedTourIds = new Set<string>();
+  const usedTourNames = new Set<string>();
   for (const s of schedule) {
+    const sIsTour = Boolean(s.tourId) || s.stageCount >= 2;
     if (s.routeId) usedRouteIds.add(s.routeId);
     if (s.tourId) usedTourIds.add(s.tourId);
+    const normS = normalizeRaceEventName(s.eventName);
+    if (normS) {
+      if (sIsTour) usedTourNames.add(normS);
+      else usedRouteNames.add(normS);
+    }
     for (const p of s.parallelEvents ?? []) {
+      const pIsTour =
+        p.slotType === 'stage-race' ||
+        p.slotType === 'grand-tour' ||
+        Boolean(p.tourId) ||
+        p.stageCount >= 2;
       if (p.routeId) usedRouteIds.add(p.routeId);
       if (p.tourId) usedTourIds.add(p.tourId);
+      const normP = normalizeRaceEventName(p.eventName);
+      if (normP) {
+        if (pIsTour) usedTourNames.add(normP);
+        else usedRouteNames.add(normP);
+      }
     }
   }
 
   const options: CareerSlotSwapOption[] = [];
   const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
 
   if (target.isTour) {
     const isWomens = division === 'womens';
@@ -2873,8 +3016,9 @@ export function getCareerSlotSwapOptions(params: {
     const pool = [...customTours, ...shippedTours];
 
     for (const tour of pool) {
-      if (seenIds.has(tour.id)) continue;
-      if (usedTourIds.has(tour.id)) continue;
+      const normTourName = normalizeRaceEventName(tour.name);
+      if (seenIds.has(tour.id) || (normTourName && seenNames.has(normTourName))) continue;
+      if (!isIdOrNameUnused(tour.id, tour.name, usedTourIds, usedTourNames)) continue;
       if (tour.id === target.currentTourId) continue;
       if (isWomens && !tour.isCustom && tour.name.toLowerCase().includes('tour de france') && !tour.name.toLowerCase().includes('femmes')) {
         continue;
@@ -2888,6 +3032,7 @@ export function getCareerSlotSwapOptions(params: {
       if (!target.isGrandTour && tour.stages.length >= 8) continue;
 
       seenIds.add(tour.id);
+      if (normTourName) seenNames.add(normTourName);
       options.push({
         id: tour.id,
         name: tour.name,
@@ -2916,8 +3061,9 @@ export function getCareerSlotSwapOptions(params: {
     const pool = [...customRoutes, ...shippedPool];
 
     for (const route of pool) {
-      if (seenIds.has(route.id)) continue;
-      if (usedRouteIds.has(route.id)) continue;
+      const normRouteName = normalizeRaceEventName(route.name);
+      if (seenIds.has(route.id) || (normRouteName && seenNames.has(normRouteName))) continue;
+      if (!isIdOrNameUnused(route.id, route.name, usedRouteIds, usedRouteNames)) continue;
       if (route.id === target.currentRouteId) continue;
       const cat = getRouteUciCategory(route, target.isMonument);
       if (cat !== target.uciCategory) continue;
@@ -2929,6 +3075,7 @@ export function getCareerSlotSwapOptions(params: {
       }
 
       seenIds.add(route.id);
+      if (normRouteName) seenNames.add(normRouteName);
       options.push({
         id: route.id,
         name: route.name,
@@ -3070,6 +3217,400 @@ export function applyCareerSlotSwap(params: {
     swappedName: option.name,
   };
 }
+
+/**
+ * Repairs any duplicated races (matched by ID or normalized event name) on upcoming unplayed
+ * Career schedule slots while keeping completed, skipped, and active mid-race events untouched.
+ */
+export function deduplicateCareerSchedule(params: {
+  career: CareerSaveState;
+  liveRoster?: ReadonlyArray<ProRiderDefinition>;
+  savedRoutes?: ReadonlyArray<CourseRoute>;
+  savedCustomTours?: ReadonlyArray<StageRaceDefinition>;
+}): {
+  career: CareerSaveState;
+  changed: boolean;
+} {
+  const { career, liveRoster = [], savedRoutes = [], savedCustomTours = [] } = params;
+  const schedule = career.schedule;
+  if (!Array.isArray(schedule) || schedule.length === 0) {
+    return { career, changed: false };
+  }
+
+  const division = toTourDivision(career.division);
+  const isWomens = division === 'womens';
+  const activeMidRaceEventId = career.activeCareerMidRace?.eventId ?? null;
+  const activeStageRaceEventId = career.activeCareerStageRace?.eventId ?? null;
+
+  const isLockedItem = (item: CareerScheduleItem): boolean =>
+    item.status !== 'upcoming' ||
+    item.kind === 'nationals' ||
+    item.kind === 'worlds' ||
+    item.eventId === activeMidRaceEventId ||
+    item.eventId === activeStageRaceEventId;
+
+  const usedRouteIds = new Set<string>();
+  const usedRouteNames = new Set<string>();
+  const usedTourIds = new Set<string>();
+  const usedTourNames = new Set<string>();
+
+  const claimRef = (
+    isTour: boolean,
+    id: string | undefined,
+    name: string | undefined
+  ) => {
+    if (isTour) {
+      markIdAndNameUsed(id, name, usedTourIds, usedTourNames);
+    } else {
+      markIdAndNameUsed(id, name, usedRouteIds, usedRouteNames);
+    }
+  };
+
+  const isRefUnused = (
+    isTour: boolean,
+    id: string | undefined,
+    name: string | undefined
+  ): boolean =>
+    isTour
+      ? isIdOrNameUnused(id, name, usedTourIds, usedTourNames)
+      : isIdOrNameUnused(id, name, usedRouteIds, usedRouteNames);
+
+  // 1. Lock all completed, skipped, championship, and currently active events first
+  for (const item of schedule) {
+    if (isLockedItem(item)) {
+      const itemIsTour = Boolean(item.tourId) || item.stageCount >= 2;
+      claimRef(itemIsTour, itemIsTour ? item.tourId : item.routeId, item.eventName);
+    }
+    for (const sib of item.parallelEvents ?? []) {
+      if (isLockedItem(item) || sib.status !== 'upcoming') {
+        const sibIsTour =
+          sib.slotType === 'stage-race' ||
+          sib.slotType === 'grand-tour' ||
+          Boolean(sib.tourId) ||
+          sib.stageCount >= 2;
+        claimRef(sibIsTour, sibIsTour ? sib.tourId : sib.routeId, sib.eventName);
+      }
+    }
+  }
+
+  // Build candidate pools (custom-first, division-filtered)
+  const customRoutes = savedRoutes.filter(
+    (r) => r && r.id && !isStandardCalendarExcludedCategory(r.uciCategory)
+  );
+  const shippedClassics = buildShippedClassicPool();
+  const customTours = savedCustomTours.filter(
+    (t) =>
+      t &&
+      t.id &&
+      t.stages?.length > 0 &&
+      !isStandardCalendarExcludedCategory(t.uciCategory)
+  );
+  const matchesDivisionTour = (t: StageRaceDefinition): boolean => {
+    if (t.isCustom) return true;
+    const nameLower = t.name.toLowerCase();
+    const isFemmes = nameLower.includes('femmes');
+    const isTdf = nameLower.includes('tour de france');
+    if (isWomens && isTdf && !isFemmes) return false;
+    if (!isWomens && isFemmes) return false;
+    return true;
+  };
+  const shippedToursRaw = SHIPPED_STAGE_RACE_PRESETS.map((p) => p.preset).filter(
+    (t) => !isStandardCalendarExcludedCategory(t.uciCategory) && matchesDivisionTour(t)
+  );
+  const shippedTourByName = new Map<string, StageRaceDefinition>();
+  for (const t of shippedToursRaw) {
+    const norm = normalizeRaceEventName(t.name);
+    if (norm && !shippedTourByName.has(norm)) {
+      shippedTourByName.set(norm, t);
+    }
+  }
+  const shippedTours = Array.from(shippedTourByName.values());
+
+  const playerDef = liveRoster.find((r) => r.id === career.playerRiderId);
+  const fitCtxBase: FitSelectionContext | undefined = playerDef
+    ? {
+        playerDef,
+        division,
+        seasonYear: career.seasonYear,
+      }
+    : undefined;
+
+  let changed = false;
+  const calendarSyncByBlock = new Map<
+    number,
+    {
+      name: string;
+      uciCategory: UciRaceCategory;
+      stageCount: number;
+      route?: CourseRoute;
+      tour?: StageRaceDefinition;
+    }
+  >();
+
+  // 2. Walk upcoming primary tracks in chronological order; keep first occurrence, auto-swap later repeats
+  const pass1Schedule = schedule.map((item, idx) => {
+    if (isLockedItem(item)) return item;
+
+    const itemIsTour = Boolean(item.tourId) || item.stageCount >= 2;
+    const itemId = itemIsTour ? item.tourId : item.routeId;
+    if (isRefUnused(itemIsTour, itemId, item.eventName)) {
+      claimRef(itemIsTour, itemId, item.eventName);
+      return item;
+    }
+
+    const bp =
+      item.blockIndex !== undefined
+        ? CAREER_PARALLEL_BLOCK_BLUEPRINT.find((b) => b.blockIndex === item.blockIndex)
+        : undefined;
+    const currentCat = getScheduleItemUciCategory(item);
+    const categoriesToTry = getAdjacentUciCategories(currentCat);
+    const isGrandTour = item.stageCount >= 8 || bp?.slotType === 'grand-tour';
+    const isMonument =
+      !itemIsTour &&
+      (isMonumentCourse(item.routeId, item.eventName) || bp?.slotType === 'monument');
+
+    if (itemIsTour) {
+      let replacement: StageRaceDefinition | null = null;
+      for (const cat of categoriesToTry) {
+        const picked = pickExactTour(customTours, shippedTours, cat, usedTourIds, {
+          preferGrandTour: isGrandTour,
+          excludeGrandTours: !isGrandTour,
+          fitCtx: fitCtxBase ? { ...fitCtxBase, seedKey: `dedupe-p1-${idx}-${cat}` } : undefined,
+          usedTourNames,
+        });
+        if (picked) {
+          replacement = picked.tour;
+          break;
+        }
+      }
+      if (!replacement && isGrandTour) {
+        for (const cat of categoriesToTry) {
+          const picked = pickExactTour(customTours, shippedTours, cat, usedTourIds, {
+            excludeGrandTours: false,
+            fitCtx: fitCtxBase ? { ...fitCtxBase, seedKey: `dedupe-p1-any-${idx}-${cat}` } : undefined,
+            usedTourNames,
+          });
+          if (picked) {
+            replacement = picked.tour;
+            break;
+          }
+        }
+      }
+      if (!replacement) {
+        claimRef(true, item.tourId, item.eventName);
+        return item;
+      }
+
+      changed = true;
+      const nextCat = getTourUciCategory(replacement, replacement.stages.length >= 8);
+      const nextItem: CareerScheduleItem = {
+        ...item,
+        eventName: replacement.name,
+        tourId: replacement.id,
+        stageCount: replacement.stages.length,
+        uciCategory: nextCat,
+        tier: uciCategoryToTier(nextCat),
+        reconBuffActive: false,
+      };
+      delete nextItem.routeId;
+      if (item.blockIndex !== undefined && !item.parallelEvents?.some((p) => p.isPrimaryTrack)) {
+        calendarSyncByBlock.set(item.blockIndex, {
+          name: replacement.name,
+          uciCategory: nextCat,
+          stageCount: replacement.stages.length,
+          tour: replacement,
+        });
+      }
+      return nextItem;
+    } else {
+      let replacement: CourseRoute | null = null;
+      const modes: Array<'require' | 'exclude' | 'any'> = isMonument
+        ? ['require', 'any']
+        : ['exclude', 'any'];
+      for (const monumentMode of modes) {
+        for (const cat of categoriesToTry) {
+          const picked = pickExactRoute(customRoutes, shippedClassics, cat, usedRouteIds, {
+            monumentMode,
+            fitCtx: fitCtxBase
+              ? { ...fitCtxBase, seedKey: `dedupe-r1-${idx}-${cat}-${monumentMode}` }
+              : undefined,
+            usedRouteNames,
+          });
+          if (picked) {
+            replacement = picked.route;
+            break;
+          }
+        }
+        if (replacement) break;
+      }
+      if (!replacement) {
+        claimRef(false, item.routeId, item.eventName);
+        return item;
+      }
+
+      changed = true;
+      const nextCat = getRouteUciCategory(replacement, isMonument);
+      const nextItem: CareerScheduleItem = {
+        ...item,
+        eventName: replacement.name,
+        routeId: replacement.id,
+        stageCount: 1,
+        uciCategory: nextCat,
+        tier: uciCategoryToTier(nextCat),
+        reconBuffActive: false,
+      };
+      delete nextItem.tourId;
+      if (item.blockIndex !== undefined && !item.parallelEvents?.some((p) => p.isPrimaryTrack)) {
+        calendarSyncByBlock.set(item.blockIndex, {
+          name: replacement.name,
+          uciCategory: nextCat,
+          stageCount: 1,
+          route: replacement,
+        });
+      }
+      return nextItem;
+    }
+  });
+
+  // 3. Walk upcoming optional parallelEvents siblings; keep unique, swap exact-tier unused, or omit duplicate optional track
+  const nextSchedule = pass1Schedule.map((item, idx) => {
+    if (isLockedItem(item) || !item.parallelEvents || item.parallelEvents.length === 0) {
+      return item;
+    }
+    let sibChanged = false;
+    const nextParallel: CareerParallelEventRef[] = [];
+
+    for (const sib of item.parallelEvents) {
+      if (sib.status !== 'upcoming') {
+        nextParallel.push(sib);
+        continue;
+      }
+      const sibIsTour =
+        sib.slotType === 'stage-race' ||
+        sib.slotType === 'grand-tour' ||
+        Boolean(sib.tourId) ||
+        sib.stageCount >= 2;
+      const sibId = sibIsTour ? sib.tourId : sib.routeId;
+      if (isRefUnused(sibIsTour, sibId, sib.eventName)) {
+        claimRef(sibIsTour, sibId, sib.eventName);
+        nextParallel.push(sib);
+        continue;
+      }
+
+      sibChanged = true;
+      changed = true;
+      const sibCat = resolveUciRaceCategory({
+        uciCategory: sib.uciCategory,
+        tier: sib.tier,
+        stageCount: sib.stageCount,
+        name: sib.eventName,
+      });
+
+      if (sibIsTour) {
+        const picked = pickExactTour(customTours, shippedTours, sibCat, usedTourIds, {
+          excludeGrandTours: true,
+          fitCtx: fitCtxBase ? { ...fitCtxBase, seedKey: `dedupe-par-t-${idx}-${sibCat}` } : undefined,
+          usedTourNames,
+        });
+        if (picked) {
+          const cat = getTourUciCategory(picked.tour);
+          const updated: CareerParallelEventRef = {
+            ...sib,
+            eventName: picked.tour.name,
+            tourId: picked.tour.id,
+            stageCount: picked.tour.stages.length,
+            uciCategory: cat,
+            tier: uciCategoryToTier(cat),
+          };
+          delete updated.routeId;
+          nextParallel.push(updated);
+          if (sib.isPrimaryTrack && item.blockIndex !== undefined) {
+            calendarSyncByBlock.set(item.blockIndex, {
+              name: picked.tour.name,
+              uciCategory: cat,
+              stageCount: picked.tour.stages.length,
+              tour: picked.tour,
+            });
+          }
+        }
+        // If no unused tour in that optional category, omit duplicate sibling cleanly
+      } else {
+        const picked = pickExactRoute(customRoutes, shippedClassics, sibCat, usedRouteIds, {
+          monumentMode: 'exclude',
+          fitCtx: fitCtxBase ? { ...fitCtxBase, seedKey: `dedupe-par-r-${idx}-${sibCat}` } : undefined,
+          usedRouteNames,
+        });
+        if (picked) {
+          const cat = getRouteUciCategory(picked.route);
+          const updated: CareerParallelEventRef = {
+            ...sib,
+            eventName: picked.route.name,
+            routeId: picked.route.id,
+            stageCount: 1,
+            uciCategory: cat,
+            tier: uciCategoryToTier(cat),
+          };
+          delete updated.tourId;
+          nextParallel.push(updated);
+          if (sib.isPrimaryTrack && item.blockIndex !== undefined) {
+            calendarSyncByBlock.set(item.blockIndex, {
+              name: picked.route.name,
+              uciCategory: cat,
+              stageCount: 1,
+              route: picked.route,
+            });
+          }
+        }
+        // If no unused route in that optional category, omit duplicate sibling cleanly
+      }
+    }
+
+    if (!sibChanged) return item;
+    const nextItem: CareerScheduleItem = { ...item };
+    if (nextParallel.length > 0) {
+      nextItem.parallelEvents = nextParallel;
+    } else {
+      delete nextItem.parallelEvents;
+    }
+    return nextItem;
+  });
+
+  if (!changed) {
+    return { career, changed: false };
+  }
+
+  let nextSeasonState = career.activeSeasonState;
+  if (nextSeasonState && calendarSyncByBlock.size > 0) {
+    const currentEventIdx = nextSeasonState.currentEventIndex ?? 0;
+    const nextCalendar = nextSeasonState.calendar.map((evt, idx) => {
+      if (idx < currentEventIdx) return evt;
+      const sync = calendarSyncByBlock.get(evt.blockIndex ?? idx + 1);
+      if (!sync) return evt;
+      return {
+        ...evt,
+        title: sync.name,
+        uciCategory: sync.uciCategory,
+        totalDays: sync.stageCount,
+        ...(sync.tour ? { tour: sync.tour, route: undefined } : { route: sync.route, tour: undefined }),
+      };
+    });
+    nextSeasonState = {
+      ...nextSeasonState,
+      calendar: nextCalendar,
+      updatedAt: Date.now(),
+    };
+  }
+
+  return {
+    career: {
+      ...career,
+      schedule: nextSchedule,
+      activeSeasonState: nextSeasonState,
+    },
+    changed: true,
+  };
+}
+
 
 
 

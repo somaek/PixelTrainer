@@ -20,6 +20,7 @@ import {
 } from '../game/types.ts';
 import {
   getUciCategoryMeta,
+  normalizeRaceEventName,
   resolveUciRaceCategory,
   SEASON_CAMPAIGN_LEVEL_OPTIONS,
 } from '../game/uciCategories.ts';
@@ -195,6 +196,15 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
   const handleSelectRouteForEvent = (eventIndex: number, routeId: string) => {
     const found = availableClassicRoutes.find((r) => r.id === routeId);
     if (!found) return;
+    const foundName = normalizeRaceEventName(found.name);
+    const usedElsewhere = calendarDraft.some(
+      (evt) =>
+        evt.eventIndex !== eventIndex &&
+        evt.route &&
+        (evt.route.id === found.id ||
+          (foundName && normalizeRaceEventName(evt.route.name) === foundName))
+    );
+    if (usedElsewhere) return;
     soundManager.playClick();
     setCalendarDraft((prev) =>
       prev.map((evt) =>
@@ -212,6 +222,15 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
   const handleSelectTourForEvent = (eventIndex: number, tourId: string) => {
     const found = availableStageRaces.find((t) => t.id === tourId);
     if (!found) return;
+    const foundName = normalizeRaceEventName(found.name);
+    const usedElsewhere = calendarDraft.some(
+      (evt) =>
+        evt.eventIndex !== eventIndex &&
+        evt.tour &&
+        (evt.tour.id === found.id ||
+          (foundName && normalizeRaceEventName(evt.tour.name) === foundName))
+    );
+    if (usedElsewhere) return;
     soundManager.playClick();
     setCalendarDraft((prev) =>
       prev.map((evt) =>
@@ -999,12 +1018,25 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                               }
                               className="w-full bg-[#121824] border-2 border-[#2C3B59] focus:border-[#FFD700] text-white text-xs px-2 py-1.5 font-mono cursor-pointer"
                             >
-                              {availableStageRaces.map((tour) => (
-                                <option key={tour.id} value={tour.id}>
-                                  {tour.name} ({tour.stages.length} Stage
-                                  {tour.stages.length === 1 ? '' : 's'})
-                                </option>
-                              ))}
+                              {availableStageRaces
+                                .filter((tour) => {
+                                  if (tour.id === evt.tour?.id) return true;
+                                  const normName = normalizeRaceEventName(tour.name);
+                                  return !calendarDraft.some(
+                                    (other) =>
+                                      other.eventIndex !== evt.eventIndex &&
+                                      other.tour &&
+                                      (other.tour.id === tour.id ||
+                                        (normName &&
+                                          normalizeRaceEventName(other.tour.name) === normName))
+                                  );
+                                })
+                                .map((tour) => (
+                                  <option key={tour.id} value={tour.id}>
+                                    {tour.name} ({tour.stages.length} Stage
+                                    {tour.stages.length === 1 ? '' : 's'})
+                                  </option>
+                                ))}
                             </select>
                             {evt.tour && (
                               <div className="text-[11px] text-slate-300 flex items-center justify-between pt-0.5">
@@ -1032,12 +1064,25 @@ export const SeasonSetupModal: React.FC<SeasonSetupModalProps> = ({
                               }
                               className="w-full bg-[#121824] border-2 border-[#2C3B59] focus:border-[#00E5FF] text-white text-xs px-2 py-1.5 font-mono cursor-pointer"
                             >
-                              {availableClassicRoutes.map((route) => (
-                                <option key={route.id} value={route.id}>
-                                  {route.name} ({route.totalDistanceKm}km · +
-                                  {route.totalAscentMeters}m)
-                                </option>
-                              ))}
+                              {availableClassicRoutes
+                                .filter((route) => {
+                                  if (route.id === evt.route?.id) return true;
+                                  const normName = normalizeRaceEventName(route.name);
+                                  return !calendarDraft.some(
+                                    (other) =>
+                                      other.eventIndex !== evt.eventIndex &&
+                                      other.route &&
+                                      (other.route.id === route.id ||
+                                        (normName &&
+                                          normalizeRaceEventName(other.route.name) === normName))
+                                  );
+                                })
+                                .map((route) => (
+                                  <option key={route.id} value={route.id}>
+                                    {route.name} ({route.totalDistanceKm}km · +
+                                    {route.totalAscentMeters}m)
+                                  </option>
+                                ))}
                             </select>
                             {evt.route && (
                               <div className="text-[11px] text-slate-300 flex items-center justify-between pt-0.5">

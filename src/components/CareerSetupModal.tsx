@@ -4,7 +4,12 @@
  */
 
 import React, { useMemo, useState } from 'react';
-import { Award, Database, Search, Shield, UserCheck, UserPlus, X, Zap } from 'lucide-react';
+import { Award, Binoculars, Database, Search, Shield, UserCheck, UserPlus, X, Zap } from 'lucide-react';
+import {
+  buildDivisionTeamDirectory,
+  buildPlayerComparisonRow,
+} from '../career/careerTeamAnalytics.ts';
+import { CareerTeamScoutModal } from './CareerTeamScoutModal.tsx';
 import {
   computeCareerRiderRating,
   getEffectiveCda,
@@ -147,6 +152,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
   const [proPhenotypeFilter, setProPhenotypeFilter] = useState<'all' | ProRiderDefinition['phenotype']>('all');
   const [proArchetypeFilter, setProArchetypeFilter] = useState<ArchetypeFilter>('all');
   const [selectedProId, setSelectedProId] = useState<string>('');
+  const [scoutTeamName, setScoutTeamName] = useState<string | null>(null);
 
   const nationalityCodes = useMemo(() => {
     const merged = { ...NATIONALITY_FLAGS, ...WOMENS_EXTRA_NATIONALITY_FLAGS };
@@ -337,6 +343,52 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
     toTourDivision(activePreviewDivision)
   );
 
+  const activeSetupRoster = useMemo(
+    () => (setupMode === 'saved-custom' ? savedRiderBaseRoster : baseRoster),
+    [setupMode, savedRiderBaseRoster, baseRoster]
+  );
+
+  const activeSetupTourDiv = toTourDivision(activePreviewDivision);
+
+  const scoutEligibleDirectory = useMemo(() => {
+    const fullDirectory = buildDivisionTeamDirectory({
+      liveRoster: activeSetupRoster,
+      teamStandings: [],
+      tourDiv: activeSetupTourDiv,
+      currentTeam: previewCareer.currentTeam,
+    });
+    if (setupMode === 'custom') {
+      return fullDirectory.filter(
+        (entry) =>
+          originMeta.allowedTiers.includes(entry.tier) ||
+          entry.teamName === previewCareer.currentTeam
+      );
+    }
+    if (setupMode === 'existing-pro' && proTierFilter !== 'all') {
+      return fullDirectory.filter(
+        (entry) =>
+          entry.tier === proTierFilter || entry.teamName === previewCareer.currentTeam
+      );
+    }
+    return fullDirectory;
+  }, [
+    activeSetupRoster,
+    activeSetupTourDiv,
+    previewCareer.currentTeam,
+    setupMode,
+    originMeta,
+    proTierFilter,
+  ]);
+
+  const setupPlayerComparisonRow = useMemo(
+    () =>
+      buildPlayerComparisonRow({
+        career: previewCareer,
+        tourDiv: activeSetupTourDiv,
+      }),
+    [previewCareer, activeSetupTourDiv]
+  );
+
   if (!isOpen) return null;
 
   const handleSwitchDivision = (next: Division) => {
@@ -347,6 +399,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
     setWeightKg(next === 'women' ? 58 : 68);
     setSelectedTeam('');
     setSelectedProId('');
+    setScoutTeamName(null);
   };
 
   const handleConfirm = () => {
@@ -470,6 +523,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
             onClick={() => {
               soundManager.playClick();
               setSetupMode('custom');
+              setScoutTeamName(null);
             }}
             className={`py-2 px-3 border-2 font-pixel text-[10px] sm:text-[11px] flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
               setupMode === 'custom'
@@ -486,6 +540,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
             onClick={() => {
               soundManager.playClick();
               setSetupMode('existing-pro');
+              setScoutTeamName(null);
             }}
             className={`py-2 px-3 border-2 font-pixel text-[10px] sm:text-[11px] flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
               setupMode === 'existing-pro'
@@ -502,6 +557,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
             onClick={() => {
               soundManager.playClick();
               setSetupMode('saved-custom');
+              setScoutTeamName(null);
             }}
             className={`py-2 px-3 border-2 font-pixel text-[10px] sm:text-[11px] flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
               setupMode === 'saved-custom'
@@ -697,11 +753,29 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
 
                     {/* Choose a fresh starting team from the rider's full division */}
                     {effectiveSelectedSavedRider && (
-                      <label className="block pt-1">
-                        <span className="text-[11px] text-slate-400 uppercase font-bold block mb-1">
-                          Starting Team (fresh 2026 calendar &amp; contract)
-                        </span>
+                      <div className="pt-1">
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label
+                            htmlFor="career-setup-saved-team-select"
+                            className="text-[11px] text-slate-400 uppercase font-bold"
+                          >
+                            Starting Team (fresh 2026 calendar &amp; contract)
+                          </label>
+                          <button
+                            type="button"
+                            data-testid="career-setup-scout-saved-btn"
+                            onClick={() => {
+                              soundManager.playClick();
+                              setScoutTeamName(previewCareer.currentTeam);
+                            }}
+                            className="px-2 py-0.5 bg-[#1A2234] hover:bg-[#222D44] border border-[#00E5FF]/60 hover:border-[#00E5FF] text-[#00E5FF] text-[10.5px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                          >
+                            <Binoculars className="w-3 h-3 shrink-0" />
+                            <span>Scout Teams</span>
+                          </button>
+                        </div>
                         <select
+                          id="career-setup-saved-team-select"
                           value={effectiveSavedRiderTeam ?? ''}
                           onChange={(e) => setSavedRiderTeam(e.target.value)}
                           className="w-full px-3 py-2 bg-[#1A2234] border-2 border-[#2C3B59] focus:border-[#A855F7] text-white text-sm outline-none"
@@ -716,7 +790,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                             </option>
                           ))}
                         </select>
-                      </label>
+                      </div>
                     )}
 
                     <p className="text-[11px] text-slate-400 leading-relaxed">
@@ -1076,11 +1150,29 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
             </div>
 
             {/* Optional Starting Team */}
-            <label className="block">
-              <span className="text-[11px] text-slate-400 uppercase font-bold block mb-1">
-                Starting Team (optional — filtered to origin tier)
-              </span>
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label
+                  htmlFor="career-setup-custom-team-select"
+                  className="text-[11px] text-slate-400 uppercase font-bold"
+                >
+                  Starting Team (optional — filtered to origin tier)
+                </label>
+                <button
+                  type="button"
+                  data-testid="career-setup-scout-custom-btn"
+                  onClick={() => {
+                    soundManager.playClick();
+                    setScoutTeamName(previewCareer.currentTeam);
+                  }}
+                  className="px-2 py-0.5 bg-[#1A2234] hover:bg-[#222D44] border border-[#00E5FF]/60 hover:border-[#00E5FF] text-[#00E5FF] text-[10.5px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <Binoculars className="w-3 h-3 shrink-0" />
+                  <span>Scout Teams</span>
+                </button>
+              </div>
               <select
+                id="career-setup-custom-team-select"
                 value={effectiveSelectedTeam ?? ''}
                 onChange={(e) => setSelectedTeam(e.target.value)}
                 className="w-full px-3 py-2 bg-[#1A2234] border-2 border-[#2C3B59] focus:border-[#00E5FF] text-white text-sm outline-none"
@@ -1092,7 +1184,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                   </option>
                 ))}
               </select>
-            </label>
+            </div>
               </div>
             )}
           </div>
@@ -1115,9 +1207,27 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                     </div>
                   </div>
                 </div>
-                <span className="px-2 py-0.5 bg-[#121824] border border-[#FFD700] font-pixel text-xs text-[#FFD700] shrink-0">
-                  {previewDerived.rating.toFixed(1)} ★
-                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {!(setupMode === 'saved-custom' && !effectiveSelectedSavedRider) &&
+                    !(setupMode === 'existing-pro' && !effectiveSelectedProPreview) && (
+                      <button
+                        type="button"
+                        data-testid="career-setup-preview-scout-btn"
+                        onClick={() => {
+                          soundManager.playClick();
+                          setScoutTeamName(previewCareer.currentTeam);
+                        }}
+                        className="px-2 py-1 bg-[#121824] hover:bg-[#222D44] border border-[#00E5FF]/65 hover:border-[#00E5FF] text-[#00E5FF] text-[10.5px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                        title={`Scout ${previewCareer.currentTeam} roster`}
+                      >
+                        <Binoculars className="w-3 h-3 shrink-0" />
+                        <span>Scout</span>
+                      </button>
+                    )}
+                  <span className="px-2 py-0.5 bg-[#121824] border border-[#FFD700] font-pixel text-xs text-[#FFD700] shrink-0">
+                    {previewDerived.rating.toFixed(1)} ★
+                  </span>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5 mb-3 text-[10px] font-bold">
@@ -1246,6 +1356,74 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Team Scouting Popup Modal */}
+      {scoutTeamName && (
+        <CareerTeamScoutModal
+          isOpen={true}
+          onClose={() => setScoutTeamName(null)}
+          title="SCOUT ELIGIBLE TEAMS"
+          subtitle={
+            setupMode === 'existing-pro'
+              ? `Existing Pro Takeover · ${division === 'women' ? "Women's" : "Men's"} WorldTour`
+              : setupMode === 'saved-custom'
+                ? `${effectiveSelectedSavedRider?.name ?? 'Saved Rider'} · ${activePreviewDivision === 'women' ? "Women's" : "Men's"} WorldTour`
+                : `${originMeta.title} · ${division === 'women' ? "Women's" : "Men's"} WorldTour`
+          }
+          teamName={scoutTeamName}
+          onSelectTeam={setScoutTeamName}
+          directory={scoutEligibleDirectory}
+          liveRoster={activeSetupRoster}
+          tourDiv={activeSetupTourDiv}
+          seasonYear={2026}
+          playerRiderId={setupMode === 'existing-pro' ? previewCareer.playerRiderId : ''}
+          playerComparisonRow={setupPlayerComparisonRow}
+          comparisonSubjectLabel={setupMode === 'existing-pro' ? 'Selected Pro' : 'Your Build'}
+          scoutingTagLabel={
+            setupMode === 'existing-pro' ? 'Scouting Pro Squad' : 'Scouting Eligible Team'
+          }
+          scoutingContextLine={
+            scoutTeamName === previewCareer.currentTeam
+              ? 'Currently previewed starting squad for 2026'
+              : setupMode === 'existing-pro'
+                ? 'Division squad comparison'
+                : 'Eligible 2026 starting destination'
+          }
+          switcherOptionLabel={(entry) =>
+            `[${entry.tierShortTag}] ${entry.teamName} (${entry.avgRating.toFixed(1)})${
+              entry.teamName === previewCareer.currentTeam ? ' · Previewed' : ''
+            }`
+          }
+          primaryActionLabel={
+            setupMode === 'custom'
+              ? effectiveSelectedTeam === scoutTeamName
+                ? 'Selected Starting Team'
+                : `Select ${scoutTeamName}`
+              : setupMode === 'saved-custom'
+                ? effectiveSavedRiderTeam === scoutTeamName
+                  ? 'Selected Starting Team'
+                  : `Select ${scoutTeamName}`
+                : undefined
+          }
+          primaryActionDisabled={
+            (setupMode === 'custom' && effectiveSelectedTeam === scoutTeamName) ||
+            (setupMode === 'saved-custom' && effectiveSavedRiderTeam === scoutTeamName)
+          }
+          onPrimaryAction={
+            setupMode === 'custom'
+              ? () => {
+                  setSelectedTeam(scoutTeamName);
+                  setScoutTeamName(null);
+                }
+              : setupMode === 'saved-custom'
+                ? () => {
+                    setSavedRiderTeam(scoutTeamName);
+                    setScoutTeamName(null);
+                  }
+                : undefined
+          }
+        />
+      )}
     </div>
   );
 };

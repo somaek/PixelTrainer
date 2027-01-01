@@ -4,14 +4,20 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, X } from 'lucide-react';
+import { BookOpen, Keyboard, X } from 'lucide-react';
 import readmeMarkdown from '../../README.md?raw';
 import { soundManager } from '../game/audio.ts';
+import {
+  QUICK_CONTROL_GROUPS,
+  type QuickControlGroup,
+} from './playerGuideControlsData.ts';
 
 export interface PlayerGuideModalProps {
   isOpen: boolean;
   onClose: () => void;
 }
+
+type GuideModalTab = 'guide' | 'controls';
 
 interface ListItemNode {
   text: string;
@@ -302,23 +308,92 @@ function renderInlineMarkdown(
   return nodes;
 }
 
+const ACCENT_HEADER_CLASSES: Record<QuickControlGroup['accent'], string> = {
+  gold: 'border-t-[#FFD700] text-[#FFD700]',
+  cyan: 'border-t-[#00E5FF] text-[#00E5FF]',
+  emerald: 'border-t-emerald-400 text-emerald-300',
+  purple: 'border-t-[#A855F7] text-[#D8B4FE]',
+  slate: 'border-t-slate-400 text-slate-200',
+};
+
+const QuickControlsCard: React.FC<{ group: QuickControlGroup }> = ({ group }) => {
+  const accentClass = ACCENT_HEADER_CLASSES[group.accent];
+  return (
+    <section
+      aria-labelledby={`qc-heading-${group.id}`}
+      className={`bg-[#161E2E] border border-[#2C3B59] border-t-2 ${accentClass} flex flex-col`}
+    >
+      <div className="px-3.5 py-2.5 bg-[#1A2234] border-b border-[#2C3B59] flex items-baseline justify-between gap-2">
+        <h3
+          id={`qc-heading-${group.id}`}
+          className="font-pixel text-[11px] sm:text-xs tracking-wide whitespace-nowrap"
+        >
+          {group.title.toUpperCase()}
+        </h3>
+        {group.contextHint && (
+          <span className="font-mono text-[10px] sm:text-[11px] text-slate-400 text-right truncate">
+            {group.contextHint}
+          </span>
+        )}
+      </div>
+
+      <table className="w-full text-left border-collapse font-mono text-xs tabular-nums">
+        <tbody className="divide-y divide-[#2C3B59]/55">
+          {group.rows.map((row, idx) => (
+            <tr key={`${group.id}-${idx}`} className="hover:bg-[#1D273B]/70 transition-colors">
+              <td className="px-3 py-2 align-top whitespace-nowrap w-[1%] pr-2">
+                <div className="inline-flex items-center gap-1 flex-nowrap">
+                  {row.keys.map((keyLabel, kIdx) => (
+                    <React.Fragment key={keyLabel}>
+                      {kIdx > 0 && (
+                        <span className="text-slate-500 text-[10px]">
+                          {(row.joiner ?? ' + ').trim()}
+                        </span>
+                      )}
+                      <kbd className="inline-block px-1.5 py-0.5 bg-[#0B101A] border border-[#3A4D73] text-[#00E5FF] font-mono text-[11px] font-semibold leading-tight shadow-[0_1px_0_#070B14]">
+                        {keyLabel}
+                      </kbd>
+                    </React.Fragment>
+                  ))}
+                </div>
+              </td>
+              <td className="px-3 py-2 align-top text-slate-100 leading-snug">
+                <div className="font-semibold">{row.action}</div>
+                {row.note && (
+                  <div className="text-[11px] text-slate-400 mt-0.5">{row.note}</div>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+};
+
 export const PlayerGuideModal: React.FC<PlayerGuideModalProps> = ({
   isOpen,
   onClose,
 }) => {
   const parsed = useMemo(() => parseReadmeMarkdown(readmeMarkdown), []);
+  const [activeTab, setActiveTab] = useState<GuideModalTab>('guide');
   const [activeSectionId, setActiveSectionId] = useState<string>(
     () => parsed.sections[0]?.id || ''
   );
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const controlsScrollRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
 
-  // Reset active section and scroll position whenever opened
+  // Reset tab, active section, and scroll position whenever opened
   useEffect(() => {
     if (!isOpen) return;
+    setActiveTab('guide');
     setActiveSectionId(parsed.sections[0]?.id || '');
     if (scrollContainerRef.current) {
       scrollContainerRef.current.scrollTop = 0;
+    }
+    if (controlsScrollRef.current) {
+      controlsScrollRef.current.scrollTop = 0;
     }
   }, [isOpen, parsed.sections]);
 
@@ -335,6 +410,31 @@ export const PlayerGuideModal: React.FC<PlayerGuideModalProps> = ({
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
+
+  const handleTabChange = useCallback((nextTab: GuideModalTab) => {
+    setActiveTab((prev) => {
+      if (prev === nextTab) return prev;
+      soundManager.playClick();
+      return nextTab;
+    });
+    if (nextTab === 'guide' && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+    if (nextTab === 'controls' && controlsScrollRef.current) {
+      controlsScrollRef.current.scrollTop = 0;
+    }
+  }, []);
+
+  const handleTabKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        e.preventDefault();
+        const next: GuideModalTab = activeTab === 'guide' ? 'controls' : 'guide';
+        handleTabChange(next);
+      }
+    },
+    [activeTab, handleTabChange]
+  );
 
   const scrollToSection = useCallback((sectionId: string) => {
     const container = scrollContainerRef.current;
@@ -395,242 +495,333 @@ export const PlayerGuideModal: React.FC<PlayerGuideModalProps> = ({
         <div className="racing-stripe-bar shrink-0" />
 
         {/* Header */}
-        <div className="px-4 sm:px-5 py-3 bg-[#1A2234] border-b-2 border-[#2C3B59] flex items-center justify-between gap-4 shrink-0">
+        <div className="px-4 sm:px-5 py-3 bg-[#1A2234] border-b-2 border-[#2C3B59] flex flex-wrap items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <BookOpen className="w-4 h-4 text-[#FFD700] shrink-0" aria-hidden="true" />
             <h2
               id="player-guide-modal-title"
               className="font-pixel text-sm sm:text-base text-[#FFD700] truncate"
             >
-              HOW TO PLAY · PLAYER GUIDE
+              HOW TO PLAY
             </h2>
           </div>
 
-          <button
-            type="button"
-            data-testid="player-guide-close-btn"
-            onClick={() => {
-              soundManager.playClick();
-              onClose();
-            }}
-            className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#FFD700] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
-          >
-            <X className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Close</span>
-          </button>
-        </div>
-
-        {/* Mobile horizontal section jump bar */}
-        <nav
-          aria-label="Guide Sections"
-          className="md:hidden px-3 py-2 bg-[#161E2E] border-b border-[#2C3B59] flex items-center gap-1.5 overflow-x-auto shrink-0"
-        >
-          {parsed.sections.map((sec, idx) => {
-            const isActive = activeSectionId === sec.id;
-            return (
+          <div className="flex items-center gap-2.5 ml-auto">
+            {/* Segmented Tab Switcher */}
+            <div
+              role="tablist"
+              aria-label="How to Play views"
+              className="inline-flex bg-[#0B101A] border-2 border-[#2C3B59] p-0.5 shrink-0"
+            >
               <button
-                key={sec.id}
                 type="button"
-                onClick={() => scrollToSection(sec.id)}
-                className={`px-2.5 py-1.5 font-mono text-xs border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? 'bg-[#FFD700] text-[#121824] border-[#FFE97F] font-semibold'
-                    : 'bg-[#121824] text-slate-300 border-[#2C3B59] hover:text-white hover:border-[#00E5FF]'
+                role="tab"
+                id="player-guide-tab-guide"
+                data-testid="player-guide-tab-guide"
+                aria-selected={activeTab === 'guide'}
+                aria-controls="player-guide-panel-guide"
+                tabIndex={activeTab === 'guide' ? 0 : -1}
+                onClick={() => handleTabChange('guide')}
+                onKeyDown={handleTabKeyDown}
+                className={`px-2.5 sm:px-3 py-1 font-mono text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
+                  activeTab === 'guide'
+                    ? 'bg-[#FFD700] text-[#121824]'
+                    : 'text-slate-300 hover:text-white hover:bg-[#1A2234]'
                 }`}
               >
-                {String(idx + 1).padStart(2, '0')}. {sec.shortTitle}
+                <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Full Guide</span>
               </button>
-            );
-          })}
-        </nav>
-
-        {/* Body: Left Jump-to-Section Rail + Scrollable Reader */}
-        <div className="flex-1 min-h-0 flex">
-          {/* Desktop Section Sidebar */}
-          <aside
-            aria-label="Guide Sections"
-            className="hidden md:flex flex-col w-60 shrink-0 bg-[#151C2B] border-r-2 border-[#2C3B59] p-3.5 overflow-y-auto"
-          >
-            <div className="font-mono text-[11px] text-slate-400 tracking-wide mb-2.5 px-2">
-              Jump to Section
+              <button
+                type="button"
+                role="tab"
+                id="player-guide-tab-controls"
+                data-testid="player-guide-tab-controls"
+                aria-selected={activeTab === 'controls'}
+                aria-controls="player-guide-panel-controls"
+                tabIndex={activeTab === 'controls' ? 0 : -1}
+                onClick={() => handleTabChange('controls')}
+                onKeyDown={handleTabKeyDown}
+                className={`px-2.5 sm:px-3 py-1 font-mono text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
+                  activeTab === 'controls'
+                    ? 'bg-[#FFD700] text-[#121824]'
+                    : 'text-slate-300 hover:text-white hover:bg-[#1A2234]'
+                }`}
+              >
+                <Keyboard className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>Quick Controls</span>
+              </button>
             </div>
-            <div className="flex flex-col gap-1">
+
+            <button
+              type="button"
+              data-testid="player-guide-close-btn"
+              onClick={() => {
+                soundManager.playClick();
+                onClose();
+              }}
+              className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border-2 border-[#2C3B59] hover:border-[#FFD700] text-slate-200 hover:text-white font-mono text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#FFD700]"
+            >
+              <X className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Close</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Full Guide Panel */}
+        {activeTab === 'guide' && (
+          <div
+            id="player-guide-panel-guide"
+            role="tabpanel"
+            aria-labelledby="player-guide-tab-guide"
+            className="flex-1 min-h-0 flex flex-col"
+          >
+            {/* Mobile horizontal section jump bar */}
+            <nav
+              aria-label="Guide Sections"
+              className="md:hidden px-3 py-2 bg-[#161E2E] border-b border-[#2C3B59] flex items-center gap-1.5 overflow-x-auto shrink-0"
+            >
               {parsed.sections.map((sec, idx) => {
                 const isActive = activeSectionId === sec.id;
                 return (
                   <button
                     key={sec.id}
                     type="button"
-                    data-testid={`guide-nav-${sec.id}`}
                     onClick={() => scrollToSection(sec.id)}
-                    className={`w-full text-left px-2.5 py-2 font-mono text-xs transition-colors cursor-pointer flex items-baseline gap-2 border focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
+                    className={`px-2.5 py-1.5 font-mono text-xs border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                       isActive
-                        ? 'bg-[#1F2B42] text-[#FFD700] border-[#FFD700]/65 font-semibold'
-                        : 'bg-transparent text-slate-300 border-transparent hover:bg-[#1A2234] hover:text-white'
+                        ? 'bg-[#FFD700] text-[#121824] border-[#FFE97F] font-semibold'
+                        : 'bg-[#121824] text-slate-300 border-[#2C3B59] hover:text-white hover:border-[#00E5FF]'
                     }`}
                   >
-                    <span
-                      className={`tabular-nums text-[11px] shrink-0 ${
-                        isActive ? 'text-[#FFD700]' : 'text-slate-500'
-                      }`}
-                    >
-                      {String(idx + 1).padStart(2, '0')}
-                    </span>
-                    <span className="truncate">{sec.shortTitle}</span>
+                    {String(idx + 1).padStart(2, '0')}. {sec.shortTitle}
                   </button>
                 );
               })}
-            </div>
-          </aside>
+            </nav>
 
-          {/* Main Scrollable Reader Pane */}
-          <div
-            ref={scrollContainerRef}
-            onScroll={handleReaderScroll}
-            data-testid="player-guide-content"
-            className="flex-1 min-w-0 overflow-y-auto px-5 sm:px-8 py-6 select-text"
-          >
-            <article className="max-w-[72ch] mx-auto space-y-4 text-slate-200 text-[14px] sm:text-[15px] leading-relaxed">
-              {parsed.blocks.map((block, idx) => {
-                switch (block.type) {
-                  case 'h1':
+            {/* Body: Left Jump-to-Section Rail + Scrollable Reader */}
+            <div className="flex-1 min-h-0 flex">
+              {/* Desktop Section Sidebar */}
+              <aside
+                aria-label="Guide Sections"
+                className="hidden md:flex flex-col w-60 shrink-0 bg-[#151C2B] border-r-2 border-[#2C3B59] p-3.5 overflow-y-auto"
+              >
+                <div className="font-mono text-[11px] text-slate-400 tracking-wide mb-2.5 px-2">
+                  Jump to Section
+                </div>
+                <div className="flex flex-col gap-1">
+                  {parsed.sections.map((sec, idx) => {
+                    const isActive = activeSectionId === sec.id;
                     return (
-                      <h1
-                        key={idx}
-                        className="font-pixel text-lg sm:text-xl text-[#FFD700] tracking-wide pb-2 border-b border-[#2C3B59]"
+                      <button
+                        key={sec.id}
+                        type="button"
+                        data-testid={`guide-nav-${sec.id}`}
+                        onClick={() => scrollToSection(sec.id)}
+                        className={`w-full text-left px-2.5 py-2 font-mono text-xs transition-colors cursor-pointer flex items-baseline gap-2 border focus-visible:outline-2 focus-visible:outline-[#FFD700] ${
+                          isActive
+                            ? 'bg-[#1F2B42] text-[#FFD700] border-[#FFD700]/65 font-semibold'
+                            : 'bg-transparent text-slate-300 border-transparent hover:bg-[#1A2234] hover:text-white'
+                        }`}
                       >
-                        {renderInlineMarkdown(block.text, scrollToSection)}
-                      </h1>
+                        <span
+                          className={`tabular-nums text-[11px] shrink-0 ${
+                            isActive ? 'text-[#FFD700]' : 'text-slate-500'
+                          }`}
+                        >
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <span className="truncate">{sec.shortTitle}</span>
+                      </button>
                     );
+                  })}
+                </div>
+              </aside>
 
-                  case 'h2':
-                    return (
-                      <h2
-                        key={idx}
-                        ref={(el) => {
-                          sectionRefs.current[block.id] = el;
-                        }}
-                        id={`guide-sec-${block.id}`}
-                        className="font-pixel text-sm sm:text-base text-[#FFD700] pt-4 pb-1.5 border-b border-[#2C3B59]/80 scroll-mt-4"
-                      >
-                        {renderInlineMarkdown(block.text, scrollToSection)}
-                      </h2>
-                    );
+              {/* Main Scrollable Reader Pane */}
+              <div
+                ref={scrollContainerRef}
+                onScroll={handleReaderScroll}
+                data-testid="player-guide-content"
+                className="flex-1 min-w-0 overflow-y-auto px-5 sm:px-8 py-6 select-text"
+              >
+                <article className="max-w-[72ch] mx-auto space-y-4 text-slate-200 text-[14px] sm:text-[15px] leading-relaxed">
+                  {parsed.blocks.map((block, idx) => {
+                    switch (block.type) {
+                      case 'h1':
+                        return (
+                          <h1
+                            key={idx}
+                            className="font-pixel text-lg sm:text-xl text-[#FFD700] tracking-wide pb-2 border-b border-[#2C3B59]"
+                          >
+                            {renderInlineMarkdown(block.text, scrollToSection)}
+                          </h1>
+                        );
 
-                  case 'h3':
-                    return (
-                      <h3
-                        key={idx}
-                        className="font-semibold text-[15px] sm:text-base text-[#00E5FF] pt-2"
-                      >
-                        {renderInlineMarkdown(block.text, scrollToSection)}
-                      </h3>
-                    );
+                      case 'h2':
+                        return (
+                          <h2
+                            key={idx}
+                            ref={(el) => {
+                              sectionRefs.current[block.id] = el;
+                            }}
+                            id={`guide-sec-${block.id}`}
+                            className="font-pixel text-sm sm:text-base text-[#FFD700] pt-4 pb-1.5 border-b border-[#2C3B59]/80 scroll-mt-4"
+                          >
+                            {renderInlineMarkdown(block.text, scrollToSection)}
+                          </h2>
+                        );
 
-                  case 'paragraph':
-                    return (
-                      <p key={idx} className="text-slate-200">
-                        {renderInlineMarkdown(block.text, scrollToSection)}
-                      </p>
-                    );
+                      case 'h3':
+                        return (
+                          <h3
+                            key={idx}
+                            className="font-semibold text-[15px] sm:text-base text-[#00E5FF] pt-2"
+                          >
+                            {renderInlineMarkdown(block.text, scrollToSection)}
+                          </h3>
+                        );
 
-                  case 'blockquote':
-                    return (
-                      <div
-                        key={idx}
-                        className="bg-[#1A2234] border border-[#2C3B59] px-4 py-3 text-[13px] sm:text-[14px] text-slate-200 leading-relaxed"
-                      >
-                        {renderInlineMarkdown(block.text, scrollToSection)}
-                      </div>
-                    );
+                      case 'paragraph':
+                        return (
+                          <p key={idx} className="text-slate-200">
+                            {renderInlineMarkdown(block.text, scrollToSection)}
+                          </p>
+                        );
 
-                  case 'hr':
-                    return (
-                      <hr
-                        key={idx}
-                        className="border-0 border-t border-[#2C3B59]/70 my-6"
-                      />
-                    );
+                      case 'blockquote':
+                        return (
+                          <div
+                            key={idx}
+                            className="bg-[#1A2234] border border-[#2C3B59] px-4 py-3 text-[13px] sm:text-[14px] text-slate-200 leading-relaxed"
+                          >
+                            {renderInlineMarkdown(block.text, scrollToSection)}
+                          </div>
+                        );
 
-                  case 'list': {
-                    const ListTag = block.ordered ? 'ol' : 'ul';
-                    return (
-                      <ListTag
-                        key={idx}
-                        className={`space-y-2 pl-5 ${
-                          block.ordered ? 'list-decimal' : 'list-disc'
-                        } marker:text-[#FFD700]`}
-                      >
-                        {block.items.map((item, itemIdx) => (
-                          <li key={itemIdx} className="text-slate-200 pl-1">
-                            <div>
-                              {renderInlineMarkdown(item.text, scrollToSection)}
-                            </div>
-                            {item.subItems.length > 0 && (
-                              <ul className="mt-1.5 space-y-1.5 pl-5 list-disc marker:text-[#00E5FF]">
-                                {item.subItems.map((sub, subIdx) => (
-                                  <li key={subIdx} className="text-slate-300">
-                                    {renderInlineMarkdown(sub, scrollToSection)}
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                          </li>
-                        ))}
-                      </ListTag>
-                    );
-                  }
+                      case 'hr':
+                        return (
+                          <hr
+                            key={idx}
+                            className="border-0 border-t border-[#2C3B59]/70 my-6"
+                          />
+                        );
 
-                  case 'table':
-                    return (
-                      <div
-                        key={idx}
-                        className="overflow-x-auto border border-[#2C3B59] bg-[#161E2E]"
-                      >
-                        <table className="w-full text-left border-collapse font-mono text-xs sm:text-[13px] tabular-nums">
-                          <thead>
-                            <tr className="bg-[#1A2234] border-b border-[#2C3B59] text-[#FFD700]">
-                              {block.headers.map((header, hIdx) => (
-                                <th
-                                  key={hIdx}
-                                  className="px-3 py-2 font-semibold whitespace-nowrap"
-                                >
-                                  {header}
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-[#2C3B59]/60">
-                            {block.rows.map((row, rIdx) => (
-                              <tr
-                                key={rIdx}
-                                className="hover:bg-[#1D273B]/70 transition-colors"
-                              >
-                                {row.map((cell, cIdx) => (
-                                  <td
-                                    key={cIdx}
-                                    className={`px-3 py-2 align-top ${
-                                      cIdx === 0
-                                        ? 'text-slate-300 font-semibold whitespace-nowrap'
-                                        : cIdx === 1
-                                        ? 'whitespace-nowrap'
-                                        : 'text-slate-200'
-                                    }`}
-                                  >
-                                    {renderInlineMarkdown(cell, scrollToSection)}
-                                  </td>
-                                ))}
-                              </tr>
+                      case 'list': {
+                        const ListTag = block.ordered ? 'ol' : 'ul';
+                        return (
+                          <ListTag
+                            key={idx}
+                            className={`space-y-2 pl-5 ${
+                              block.ordered ? 'list-decimal' : 'list-disc'
+                            } marker:text-[#FFD700]`}
+                          >
+                            {block.items.map((item, itemIdx) => (
+                              <li key={itemIdx} className="text-slate-200 pl-1">
+                                <div>
+                                  {renderInlineMarkdown(item.text, scrollToSection)}
+                                </div>
+                                {item.subItems.length > 0 && (
+                                  <ul className="mt-1.5 space-y-1.5 pl-5 list-disc marker:text-[#00E5FF]">
+                                    {item.subItems.map((sub, subIdx) => (
+                                      <li key={subIdx} className="text-slate-300">
+                                        {renderInlineMarkdown(sub, scrollToSection)}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </li>
                             ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    );
-                }
-              })}
-            </article>
+                          </ListTag>
+                        );
+                      }
+
+                      case 'table':
+                        return (
+                          <div
+                            key={idx}
+                            className="overflow-x-auto border border-[#2C3B59] bg-[#161E2E]"
+                          >
+                            <table className="w-full text-left border-collapse font-mono text-xs sm:text-[13px] tabular-nums">
+                              <thead>
+                                <tr className="bg-[#1A2234] border-b border-[#2C3B59] text-[#FFD700]">
+                                  {block.headers.map((header, hIdx) => (
+                                    <th
+                                      key={hIdx}
+                                      className="px-3 py-2 font-semibold whitespace-nowrap"
+                                    >
+                                      {header}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-[#2C3B59]/60">
+                                {block.rows.map((row, rIdx) => (
+                                  <tr
+                                    key={rIdx}
+                                    className="hover:bg-[#1D273B]/70 transition-colors"
+                                  >
+                                    {row.map((cell, cIdx) => (
+                                      <td
+                                        key={cIdx}
+                                        className={`px-3 py-2 align-top ${
+                                          cIdx === 0
+                                            ? 'text-slate-300 font-semibold whitespace-nowrap'
+                                            : cIdx === 1
+                                            ? 'whitespace-nowrap'
+                                            : 'text-slate-200'
+                                        }`}
+                                      >
+                                        {renderInlineMarkdown(cell, scrollToSection)}
+                                      </td>
+                                    ))}
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        );
+                    }
+                  })}
+                </article>
+              </div>
+            </div>
           </div>
-        </div>
+        )}
+
+        {/* Quick Controls Panel */}
+        {activeTab === 'controls' && (
+          <div
+            ref={controlsScrollRef}
+            id="player-guide-panel-controls"
+            role="tabpanel"
+            aria-labelledby="player-guide-tab-controls"
+            data-testid="player-guide-quick-controls"
+            className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-6 py-5 select-text"
+          >
+            <div className="max-w-4xl mx-auto space-y-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 pb-2 border-b border-[#2C3B59]">
+                <p className="font-mono text-xs sm:text-[13px] text-slate-300">
+                  Live keyboard reference grouped by riding mode. Press{' '}
+                  <kbd className="inline-block px-1.5 py-0.5 bg-[#0B101A] border border-[#3A4D73] text-[#00E5FF] font-mono text-[11px] font-semibold">
+                    Esc
+                  </kbd>{' '}
+                  anytime to return to the race.
+                </p>
+                <span className="font-mono text-[11px] text-slate-400">
+                  Drag elevation bar to resize · double-click to reset
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5 items-start">
+                {QUICK_CONTROL_GROUPS.map((group) => (
+                  <QuickControlsCard key={group.id} group={group} />
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="racing-stripe-bar shrink-0" />
       </div>

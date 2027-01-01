@@ -334,3 +334,8 @@ export function getAdjacentUciCategories(target: UciRaceCategory): OfficialUciRa
   if (target === 'proseries') return ['proseries', 'class1', 'worldtour'];
   return ['worldtour', 'proseries', 'class1'];
 }
+
+export function normalizeRaceEventName(name?: string): string {
+  return (name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+

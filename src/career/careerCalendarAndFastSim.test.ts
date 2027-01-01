@@ -12,6 +12,7 @@ import {
   buildCareerSeasonSchedule,
   CAREER_NATIONALS_EVENT_ID,
   CAREER_WORLDS_EVENT_ID,
+  deduplicateCareerSchedule,
   evaluateScheduleAction,
   fastSimEvent,
   getCareerSlotSwapOptions,
@@ -24,9 +25,14 @@ import {
   createNewCareer,
   materializeWorldRoster,
 } from './careerState.ts';
+import { normalizeCareerSaveState } from './careerStorage.ts';
 import { buildDefaultSeasonCalendar } from '../game/season.ts';
 import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from '../game/shippedCourses.ts';
-import { isMonumentCourse, resolveUciRaceCategory } from '../game/uciCategories.ts';
+import {
+  isMonumentCourse,
+  normalizeRaceEventName,
+  resolveUciRaceCategory,
+} from '../game/uciCategories.ts';
 import type { CourseRoute, StageRaceDefinition } from '../game/types.ts';
 import { PRO_ROSTER } from '../game/rosterData.ts';
 
@@ -1109,3 +1115,240 @@ test('rider course-fit selection tailors Monuments with year-to-year variety, an
     assert.equal(afterSwap.reconBuffActive, false, 'swapping course must clear reconBuffActive');
   }
 });
+
+test('prevents duplicate Renewi Tour across stage race slots even with custom copies, swaps, and future refreshes', () => {
+  const shippedRenewi = SHIPPED_STAGE_RACE_PRESETS.find((p) =>
+    p.preset.name.toLowerCase().includes('renewi')
+  )!.preset;
+  const customRenewiCopy: StageRaceDefinition = {
+    ...shippedRenewi,
+    id: 'custom-tour-renewi-duplicate-copy',
+    name: '  Renewi   Tour ',
+    isCustom: true,
+    uciCategory: 'proseries',
+  };
+
+  const baseCal = buildDefaultSeasonCalendar('mens', [], [customRenewiCopy]);
+  const proCareer = createNewCareer({
+    slotId: 'no-repeat-proteam',
+    division: 'men',
+    playerName: 'No Repeat Pro',
+    nationality: 'BEL',
+    phenotype: 'Rouleur',
+    originTier: 'worldtour_prospect',
+    heightCm: 180,
+    weightKg: 72,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+  const liveRoster = materializeWorldRoster(PRO_ROSTER, proCareer.worldRosterOverlay, proCareer);
+
+  const schedule = buildCareerSeasonSchedule(proCareer, liveRoster, baseCal, undefined, {
+    savedCustomTours: [customRenewiCopy],
+  });
+
+  // Verify zero duplicate IDs and zero duplicate normalized names across primary + concurrent tracks
+  const seenTourNames = new Set<string>();
+  const seenTourIds = new Set<string>();
+  const seenRouteNames = new Set<string>();
+  const seenRouteIds = new Set<string>();
+  for (const item of schedule) {
+    if (item.kind !== 'season') continue;
+    const isTour = Boolean(item.tourId) || item.stageCount >= 2;
+    const norm = normalizeRaceEventName(item.eventName);
+    if (isTour) {
+      assert.ok(!seenTourNames.has(norm), `duplicate primary tour name: ${item.eventName}`);
+      seenTourNames.add(norm);
+      if (item.tourId) {
+        assert.ok(!seenTourIds.has(item.tourId), `duplicate primary tourId: ${item.tourId}`);
+        seenTourIds.add(item.tourId);
+      }
+    } else {
+      assert.ok(!seenRouteNames.has(norm), `duplicate primary route name: ${item.eventName}`);
+      seenRouteNames.add(norm);
+      if (item.routeId) {
+        assert.ok(!seenRouteIds.has(item.routeId), `duplicate primary routeId: ${item.routeId}`);
+        seenRouteIds.add(item.routeId);
+      }
+    }
+    for (const par of item.parallelEvents ?? []) {
+      const pIsTour =
+        par.slotType === 'stage-race' ||
+        par.slotType === 'grand-tour' ||
+        Boolean(par.tourId) ||
+        par.stageCount >= 2;
+      const pNorm = normalizeRaceEventName(par.eventName);
+      if (pIsTour) {
+        assert.ok(!seenTourNames.has(pNorm), `duplicate sibling tour name: ${par.eventName}`);
+        seenTourNames.add(pNorm);
+        if (par.tourId) {
+          assert.ok(!seenTourIds.has(par.tourId), `duplicate sibling tourId: ${par.tourId}`);
+          seenTourIds.add(par.tourId);
+        }
+      } else {
+        assert.ok(!seenRouteNames.has(pNorm), `duplicate sibling route name: ${par.eventName}`);
+        seenRouteNames.add(pNorm);
+        if (par.routeId) {
+          assert.ok(!seenRouteIds.has(par.routeId), `duplicate sibling routeId: ${par.routeId}`);
+          seenRouteIds.add(par.routeId);
+        }
+      }
+    }
+  }
+  assert.equal(
+    Array.from(seenTourNames).filter((n) => n === 'renewi tour').length,
+    1,
+    'Renewi Tour must appear at most once across all stage race slots'
+  );
+
+  // Swap options must NOT offer the shipped Renewi Tour when custom Renewi Tour is already scheduled
+  const stageItem = schedule.find(
+    (s) => s.kind === 'season' && s.blockIndex === 1
+  )!;
+  const swapOpts = getCareerSlotSwapOptions({
+    schedule,
+    itemEventId: stageItem.eventId,
+    division: 'mens',
+    savedCustomTours: [customRenewiCopy],
+  });
+  for (const opt of swapOpts) {
+    assert.notEqual(
+      normalizeRaceEventName(opt.name),
+      'renewi tour',
+      'swap options must exclude same-named tours already on schedule'
+    );
+  }
+
+  // Future calendar update must preserve uniqueness across locked + rebuilt blocks
+  const completedFirst = schedule.map((s) =>
+    s.blockIndex === 1
+      ? {
+          ...s,
+          status: 'completed' as const,
+          eventName: customRenewiCopy.name,
+          tourId: customRenewiCopy.id,
+        }
+      : s
+  );
+  const futurePreview = previewFutureCalendarUpdate({
+    career: { ...proCareer, schedule: completedFirst },
+    liveRoster,
+    seasonCalendar: baseCal,
+    options: { savedCustomTours: [customRenewiCopy] },
+  });
+  const futureRenewiHits = futurePreview.nextSchedule.flatMap((s) => [
+    s.eventName,
+    ...(s.parallelEvents ?? []).map((p) => p.eventName),
+  ]).filter((n) => normalizeRaceEventName(n) === 'renewi tour');
+  assert.equal(futureRenewiHits.length, 1, 'future calendar refresh must not repeat locked Renewi Tour');
+});
+
+test('deduplicateCareerSchedule auto-repairs existing career saves with duplicate Renewi Tour on upcoming unplayed slots', () => {
+  const shippedRenewi = SHIPPED_STAGE_RACE_PRESETS.find((p) =>
+    p.preset.name.toLowerCase().includes('renewi')
+  )!.preset;
+  const shippedAlps = SHIPPED_STAGE_RACE_PRESETS.find((p) =>
+    p.preset.name.toLowerCase().includes('alps')
+  )!.preset;
+
+  const baseCal = buildDefaultSeasonCalendar('mens');
+  const career = createNewCareer({
+    slotId: 'career-slot-0',
+    division: 'men',
+    playerName: 'Repair Tester',
+    nationality: 'NED',
+    phenotype: 'All-Rounder',
+    originTier: 'worldtour_prospect',
+    heightCm: 179,
+    weightKg: 70,
+    baseRoster: PRO_ROSTER,
+    startYear: 2026,
+  });
+  const liveRoster = materializeWorldRoster(PRO_ROSTER, career.worldRosterOverlay, career);
+  const cleanSchedule = buildCareerSeasonSchedule(career, liveRoster, baseCal);
+
+  // Inject duplicate Renewi Tour into both Block 1 and Block 5 (first completed, second upcoming)
+  const brokenSchedule = cleanSchedule.map((item) => {
+    if (item.blockIndex === 1) {
+      return {
+        ...item,
+        status: 'completed' as const,
+        eventName: shippedRenewi.name,
+        tourId: shippedRenewi.id,
+        uciCategory: 'proseries' as const,
+        tier: 2 as const,
+        stageCount: shippedRenewi.stages.length,
+        parallelEvents: item.parallelEvents?.filter(
+          (p) => normalizeRaceEventName(p.eventName) !== 'renewi tour'
+        ),
+      };
+    }
+    if (item.blockIndex === 5) {
+      return {
+        ...item,
+        status: 'upcoming' as const,
+        eventName: shippedRenewi.name,
+        tourId: 'custom-duplicate-renewi-id',
+        uciCategory: 'proseries' as const,
+        tier: 2 as const,
+        stageCount: shippedRenewi.stages.length,
+        reconBuffActive: true,
+        parallelEvents: [
+          {
+            eventId: 'dup-sib-alps-or-renewi',
+            eventName: shippedRenewi.name,
+            slotType: 'stage-race' as const,
+            uciCategory: 'proseries' as const,
+            tier: 2 as const,
+            stageCount: shippedRenewi.stages.length,
+            tourId: shippedRenewi.id,
+            isPrimaryTrack: false,
+            status: 'upcoming' as const,
+          },
+        ],
+      };
+    }
+    return item;
+  });
+
+  const brokenCareer = {
+    ...career,
+    schedule: brokenSchedule,
+  };
+
+  // 1. Direct deduplicateCareerSchedule keeps completed Block 1 intact and swaps upcoming Block 5 + drops duplicate sibling
+  const repaired = deduplicateCareerSchedule({ career: brokenCareer, liveRoster });
+  assert.equal(repaired.changed, true);
+
+  const block1After = repaired.career.schedule.find((s) => s.blockIndex === 1)!;
+  const block5After = repaired.career.schedule.find((s) => s.blockIndex === 5)!;
+  assert.equal(block1After.status, 'completed');
+  assert.equal(block1After.eventName, shippedRenewi.name);
+  assert.notEqual(
+    normalizeRaceEventName(block5After.eventName),
+    normalizeRaceEventName(shippedRenewi.name),
+    'upcoming duplicate Block 5 must be swapped away from Renewi Tour'
+  );
+  assert.equal(block5After.reconBuffActive, false);
+  for (const sib of block5After.parallelEvents ?? []) {
+    assert.notEqual(normalizeRaceEventName(sib.eventName), 'renewi tour');
+    assert.notEqual(normalizeRaceEventName(sib.eventName), normalizeRaceEventName(block5After.eventName));
+  }
+  assert.ok(
+    normalizeRaceEventName(block5After.eventName) === normalizeRaceEventName(shippedAlps.name) ||
+      Boolean(block5After.tourId),
+    'replacement should pick an unused tour such as Tour of the Alps or adjacent tier'
+  );
+
+  // Idempotent on second run
+  const secondPass = deduplicateCareerSchedule({ career: repaired.career, liveRoster });
+  assert.equal(secondPass.changed, false);
+
+  // 2. normalizeCareerSaveState automatically repairs loaded saves too
+  const normalized = normalizeCareerSaveState(brokenCareer);
+  const renewiCountOnLoad = normalized.schedule
+    .flatMap((s) => [s.eventName, ...(s.parallelEvents ?? []).map((p) => p.eventName)])
+    .filter((n) => normalizeRaceEventName(n) === 'renewi tour').length;
+  assert.equal(renewiCountOnLoad, 1);
+});
+

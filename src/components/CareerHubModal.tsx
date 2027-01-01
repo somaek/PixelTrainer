@@ -9,6 +9,7 @@ import {
   ArrowLeftRight,
   ArrowRight,
   Award,
+  Binoculars,
   Calendar,
   CheckCircle2,
   ChevronDown,
@@ -61,6 +62,7 @@ import {
   applyCareerSlotSwap,
   applyCareerTrackSwitch,
   buildCareerSeasonSchedule,
+  deduplicateCareerSchedule,
   evaluateScheduleAction,
   fastSimEvent,
   getCareerSlotSwapOptions,
@@ -102,6 +104,12 @@ import type { IntervalsStatus } from '../game/intervalsClient.ts';
 import type { ParsedStructuredWorkout } from '../career/intervalsWorkoutParser.ts';
 import { CareerIntervalsWorkoutsPanel } from './CareerIntervalsWorkoutsPanel.tsx';
 import { CareerTeamTab } from './CareerTeamTab.tsx';
+import { CareerTeamScoutModal } from './CareerTeamScoutModal.tsx';
+import {
+  buildDivisionTeamDirectory,
+  buildPlayerComparisonRow,
+  buildTeamRosterRows,
+} from '../career/careerTeamAnalytics.ts';
 import {
   buildRiderRadarAxes,
   formatRaceDisplayName,
@@ -221,6 +229,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
   const [showShootoutExpanded, setShowShootoutExpanded] = useState<boolean>(false);
   const [showIntervalsExpanded, setShowIntervalsExpanded] = useState<boolean>(false);
   const [standingsSubTab, setStandingsSubTab] = useState<'standings' | 'contracts'>('standings');
+  const [contractScoutTeamName, setContractScoutTeamName] = useState<string | null>(null);
   const skinPopoverRef = useRef<HTMLDivElement | null>(null);
   const compactTourMenuRef = useRef<HTMLDivElement | null>(null);
   const compactMidRaceMenuRef = useRef<HTMLDivElement | null>(null);
@@ -246,6 +255,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
     setOpenSwapTarget(null);
     setShowCompactMidRaceMenu(false);
     setShowBlockLockInfo(false);
+    setContractScoutTeamName(null);
   }, [activeTab]);
 
   useEffect(() => {
@@ -296,6 +306,22 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
     if (!career) return [];
     return materializeWorldRoster(baseRoster, career.worldRosterOverlay, career);
   }, [baseRoster, career]);
+
+  useEffect(() => {
+    if (!isOpen || !career || career.retired) return;
+    const repaired = deduplicateCareerSchedule({
+      career,
+      liveRoster,
+      savedRoutes,
+      savedCustomTours,
+    });
+    if (repaired.changed) {
+      onUpdateCareer({
+        ...repaired.career,
+        updatedAt: Date.now(),
+      });
+    }
+  }, [isOpen, career, liveRoster, savedRoutes, savedCustomTours, onUpdateCareer]);
 
   const radarAxes = useMemo(() => {
     if (!career) return [];
@@ -806,6 +832,7 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
 
   const handleAcceptOffer = (offer: ContractOffer) => {
     soundManager.playClick();
+    setContractScoutTeamName(null);
     const nextYear = career.seasonYear + 1;
     const accepted = acceptContractOffer(career, offer, nextYear, {
       seasonYear: nextYear,
@@ -3965,13 +3992,29 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                                     {offer.pitch}
                                   </p>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => handleAcceptOffer(offer)}
-                                  className="w-full py-2 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-outfit text-xs font-bold cursor-pointer transition-colors"
-                                >
-                                  Sign with {offer.team}
-                                </button>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    data-testid={`contract-scout-team-btn-${offer.team}`}
+                                    onClick={() => {
+                                      soundManager.playClick();
+                                      setContractScoutTeamName(offer.team);
+                                    }}
+                                    className="px-3 py-2 bg-[#1A2234] hover:bg-[#222D44] border border-[#00E5FF]/65 hover:border-[#00E5FF] text-[#00E5FF] font-outfit text-xs font-bold flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                                    title={`Scout ${offer.team} roster & archetype depth`}
+                                  >
+                                    <Binoculars className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Scout</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`contract-sign-offer-btn-${offer.team}`}
+                                    onClick={() => handleAcceptOffer(offer)}
+                                    className="flex-1 py-2 px-3 bg-[#FFD700] hover:bg-[#ffe13d] text-[#121824] font-outfit text-xs font-bold cursor-pointer transition-colors truncate"
+                                  >
+                                    Sign with {offer.team}
+                                  </button>
+                                </div>
                               </div>
                             );
                           })}
@@ -4001,10 +4044,24 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
                             </div>
                           </div>
                         </div>
-                        <div className="font-outfit text-xs text-slate-400">
-                          {career.retired
-                            ? 'Retired to the Hall of Fame.'
-                            : 'Off-season contract offers unlock after completing the season calendar.'}
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <div className="font-outfit text-xs text-slate-400">
+                            {career.retired
+                              ? 'Retired to the Hall of Fame.'
+                              : 'Off-season contract offers unlock after completing the season calendar.'}
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="contract-scout-current-btn"
+                            onClick={() => {
+                              soundManager.playClick();
+                              setContractScoutTeamName(career.currentTeam);
+                            }}
+                            className="px-3 py-1.5 bg-[#121824] hover:bg-[#222D44] border border-[#00E5FF]/65 hover:border-[#00E5FF] text-[#00E5FF] font-outfit text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                          >
+                            <Binoculars className="w-3.5 h-3.5 shrink-0" />
+                            <span>Scout Teams</span>
+                          </button>
                         </div>
                       </div>
                     )}
@@ -4267,6 +4324,84 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
               </div>
             </div>
           </div>
+        );
+      })()}
+
+      {/* Contract Offer / Division Team Scouting Popup Modal */}
+      {contractScoutTeamName && (() => {
+        const offers = career.pendingContractOffers ?? [];
+        const offerByTeam = new Map<string, ContractOffer>(offers.map((o) => [o.team, o]));
+        const fullDirectory = buildDivisionTeamDirectory({
+          liveRoster,
+          teamStandings,
+          tourDiv,
+          currentTeam: career.currentTeam,
+        });
+        const scopedDirectory = hasPendingOffers
+          ? fullDirectory.filter(
+              (entry) => offerByTeam.has(entry.teamName) || entry.teamName === contractScoutTeamName
+            )
+          : fullDirectory;
+        const activeOffer = offerByTeam.get(contractScoutTeamName) ?? null;
+        const regenIds = new Set((career.worldRosterOverlay?.regens ?? []).map((r) => r.id));
+        const ownPlayerRow =
+          buildTeamRosterRows({
+            liveRoster,
+            teamName: career.currentTeam,
+            tourDiv,
+            playerRiderId: career.playerRiderId,
+            regenIds,
+            riderStandings,
+          }).find((r) => r.isPlayer) ??
+          buildPlayerComparisonRow({
+            career,
+            tourDiv,
+            riderStandings,
+          });
+
+        return (
+          <CareerTeamScoutModal
+            isOpen={true}
+            onClose={() => setContractScoutTeamName(null)}
+            title={hasPendingOffers ? 'CONTRACT OFFER SCOUTING' : 'TEAM SCOUTING'}
+            subtitle={
+              hasPendingOffers
+                ? `${career.seasonYear + 1} Off-Season Offers · ${offers.length} offering ${offers.length === 1 ? 'team' : 'teams'}`
+                : `${career.seasonYear} Season · ${career.playerName}`
+            }
+            teamName={contractScoutTeamName}
+            onSelectTeam={setContractScoutTeamName}
+            directory={scopedDirectory}
+            liveRoster={liveRoster}
+            tourDiv={tourDiv}
+            seasonYear={career.seasonYear}
+            playerRiderId={career.playerRiderId}
+            playerComparisonRow={ownPlayerRow}
+            comparisonSubjectLabel="You"
+            regenIds={regenIds}
+            riderStandings={riderStandings}
+            scoutingTagLabel={activeOffer ? `Contract Offer · ${activeOffer.offerType}` : 'Scouting Squad'}
+            scoutingContextLine={
+              activeOffer
+                ? `Promised ${activeOffer.promisedRole.toUpperCase()} · Starting Trust ${activeOffer.startingDsTrust} · ${activeOffer.years} yr deal`
+                : undefined
+            }
+            switcherOptionLabel={(entry) => {
+              const matchedOffer = offerByTeam.get(entry.teamName);
+              if (matchedOffer) {
+                return `[${entry.tierShortTag}] ${entry.teamName} · ${matchedOffer.promisedRole.toUpperCase()} (${entry.avgRating.toFixed(1)})`;
+              }
+              return `${entry.isCurrentTeam ? '★ My Team — ' : `[${entry.tierShortTag}] `}${entry.teamName} (${entry.avgRating.toFixed(1)})`;
+            }}
+            primaryActionLabel={activeOffer ? `Sign with ${activeOffer.team}` : undefined}
+            onPrimaryAction={
+              activeOffer
+                ? () => {
+                    handleAcceptOffer(activeOffer);
+                  }
+                : undefined
+            }
+          />
         );
       })()}
     </div>

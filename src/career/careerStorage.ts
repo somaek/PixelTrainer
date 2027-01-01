@@ -11,6 +11,7 @@ import {
   type TeamTier,
 } from './careerState.ts';
 import { sanitizeDsExecutionTrackerState } from './dsExecutionGrader.ts';
+import { deduplicateCareerSchedule } from './careerCalendarAndFastSim.ts';
 import { appHeavyStorage, type StorageLike } from '../game/appStorage.ts';
 import { resolveUciRaceCategory } from '../game/uciCategories.ts';
 import {
@@ -101,7 +102,7 @@ export function normalizeCareerSaveState(raw: CareerSaveState): CareerSaveState 
         }),
       }))
     : [];
-  return {
+  const baseNormalized: CareerSaveState = {
     ...rest,
     ...(sanitizedSkinTone ? { skinTone: sanitizedSkinTone } : {}),
     careerOriginMode: raw.careerOriginMode ?? 'custom',
@@ -128,6 +129,7 @@ export function normalizeCareerSaveState(raw: CareerSaveState): CareerSaveState 
         }
       : null,
   };
+  return deduplicateCareerSchedule({ career: baseNormalized }).career;
 }
 
 export function loadCareerSlots(

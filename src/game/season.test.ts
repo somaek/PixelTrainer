@@ -59,7 +59,8 @@ import {
   createCustomTeamPeloton,
   getRosterForDivision,
 } from './roster.ts';
-import { SHIPPED_COURSE_ROUTES } from './shippedCourses.ts';
+import { SHIPPED_COURSE_ROUTES, SHIPPED_STAGE_RACE_PRESETS } from './shippedCourses.ts';
+import { normalizeRaceEventName } from './uciCategories.ts';
 import type { ProRiderDefinition } from './rosterData.ts';
 import type {
   CourseRoute,
@@ -1411,6 +1412,44 @@ test('Season Mode excludes Exhibition routes and custom stage races from officia
     }
   }
 });
+
+test('Season pools and buildDefaultSeasonCalendar prevent duplicate Renewi Tour or classic repeats', () => {
+  const shippedRenewi = SHIPPED_STAGE_RACE_PRESETS.find((p) =>
+    p.preset.name.toLowerCase().includes('renewi')
+  )!.preset;
+  const customRenewi: StageRaceDefinition = {
+    ...shippedRenewi,
+    id: 'custom-renewi-season-copy',
+    name: 'Renewi  Tour',
+    isCustom: true,
+    uciCategory: 'proseries',
+  };
+
+  const tourPool = getAvailableSeasonStageRaces('mens', [customRenewi], []);
+  assert.equal(
+    tourPool.filter((t) => normalizeRaceEventName(t.name) === 'renewi tour').length,
+    1,
+    'getAvailableSeasonStageRaces must deduplicate by normalized name'
+  );
+
+  for (const level of ['mixed', 'worldtour', 'proseries', 'class1'] as const) {
+    const cal = buildDefaultSeasonCalendar('mens', [], [customRenewi], level);
+    assert.equal(cal.length, 9);
+    const seenIds = new Set<string>();
+    const seenNames = new Set<string>();
+    for (const evt of cal) {
+      const id = evt.tour?.id ?? evt.route?.id;
+      const normName = normalizeRaceEventName(evt.title);
+      if (id) {
+        assert.ok(!seenIds.has(id), `[${level}] duplicate event id ${id}`);
+        seenIds.add(id);
+      }
+      assert.ok(!seenNames.has(normName), `[${level}] duplicate event name ${evt.title}`);
+      seenNames.add(normName);
+    }
+  }
+});
+
 
 
 
