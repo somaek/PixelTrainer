@@ -26,11 +26,12 @@ import {
   getTeamTierShortTag,
   TEAM_TIER_AERO_BONUS,
 } from '../game/teamTiers.ts';
-import type {
-  SeasonRiderStanding,
-  SeasonTeamStanding,
-  StageRaceTeamRole,
-  TourDivision,
+import {
+  getDefaultTeamSizeForDivision,
+  type SeasonRiderStanding,
+  type SeasonTeamStanding,
+  type StageRaceTeamRole,
+  type TourDivision,
 } from '../game/types.ts';
 
 export type CanonicalPhenotypeId =
@@ -108,7 +109,9 @@ export interface DivisionTeamDirectoryEntry {
   tierShortTag: string;
   aeroBonus: number;
   riderCount: number;
+  topSquadSize: number;
   avgRating: number;
+  fullRosterAvgRating: number;
   topRiderName: string;
   topRiderRating: number;
   seasonRank: number | null;
@@ -557,11 +560,15 @@ export function buildDivisionTeamDirectory(params: {
 }): DivisionTeamDirectoryEntry[] {
   const { liveRoster, teamStandings, tourDiv, currentTeam } = params;
 
-  const tierMap = classifyTeamTiersFromRatings(liveRoster, (r) =>
-    calculateRiderRating(
-      r as Parameters<typeof calculateRiderRating>[0],
-      tourDiv
-    ).rating
+  const defaultTopN = getDefaultTeamSizeForDivision(tourDiv);
+  const tierMap = classifyTeamTiersFromRatings(
+    liveRoster,
+    (r) =>
+      calculateRiderRating(
+        r as Parameters<typeof calculateRiderRating>[0],
+        tourDiv
+      ).rating,
+    { division: tourDiv, topN: defaultTopN }
   );
 
   const standingsRankMap = new Map<string, { rank: number; entry: SeasonTeamStanding }>();
@@ -583,23 +590,31 @@ export function buildDivisionTeamDirectory(params: {
     const tier: TeamTier = tierInfo?.tier ?? 2;
     let topRiderName = riders[0]?.name ?? '—';
     let topRiderRating = 0;
-    let ratingSum = 0;
+    const riderRatings: number[] = [];
 
     for (const r of riders) {
       const rating =
         typeof r.rating === 'number' && Number.isFinite(r.rating) && r.rating > 0
           ? r.rating
           : calculateRiderRating(r, tourDiv).rating;
-      ratingSum += rating;
+      riderRatings.push(rating);
       if (rating > topRiderRating) {
         topRiderRating = rating;
         topRiderName = r.name;
       }
     }
 
+    riderRatings.sort((a, b) => b - a);
+    const topSlice = riderRatings.slice(0, defaultTopN);
+    const ratingSum = riderRatings.reduce((sum, r) => sum + r, 0);
+    const topSum = topSlice.reduce((sum, r) => sum + r, 0);
+    const fullRosterAvgRating =
+      tierInfo?.fullRosterAvgRating ??
+      Math.round((ratingSum / Math.max(1, riderRatings.length)) * 10) / 10;
     const avgRating =
       tierInfo?.avgRating ??
-      Math.round((ratingSum / Math.max(1, riders.length)) * 10) / 10;
+      Math.round((topSum / Math.max(1, topSlice.length)) * 10) / 10;
+    const topSquadSize = tierInfo?.topNRidersCount ?? topSlice.length;
 
     const st = standingsRankMap.get(teamName);
     const seasonWins = st
@@ -616,7 +631,9 @@ export function buildDivisionTeamDirectory(params: {
       tierShortTag: getTeamTierShortTag(tier),
       aeroBonus: tierInfo?.aeroBonus ?? TEAM_TIER_AERO_BONUS[tier],
       riderCount: riders.length,
+      topSquadSize,
       avgRating,
+      fullRosterAvgRating,
       topRiderName,
       topRiderRating: Math.round(topRiderRating * 10) / 10,
       seasonRank: st ? st.rank : null,
@@ -632,6 +649,9 @@ export function buildDivisionTeamDirectory(params: {
     if (a.isCurrentTeam !== b.isCurrentTeam) return a.isCurrentTeam ? -1 : 1;
     if (a.tier !== b.tier) return a.tier - b.tier;
     if (b.avgRating !== a.avgRating) return b.avgRating - a.avgRating;
+    if (b.fullRosterAvgRating !== a.fullRosterAvgRating) {
+      return b.fullRosterAvgRating - a.fullRosterAvgRating;
+    }
     return a.teamName.localeCompare(b.teamName);
   });
 }

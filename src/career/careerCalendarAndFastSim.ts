@@ -1072,7 +1072,7 @@ export function buildCareerSeasonSchedule(
 
   const teamTier: TeamTier =
     careerState.currentTeamTier ??
-    classifyTeamTiers(Array.from(liveRoster))[careerState.currentTeam]?.tier ??
+    classifyTeamTiers(Array.from(liveRoster), careerState.division)[careerState.currentTeam]?.tier ??
     2;
 
   const ridersPerTeam = getSeasonRidersPerTeam(undefined, tourDiv);
@@ -1751,8 +1751,10 @@ function selectFastSimStarters(
 
   // Classify team tiers on the FULL roster so excluding concurrent .UWT starters
   // never demotes a Tier 1 WorldTeam to Tier 2.
-  const fullTierMap = classifyTeamTiersFromRatings(liveRoster, (r) =>
-    getEffectiveRiderRating(r as ProRiderDefinition, division)
+  const fullTierMap = classifyTeamTiersFromRatings(
+    liveRoster,
+    (r) => getEffectiveRiderRating(r as ProRiderDefinition, division),
+    { division }
   );
 
   const byTeam = new Map<string, ProRiderDefinition[]>();

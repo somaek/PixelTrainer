@@ -164,7 +164,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
     [division]
   );
 
-  const tierMap = useMemo(() => classifyTeamTiers(baseRoster), [baseRoster]);
+  const tierMap = useMemo(() => classifyTeamTiers(baseRoster, division), [baseRoster, division]);
 
   const originMeta = useMemo(
     () => ORIGIN_OPTIONS.find((o) => o.id === originTier) ?? ORIGIN_OPTIONS[0],
@@ -286,8 +286,8 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
     [savedRiderDivision]
   );
   const savedRiderTierMap = useMemo(
-    () => classifyTeamTiers(savedRiderBaseRoster),
-    [savedRiderBaseRoster]
+    () => classifyTeamTiers(savedRiderBaseRoster, savedRiderDivision),
+    [savedRiderBaseRoster, savedRiderDivision]
   );
   const allSavedRiderTeams = useMemo(() => {
     return Object.entries(savedRiderTierMap).sort((a, b) => {
@@ -785,7 +785,9 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                           </option>
                           {allSavedRiderTeams.map(([team, info]) => (
                             <option key={team} value={team}>
-                              [Tier {info.tier}] {team} (Avg {info.avgRating} · Aero -
+                              [Tier {info.tier}] {team} (Top {info.topNRidersCount ?? 4}:{' '}
+                              {info.avgRating.toFixed(1)} · Full{' '}
+                              {(info.fullRosterAvgRating ?? info.avgRating).toFixed(1)} · Aero -
                               {info.aeroBonus.toFixed(3)} m²)
                             </option>
                           ))}
@@ -1180,7 +1182,10 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                 <option value="">Auto-assign balanced team ({previewCareer.currentTeam})</option>
                 {eligibleTeams.map(([team, info]) => (
                   <option key={team} value={team}>
-                    [Tier {info.tier}] {team} (Avg {info.avgRating} · Aero -{info.aeroBonus.toFixed(3)} m²)
+                    [Tier {info.tier}] {team} (Top {info.topNRidersCount ?? 4}:{' '}
+                    {info.avgRating.toFixed(1)} · Full{' '}
+                    {(info.fullRosterAvgRating ?? info.avgRating).toFixed(1)} · Aero -
+                    {info.aeroBonus.toFixed(3)} m²)
                   </option>
                 ))}
               </select>
@@ -1390,7 +1395,7 @@ export const CareerSetupModal: React.FC<CareerSetupModalProps> = ({
                 : 'Eligible 2026 starting destination'
           }
           switcherOptionLabel={(entry) =>
-            `[${entry.tierShortTag}] ${entry.teamName} (${entry.avgRating.toFixed(1)})${
+            `[${entry.tierShortTag}] ${entry.teamName} (Top ${entry.topSquadSize}: ${entry.avgRating.toFixed(1)} · Full ${entry.fullRosterAvgRating.toFixed(1)})${
               entry.teamName === previewCareer.currentTeam ? ' · Previewed' : ''
             }`
           }

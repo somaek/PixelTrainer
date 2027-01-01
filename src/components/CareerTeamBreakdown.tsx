@@ -333,7 +333,7 @@ export const CareerTeamBreakdown: React.FC<CareerTeamBreakdownProps> = ({
                     <option key={entry.teamName} value={entry.teamName}>
                       {switcherOptionLabel
                         ? switcherOptionLabel(entry)
-                        : `${entry.isCurrentTeam ? '★ My Team — ' : `[${entry.tierShortTag}] `}${entry.teamName} (${entry.avgRating.toFixed(1)})`}
+                        : `${entry.isCurrentTeam ? '★ My Team — ' : `[${entry.tierShortTag}] `}${entry.teamName} (Top ${entry.topSquadSize}: ${entry.avgRating.toFixed(1)} · Full ${entry.fullRosterAvgRating.toFixed(1)})`}
                     </option>
                   ))}
                 </select>
@@ -372,13 +372,19 @@ export const CareerTeamBreakdown: React.FC<CareerTeamBreakdownProps> = ({
 
           <div>
             <div className="font-mono text-[10px] uppercase tracking-wider text-slate-400">
-              Squad Avg
+              {activeTeamEntry ? `Top ${activeTeamEntry.topSquadSize} Rating` : 'Squad Avg'}
             </div>
-            <div className="font-mono text-xl font-bold text-[#00E5FF] tabular-nums leading-tight mt-0.5">
+            <div
+              data-testid="team-primary-rating"
+              className="font-mono text-xl font-bold text-[#00E5FF] tabular-nums leading-tight mt-0.5"
+            >
               {(activeTeamEntry?.avgRating ?? hierarchy.squadAvg.rating).toFixed(1)}
             </div>
-            <div className="font-mono text-[10px] text-slate-500 tabular-nums mt-0.5">
-              Top {(activeTeamEntry?.topRiderRating ?? 0).toFixed(1)} OVR
+            <div
+              data-testid="team-full-roster-avg"
+              className="font-mono text-[10px] text-slate-400 tabular-nums mt-0.5"
+            >
+              Full {(activeTeamEntry?.fullRosterAvgRating ?? hierarchy.squadAvg.rating).toFixed(1)} · Best {(activeTeamEntry?.topRiderRating ?? 0).toFixed(1)}
             </div>
           </div>
 

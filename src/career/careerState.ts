@@ -17,6 +17,7 @@ import {
 import {
   calculateCompoundScore,
   calculateRiderRating,
+  getDefaultRosterForDivision,
   getProRiderSprintPower,
   resolveRiderWPrimeJoules,
 } from '../game/roster.ts';
@@ -40,6 +41,7 @@ import type {
   SeasonSaveData,
   StageRaceSaveData,
   StageRaceTeamRole,
+  TourDivision,
   UciRaceCategory,
 } from '../game/types.ts';
 import type { DsExecutionTrackerState } from './dsExecutionGrader.ts';
@@ -468,10 +470,15 @@ export function getStandingRoleTier(dsTrust: number): StageRaceTeamRole {
 }
 
 export function classifyTeamTiers(
-  roster: ReadonlyArray<ProRiderDefinition>
+  roster: ReadonlyArray<ProRiderDefinition>,
+  division: Division | TourDivision = 'men'
 ): Record<string, TeamTierInfo> {
-  return classifyTeamTiersFromRatings(roster, (rider) =>
-    calculateRiderRating(rider as ProRiderDefinition).rating
+  const tourDiv: TourDivision =
+    division === 'women' || division === 'womens' ? 'womens' : 'mens';
+  return classifyTeamTiersFromRatings(
+    roster,
+    (rider) => calculateRiderRating(rider as ProRiderDefinition, tourDiv).rating,
+    { division: tourDiv }
   );
 }
 
@@ -608,7 +615,7 @@ export function createNewCareer(input: CreateNewCareerInput): CareerSaveState {
   const seasonYear = input.startYear ?? 2026;
   const originCfg = getOriginConfig(input.originTier, input.division);
   const phenoProfile = resolvePhenotypeProfile(input.phenotype, input.division);
-  const tierMap = classifyTeamTiers(input.baseRoster);
+  const tierMap = classifyTeamTiers(input.baseRoster, input.division);
 
   let currentTeam: string;
   let teamInfo: TeamTierInfo;
@@ -736,7 +743,7 @@ export function createCareerFromCustomRiderProfile(
   const seasonYear = input.startYear ?? 2026;
   const originCfg = getOriginConfig(profile.originTier, division);
   const phenoProfile = resolvePhenotypeProfile(profile.phenotype, division);
-  const tierMap = classifyTeamTiers(baseRoster);
+  const tierMap = classifyTeamTiers(baseRoster, division);
 
   const roughRating = computeCareerRiderRating(profile.playerStats).rating;
   const preferredTier: TeamTier =
@@ -986,7 +993,7 @@ export function createExistingProCareer(
 
   const seasonYear = input.startYear ?? 2026;
   const tourDiv = toTourDivision(input.division);
-  const tierMap = classifyTeamTiers(input.baseRoster);
+  const tierMap = classifyTeamTiers(input.baseRoster, input.division);
   const teamInfo: TeamTierInfo = tierMap[pro.team] ?? {
     tier: 2,
     avgRating: 72,
@@ -1079,7 +1086,7 @@ export function getExistingProPreviewList(
   _startYear: number = 2026
 ): ExistingProPreviewItem[] {
   const tourDiv = toTourDivision(division);
-  const tierMap = classifyTeamTiers(baseRoster);
+  const tierMap = classifyTeamTiers(baseRoster, division);
 
   // Group & rank every team once
   const byTeam = new Map<
@@ -1287,3 +1294,79 @@ export function materializeWorldRoster(
 
   return materialized;
 }
+
+/**
+ * Safely aligns an existing Career save's currentTeamTier, playerStats.teamAeroBonus,
+ * and pendingContractOffers with the canonical Top-N race-squad team classification:
+ * - Preserves mid-race and mid-stage-race physics snapshots verbatim while active.
+ * - Preserves retired careers and custom/unlisted teams untouched.
+ * - Leaves personalCda, XP pools, history, standings, and schedule slots untouched.
+ */
+export function syncCareerTeamTierWithTopNRatings(
+  career: CareerSaveState,
+  rosterOverride?: ReadonlyArray<ProRiderDefinition>
+): CareerSaveState {
+  if (career.retired || career.activeCareerMidRace || career.activeCareerStageRace) {
+    return career;
+  }
+
+  const tourDiv = toTourDivision(career.division);
+  const roster = rosterOverride ?? getDefaultRosterForDivision(tourDiv);
+  const tierMap = classifyTeamTiers(roster, career.division);
+
+  let nextTier = career.currentTeamTier;
+  let nextAeroBonus = career.playerStats?.teamAeroBonus ?? 0;
+  let teamChanged = false;
+
+  const matchedTeam = tierMap[career.currentTeam];
+  if (matchedTeam) {
+    if (
+      matchedTeam.tier !== career.currentTeamTier ||
+      Math.abs((career.playerStats?.teamAeroBonus ?? 0) - matchedTeam.aeroBonus) > 1e-6
+    ) {
+      nextTier = matchedTeam.tier;
+      nextAeroBonus = matchedTeam.aeroBonus;
+      teamChanged = true;
+    }
+  }
+
+  let offersChanged = false;
+  let nextOffers = career.pendingContractOffers;
+  if (Array.isArray(career.pendingContractOffers) && career.pendingContractOffers.length > 0) {
+    nextOffers = career.pendingContractOffers.map((offer) => {
+      const offerInfo = tierMap[offer.team];
+      if (!offerInfo) return offer;
+      if (
+        offerInfo.tier !== offer.teamTier ||
+        Math.abs(offer.aeroBonus - offerInfo.aeroBonus) > 1e-6
+      ) {
+        offersChanged = true;
+        return {
+          ...offer,
+          teamTier: offerInfo.tier,
+          aeroBonus: offerInfo.aeroBonus,
+        };
+      }
+      return offer;
+    });
+  }
+
+  if (!teamChanged && !offersChanged) {
+    return career;
+  }
+
+  return {
+    ...career,
+    ...(teamChanged
+      ? {
+          currentTeamTier: nextTier,
+          playerStats: {
+            ...career.playerStats,
+            teamAeroBonus: nextAeroBonus,
+          },
+        }
+      : {}),
+    ...(offersChanged ? { pendingContractOffers: nextOffers } : {}),
+  };
+}
+

@@ -3,6 +3,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  getDefaultTeamSizeForDivision,
+  type TourDivision,
+} from './types.ts';
 import { isStandardCalendarExcludedCategory, type UciRaceCategory } from './uciCategories.ts';
 
 export type TeamTier = 1 | 2 | 3;
@@ -15,7 +19,12 @@ export const TEAM_TIER_AERO_BONUS: Record<TeamTier, number> = {
 
 export interface TeamTierInfo {
   tier: TeamTier;
+  /** Top-N race-squad average rating (primary team strength metric). */
   avgRating: number;
+  /** Average rating across every rider on the team roster (secondary depth metric). */
+  fullRosterAvgRating?: number;
+  /** Number of riders included in the Top-N slice (min(topN, teamRosterSize)). */
+  topNRidersCount?: number;
   aeroBonus: number;
 }
 
@@ -24,8 +33,15 @@ export interface TeamTierRiderLike {
   rating?: number;
 }
 
+export interface ClassifyTeamTiersOptions {
+  division?: TourDivision;
+  topN?: number;
+}
+
 /**
- * Classifies every team in a roster into UCI-style divisions based on average rider rating:
+ * Classifies every team in a roster into UCI-style divisions based on its Top-N race-squad
+ * average rider rating (matching the division's default race lineup size, e.g. Top 4 Men / Women),
+ * using full-roster average depth as a tiebreaker:
  * - Tier 1 (top 25%): WorldTeam (WT)
  * - Tier 2 (next 45%): ProTeam (PRO)
  * - Tier 3 (bottom 30%): Continental (CT)
@@ -35,8 +51,13 @@ export interface TeamTierRiderLike {
  */
 export function classifyTeamTiersFromRatings(
   roster: ReadonlyArray<TeamTierRiderLike>,
-  fallbackRatingFn?: (rider: TeamTierRiderLike) => number
+  fallbackRatingFn?: (rider: TeamTierRiderLike) => number,
+  options?: ClassifyTeamTiersOptions
 ): Record<string, TeamTierInfo> {
+  const squadTopN = Math.max(
+    1,
+    Math.round(options?.topN ?? getDefaultTeamSizeForDivision(options?.division ?? 'mens'))
+  );
   const byTeam = new Map<string, number[]>();
 
   for (const rider of roster) {
@@ -53,15 +74,25 @@ export function classifyTeamTiersFromRatings(
   }
 
   const ranked = Array.from(byTeam.entries())
-    .map(([team, ratings]) => ({
-      team,
-      avgRating:
-        Math.round(
-          (ratings.reduce((sum, r) => sum + r, 0) / Math.max(1, ratings.length)) * 10
-        ) / 10,
-    }))
+    .map(([team, ratings]) => {
+      const sortedDesc = [...ratings].sort((a, b) => b - a);
+      const topSlice = sortedDesc.slice(0, squadTopN);
+      const topSum = topSlice.reduce((sum, r) => sum + r, 0);
+      const fullSum = ratings.reduce((sum, r) => sum + r, 0);
+      return {
+        team,
+        avgRating:
+          Math.round((topSum / Math.max(1, topSlice.length)) * 10) / 10,
+        fullRosterAvgRating:
+          Math.round((fullSum / Math.max(1, ratings.length)) * 10) / 10,
+        topNRidersCount: topSlice.length,
+      };
+    })
     .sort((a, b) => {
       if (b.avgRating !== a.avgRating) return b.avgRating - a.avgRating;
+      if (b.fullRosterAvgRating !== a.fullRosterAvgRating) {
+        return b.fullRosterAvgRating - a.fullRosterAvgRating;
+      }
       return a.team.localeCompare(b.team);
     });
 
@@ -76,6 +107,8 @@ export function classifyTeamTiersFromRatings(
     result[entry.team] = {
       tier,
       avgRating: entry.avgRating,
+      fullRosterAvgRating: entry.fullRosterAvgRating,
+      topNRidersCount: entry.topNRidersCount,
       aeroBonus: TEAM_TIER_AERO_BONUS[tier],
     };
   });

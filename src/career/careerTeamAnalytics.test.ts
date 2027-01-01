@@ -17,8 +17,18 @@ import {
   getNextDsTrustMilestone,
   sortTeamRosterRows,
 } from './careerTeamAnalytics.ts';
-import { createNewCareer, materializeWorldRoster, type CareerSaveState } from './careerState.ts';
+import {
+  classifyTeamTiers,
+  createNewCareer,
+  materializeWorldRoster,
+  syncCareerTeamTierWithTopNRatings,
+  type CareerSaveState,
+} from './careerState.ts';
 import { isValidCareerSaveState, normalizeCareerSaveState } from './careerStorage.ts';
+import {
+  classifyTeamTiersFromRatings,
+  TEAM_TIER_AERO_BONUS,
+} from '../game/teamTiers.ts';
 import { getDefaultRosterForDivision } from '../game/roster.ts';
 import type { ProRiderDefinition } from '../game/rosterData.ts';
 import type { SeasonRiderStanding, SeasonTeamStanding } from '../game/types.ts';
@@ -332,4 +342,171 @@ test('buildPlayerComparisonRow computes effective CdA, W/kg, W\', and optional s
   assert.equal(withStandings.podiums, 5);
   assert.equal(JSON.stringify(career), beforeSnapshot);
 });
+
+test('classifyTeamTiersFromRatings & buildDivisionTeamDirectory score Top-N race squad primary and full-roster average secondary', () => {
+  // Construct 4 synthetic teams: Team Star has elite Top-4 + 4 low bench riders; Team Balanced has lower Top-4 + deep bench
+  const roster: Array<{ team: string; rating: number }> = [
+    // Team Star: Top 4 avg = (90+88+86+84)/4 = 87.0, Full 8 avg = 74.5 -> Tier 1 (WT)
+    { team: 'Team Star', rating: 90 },
+    { team: 'Team Star', rating: 88 },
+    { team: 'Team Star', rating: 86 },
+    { team: 'Team Star', rating: 84 },
+    { team: 'Team Star', rating: 62 },
+    { team: 'Team Star', rating: 62 },
+    { team: 'Team Star', rating: 62 },
+    { team: 'Team Star', rating: 62 },
+    // Team Tie Deep: Top 4 avg = 80.0, Full 6 avg = (80*4 + 76*2)/6 = 78.7
+    { team: 'Team Tie Deep', rating: 80 },
+    { team: 'Team Tie Deep', rating: 80 },
+    { team: 'Team Tie Deep', rating: 80 },
+    { team: 'Team Tie Deep', rating: 80 },
+    { team: 'Team Tie Deep', rating: 76 },
+    { team: 'Team Tie Deep', rating: 76 },
+    // Team Tie Shallow: Top 4 avg = 80.0, Full 6 avg = (80*4 + 70*2)/6 = 76.7
+    { team: 'Team Tie Shallow', rating: 80 },
+    { team: 'Team Tie Shallow', rating: 80 },
+    { team: 'Team Tie Shallow', rating: 80 },
+    { team: 'Team Tie Shallow', rating: 80 },
+    { team: 'Team Tie Shallow', rating: 70 },
+    { team: 'Team Tie Shallow', rating: 70 },
+    // Team Cont: Top 4 avg = 70.0
+    { team: 'Team Cont', rating: 70 },
+    { team: 'Team Cont', rating: 70 },
+    { team: 'Team Cont', rating: 70 },
+    { team: 'Team Cont', rating: 70 },
+  ];
+
+  const tierMap = classifyTeamTiersFromRatings(roster, undefined, { division: 'mens' });
+  assert.equal(tierMap['Team Star'].tier, 1);
+  assert.equal(tierMap['Team Star'].avgRating, 87.0);
+  assert.equal(tierMap['Team Star'].fullRosterAvgRating, 74.5);
+  assert.equal(tierMap['Team Star'].topNRidersCount, 4);
+
+  // Team Cont is bottom 30% -> Tier 3
+  assert.equal(tierMap['Team Cont'].tier, 3);
+  assert.equal(tierMap['Team Cont'].avgRating, 70.0);
+  assert.equal(tierMap['Team Cont'].fullRosterAvgRating, 70.0);
+
+  // Real Men's & Women's directories compute Top-4 >= Full Roster Avg and valid topSquadSize
+  for (const tourDiv of ['mens', 'womens'] as const) {
+    const baseRoster = getDefaultRosterForDivision(tourDiv);
+    const directory = buildDivisionTeamDirectory({
+      liveRoster: baseRoster,
+      teamStandings: [],
+      tourDiv,
+      currentTeam: baseRoster[0].team,
+    });
+    assert.ok(directory.length >= 10);
+    for (const entry of directory) {
+      assert.ok(entry.topSquadSize >= 1 && entry.topSquadSize <= 4);
+      assert.ok(
+        entry.avgRating >= entry.fullRosterAvgRating - 0.1,
+        `${tourDiv} ${entry.teamName}: Top-${entry.topSquadSize} (${entry.avgRating}) should be >= full avg (${entry.fullRosterAvgRating})`
+      );
+    }
+  }
+});
+
+test('existing Career saves sync idle tier & aero safely while protecting mid-race snapshots and custom teams', () => {
+  const baseRoster = getDefaultRosterForDivision('mens');
+  const tierMap = classifyTeamTiers(baseRoster, 'men');
+  const t1Team = Object.entries(tierMap).find(([, info]) => info.tier === 1)![0];
+  const t2Team = Object.entries(tierMap).find(([, info]) => info.tier === 2)![0];
+
+  const baseCareer = createNewCareer({
+    slotId: 'career-slot-0',
+    division: 'men',
+    playerName: 'Existing Save Rider',
+    nationality: 'BEL',
+    phenotype: 'Rouleur',
+    originTier: 'worldtour_prospect',
+    heightCm: 180,
+    weightKg: 71,
+    baseRoster,
+    startingTeam: t1Team,
+    startYear: 2026,
+  });
+
+  // 1. Simulate a pre-update idle save whose team moved from Tier 2 -> Tier 1 under Top-4 rating
+  const legacyPreUpdateSave: CareerSaveState = {
+    ...baseCareer,
+    currentTeamTier: 2,
+    xpBank: 550,
+    playerStats: {
+      ...baseCareer.playerStats,
+      personalCda: 0.275,
+      teamAeroBonus: TEAM_TIER_AERO_BONUS[2],
+    },
+    pendingContractOffers: [
+      {
+        id: 'offer-t1',
+        team: t1Team,
+        teamTier: 2,
+        aeroBonus: TEAM_TIER_AERO_BONUS[2],
+        offerType: 'resign',
+        promisedRole: 'leader',
+        startingDsTrust: 75,
+        years: 2,
+        pitch: 'Legacy offer tier',
+      },
+      {
+        id: 'offer-t2',
+        team: t2Team,
+        teamTier: 3,
+        aeroBonus: TEAM_TIER_AERO_BONUS[3],
+        offerType: 'lateral',
+        promisedRole: 'secondary-leader',
+        startingDsTrust: 50,
+        years: 1,
+        pitch: 'Legacy rival tier',
+      },
+    ],
+  };
+
+  const syncedIdle = normalizeCareerSaveState(legacyPreUpdateSave);
+  assert.equal(syncedIdle.currentTeamTier, 1);
+  assert.equal(syncedIdle.playerStats.teamAeroBonus, TEAM_TIER_AERO_BONUS[1]);
+  assert.equal(syncedIdle.playerStats.personalCda, 0.275, 'personalCda must remain untouched');
+  assert.equal(syncedIdle.xpBank, 550);
+  assert.equal(syncedIdle.pendingContractOffers?.[0].teamTier, 1);
+  assert.equal(syncedIdle.pendingContractOffers?.[0].aeroBonus, TEAM_TIER_AERO_BONUS[1]);
+  assert.equal(syncedIdle.pendingContractOffers?.[1].teamTier, 2);
+  assert.equal(syncedIdle.pendingContractOffers?.[1].aeroBonus, TEAM_TIER_AERO_BONUS[2]);
+
+  // 2. Active mid-race save MUST keep frozen tier & teamAeroBonus until the race finishes
+  const midRaceSave: CareerSaveState = {
+    ...legacyPreUpdateSave,
+    activeCareerMidRace: {
+      eventId: 'ev-mid',
+      eventName: 'Mid Race',
+      assignedRole: 'domestique',
+      reconBuffActive: false,
+      competitionMultiplier: 1,
+      preRaceRatingRank: 12,
+      fieldSize: 72,
+      expectedRank: 15,
+      savedAt: Date.now(),
+      raceSnapshot: {} as never,
+      dsTrackerState: null,
+    },
+  };
+  const syncedMidRace = syncCareerTeamTierWithTopNRatings(midRaceSave, baseRoster);
+  assert.equal(syncedMidRace.currentTeamTier, 2);
+  assert.equal(syncedMidRace.playerStats.teamAeroBonus, TEAM_TIER_AERO_BONUS[2]);
+
+  // 3. Custom / synthetic team not in base roster keeps its saved tier & aero unchanged
+  const customTeamSave: CareerSaveState = {
+    ...legacyPreUpdateSave,
+    currentTeam: 'Custom Synthetic Squad',
+    currentTeamTier: 3,
+    playerStats: {
+      ...legacyPreUpdateSave.playerStats,
+      teamAeroBonus: TEAM_TIER_AERO_BONUS[3],
+    },
+  };
+  const syncedCustom = normalizeCareerSaveState(customTeamSave);
+  assert.equal(syncedCustom.currentTeamTier, 3);
+  assert.equal(syncedCustom.playerStats.teamAeroBonus, TEAM_TIER_AERO_BONUS[3]);
+});
+
 

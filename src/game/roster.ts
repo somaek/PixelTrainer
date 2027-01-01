@@ -1741,8 +1741,10 @@ export function classifyDivisionTeamTiers(
   division: TourDivision = "mens"
 ): Record<string, TeamTierInfo> {
   const roster = getRosterForDivision(division);
-  return classifyTeamTiersFromRatings(roster, (rider) =>
-    calculateRiderRating(rider as ProRiderDefinition, division).rating
+  return classifyTeamTiersFromRatings(
+    roster,
+    (rider) => calculateRiderRating(rider as ProRiderDefinition, division).rating,
+    { division }
   );
 }
 
@@ -2495,8 +2497,10 @@ export function createCustomTeamPeloton(
   const totalTeams = clampTeamRaceCount(selection.teamCount, division, squadSize);
   const opponentLimit = Math.max(1, totalTeams - 1);
 
-  const teamTierMap = classifyTeamTiersFromRatings(roster, (rider) =>
-    calculateRiderRating(rider as ProRiderDefinition, division).rating
+  const teamTierMap = classifyTeamTiersFromRatings(
+    roster,
+    (rider) => calculateRiderRating(rider as ProRiderDefinition, division).rating,
+    { division }
   );
   const seasonEvent = selection.seasonContext
     ? selection.seasonContext.calendar[selection.seasonContext.eventIndex]

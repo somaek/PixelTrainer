@@ -103,7 +103,7 @@ export function generateOffSeasonOffers(
 ): ContractOffer[] {
   const rng = createSeededRng(seed);
   const nextYear = seasonSummary.seasonYear + 1;
-  const tierMap = classifyTeamTiers(nextSeasonRoster);
+  const tierMap = classifyTeamTiers(nextSeasonRoster, careerState.division);
 
   const ridersByTeam = new Map<string, ProRiderDefinition[]>();
   for (const r of nextSeasonRoster) {

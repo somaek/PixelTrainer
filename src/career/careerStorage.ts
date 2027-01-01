@@ -6,6 +6,7 @@
 import { computeCareerRiderRating, type Division } from './careerProgression.ts';
 import {
   sanitizeCareerSkinTone,
+  syncCareerTeamTierWithTopNRatings,
   type CareerOriginMode,
   type CareerSaveState,
   type TeamTier,
@@ -129,7 +130,8 @@ export function normalizeCareerSaveState(raw: CareerSaveState): CareerSaveState 
         }
       : null,
   };
-  return deduplicateCareerSchedule({ career: baseNormalized }).career;
+  const deduplicated = deduplicateCareerSchedule({ career: baseNormalized }).career;
+  return syncCareerTeamTierWithTopNRatings(deduplicated);
 }
 
 export function loadCareerSlots(

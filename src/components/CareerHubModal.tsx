@@ -4388,10 +4388,11 @@ export const CareerHubModal: React.FC<CareerHubModalProps> = ({
             }
             switcherOptionLabel={(entry) => {
               const matchedOffer = offerByTeam.get(entry.teamName);
+              const ratingSummary = `Top ${entry.topSquadSize}: ${entry.avgRating.toFixed(1)} · Full ${entry.fullRosterAvgRating.toFixed(1)}`;
               if (matchedOffer) {
-                return `[${entry.tierShortTag}] ${entry.teamName} · ${matchedOffer.promisedRole.toUpperCase()} (${entry.avgRating.toFixed(1)})`;
+                return `[${entry.tierShortTag}] ${entry.teamName} · ${matchedOffer.promisedRole.toUpperCase()} (${ratingSummary})`;
               }
-              return `${entry.isCurrentTeam ? '★ My Team — ' : `[${entry.tierShortTag}] `}${entry.teamName} (${entry.avgRating.toFixed(1)})`;
+              return `${entry.isCurrentTeam ? '★ My Team — ' : `[${entry.tierShortTag}] `}${entry.teamName} (${ratingSummary})`;
             }}
             primaryActionLabel={activeOffer ? `Sign with ${activeOffer.team}` : undefined}
             onPrimaryAction={
